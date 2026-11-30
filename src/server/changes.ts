@@ -31,7 +31,11 @@ const issue = (code: string, message: string, path?: string): Diagnostic => ({
   path,
   severity: "error",
 });
-function semantics(c: ChangeCandidate, liveIds: Set<string>) {
+function semantics(
+  c: ChangeCandidate,
+  liveIds: Set<string>,
+  external: boolean,
+) {
   const s = c.state!;
   const add = (code: string, message: string, field = "") =>
     c.diagnostics.push(
@@ -120,11 +124,21 @@ function semantics(c: ChangeCandidate, liveIds: Set<string>) {
       s.waitingFor
     )
       add("COMPLETION_INVALID", "完成声明缺少有效关闭四步，或仍在等待。");
-    if (!c.archived || s.closure.archive?.path !== c.directory)
+    if (
+      !c.archived ||
+      s.closure.archive?.path !==
+        (external ? c.directory.slice("docs/project/".length) : c.directory)
+    )
       add(
         "ARCHIVE_PATH",
         "完成声明未对应当前归档目录。",
         "/closure/archive/path",
+      );
+    if (external && !s.closure.archive?.codeCommit)
+      add(
+        "CODE_CANDIDATE_MISSING",
+        "文档归档缺少固定代码提交。",
+        "/closure/archive/codeCommit",
       );
     if (liveIds.has(`${c.branch}:${s.id}`))
       add(
@@ -146,6 +160,9 @@ export async function indexChanges(
   signal?: AbortSignal,
   archiveValidationOnly = false,
 ): Promise<ChangeGroup[]> {
+  const external = !!data.documentStorage;
+  const documentCommit = data.documentStorage?.commit;
+  const documentBranch = data.documentStorage?.branch;
   const routes = new Map(data.routes.map((route) => [route.id, route]));
   const directories = new Map<string, DocumentRef[]>();
   const liveIds = new Set<string>();
@@ -175,11 +192,12 @@ export async function indexChanges(
         candidates: [],
         relations: [],
         source: {
-          entryBranch: data.integrationBranch!,
+          entryBranch: documentBranch ?? data.integrationBranch!,
           entryPath: route.entryPath,
-          entryCommit: data.branches.find(
-            (b) => b.name === data.integrationBranch,
-          )!.commit,
+          entryCommit:
+            documentCommit ??
+            data.branches.find((b) => b.name === data.integrationBranch)!
+              .commit,
           recordBranch: route.branch,
         },
         diagnostics: route.errors.map((message) =>
@@ -329,7 +347,7 @@ export async function indexChanges(
       relatedSpecs: [],
       specReferences: [],
     };
-    if (state) semantics(c, liveIds);
+    if (state) semantics(c, liveIds, external);
     // Only explicit references associate Specs; title similarity never does.
     const linked = new Set<string>();
     for (const d of archiveValidationOnly
@@ -386,7 +404,8 @@ export async function indexChanges(
         !c.diagnostics.some((d) => d.code === "DIRECTORY_ID") &&
         (route.kind === "archive"
           ? c.archived && (c.validCompleted || cancelledArchive(c.state))
-          : c.owner === c.branch ||
+          : (external && c.owner === route.ownerBranch) ||
+            c.owner === c.branch ||
             (route.kind === "planning" && c.owner === route.ownerBranch)),
     );
     if (
@@ -554,25 +573,33 @@ export async function indexChanges(
         r.process === "satisfied" &&
         t?.validCompleted &&
         c &&
+        !external &&
         (await reader.ancestor(t.commit, c.commit, signal))
       )
         r.ancestry = "found";
     }
   }
-  const creations = await reader.changeCreations(
-    data.branches.map((branch) => branch.commit),
+  const historyReader = data.documentReader ?? reader;
+  const creations = await historyReader.changeCreations(
+    external
+      ? documentCommit
+        ? [documentCommit]
+        : []
+      : data.branches.map((branch) => branch.commit),
     signal,
+    external,
   );
-  const participants = await reader.changeParticipants(
+  const participants = await historyReader.changeParticipants(
     new Map(
       [...groups.values()].map((group) => [
         group.id,
         [
           ...new Set(
             [
-              data.branches.find(
-                (branch) => branch.name === data.integrationBranch,
-              )?.commit,
+              documentCommit ??
+                data.branches.find(
+                  (branch) => branch.name === data.integrationBranch,
+                )?.commit,
               primaryRecord(group)?.commit,
             ].filter((commit): commit is string => !!commit),
           ),
@@ -580,6 +607,7 @@ export async function indexChanges(
       ]),
     ),
     signal,
+    external,
   );
   for (const group of groups.values()) {
     const created = creations.get(group.id);

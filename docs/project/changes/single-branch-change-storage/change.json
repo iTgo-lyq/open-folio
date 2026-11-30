@@ -38,7 +38,9 @@
     },
     "T3": {
       "title": "支持工作台从文档仓库安全读取",
-      "status": "doing"
+      "status": "done",
+      "verification": "59 项工作台与分享回归、双仓授权夹具和类型检查通过。",
+      "commitTitle": "single-branch-change-storage T3: authorize independent documents in workbench"
     },
     "T4": {
       "title": "为工作台提供代码合入和发布证据",

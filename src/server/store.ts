@@ -13,6 +13,7 @@ import { randomUUID } from "node:crypto";
 import { AUTO_REFRESH_MS } from "../lib/model.ts";
 import type {
   Limits,
+  DocumentStorageSource,
   ProjectConfig,
   ProjectSummary,
   ReleaseVersionCache,
@@ -72,6 +73,50 @@ async function atomic(path: string, data: string | Buffer) {
     await unlink(tmp).catch(() => {});
   }
 }
+
+function withoutDocuments(
+  snapshot: Snapshot,
+  storage: DocumentStorageSource,
+): Snapshot {
+  const message =
+    "独立文档仓库暂不可读取，请检查当前 Token 权限或重新读取项目。";
+  return {
+    ...snapshot,
+    documentStorage: {
+      repository: storage.repository,
+      branch: storage.branch,
+      message,
+    },
+    documents: snapshot.documents.filter(
+      (document) =>
+        !document.source &&
+        !/^docs\/project\/(?:changes|archive)\//.test(document.path),
+    ),
+    changes: [],
+    routes: [],
+    deliveryByChange: {},
+    releaseArchives: {},
+    branches: snapshot.branches.filter(
+      (branch) =>
+        branch.name === snapshot.integrationBranch ||
+        branch.name === snapshot.releaseBranch,
+    ),
+    integrations: {
+      ...snapshot.integrations,
+      complete: false,
+      records: {},
+      issues: [],
+    },
+    diagnostics: [
+      ...snapshot.diagnostics.filter((row) => row.code !== "DOCUMENT_STORAGE"),
+      {
+        code: "DOCUMENT_STORAGE",
+        severity: "warning" as const,
+        message,
+      },
+    ],
+  };
+}
 export class SnapshotStore {
   root: string;
   private pending = new Map<string, Promise<Snapshot>>();
@@ -81,14 +126,17 @@ export class SnapshotStore {
     project: ProjectConfig,
   ) => GitReader;
   private cacheIdentity: string;
+  private authorizeDocuments?: (source: DocumentStorageSource) => Promise<void>;
   constructor(
     root: string,
     readerFactory: (directory: string, p: ProjectConfig) => GitReader,
     cacheIdentity: string,
+    authorizeDocuments?: (source: DocumentStorageSource) => Promise<void>,
   ) {
     this.root = root;
     this.readerFactory = readerFactory;
     this.cacheIdentity = cacheIdentity;
+    this.authorizeDocuments = authorizeDocuments;
   }
   fingerprint() {
     return hash(JSON.stringify([4, this.cacheIdentity]));
@@ -144,8 +192,9 @@ export class SnapshotStore {
     }
     if (!snapshotPattern.test(target))
       throw new AppError("CACHE_INVALID", "缓存版本不兼容，请重新读取。");
+    let s: Snapshot;
     try {
-      const s = JSON.parse(
+      s = JSON.parse(
         await readFile(join(dir, "snapshots", `${target}.json`), "utf8"),
       ) as Snapshot;
       if (
@@ -178,7 +227,6 @@ export class SnapshotStore {
           };
         }
       }
-      return s;
     } catch {
       throw new AppError(
         id ? "SNAPSHOT_EXPIRED" : "CACHE_INVALID",
@@ -188,6 +236,50 @@ export class SnapshotStore {
         id ? 410 : 503,
       );
     }
+    if (id) {
+      const current = (
+        await readFile(join(dir, "current"), "utf8").catch(() => "")
+      ).trim();
+      if (current !== id && snapshotPattern.test(current)) {
+        const latest = await readFile(
+          join(dir, "snapshots", current + ".json"),
+          "utf8",
+        )
+          .then((body) => JSON.parse(body) as Snapshot)
+          .catch(() => undefined);
+        const a = s.documentStorage,
+          b = latest?.documentStorage;
+        if (
+          (a || b) &&
+          (!a ||
+            !b ||
+            a.repository !== b.repository ||
+            a.branch !== b.branch ||
+            a.repositoryKey !== b.repositoryKey)
+        )
+          return withoutDocuments(s, b ?? a!);
+      }
+    }
+    return this.authorizedSnapshot(s);
+  }
+  async authorizedSnapshot(s: Snapshot) {
+    if (s.documentStorage?.repositoryKey) {
+      try {
+        if (!this.authorizeDocuments)
+          return withoutDocuments(s, s.documentStorage);
+        await this.authorizeDocuments(s.documentStorage);
+      } catch (error) {
+        if (
+          error instanceof AppError &&
+          ["TOKEN_INVALID", "IDENTITY_CHANGED", "SESSION_REQUIRED"].includes(
+            error.code,
+          )
+        )
+          throw error;
+        return withoutDocuments(s, s.documentStorage);
+      }
+    }
+    return s;
   }
   async summary(p: ProjectConfig): Promise<ProjectSummary> {
     const summary: ProjectSummary = { id: p.id, name: p.name };
@@ -331,13 +423,15 @@ export class SnapshotStore {
           JSON.stringify(data.releaseSource)
           ? previous.releaseArchives
           : undefined;
-      let releaseArchives =
-        priorArchives &&
-        JSON.stringify(previous?.changes.map((change) => change.id).sort()) ===
-          JSON.stringify(changes.map((change) => change.id).sort()) &&
-        Object.values(priorArchives).every(
-          (record) => record.status === "invalid" || record.introduction,
-        )
+      let releaseArchives = data.documentStorage
+        ? {}
+        : priorArchives &&
+            JSON.stringify(
+              previous?.changes.map((change) => change.id).sort(),
+            ) === JSON.stringify(changes.map((change) => change.id).sort()) &&
+            Object.values(priorArchives).every(
+              (record) => record.status === "invalid" || record.introduction,
+            )
           ? priorArchives
           : await collectReleaseArchives(
               reader,
@@ -388,6 +482,9 @@ export class SnapshotStore {
         integrationBranch: data.integrationBranch,
         routes: data.routes,
         sourceDiagnostics: data.sourceDiagnostics,
+        ...(data.documentStorage
+          ? { documentStorage: data.documentStorage }
+          : {}),
         scanFingerprint: scanFingerprint(limits),
         currentPrototype:
           previous?.scanFingerprint === scanFingerprint(limits) &&
@@ -420,6 +517,18 @@ export class SnapshotStore {
         documents: data.documents,
         changes,
         ...base,
+        diagnostics: [
+          ...base.diagnostics,
+          ...(data.documentStorage?.message
+            ? [
+                {
+                  code: "DOCUMENT_STORAGE",
+                  severity: "warning" as const,
+                  message: data.documentStorage.message,
+                },
+              ]
+            : []),
+        ],
       };
       const publish = async (
         snapshot: Snapshot,
@@ -434,6 +543,15 @@ export class SnapshotStore {
         }
         signal.throwIfAborted();
         await context?.beforePublish();
+        if (snapshot.documentStorage?.repositoryKey) {
+          const permitted = await this.authorizedSnapshot(snapshot);
+          if (!permitted.documentStorage?.repositoryKey)
+            throw new AppError(
+              "DOCUMENT_STORAGE",
+              "独立文档仓库权限在刷新时失效。",
+              403,
+            );
+        }
         signal.throwIfAborted();
         // Platform data read with this credential persists only after the permission check.
         await saveCaches?.();
@@ -449,7 +567,7 @@ export class SnapshotStore {
         context?.onCurrent?.(initial);
         s.id = randomUUID();
       }
-      if (data.releaseSource.commit)
+      if (data.releaseSource.commit && !data.documentStorage)
         releaseArchives = await traceReleaseArchives(
           reader,
           data.releaseSource.commit,
@@ -722,6 +840,12 @@ export class SnapshotStore {
     selectedOnly = false,
   ) {
     const latest = await this.snapshot(p);
+    if (latest.documentStorage)
+      throw new AppError(
+        "DOCUMENT_PROTOTYPE_UNSUPPORTED",
+        "独立文档模式暂不支持固定 Change 原型。",
+        422,
+      );
     const source =
       snapshotId && !revision ? await this.snapshot(p, snapshotId) : latest;
     const reader = this.readerFactory(join(this.directory(), "git"), p);

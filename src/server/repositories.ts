@@ -14,20 +14,30 @@ import {
 import { hash, GitReader } from "./git.ts";
 import { SnapshotStore } from "./store.ts";
 import { AppError } from "./errors.ts";
-import { repositoryPermissions } from "./repository-permissions.ts";
+import {
+  PERMISSION_CHECK_MS,
+  repositoryPermissions,
+} from "./repository-permissions.ts";
 import {
   type RepositoryIdentity,
   type RepositorySelector,
   type GitTransport,
   repositoryKey,
 } from "./providers/types.ts";
-import type { ProjectConfig, Limits } from "../lib/model.ts";
+import type {
+  ProjectConfig,
+  Limits,
+  DocumentStorageSource,
+} from "../lib/model.ts";
+import { canonicalGitHubRepository } from "../../.agents/skills/spec-trail/scripts/core/routing.mjs";
+import { workflowCoreSchema } from "./schema.ts";
 export interface ReadContext {
   lease: WorkspaceLease;
   repository: RepositoryIdentity;
   project: ProjectConfig;
   store: SnapshotStore;
   assertRead(force?: boolean): Promise<void>;
+  assertAnonymous?(): Promise<void>;
   refresh(
     limits: Limits,
     automatic?: boolean,
@@ -50,6 +60,7 @@ export class Repositories {
   readonly discoveries: Discovery;
   readonly readerFactory: ReaderFactory;
   private childRepositories = new Map<string, RepositoryIdentity>();
+  private anonymousModes = new Map<string, { at: number; allowed: boolean }>();
   constructor(
     root: string,
     sessions: PersonalSessions,
@@ -185,11 +196,76 @@ export class Repositories {
           owner.context,
           repository,
         );
+        const readDocumentRepository = async (
+          source: DocumentStorageSource,
+          force = false,
+        ) => {
+          const url = canonicalGitHubRepository(source.repository);
+          if (!url)
+            throw new AppError(
+              "DOCUMENT_SOURCE_INVALID",
+              "独立文档仓库地址不受支持。",
+              422,
+            );
+          const selector = provider.parseRepositoryUrl(url);
+          const urlKey = `${owner.workspaceId}/${url}`;
+          const resolved =
+            this.childRepositories.get(urlKey) ??
+            (await provider.resolveRepository(owner.context, selector));
+          const documentKey = repositoryKey(resolved);
+          if (
+            documentKey === key ||
+            resolved.providerId !== repository.providerId ||
+            resolved.instanceId !== repository.instanceId ||
+            (source.repositoryKey && source.repositoryKey !== documentKey)
+          )
+            throw new AppError(
+              "DOCUMENT_SOURCE_INVALID",
+              "独立文档仓库身份与配置不符。",
+              403,
+            );
+          const permitted = await permissions
+            .checkWorkspace(owner, documentKey, selector, {
+              integrationBranch: source.branch,
+              workspaceOwned: owner !== lease,
+              force,
+            })
+            .catch((error) => {
+              if (
+                error instanceof AppError &&
+                error.code === "REPOSITORY_MISMATCH"
+              )
+                this.childRepositories.delete(urlKey);
+              throw error;
+            });
+          this.childRepositories.set(urlKey, permitted);
+          return { permitted, documentKey };
+        };
         return new SnapshotStore(
           cache,
           (dir) => {
             const reader = this.readerFactory(dir, transport);
             reader.signal = owner.context.signal;
+            reader.openDocuments = async (source, signal) => {
+              signal.throwIfAborted();
+              const { permitted, documentKey } =
+                await readDocumentRepository(source);
+              const documentReader = this.readerFactory(
+                join(dir, "..", "documents", documentKey),
+                await provider.gitTransport(owner.context, permitted),
+              );
+              documentReader.signal = owner.context.signal;
+              return {
+                reader: documentReader,
+                repositoryKey: documentKey,
+                reauthorize: async () => {
+                  await readDocumentRepository(
+                    { ...source, repositoryKey: documentKey },
+                    true,
+                  );
+                },
+              };
+            };
             const openSubmodule: NonNullable<GitReader["submodule"]> = async (
               url,
               commit,
@@ -250,6 +326,17 @@ export class Repositories {
             return reader;
           },
           hash(JSON.stringify([key, integrationBranch])),
+          async (source) => {
+            try {
+              const { permitted, documentKey } =
+                await readDocumentRepository(source);
+              dependencies.set(documentKey, permitted);
+            } catch (error) {
+              if (source.repositoryKey)
+                dependencies.delete(source.repositoryKey);
+              throw error;
+            }
+          },
         );
       };
       const store = await makeStore(lease);
@@ -264,6 +351,51 @@ export class Repositories {
         repository,
         project,
         store,
+        assertAnonymous: async () => {
+          const modeKey = JSON.stringify([
+            lease.workspaceId,
+            key,
+            integrationBranch,
+          ]);
+          const now = permissions.now();
+          const prior = this.anonymousModes.get(modeKey);
+          if (
+            prior &&
+            now >= prior.at &&
+            now - prior.at < PERMISSION_CHECK_MS
+          ) {
+            if (!prior.allowed)
+              throw new AppError(
+                "SHARE_UNAVAILABLE",
+                "内容不存在或暂不可读。",
+                404,
+              );
+            return;
+          }
+          const result = await provider.probeWorkflow(
+            lease.context,
+            repository,
+            integrationBranch,
+          );
+          let workflow;
+          if (result.kind === "file") {
+            try {
+              workflow = workflowCoreSchema.parse(
+                JSON.parse(Buffer.from(result.bytes).toString("utf8")),
+              );
+            } catch {
+              /* An unverified configuration cannot be shared. */
+            }
+          }
+          const allowed = !!workflow && !workflow.changeStorage;
+          if (workflow) this.anonymousModes.set(modeKey, { at: now, allowed });
+          if (!allowed)
+            throw new AppError(
+              "SHARE_UNAVAILABLE",
+              "内容不存在或暂不可读。",
+              404,
+            );
+        },
         assertRead: async (force = false) => {
           await assertRead(force);
           for (const [childKey, child] of dependencies)
@@ -362,7 +494,7 @@ export class Repositories {
               .catch(() => {});
           }
           const result = await (currentFirst ? next.available : next.complete);
-          return result as Awaited<ReturnType<SnapshotStore["refresh"]>>;
+          return store.authorizedSnapshot(result);
         },
       };
       const result = await operation(context);

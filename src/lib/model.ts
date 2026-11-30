@@ -25,6 +25,14 @@ export type DocumentRef = {
   readable: boolean;
   mime?: string;
   diagnostics: Diagnostic[];
+  source?: "documents";
+};
+export type DocumentStorageSource = {
+  repository: string;
+  branch: string;
+  repositoryKey?: string;
+  commit?: string;
+  message?: string;
 };
 export type Branch = { name: string; commit: string };
 export type ProjectConfig = {
@@ -89,6 +97,7 @@ export type ClosureStep = {
   summary: string;
   source?: string;
   path?: string;
+  codeCommit?: string;
 };
 export type PrototypeConfig = {
   status: "disabled" | "pending" | "enabled";
@@ -316,6 +325,7 @@ export type Snapshot = {
   cacheSchemaVersion: 11;
   historyPending?: boolean;
   releaseSource?: ReleaseSource;
+  documentStorage?: DocumentStorageSource;
   releaseArchives?: Record<string, ReleaseArchive>;
   releaseVersions?: ReleaseVersionCache;
   deliveryByChange?: Record<string, Delivery>;

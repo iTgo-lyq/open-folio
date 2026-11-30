@@ -197,7 +197,10 @@ export const changeSchema = z
               .regex(
                 /^(?:docs\/project\/)?archive\/[0-9]{4}-[0-9]{2}-[0-9]{2}-[a-z0-9]+(-[a-z0-9]+)*$/,
               ),
-            codeCommit: z.string().regex(/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/).optional(),
+            codeCommit: z
+              .string()
+              .regex(/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/)
+              .optional(),
           })
           .strict()
           .optional(),
@@ -223,10 +226,15 @@ const workflowFields = z
     schemaVersion: z.literal(3),
     integrationBranch: branchName,
     releaseBranch: branchName,
-    changeStorage: z.object({
-      repository: z.string().refine((value) => !!canonicalGitHubRepository(value)),
-      branch: branchName,
-    }).strict().optional(),
+    changeStorage: z
+      .object({
+        repository: z
+          .string()
+          .refine((value) => !!canonicalGitHubRepository(value)),
+        branch: branchName,
+      })
+      .strict()
+      .optional(),
     prototype: z.unknown().optional(),
     openfolioUrl: z
       .custom<string | null>((v) => v === null || serviceUrl(v))
