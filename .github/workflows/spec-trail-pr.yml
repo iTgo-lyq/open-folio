@@ -2,6 +2,7 @@ name: SpecTrail PR
 
 on:
   pull_request:
+    branches-ignore: ['acceptance/single-branch-change-storage/**']
     # Include registered parent branches; check-pr resolves delivery targets.
     types: [opened, synchronize, reopened, edited, ready_for_review]
 

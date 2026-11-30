@@ -1,7 +1,7 @@
 {
   "schemaVersion": 3,
-  "integrationBranch": "develop",
-  "releaseBranch": "main",
+  "integrationBranch": "acceptance/single-branch-change-storage/integration",
+  "releaseBranch": "acceptance/single-branch-change-storage/release",
   "openfolioUrl": "https://drwulzcazu.merlin-devbox.bytedance.net",
   "prototype": {
     "status": "enabled",
@@ -9,5 +9,9 @@
     "hosting": {
       "provider": "custom"
     }
+  },
+  "changeStorage": {
+    "repository": "https://github.com/iTgo-lyq/open-folio-changes",
+    "branch": "main"
   }
 }
