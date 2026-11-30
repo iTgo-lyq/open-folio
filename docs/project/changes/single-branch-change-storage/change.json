@@ -48,5 +48,9 @@
       "answer": "为当前代码仓库创建独立 GitHub 文档仓库用于真实流程验收。",
       "source": "本次验收要给当前仓库创建独立的 github 文档仓库，验证流程顺畅能走通。"
     }
+  },
+  "waitingFor": {
+    "kind": "confirmation",
+    "summary": "确认收敛后的技术方案与隔离 GitHub 验收计划后进入执行"
   }
 }
