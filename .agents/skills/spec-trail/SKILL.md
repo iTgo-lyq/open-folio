@@ -31,7 +31,7 @@ description: 管控项目需求澄清、技术方案、计划、执行、验收�
 
 ### 文档位置
 
-Change 材料由独立 Git 文档仓库维护。每个代码 worktree 在 `docs/project/specs/.changes/` 有自己的文档检出，全部检出跟踪 `workflow.json.changeStorage` 指定的同一远端分支。按[独立文档接入](./references/setup/setup.md#独立文档仓库)初始化和配置 hooks。
+Change 材料由独立 Git 文档仓库维护。每个代码 worktree 在 `docs/project/specs/.changes/` 有自己的文档检出，全部检出跟踪 `workflow.json.changeStorage` 指定的同一远端分支。
 
 | 仓库 | 相对路径 | 职责 |
 | --- | --- | --- |
@@ -173,13 +173,13 @@ interface ChangeState {
 ### 分支角色
 
 - 代码集成分支由 `workflow.json.integrationBranch` 指定，提供规划和交付的代码基线；Change 关闭后默认通过代码 PR 交付到这里。`releaseBranch` 为正式版本基线，仅在用户要求正式发布时提交发布 PR。
-- 主工作区使用项目实际配置的集成分支，不随 Change 或任务切换分支，Change 和任务切换在各自 worktree 内进行。主工作区仅安全快进；除恢复本次 amend 外，不为推送切换或重置主工作区。
+- 主工作区使用项目实际配置的集成分支，不随 Change 或任务切换分支，Change 和任务切换在各自 worktree 内进行。主工作区仅安全快进，不为推送切换或重置主工作区。
 - Change 的 `branch` 登记所属代码分支。移交后从该分支的 worktree 更新 Change，统一提交到文档分支。需要并行实现时可建立 `task/<id>/T<n>` 代码分支。
 - 普通 Change 不在集成分支进入实现，xlarge 父项在所属工作分支集成子项并关闭。
 
 ### 移交
 
-在代码集成分支的 worktree 整理需求，`branch` 初始指向集成分支。文档发布并按规模确认后，从最新代码交付目标移交到独立工作分支（默认 `change/<id>`）和 worktree。子项以父分支为目标，其余以集成分支为目标。移交发布代码分支，并在文档仓更新该 Change 的归属。
+在代码集成分支的 worktree 整理需求，`branch` 初始指向集成分支。文档发布并按规模确认后，从最新代码交付目标移交到独立工作分支（默认 `change/<id>`）和 worktree。子项以父分支为目标，其余以集成分支为目标。移交推送代码分支，并在文档仓发布归属登记。
 
 ```bash
 cli workspace handoff --change example --dry-run
@@ -210,7 +210,7 @@ cli workspace prepare --change example --dry-run
 cli workspace prepare --change example
 ```
 
-在 worktree 中继续前，核对代码分支、文档仓身份和本地修改。用 `documents status` 检查当前检出，用 `documents sync` 安全同步。Git 在新建 worktree 时检出文档，后续代码检出时同步当前 worktree 的文档。
+在 worktree 中继续前，核对代码分支、文档仓身份和本地修改，用 `documents status` 检查当前文档检出。
 
 ### 并行
 
@@ -242,7 +242,7 @@ cli workspace prepare --change example
 
 ### 语义命令
 
-分支移交与工作区定位见[移交](#移交)与[工作区](#工作区)，移交发布代码分支及归属登记。常规 `change.json` 创建和修改使用语义命令 `cli <group> <command> --change <id>`，按职责分为 change、clarify、task、stage、close 五组。`cli --help` 列出命令组，`cli <group> --help` 列出组内命令，命令后加 `--help` 查看参数说明与示例。
+分支移交与工作区定位见[移交](#移交)与[工作区](#工作区)，文档发布见[检查点](#检查点)。常规 `change.json` 创建和修改使用语义命令 `cli <group> <command> --change <id>`，按职责分为 change、clarify、task、stage、close 五组。`cli --help` 列出命令组，`cli <group> --help` 列出组内命令，命令后加 `--help` 查看参数说明与示例。
 
 脚本负责前置检查和失效状态清理；Agent 负责实际确认、验证证据、正文一致性与提交推送。进程异常退出可能遗留状态锁；确认持锁进程已结束、核对工作区后才能清理。
 
@@ -256,21 +256,15 @@ cli workspace prepare --change example
 cli change create --change example --title '具体目标' --size small
 # 按实际需求编辑 requirement.md，然后登记任务。
 cli task add --change example --title '实现目标行为'
-# 发布需求及状态，按规模确认后移交。
+# 每个检查点都用以下两条命令发布文档，下文省略。
 cli documents commit --change example --message '整理需求与验收'
 cli documents push
+# 按规模确认后移交，切换到返回的 worktree 继续。
 cli workspace handoff --change example
-# 切换到 handoff 返回的 worktree 路径。
-cd /path/to/project-worktrees/example
 cli stage execute --change example
 cli task start --change example --task T1
-# 发布执行检查点，代码分支形成可比较提交后创建 Draft PR。
-cli documents commit --change example --message '开始实施'
-cli documents push
-# 完成实现与验证，先提交并推送代码候选，再记录验证。
+# 代码分支形成可比较提交后创建 Draft PR；实现、验证并推送代码后记录结果。
 cli task complete --change example --task T1 --verification '实际验证命令与结果'
-cli documents commit --change example --message '记录任务验证'
-cli documents push
 cli close verify --change example --result passed --summary '实际整体验证与评审结论'
 ```
 
@@ -568,14 +562,10 @@ cli documents commit --change example --message '更新变更记录'
 cli documents push
 ```
 
-文档分支采用普通快进推送。非快进时保留本地成果，核对远端和本次增量；涉及同一 Change 时基于最新状态重做语义操作。代码推送前先发布当前 worktree 的文档提交，代码推送并验证后再发布任务完成记录。请求审阅或阶段确认前核实相关文档已经发布。
+文档分支只用普通提交和快进推送，不改写已发布历史。非快进时保留本地成果，核对远端和本次增量；涉及同一 Change 时基于最新状态重做语义操作。代码推送前先发布当前 worktree 的文档提交，代码推送并验证后再发布任务完成记录。请求审阅或阶段确认前核实相关文档已经发布。代码分支的整理见[归档前提交整理](./references/delivery/delivery.md#归档前提交整理)。
 
-完成操作后说明实际结果、验证及两边提交的发布状态；关闭时报告 Specs 范围、文档归档提交和代码候选。
+完成操作后说明实际结果、验证及两边提交的发布状态；关闭时报告 Specs 范围、文档归档提交和代码候选。未完成、未验收或未发布时不宣称完成。
 
 ### 分享链接
 
 材料发布后，向有权限的读者提供文档仓的具体材料链接。需要固定证据时用文档提交 SHA 定位文件。工作台读者登录后选择代码项目和对应 Change。
-
-### 同阶段小补充
-
-文档补充使用普通提交，沿用[检查点](#检查点)发布。代码分支的未推送试错提交可整理；已推送代码的整理见[归档前提交整理](./references/delivery/delivery.md#归档前提交整理)。

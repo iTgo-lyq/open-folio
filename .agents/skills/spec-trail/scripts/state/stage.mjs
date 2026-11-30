@@ -125,7 +125,7 @@ export const commands = {
       state.stage = stage;
       if (restoring) {
         state.status = "active";
-          if (!ctx.documents) restorePreviews(ctx);
+        if (!ctx.documents) restorePreviews(ctx);
       }
       state.closure = {};
       delete state.waitingFor;

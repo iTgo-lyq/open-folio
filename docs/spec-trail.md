@@ -26,7 +26,7 @@ npx skills add iTgo-lyq/open-folio --skill spec-trail --agent universal claude-c
 
 安装后确认项目内 `.agents/skills/spec-trail/` 包含完整目录，其他客户端的入口由安装器管理。工作流由 Agent 执行，脚本校验流程状态、原型发布引用和 Git 兜底产物。
 
-每个代码 worktree 在 `docs/project/specs/.changes/` 检出自己的文档工作区。代码仓库维护 `docs/project/specs/` 下的 Specs。配置、Git hooks 和初始化步骤见[独立文档仓接入](../.agents/skills/spec-trail/references/setup/setup.md#独立文档仓库)，开发、归档和可信 PR 校验见[交付流程](../.agents/skills/spec-trail/references/delivery/delivery.md#独立文档仓库的交付)。
+每个代码 worktree 在 `docs/project/specs/.changes/` 检出自己的文档工作区。代码仓库维护 `docs/project/specs/` 下的 Specs。配置、Git hooks、初始化与受信 PR 校验见[接入说明](../.agents/skills/spec-trail/references/setup/setup.md)，开发与归档见[执行与交付](../.agents/skills/spec-trail/references/delivery/delivery.md)。
 
 ## 环境要求
 

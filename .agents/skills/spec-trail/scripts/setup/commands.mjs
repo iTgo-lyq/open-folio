@@ -6,12 +6,15 @@ export const commands = {
   init: define(async (values) => (await import("../documents.mjs")).setupDocuments(values), {
     summary: "Initialize the configured independent document checkout and local hooks",
     optional: ["repo"],
-    example: "--repo .",
   }),
   "post-checkout": define(async (values) => (await import("../documents.mjs")).checkoutDocuments(values), {
     summary: "Initialize or fast-forward documents after checkout or worktree add",
     required: ["commit", "kind"],
     optional: ["repo"],
+    help: {
+      commit: { value: "sha", text: "New HEAD that Git passes as $2" },
+      kind: { value: "0|1", text: "Checkout kind that Git passes as $3; 1 is a branch checkout" },
+    },
     example: '--commit "$2" --kind "$3"',
   }),
   "pre-push": define(async (values) => (await import("../documents.mjs")).checkDocumentPush(values), {
@@ -21,7 +24,6 @@ export const commands = {
   check: define(async (values) => (await import("./check-setup.mjs")).runSetupCheck(values), {
     summary: "Read-only readiness check of workflow, branches, validator resources and hook entry; exit 1 when not ready",
     optional: ["repo"],
-    example: "--repo .",
   }),
   "preview-routing": define(async (values) => (await import("./preview-routing.mjs")).runPreviewRouting(values), {
     summary: "Read-only preview of Change routing from a baseline, registered worktrees and given work branches (no network)",

@@ -2,20 +2,7 @@
 
 进入 execution 后读取本说明，覆盖任务实施、关闭、合入、清理与正式发布。状态、确认、返工与提交推送规则见[主 skill](../../SKILL.md)，文中 `cli …` 同主 skill。
 
-## 独立文档仓库的交付
-
-代码和 Specs 通过代码 PR 交付。关闭证据在文档仓发布，归档固定交付的代码提交。按[检查点](../../SKILL.md#检查点)分别发布两边成果，并在[PR 合入](#pr-合入)前核对实际代码候选与已发布归档。
-
-受信 CI 或已获授权的本地校验器从自身配置指定代码集成分支。校验器读取实际 GitHub PR 事件、精确的 PR 源提交与已获取的文档分支提交。在校验专用的代码检出中关闭仓库 hooks，使用受信检出中的 CLI。PR 和文档仓内容均作为数据读取：
-
-```sh
-git -C "$SPEC_TRAIL_PR_CHECKOUT" -c core.hooksPath=/dev/null checkout --detach "$SPEC_TRAIL_PR_HEAD"
-node "$SPEC_TRAIL_TRUSTED_CLI" setup check-pr --repo "$SPEC_TRAIL_PR_CHECKOUT" \
-  --event "$SPEC_TRAIL_PR_EVENT" --integration-branch "$SPEC_TRAIL_INTEGRATION_BRANCH" \
-  --documents-repo "$SPEC_TRAIL_DOCUMENT_CHECKOUT" --documents-revision "$SPEC_TRAIL_DOCUMENT_COMMIT"
-```
-
-私有文档凭据只授予受信校验器。PR 合入时同时核对项目配置的必需检查。
+代码和 Specs 通过代码 PR 交付；关闭证据在文档仓发布，归档固定交付的代码提交。
 
 ## 执行
 
@@ -28,7 +15,7 @@ node "$SPEC_TRAIL_TRUSTED_CLI" setup check-pr --repo "$SPEC_TRAIL_PR_CHECKOUT" \
 1. 按默认编号串行或 Plan 显式安排选择就绪任务，用 `task start` 将任务设为 `doing`，提交并发布文档检查点。
 2. 复用项目模式，完成最小可验证交付并保持中间版本可运行；运行与改动相称的测试、类型检查、构建和必要交互验证；无新变化或疑点时不重复已有成功检查。
 3. 对照 Requirement、Technical 与任务验收核对交付，有用户确认的原型时按[原型核对](#原型核对)检查本任务范围。将摘要写 `verification`；较长证据按任务编号写 Execution，记录范围、命令、结果和未验证限制。
-4. 先确认文档检查点已发布，再提交并推送已验证的代码。用 `task complete` 记录结果，以 `documents commit --change <id> --message <说明>` 提交状态和证据，再执行 `documents push`。文档发布后任务完成。文档推送失败时以已推代码和最新文档状态继续，按[检查点](../../SKILL.md#检查点)处理。
+4. 验证通过后提交并推送代码，再用 `task complete` 记录真实验证，按[检查点](../../SKILL.md#检查点)发布文档后任务才算完成。
 
 同一分支串行推进，当前任务的实现或状态检查点提交成功后，可切换到其他就绪任务；并行实施使用[任务分支](#任务分支)与隔离工作区。未完成任务保留 `doing` / `blocked`，可提交真实状态与证据；可运行的中间实现需先调整成独立交付。所有任务完成后按[关闭](#关闭)继续。`commitTitle` 建议用 `<id> T<n>:` 开头，不为记录提交 hash 另造提交。
 
@@ -42,9 +29,9 @@ node "$SPEC_TRAIL_TRUSTED_CLI" setup check-pr --repo "$SPEC_TRAIL_PR_CHECKOUT" \
 
 ### 任务分支
 
-只在有并行收益且实现边界不重叠时使用，一个任务至多一个分支。在 Change 的 worktree 用 `task update --task <Tn> --branch task/<id>/T<n>` 登记代码分支，再用 `task start` 更新状态。发布文档检查点后，从包含前置交付的代码 Change 分支创建任务分支。
+只在有并行收益且实现边界不重叠时使用，一个任务至多一个分支。在 Change 的 worktree 用 `task update --branch task/<id>/T<n>` 登记并 `task start`，发布文档后从包含前置交付的 Change 分支创建任务分支。
 
-任务代码验证后普通 merge 回 Change 分支并推送。回到 Change 的 worktree 记录 `done` 和验证摘要，再发布文档。代码冲突在 Change 的 worktree 中处理，实质冲突按[冲突处理](#冲突处理)记录。
+任务代码验证后普通 merge 回 Change 分支并推送，再回到 Change 的 worktree 记录 `done` 并发布文档。冲突在 Change 的 worktree 中处理，实质冲突按[冲突处理](#冲突处理)记录。
 
 ## 关闭
 
@@ -102,7 +89,7 @@ Specs 以任意深度的稳定业务能力树组织，完整相对路径是能�
 
 ### 归档
 
-归档前同步代码交付目标，按[归档前提交整理](#归档前提交整理)检查历史，并确认代码和 Specs 已推送到验收过的代码提交。用 `close archive --change <id> --code-commit <已推代码HEAD> --date <YYYY-MM-DD> --summary <说明>` 将完整 Change 移到文档仓的 `archive/YYYY-MM-DD-<id>/`。用 `documents commit --change <id> --message <说明>` 提交目录移动和最终状态，再通过 `documents push` 发布。归档证据以文档提交为准，代码合入以实际 PR 合并提交为准。
+归档前同步代码交付目标，按[归档前提交整理](#归档前提交整理)检查历史，并确认代码和 Specs 已推送到验收过的代码提交。用 `close archive --code-commit <已推送的代码 HEAD>` 将完整 Change 移到文档仓的 `archive/YYYY-MM-DD-<id>/`，再按[检查点](../../SKILL.md#检查点)发布。归档证据以文档提交为准，代码合入以实际 PR 合并提交为准。
 
 实现须归档并通过预检后才可合入交付目标：归档推送后按[PR 合入](#pr-合入)交付，再按[清理](#清理)处理来源。
 

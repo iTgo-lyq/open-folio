@@ -96,7 +96,7 @@ export const commands = {
     help: {
       date: { value: "YYYY-MM-DD", text: "Archive date in the user's timezone" },
       summary: { value: "text", text: "What was accepted, synced and archived" },
-      "code-commit": { value: "sha", text: "Verified code commit published on the Change branch" },
+      "code-commit": { value: "sha", text: "Verified code HEAD pushed on the Change branch; required with independent documents" },
     },
     notes: ["Then commit, push and run integration preflight."],
     example: " --date 2026-01-31 --summary '验收通过，Specs 已同步'",

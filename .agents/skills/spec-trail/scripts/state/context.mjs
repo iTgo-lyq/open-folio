@@ -264,7 +264,7 @@ function write(ctx) {
   if (ctx.deleteChange) {
     assert(git(["symbolic-ref", "--short", "HEAD"]) === ctx.branch, "Branch changed during the operation");
     recordsGit(["rm", "-r", "--", relative(root, liveDir)]);
-    result.next = "Commit and push the deleted collaboration entry.";
+    result.next = ctx.documents ? publication(ctx) + "." : "Commit and push the deleted collaboration entry.";
     return result;
   }
   if (original === null) mkdirSync(liveDir, { recursive: true });
@@ -336,14 +336,16 @@ function write(ctx) {
   } finally {
     rmSync(temporary, { force: true });
   }
-  result.next = ctx.documents && archiveDir && state.status === "cancelled"
-    ? "Commit and push the cancelled archive with documents commit and documents push."
-    : archiveDir && state.status === "cancelled"
-    ? ctx.branch === ctx.config.integrationBranch
+  result.next = archiveDir && state.status === "cancelled"
+    ? ctx.documents
+      ? publication(ctx) + "."
+      : ctx.branch === ctx.config.integrationBranch
       ? "Commit and push the cancelled archive on the collaboration branch."
       : "Commit and push the cancelled archive, then use change cancel --mode mark on the collaboration branch."
     : archiveDir
-    ? `Commit and push the archived source, then run node .agents/skills/spec-trail/cli.mjs integration preflight --change ${state.id}; create/reuse its PR and verify the remote merge before cleanup. Use stage rework for corrections before integration.`
-    : "Review the local diff, commit and push. A local command is not a published workflow fact.";
+    ? `${ctx.documents ? publication(ctx) : "Commit and push the archived source"}, then run node .agents/skills/spec-trail/cli.mjs integration preflight --change ${state.id}; create/reuse its PR and verify the remote merge before cleanup. Use stage rework for corrections before integration.`
+    : `${ctx.documents ? "Review the document diff. " + publication(ctx) : "Review the local diff, commit and push"}. A local command is not a published workflow fact.`;
   return result;
 }
+
+const publication = ({ id }) => `Publish with documents commit --change ${id} --message <text> and documents push`;

@@ -38,7 +38,7 @@ node .agents/skills/spec-trail/cli.mjs setup init
 node .agents/skills/spec-trail/cli.mjs setup check
 ```
 
-`setup init` 在默认 hooks 目录补齐缺少的入口。使用项目自管 hooks 时，在各自入口串联以下命令，保留 Git 参数、`pre-push` 输入与退出状态。
+`setup init` 在默认 hooks 目录补齐缺少的入口。使用项目自管 hooks（如 `core.hooksPath`）时，在各自入口串联以下命令，保留 Git 参数、`pre-push` 输入与退出状态，并沿用项目的本机启用方式。
 
 ```sh
 # post-checkout
@@ -55,7 +55,20 @@ node "$(git rev-parse --show-toplevel)/.agents/skills/spec-trail/cli.mjs" setup 
 node "$(git rev-parse --show-toplevel)/.agents/skills/spec-trail/cli.mjs" setup pre-commit >/dev/null || exit $?
 ```
 
-`setup check` 只读报告配置、资源、已知引用和 hook 入口，也可从其他目录用 `--repo <代码仓目录>` 指定项目。使用隔离工作区验证实际 hooks，包括检出后创建文档仓、代码 push 遇到未发布文档时失败，以及发布文档后重试成功。登记配置和自管 hook 后，为新的 clone 记录本机启用命令。
+`setup check` 只读报告配置、资源、已知引用和 hook 入口，可用 `--repo <代码仓目录>` 从其他目录检查。用隔离工作区实测 hooks：新 worktree 检出文档，文档未发布时代码 push 失败，发布后重试成功。
+
+## 受信归档校验
+
+推荐由受信 CI 或已获授权的本地校验器核对代码 PR。校验器从自身配置取得代码集成分支，读取实际 GitHub PR 事件与已获取的文档分支提交；在校验专用的代码检出中关闭 hooks，使用受信检出中的 CLI，PR 与文档内容只作为数据读取：
+
+```sh
+git -C "$SPEC_TRAIL_PR_CHECKOUT" -c core.hooksPath=/dev/null checkout --detach "$SPEC_TRAIL_PR_HEAD"
+node "$SPEC_TRAIL_TRUSTED_CLI" setup check-pr --repo "$SPEC_TRAIL_PR_CHECKOUT" \
+  --event "$SPEC_TRAIL_PR_EVENT" --integration-branch "$SPEC_TRAIL_INTEGRATION_BRANCH" \
+  --documents-repo "$SPEC_TRAIL_DOCUMENT_CHECKOUT" --documents-revision "$SPEC_TRAIL_DOCUMENT_COMMIT"
+```
+
+私有文档凭据只授予校验器。按项目分支规则设置 required check，验证未归档失败、归档发布后通过、Draft 返工后失败及重新归档后通过。首次接入须提醒：**Change 与发布 PR 均须普通 merge，不开启自动 squash**，按[合并方式检查](../delivery/delivery.md#合并方式检查)核对。
 
 ## 项目入口
 
@@ -80,7 +93,3 @@ npx --yes skills add iTgo-lyq/document-diagrams --skill document-diagrams --glob
 ```
 
 `--yes` 只用于命令执行，不替代用户的安装授权。已安装时跳过。用户拒绝、暂未答复或安装失败时，继续基础接入，实际需要绘图时再处理；失败如实报告。本步骤由 Agent 交互执行，不加入只读 setup 检查器，也不新增项目配置字段。
-
-## 受信归档校验
-
-由受信 CI 或已获授权的本地校验器获取固定的文档远端提交，并按[交付指引](../delivery/delivery.md#独立文档仓库的交付)核对实际代码 PR。文档仓凭据由校验器使用，校验器从受信来源加载脚本，把 PR 的 Git 内容作为数据读取。验证未发布归档、归档发布、Draft 返工和重新归档。按项目的分支规则设置 required check，并核对 Change 和发布 PR 使用普通 merge。

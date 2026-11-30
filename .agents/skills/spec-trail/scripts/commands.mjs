@@ -15,7 +15,7 @@ export const groups = {
   documents: { summary: "Inspect, sync, commit and push an independent Change checkout", load: () => import("./documents.mjs") },
   share: { summary: "OpenFolio links to Change materials", load: () => import("./share.mjs") },
   setup: {
-    summary: "Project readiness, routing preview and commit/PR validators",
+    summary: "Project setup, readiness, routing preview, Git hook entries and PR validation",
     hidden: true,
     load: () => import("./setup/commands.mjs"),
   },

@@ -132,9 +132,9 @@ export function pushDocuments(documents) {
   });
 }
 
-function defineDocuments(summary, operation, required = []) {
+function defineDocuments(summary, operation, spec = {}) {
   return define((options) => ({ output: operation(openDocuments(repository(options.repo)), options) }), {
-    summary, required, optional: ["repo"],
+    summary, optional: ["repo"], ...spec,
   });
 }
 
@@ -142,6 +142,10 @@ export const commands = {
   status: defineDocuments("Report the current worktree's document checkout and cached publication state", status),
   sync: defineDocuments("Fetch and fast-forward the document branch while preserving local work", sync),
   commit: defineDocuments("Commit materials and state for one Change, including archive moves",
-    (documents, { change, message }) => commitDocuments(documents, change, message), ["change", "message"]),
+    (documents, { change, message }) => commitDocuments(documents, change, message), {
+      required: ["change", "message"],
+      help: { message: { value: "text", text: "Commit message describing this checkpoint" } },
+      example: " --change example --message 'example: record T1 verification'",
+    }),
   push: defineDocuments("Push the document branch normally; divergence requires reconciliation", pushDocuments),
 };
