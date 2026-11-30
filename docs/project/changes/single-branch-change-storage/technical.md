@@ -57,7 +57,7 @@
 | `workspace handoff`、`locate`、`prepare` | `handoff` 从已核实的代码交付目标建立 worktree，由 hook 初始化其中的文档检出，之后推送代码分支并登记。`locate` 只读展示代码 worktree 和文档路径，`prepare` 准备并核实已登记的两侧检出。 |
 | `clarify`、`stage`、`task`、`change depends`、`change follow-up` | 继续使用已有转换和校验。任务冻结、计划、确认、关闭结果取文档记录与历史。代码任务进入执行、合回或完成时校验相应代码分支，前置按已推送的流程证据及代码交付是否在当前目标可用判定。 |
 | `change cancel` | `keep` 在文档分支一次完成，保留原阶段、任务、材料和代码分支归属。`delete` 先按现有规则核实并处理代码工作区与引用，再删文档记录。`mark` 只适用同仓模式。 |
-| `close verify`、`accept`、`specs`、`archive` | 按既有顺序记录事实。先推送代码和最终 Specs，再用 `close archive --code-commit <SHA>` 固定已验证的远端代码头。归档以一次文档提交移动完整目录并更新 JSON。 |
+| `close verify`、`accept`、`specs`、`archive` | 按既有顺序记录事实。先推送代码和最终 Specs，`close archive` 要求 Change 代码 worktree 干净且 HEAD 已推送，自动把该 HEAD 记为代码候选（技术 Q7），无需人工填写。归档以一次文档提交移动完整目录并更新 JSON。 |
 | `stage rework` | 合入前核实旧候选未合入，禁用自动合并并确认 PR 为 Draft，之后恢复原 active 目录并清理失效状态。代码候选随关闭结果清除，重新归档并复验后才转为可审阅。 |
 | `integration preflight`、`verify`、`cleanup`、`setup check-pr` | 组合文档归档和代码候选/PR 证据。预检重新读取远端文档分支，校验代码 PR 头。清理仅处理已验证交付的代码分支和 worktree，检查该 worktree 内的文档检出可安全重建后才移除它。CI 接收从可信配置定向获取的文档检出及固定修订。 |
 | `share link` | 同仓模式沿用既有链接生成。独立模式提示从已登录工作台的项目导航进入，沿用工作台现有的带定位阅读链接。 |
@@ -76,7 +76,7 @@ cli documents push
 cli workspace handoff --change example
 cli workspace locate --change example
 # 在任务 worktree 中实现、验收并推送最终代码候选，在该工作区的文档检出记录关闭结果。
-cli close archive --change example --code-commit "$verified_code_commit"
+cli close archive --change example --date 2026-01-31 --summary '验收通过，Specs 已同步'
 # 在文档仓库提交目录移动和 JSON，一次普通推送发布归档。
 cli integration preflight --change example
 ```
@@ -99,7 +99,7 @@ cli integration preflight --change example
 
 代码归档先确认工作分支已同步交付目标，含最终交付及 Specs 的代码候选已推送，并按需要复验。文档归档固定候选和已发生的验证事实。代码 PR 以同代码仓库、登记的 source、应交付的 target 和相同的 PR head 四项匹配。普通 Change 和父项的目标是代码集成分支，子项的目标是父项代码分支。历史状态以实际 PR 合并提交及其可达性为证。源分支清理后可使用平台 PR 记录和已合入提交继续核实。存在多候选、提交不符或证据不可用时显示原因，保留文档关闭状态。
 
-`setup check-pr` 与 `integration preflight` 复用归档验证，核对文档分支当前提交的唯一归档、代码候选、PR 目标和关系。发布 PR 以代码候选和对应合入提交证明其包含的交付。首版提供受信环境可直接调用的校验，通用 Actions 模板后续提供。将来启用到已有强制检查的正式分支，须先让相应检查从受信代码执行，受限凭据只用于读取文档对象，PR head 只作为 Git 数据。GitHub 默认工作流令牌仅有本仓库权限。 [GitHub 工作流令牌文档](https://docs.github.com/en/actions/concepts/security/github_token) [可信校验步骤的安全要求](https://docs.github.com/en/actions/reference/security/secure-use)
+`setup check-pr` 与 `integration preflight` 复用归档验证，核对文档分支当前提交的唯一归档、代码候选、PR 目标和关系。发布 PR 以代码候选和对应合入提交证明其包含的交付。OpenFolio 的 PR 检查继续由 `pull_request` 触发：校验器 CLI 取自 PR base，用文档仓只读 deploy key 检出文档分支，PR head 只作为 Git 数据（技术 Q5、Q6）。能修改工作流的代码仓协作者可接触这把只读凭据，本项目接受这一边界。发布文档归档不会触发代码 PR 的检查，归档后重新运行该检查。通用 Actions 模板后续提供。GitHub 默认工作流令牌仅有本仓库权限。 [GitHub 工作流令牌文档](https://docs.github.com/en/actions/concepts/security/github_token) [可信校验步骤的安全要求](https://docs.github.com/en/actions/reference/security/secure-use)
 
 归档推送后运行 `integration preflight`。启用了归档 CI 的项目还需核实当前归档对应的新检查结果。按已有授权合入时复查最新文档与代码候选，固定当次核实的 PR head 并使用普通 merge。返工前确认尚未合入，取消自动合并并维持 Draft，重新归档并复验后才转为可审阅。代码候选相同时也复验当前归档。代码已合入后建立后继 Change。核对时发现缺少归档支持的外部合入须标明异常。首版合入按即时预检执行。 [GitHub CLI 的 `--match-head-commit`](https://cli.github.com/manual/gh_pr_merge) [GitHub 的 Draft 规则](https://docs.github.com/en/pull-requests/how-tos/create-pull-requests/changing-the-stage-of-a-pull-request)
 
@@ -115,7 +115,7 @@ cli integration preflight --change example
 
 ## 原型与文档引用
 
-项目当前原型从代码仓库读取。同仓模式沿用现有固定关联。独立模式遇到需要写入或读取 Change 固定原型的入口时给出能力诊断，正文及其他材料继续可读。跨仓托管引用、Git HTML 快照与子模块关联后续交付。
+项目当前原型从代码仓库读取。同仓模式沿用现有固定关联。独立模式遇到需要写入 Change 固定原型的入口时给出能力诊断，正文及其他材料继续可读。从同仓迁移的旧归档保留原固定原型引用，工作台从其代码合并提交读取 `docs/project/` 下的原快照。跨仓托管引用、Git HTML 快照与子模块关联后续交付。
 
 同一 Change 中的正文和资源保留相对链接。新写的跨仓库链接使用明确的代码仓库或工作台链接，文档标明目标来自 Specs 或代码来源。工作台按所属仓库及固定提交解析资源，任意链接不能改变快照的读取范围。
 
@@ -128,7 +128,19 @@ cli integration preflight --change example
 | 执行与交付 | 写明发布检查点与代码推送时序、候选固定、人工验收与 Specs 归属、归档复验、Draft 返工、父子/依赖、发布、清理和部分成功恢复。 |
 | 公开安装说明与长期 Specs | 增加模式选择、接入示例和能力限制；实现验证后同步已生效的稳定契约，版本仍按根应用与 Skill 的统一约定处理。 |
 
-首版启用路径针对新项目或没有待迁移记录的项目。`setup init` 检出已经存在的文档远端分支，空仓可由维护者用一次空树初始化提交建立该分支。没有记录时无需创建空目录占位。已有 Change 的仓库执行接入检查时报告待处理记录，实际切换需先对权威分支和归档逐项盘点，明确审计历史与候选证明如何承接。迁移时先暂停写入并验证目标记录及权限，再变更配置和路径归属。两模式没有叠加读取。配置上线前先让支持独立模式的 CLI、校验入口和工作台就绪。独立模式开始有新写入后，回切需先同步新事实再切配置。OpenFolio 自用数据的迁移计划和执行另行确认。
+新项目由 `setup init` 检出已经存在的文档远端分支，空仓可由维护者用一次空树初始化提交建立该分支。已有记录的项目按下节迁移。
+
+## 从同仓模式迁移
+
+`cli setup migrate --to <文档仓检出> [--ref <代码引用>]` 读取同仓模式的代码引用（默认 HEAD），只在目标检出本地提交，由维护者审阅后推送：
+
+1. 用 `git fast-export` 导出 `docs/project/changes/`、`archive/` 的路径受限历史，去掉 `docs/project/` 前缀后 `git fast-import` 到目标仓库，再以无关历史合并进目标分支。提交、作者与时间保持原样，工作台的创建者、协作者和排序不受影响。在 OpenFolio 上实测导出 1058 个提交，导入后的目录树与代码仓一致。
+2. 一次转换提交：完成归档的 `closure.archive.path` 改为 `archive/<目录>`；`codeCommit` 取集成分支第一父链上引入该归档的提交，merge 取第二父提交（PR 交付时即 PR head），直接提交取其本身。集成分支上的取消标记换成 `origin/<branch>` 中的取消归档。进行中的记录原样保留；已移交、权威状态在其他分支的记录，以及与目标已有 ID 冲突时拒绝迁移。`previews` 不改写。
+3. 转换结果按 `documents commit` 的文档校验和路由目录校验，有错误即停止。
+
+迁移后的兼容只针对旧记录：工作台在独立模式下认可文档归档的 `deliveryOverride`（历史补记）；旧固定原型按上节读取；`setup check-pr` 的发布校验跳过历史补记，并先用合并证据排除已发布的记录，再对新进入发布的 Change 做完整归档校验；依赖指向历史补记记录时视为已交付。两种模式不叠加读取。
+
+OpenFolio 的切换顺序：在 Change 分支以同仓模式完成整体验证、验收与 Specs 同步；用工具导出到 `open-folio-changes`，并以普通提交移除其中的验收合成归档；在代码分支提交切换 S，内容包括写入 `changeStorage`、删除仓内 Change 材料、更新 `AGENTS.md` 和 CI；本 Change 自身由一次手工记录归档，`codeCommit` 为 S（技术 Q7）。CLI 在切换前后都无法为切换本身归档：合入前 develop 的配置与分支不一致，合入后已无可交付差异。之后先发布文档再推送 S，用管理员身份合入一次；develop 规则集已允许管理员跳过，不需要改配置（技术 Q5）。合入后执行 `integration verify` 与清理，再更新长期服务并做冒烟检查。合入前的全部操作都可丢弃；合入后回退切换提交即恢复同仓模式，文档仓不受影响。
 
 ## 当前仓库的真实 GitHub 验收
 
@@ -144,7 +156,8 @@ cli integration preflight --change example
 | --- | --- |
 | 保留单一文档提交线和 Git 快进 | 足以解决多用户更新不同 Change 的情况。更新同一 Change 时保留真实冲突和语义校验。 |
 | 合并状态逻辑 | 两种模式复用状态转换、关系和校验。存储位置、分支归属和交付证据在上下文边界分开。 |
-| 保留归档时的一处代码候选提交 | 防止同名分支、旧 PR、验收后追加代码被误识别。日常任务与材料沿用已有 Git 历史。 |
-| 延后额外交付形态和平台接入 | 首版聚焦代码交付、登录阅读与即时预检合入。纯材料交付、固定原型关联、离线登录链接、自动迁移、匿名分享、通用 CI 模板和合并队列分别评估。 |
+| 保留归档时的一处代码候选提交 | 防止同名分支、旧 PR、验收后追加代码被误识别。候选由 `close archive` 从已推送的 HEAD 自动记录，日常任务与材料沿用已有 Git 历史。 |
+| 旧记录一次性转换 | 代码提交在迁移时从 Git 历史推算并写入归档，后台只为历史补记和旧固定原型做读取兼容，不保留双模式读取。 |
+| 延后额外交付形态和平台接入 | 首版聚焦代码交付、登录阅读与即时预检合入。纯材料交付、新的固定原型关联、离线登录链接、匿名分享、通用 CI 模板和合并队列分别评估。 |
 
 现有代码依据见 [CLI 仓库路由](../../../../.agents/skills/spec-trail/scripts/core/repository.mjs)、[PR 归档校验](../../../../.agents/skills/spec-trail/scripts/setup/check-pr.mjs)、[工作台 Git 读取](../../../../src/server/git.ts)及[当前分享规范](../../specs/project-knowledge/access/spec.md)。
