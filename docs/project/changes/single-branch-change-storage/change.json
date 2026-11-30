@@ -150,6 +150,6 @@
   },
   "waitingFor": {
     "kind": "confirmation",
-    "summary": "等待用户验收后同步 Specs，迁移文档并切换 OpenFolio，再合入 develop。"
+    "summary": "等待用户验收。验收后仍以同仓模式完成 Specs 与关闭记录，再按 technical.md「从同仓模式迁移」的顺序迁移、切换并合入 #84。"
   }
 }
