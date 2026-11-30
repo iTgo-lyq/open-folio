@@ -4,7 +4,7 @@
   "title": "支持在独立单分支仓库维护 Change 和归档",
   "size": "large",
   "status": "active",
-  "stage": "execution",
+  "stage": "close",
   "branch": "change/single-branch-change-storage",
   "confirmations": {
     "requirement": {
@@ -58,7 +58,13 @@
       "verification": "独立措辞与命令复核完成。Skill 校验、80 条相对链接、23 项 SpecTrail 测试及 7 项原型发布测试通过。"
     }
   },
-  "closure": {},
+  "closure": {
+    "verification": {
+      "result": "passed",
+      "at": "2026-11-30T16:37:53.300Z",
+      "summary": "真实 GitHub 双仓交付和浏览器证据见执行记录。Skill 独立复核及 23 项 CLI、7 项原型测试通过。仅代码凭据的真实 GitHub 登录待补验。"
+    }
+  },
   "types": [
     "新功能",
     "流程"
@@ -76,5 +82,9 @@
     "at": "2026-11-30T16:30:24.114Z",
     "reason": "用户要求 Skill 只描述单分支文档仓工作流，措辞统一采用该流程。",
     "approach": "统一主文、接入、交付、原型及安装指引，验证命令与独立文档仓流程一致。"
+  },
+  "waitingFor": {
+    "kind": "confirmation",
+    "summary": "等待用户验收统一后的 Skill 与实现候选，再同步 Specs、归档和合入 develop。"
   }
 }
