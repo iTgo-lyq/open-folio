@@ -73,6 +73,12 @@
       "title": "准备 OpenFolio 切换",
       "status": "done",
       "verification": "临时克隆演练切换：setup check 就绪，pre-commit 放行删除仓内材料的切换提交，文档未发布时 pre-push 拦截；切换后 change show 正确读取取消归档、直接提交、PR 交付和进行中记录。只读 deploy key 可克隆、推送被拒，Actions secret 已配置并删除本地私钥。CI 工作流草稿待 S 提交；切换 PR 的检查按设计失败，首个后续 PR 验证完整 CI。"
+    },
+    "T10": {
+      "title": "修复迁移返工的评审问题",
+      "status": "done",
+      "verification": "R8–R14 均修正并回归；OpenFolio 实际迁移重跑一致，取消归档逐字节一致，发布校验模拟通过。类型检查、应用 477 项、SpecTrail 24 项测试通过。",
+      "commitTitle": "single-branch-change-storage T10: fix migration review findings"
     }
   },
   "closure": {},
