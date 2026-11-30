@@ -28,10 +28,10 @@
 
 ### `docs/project/specs/.changes/` 文档检出
 
-`cli setup init` 使用常规 Git clone 将配置的唯一文档分支完整检出到代码主工作区的 `docs/project/specs/.changes/`，随后在代码仓库共享的本地 Git 配置中登记文档路径。从任意代码 worktree 调用时解析到同一个文档检出并复用其状态锁。在 `.changes/` 内运行普通 `git` 即可检查文档仓库的分支、日志和改动，SpecTrail 的语义操作和检查点仍走 CLI。
+`cli setup init` 使用当前代码 worktree 的根目录定位 `docs/project/specs/.changes/`，使用普通 Git clone 完整检出配置的文档分支。主工作区及各任务 worktree 各有一个普通文档检出和本地状态锁，使用同一文档远端及唯一长期分支。各检出的本地改动通过文档远端同步。在 `.changes/` 内可使用普通 `git` 检查分支、日志和改动，SpecTrail 的语义操作和检查点仍走 CLI。
 
 ```text
-project/docs/project/
+<当前代码 worktree>/docs/project/
 ├── workflow.json
 └── specs/
     ├── <capability>/spec.md
@@ -40,9 +40,9 @@ project/docs/project/
         └── archive/
 ```
 
-初始化时，默认目录已有与配置匹配的文档检出便直接复用。维护者也可以用 `setup init --documents <path>` 登记已有独立检出。CLI 核对真实仓库根目录、`origin` 和配置分支，目录被其他文件或仓库占用、身份不符或状态不明时保留现场并报告。代码仓库的 `.gitignore` 登记 `/docs/project/specs/.changes/`，代码提交校验拒绝把该路径或旧同仓 Change 材料纳入独立模式的代码树。Specs 扫描使用代码 Git 中的能力路径，跳过本地文档检出。
+初始化时，当前工作区的目标目录已有与配置匹配的普通文档检出便直接复用。CLI 核对真实仓库根目录、`origin` 和配置分支，目录被其他文件或仓库占用、指向另一工作区、身份不符或状态不明时保留现场并报告。代码仓库的 `.gitignore` 登记 `/docs/project/specs/.changes/`，代码提交校验拒绝把该路径或旧同仓 Change 材料纳入独立模式的代码树。Specs 扫描使用代码 Git 中的能力路径，跳过本地文档检出。
 
-接入示例在代码根的 `.ignore` 写入 `!/docs/project/specs/.changes/` 和 `/docs/project/specs/.changes/archive/`，让普通 `rg` 搜索能读到进行中的 Change，沿用日常排除归档的约定。Skill 从任何代码 worktree 调用 `cli documents status` 获取绝对路径，并把该路径下的 `changes/` 作为定向搜索入口。需要追溯历史时按 ID 用 `change show`，或者显式搜索 `archive/`。文档检出使用普通完整工作树，搜索范围规则只影响搜索工具。
+接入示例在代码根的 `.ignore` 写入 `!/docs/project/specs/.changes/` 和 `/docs/project/specs/.changes/archive/`，让每个代码 worktree 都能直接搜索该工作区里进行中的 Change。Skill 从当前代码 worktree 调用 `cli documents status` 查看本地文档路径与同步状态，也可以在当前检出的 `changes/` 内定向搜索。需要追溯历史时按 ID 用 `change show`，或者显式搜索 `archive/`。文档检出使用普通完整工作树，搜索范围规则只影响搜索工具。
 
 ## CLI 契约
 
@@ -50,16 +50,16 @@ project/docs/project/
 
 | 命令 | 独立模式的行为 |
 | --- | --- |
-| `setup init`、`setup check`、`setup preview-routing` | `init` 默认初始化到主工作区的 `docs/project/specs/.changes/`，通过 `--documents <path>` 可登记已有检出，检测或接入本地 hooks。`check` 检查两仓库配置、工作目录、分支、代码忽略规则和 hooks。路由预览分别报告文档来源、代码分支和本地工作区。后两个命令保留原有的只读和网络约定。 |
+| `setup init`、`setup check`、`setup preview-routing` | `init` 初始化当前代码 worktree 内的 `docs/project/specs/.changes/`，检测或接入本地 hooks。`check` 检查两仓库配置、工作目录、分支、代码忽略规则和 hooks。路由预览分别报告文档来源、代码分支和本地工作区。后两个命令保留原有的只读和网络约定。 |
 | `setup pre-commit`、`post-checkout`、`pre-push` | 使用实际索引校验代码与文档的提交范围。代码分支检出后安全初始化或快进文档，代码推送前核实文档提交已发布。保留项目自己的 hook，异仓 Git 调用显式指定两套上下文。 |
 | `documents status`、`sync`、`commit`、`push` | 给出文档路径、分支、修改和发布状态。`sync` 复用检出钩子的快进规则，`commit --change <id> --message <text>` 限定当前 Change，包括归档移动的两端。`push` 向配置的唯一文档分支普通推送。 |
 | `change create`、`change show` | 在文档检出创建唯一记录。`create --docs-only` 标记纯材料交付。`show` 从已知的文档 ref 读取，返回文档仓库、分支、路径、提交及新鲜度，同时返回已登记代码分支。需要查看本地状态时明确标为本地。重复 ID、live/archive 双记录及坏记录有诊断。 |
-| `workspace handoff`、`locate`、`prepare` | `handoff` 复用代码仓库 worktree 逻辑，先从已核实的代码交付目标建立、推送代码分支，再在文档仓库登记。`locate` 只读展示两侧归属，`prepare` 仅准备已登记的代码工作区。纯材料交付无需移交。 |
+| `workspace handoff`、`locate`、`prepare` | `handoff` 复用代码仓库 worktree 逻辑，先从已核实的代码交付目标建立 worktree，由 hook 初始化其中的文档检出，随后推送代码分支并在该文档检出登记。`locate` 只读展示代码 worktree 和对应文档路径，`prepare` 准备并核实已登记的两侧检出。纯材料交付无需移交。 |
 | `clarify`、`stage`、`task`、`change depends`、`change follow-up` | 继续使用已有转换和校验。任务冻结、计划、确认、关闭结果取文档记录与历史。代码任务进入执行、合回或完成时校验相应代码分支，前置按已推送的流程证据及代码交付是否在当前目标可用判定。 |
 | `change cancel` | `keep` 在文档分支一次完成，保留原阶段、任务、材料和代码分支归属。`delete` 先按现有规则核实并处理代码工作区与引用，再删文档记录。`mark` 只适用同仓模式。 |
 | `close verify`、`accept`、`specs`、`archive` | 按既有顺序记录事实。先推送代码和最终 Specs，再用 `close archive --code-commit <SHA>` 固定已验证的远端代码头。纯材料交付省略参数。归档以一次文档提交移动完整目录并更新 JSON。 |
 | `stage rework` | 合入前先核实旧候选未合入且代码 PR 已关闭，之后在文档分支把完整归档恢复至原 active 目录并按现有规则清理失效状态。代码候选随关闭结果清除，重新归档后恢复 PR。 |
-| `integration preflight`、`verify`、`cleanup`、`setup check-pr` | 组合文档归档和代码候选/PR 证据。预检重新读取远端文档分支，校验代码 PR 头。清理沿用代码仓库已有保护，仅处理已验证交付的代码分支和 worktree。CI 接收从可信配置定向获取的文档检出及固定修订。 |
+| `integration preflight`、`verify`、`cleanup`、`setup check-pr` | 组合文档归档和代码候选/PR 证据。预检重新读取远端文档分支，校验代码 PR 头。清理仅处理已验证交付的代码分支和 worktree，检查该 worktree 内的文档检出可安全重建后才移除它。CI 接收从可信配置定向获取的文档检出及固定修订。 |
 | `share link` | 以代码项目、集成分支、Change ID 和材料位置生成登录后的链接。独立模式下匿名链接入口给出当前模式的明确诊断。 |
 
 状态命令只修改本地相关文件。按 Skill 检查点规则审阅、提交、推送后，远端状态才可用于协作、依赖及 PR 校验。`workspace handoff` 沿用其编排职责，输出分别列出代码分支发布与文档登记是否完成。每次读写从配置明确选择一种模式，来源出错时报告对应仓库与可重试原因。
@@ -70,12 +70,12 @@ Skill 的独立模式示例从代码检出调用 `cli`。下列命令展示配�
 cli setup init
 cli setup check
 cli change create --change example --title '实现示例能力' --size medium
-# 在共享文档检出写入已确认的 Requirement 和状态。
+# 在当前工作区的文档检出写入已确认的 Requirement 和状态。
 cli documents commit --change example --message '整理并确认示例需求'
 cli documents push
 cli workspace handoff --change example
 cli workspace locate --change example
-# 在代码工作区实现、验收并推送最终代码候选，在文档仓库记录关闭结果。
+# 在任务 worktree 中实现、验收并推送最终代码候选，在该工作区的文档检出记录关闭结果。
 cli close archive --change example --code-commit "$verified_code_commit"
 # 在文档仓库提交目录移动和 JSON，一次普通推送发布归档。
 cli integration preflight --change example
@@ -83,8 +83,8 @@ cli integration preflight --change example
 
 ### 代码仓库本地 hooks
 
-- **`post-checkout`** 在分支或提交检出后运行，也覆盖已经接入 hooks 的 `git worktree add`。路径检出的标志为 `0`，直接跳过。根据已提交的工作流配置定位主工作区，缺少文档 Git 时初始化，已有检出时定向 fetch 并仅快进。遇到文档未提交修改（含未跟踪材料）、未发布提交、分叉、路径冲突、锁占用或远端失败时保留现场并提示，不回滚已完成的代码检出。首次 clone 未安装本地 hooks 时先运行 `cli setup init`。
-- **`pre-push`** 从 Git 提供的实际推送引用及已提交工作流识别独立模式，避免把当前工作区的未提交配置当成推送依据。在共享锁内定向读取配置的文档远端分支，并在检查时验证本地候选。文档本地分支提交等于或是远端 tip 的祖先时放行，落后于远端也满足已发布条件。存在未发布提交、分叉、未初始化、路径归属异常或无法证明远端状态时拒绝代码推送并给出原因。只改文件但尚未提交是草稿，草稿不会触发该发布检查。该 hook 不代为提交、推送或变更文档工作树。
+- **`post-checkout`** 在分支或提交检出后运行，`git worktree add` 建立并检出代码时也调用这个 hook。状态标志为 `0` 的文件检出直接跳过。使用本次代码检出的已提交配置和工作区根目录，有需要就同步初始化 `.changes/`。已有匹配的文档检出时定向 fetch 并仅快进；文档草稿、未发布提交、分叉或远端错误均保留现场。首次初始化失败时返回可诊断的错误，代码 worktree 保留，可在其中重跑 `cli setup init`。`git worktree add --no-checkout` 在首次实际检出时才初始化。新 clone 尚未接入本地 hooks 时，先运行 `cli setup init`。
+- **`pre-push`** 从 Git 提供的实际推送引用及已提交工作流识别独立模式。待推本地分支在某个 worktree 检出时，检查该工作区的 `.changes/`，其他引用使用发起推送的工作区。多引用推送对涉及的文档检出去重检查。检查在对应的本地锁内定向读取文档远端分支，文档本地分支提交等于或是远端 tip 的祖先时放行。存在未发布提交、分叉、未初始化、路径归属异常或无法证明远端状态时拒绝代码推送并给出原因。其他 worktree 的草稿和不相关提交独立处理。该 hook 只验证发布状态。
 - 和项目现有 hooks 串联时保留参数、`pre-push` 的 stdin 和退出行为。执行第二个 Git 上下文前清除代码仓库导出的 Git 环境变量，文档操作采用自己的锁和索引。`workspace` 等命令在调用会触发代码 hook 的 Git 操作之前释放文档锁，回到文档阶段时重新取得锁并核对状态。PR 校验继续检查远端归档和代码候选。 [Git hooks 文档](https://git-scm.com/docs/githooks)
 
 ## 并发和部分成功
@@ -93,6 +93,7 @@ cli integration preflight --change example
 - 文档分支只允许普通快进推送。收到非快进时，核对基线之后涉及的 Change 目录及命令依赖项。只有未推送增量与远端更新及语义前置互相独立时，才重放本地增量并重验。涉及同一 ID、归档移动或关联状态已变时，保留现场，重读最新记录并重新执行语义命令。推送响应未知时先查远端是否已包含本次提交。
 - 移交先推代码分支，文档登记失败可用已知代码基线与分支归属恢复，记录已存在且匹配即视为登记完成。代码分支来源不明或含并发代码时停下核实。任务验证后先推代码，再提交 `done` 与验证证据。代码已推而文档未推时复验代码提交和任务最新状态后补提交，保留已推代码。
 - 文档归档成功后，CI/PR 的失败由对应的代码交付步骤恢复。对同一个已推候选可重新校验或继续合入。代码候选改变时校验证据失效，按返工重新归档。文档和代码的成功状态可各自确认，恢复依赖两侧已推事实。
+- 清理代码 worktree 使用 `integration cleanup`。实测原生 `git worktree remove` 可以同时删除被代码 Git 忽略的文档检出及其中的草稿。SpecTrail 先验证该路径确为配置的文档检出，且无本地改动、未跟踪材料、stash 或未推送的本地工作，再按现有代码清理条件移除该检出与代码 worktree。无法确认时保留工作区与原因。文档检出可从已发布分支重新建立。
 
 ## 合入、依赖与发布
 
@@ -122,8 +123,8 @@ GitHub 模板从已受信的代码 ref 加载配置和校验器。PR head 及文
 
 | 材料 | 必须补齐的可执行内容 |
 | --- | --- |
-| 主 `SKILL.md` | 从代码项目识别存储模式。说明唯一文档分支、共享检出、跨 worktree 定位与定向搜索、文件归属、语义写入和已推送状态。独立模式的检查点用 `documents commit` / `push` 限定普通提交，包含确认、并发重读、取消和分享。 |
-| 接入说明及示例 | 创建以 `changes/`、`archive/` 为材料路径的文档仓库，配置 `workflow.json`，检出到 `docs/project/specs/.changes/` 或复用已有检出。提供代码 Git 忽略规则和 Change 搜索示例。接入 `post-checkout` 与 `pre-push`、文档提交校验和可读 CI，说明目录占用诊断、草稿保护及回退边界。示例只使用占位地址及凭据名称。 |
+| 主 `SKILL.md` | 从代码项目识别存储模式。说明唯一文档分支、各 worktree 独立检出、就地搜索和通过远端同步，区分本地与已推送状态。独立模式的检查点用 `documents commit` / `push` 限定普通提交，包含确认、并发重读、取消和分享。 |
+| 接入说明及示例 | 创建以 `changes/`、`archive/` 为材料路径的文档仓库，配置 `workflow.json`。说明初始化到每个 worktree 的 `docs/project/specs/.changes/`、代码 Git 忽略规则、Change 搜索示例及 hooks 的接入。说明首次检出失败、目录占用、草稿保护及回退边界。示例只使用占位地址及凭据名称。 |
 | 执行与交付 | 写明先推代码再推 `done`、归档前候选固定、人工验收与 Specs 归属、归档后重跑 CI、合入前返工、父子/依赖、发布和清理。给出只交付材料和部分成功恢复路径。 |
 | 原型说明 | 代码清单先推、单入口关联、快照提交、权限、归档与恢复；覆盖本仓包和子模块。 |
 | 公开安装说明与长期 Specs | 增加模式选择、接入示例和能力限制；实现验证后同步已生效的稳定契约，版本仍按根应用与 Skill 的统一约定处理。 |
