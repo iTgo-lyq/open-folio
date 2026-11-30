@@ -65,7 +65,9 @@
     },
     "T8": {
       "title": "兼容历史记录并自动固定代码候选",
-      "status": "todo"
+      "status": "done",
+      "verification": "未推送的代码 HEAD 被 close archive 拒绝，归档自动记录远端 HEAD；工作台独立模式认可历史补记（去掉修复后回归失败）；用迁移后的 OpenFolio 记录和真实 GitHub PR 模拟切换后的发布 PR 校验通过。类型检查、SpecTrail 24 项与相关应用 84 项测试通过。",
+      "commitTitle": "single-branch-change-storage T8: keep migrated history readable and pin archives automatically"
     },
     "T9": {
       "title": "准备 OpenFolio 切换",
