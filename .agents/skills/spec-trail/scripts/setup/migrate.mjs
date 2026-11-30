@@ -12,10 +12,13 @@ const json = (value) => JSON.stringify(value, null, 2) + "\n";
 const imported = "refs/spec-trail/migration";
 const prefix = "docs/project/";
 
+// Raw bytes with repository-local variables cleared, so a hook's GIT_DIR cannot redirect the target.
 function stream(cwd, args, input) {
+  const env = { ...process.env, GIT_TERMINAL_PROMPT: "0" };
+  for (const name of execFileSync("git", ["rev-parse", "--local-env-vars"], { encoding: "utf8" }).split("\n"))
+    delete env[name];
   return execFileSync("git", ["-C", cwd, ...args], {
-    input, maxBuffer: 1 << 30, stdio: [input === undefined ? "ignore" : "pipe", "pipe", "pipe"],
-    env: { ...process.env, GIT_TERMINAL_PROMPT: "0" },
+    input, env, maxBuffer: 1 << 30, stdio: [input === undefined ? "ignore" : "pipe", "pipe", "pipe"],
   });
 }
 
@@ -48,7 +51,7 @@ export function rewriteExport(source, ref = imported) {
 function archiveIntroductions(repo, tip) {
   const found = new Map();
   let commit;
-  for (const line of repo.git(["log", "--first-parent", "--no-renames", "--diff-filter=A", "--name-only",
+  for (const line of repo.git(["log", "--first-parent", "--diff-merges=first-parent", "--no-renames", "--diff-filter=A", "--name-only",
     "--format=>%H %P", tip, "--", prefix + "archive/"]).split("\n")) {
     if (line.startsWith(">")) commit = line.slice(1).split(" ");
     const directory = /^docs\/project\/(archive\/[^/]+)\/change\.json$/.exec(line)?.[1];
@@ -57,9 +60,11 @@ function archiveIntroductions(repo, tip) {
   return found;
 }
 
-function plan(repo, rows, config, owner) {
+function plan(repo, rows, config, owner, source) {
   const integration = revision(repo, "refs/remotes/origin/" + config.integrationBranch);
   assert(integration, "Fetch origin/" + config.integrationBranch + " before migrating");
+  try { repo.git(["merge-base", "--is-ancestor", integration, source]); }
+  catch { throw Error("Merge origin/" + config.integrationBranch + " into the exported branch first"); }
   const introductions = archiveIntroductions(repo, integration);
   assert(rows.every((row) => !row.error && row.state), "Resolve invalid Change records before migrating");
   const writes = [], removals = [], summary = { merge: 0, direct: 0, cancelledMarks: 0, live: 0 };
@@ -71,7 +76,7 @@ function plan(repo, rows, config, owner) {
       const marked = recordsAt(repo, ref, row.id).filter((entry) => entry.archived && entry.state?.status === "cancelled");
       assert(marked.length === 1, "Cancelled Change " + row.id + " needs its archive on origin/" + state.branch);
       for (const file of repo.git(["ls-tree", "-r", "-z", "--name-only", ref, "--", marked[0].directory]).split("\0").filter(Boolean))
-        writes.push([file.slice(prefix.length), repo.git(["show", ref + ":" + file])]);
+        writes.push([file.slice(prefix.length), stream(repo.root, ["cat-file", "blob", ref + ":" + file])]);
       removals.push(directory);
       summary.cancelledMarks++;
     } else if (!row.archived) {
@@ -81,8 +86,12 @@ function plan(repo, rows, config, owner) {
     } else if (state.status === "completed") {
       const commit = introductions.get(directory);
       assert(commit, "Archive " + directory + " is not on origin/" + config.integrationBranch);
-      const codeCommit = commit.length === 3 ? commit[2] : commit[0];
-      summary[commit.length === 3 ? "merge" : "direct"]++;
+      const merged = commit.length === 3 && !state.parent;
+      // Without a two-parent merge there is no PR to verify; only a historical override stands in.
+      assert(merged || state.deliveryOverride === "releaseMerged",
+        "Archive " + directory + " has no verifiable merge; record deliveryOverride or migrate it manually");
+      const codeCommit = merged ? commit[2] : commit[0];
+      summary[merged ? "merge" : "direct"]++;
       state.closure.archive = { ...state.closure.archive, path: directory, codeCommit };
       writes.push([directory + "/change.json", json(state)]);
     }
@@ -106,13 +115,13 @@ export function runMigrate(values) {
   const documents = { git, root: target };
   verifyDocumentTree(documents, "HEAD");
   const rows = recordsAt(repo, source);
-  const migration = plan(repo, rows, config, owner);
+  const migration = plan(repo, rows, config, owner, source);
   const existing = new Set(recordsAt({ git, external: true }, "HEAD").map((row) => row.id));
   const conflicts = rows.filter((row) => existing.has(row.id)).map((row) => row.id);
   assert(!conflicts.length, "The document repository already has: " + [...new Set(conflicts)].join(", "));
   try {
     const history = stream(repo.root, ["fast-export", "--signed-tags=strip", "--tag-of-filtered-object=drop",
-      "--reencode=yes", source, "--", prefix + "changes", prefix + "archive"]);
+      "--reencode=yes", source, "--", "--", prefix + "changes", prefix + "archive"]);
     stream(target, ["fast-import", "--quiet"], rewriteExport(history));
     git(["merge", "--allow-unrelated-histories", "--no-edit", "-m", "Import Change history from " + source, imported]);
     for (const directory of migration.removals) rmSync(join(target, directory), { recursive: true, force: true });
@@ -120,7 +129,7 @@ export function runMigrate(values) {
       mkdirSync(dirname(join(target, file)), { recursive: true });
       writeFileSync(join(target, file), content);
     }
-    git(["add", "-A", "--", "changes", "archive"]);
+    git(["add", "-A"]);
     validateDocumentIndex(documents, ["changes/", "archive/"]);
     git(["commit", "-q", "-m", "Convert migrated Change records for independent storage"]);
     const entries = recordsAt({ git, external: true }, "HEAD");
@@ -130,7 +139,7 @@ export function runMigrate(values) {
   } catch (error) {
     // The checkout was clean, so returning to its original commit discards only this migration.
     git(["reset", "-q", "--hard", original]);
-    git(["clean", "-qfd", "--", "changes", "archive"]);
+    git(["clean", "-qfd"]);
     throw error;
   } finally {
     git(["update-ref", "-d", imported]);

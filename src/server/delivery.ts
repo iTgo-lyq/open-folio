@@ -376,11 +376,19 @@ export async function collectDelivery(input: Input) {
       let stage: Delivery["stage"];
       let datedRelease: PullRequest | undefined;
       // candidate.branch is the read source; state.branch retains historical ownership.
-      const overridden = hasReleaseOverride(
-        group,
-        input.integrationBranch,
-        !!input.externalRelease,
-      );
+      // Document archives change without a PR, so their override needs code already released.
+      const overridden =
+        hasReleaseOverride(
+          group,
+          input.integrationBranch,
+          !!input.externalRelease,
+        ) &&
+        (!input.externalRelease ||
+          (!!codeCommit &&
+            !!releaseSource.commit &&
+            (await input
+              .ancestor(codeCommit, releaseSource.commit)
+              .catch(() => false))));
       if (integratedCommit && !inProject) {
         stage = projectError ? "unknown" : "pendingIntegration";
         diagnostics.push(

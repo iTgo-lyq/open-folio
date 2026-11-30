@@ -332,7 +332,16 @@ test("external archive requires the exact code merge for integration and release
   await docs.put(
     `${history}/change.json`,
     JSON.stringify({
-      ...completed("history", history, staleHead),
+      ...completed("history", history, releaseBase),
+      deliveryOverride: "releaseMerged",
+    }),
+  );
+  // An override on unreleased code is not trusted from the document repository alone.
+  const spoofed = "archive/2026-10-02-spoofed";
+  await docs.put(
+    `${spoofed}/change.json`,
+    JSON.stringify({
+      ...completed("spoofed", spoofed, staleHead),
       deliveryOverride: "releaseMerged",
     }),
   );
@@ -365,6 +374,7 @@ test("external archive requires the exact code merge for integration and release
     JSON.stringify(initial.changes),
   );
   assert.equal(initial.deliveryByChange?.history.stage, "releaseMerged");
+  assert.notEqual(initial.deliveryByChange?.spoofed.stage, "releaseMerged");
 
   const stale = code.recordMerge("feature", branch, staleHead);
   stale.head.commit = staleHead;

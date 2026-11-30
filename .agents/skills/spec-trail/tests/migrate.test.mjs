@@ -35,7 +35,8 @@ test("migrate exports same-repository history and pins archived code commits", (
   const git = (cwd, args, expected) => run(cwd, "git", args, expected);
   const write = (path, content) => {
     mkdirSync(dirname(join(code, path)), { recursive: true });
-    writeFileSync(join(code, path), typeof content === "string" ? content : JSON.stringify(content, null, 2) + "\n");
+    writeFileSync(join(code, path), typeof content === "string" || Buffer.isBuffer(content)
+      ? content : JSON.stringify(content, null, 2) + "\n");
   };
   const code = join(directory, "code"), documents = join(directory, "documents");
   git(directory, ["init", "--bare", "--initial-branch=develop", join(directory, "code.git")]);
@@ -66,7 +67,9 @@ test("migrate exports same-repository history and pins archived code commits", (
 
   git(code, ["checkout", "-b", "change/stopped"]);
   write("docs/project/archive/2026-10-18-stopped/change.json", cancelled("stopped", "change/stopped"));
-  write("docs/project/archive/2026-10-18-stopped/requirement.md", "Stopped work\n");
+  write("docs/project/archive/2026-10-18-stopped/requirement.md", "Stopped work\n\n");
+  const image = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0xff, 0x00, 0x80, 0x0a, 0x20]);
+  write("docs/project/archive/2026-10-18-stopped/assets/flow.png", image);
   git(code, ["add", "."]);
   git(code, ["commit", "-m", "stopped: cancel and keep"]);
   git(code, ["checkout", "develop"]);
@@ -78,9 +81,16 @@ test("migrate exports same-repository history and pins archived code commits", (
   git(code, ["push", "origin", "develop", "change/stopped"]);
   git(code, ["fetch", "origin"]);
 
-  const migrate = (expected) => run(code, process.execPath,
-    [".agents/skills/spec-trail/cli.mjs", "setup", "migrate", "--to", documents], expected);
+  const migrate = (expected, to = documents, ...extra) => run(code, process.execPath,
+    [".agents/skills/spec-trail/cli.mjs", "setup", "migrate", "--to", to, ...extra], expected);
   const initial = git(documents, ["rev-parse", "HEAD"]);
+  assert.match(migrate(1), /2026-10-18-direct has no verifiable merge/);
+  assert.match(migrate(1, documents, "--ref", "change/stopped"), /Merge origin\/develop into the exported branch/);
+  write("docs/project/archive/2026-10-18-direct/change.json",
+    { ...completed("direct", "change/direct"), deliveryOverride: "releaseMerged" });
+  git(code, ["commit", "-qam", "Record historical delivery"]);
+  git(code, ["push", "-q", "origin", "develop"]);
+  git(code, ["fetch", "-q", "origin"]);
   assert.match(migrate(1), /away is owned by change\/away/);
   assert.equal(git(documents, ["rev-parse", "HEAD"]), initial);
 
@@ -98,13 +108,23 @@ test("migrate exports same-repository history and pins archived code commits", (
     { ...step("done"), path: "archive/2026-10-18-merged", codeCommit: mergedCandidate });
   assert.equal(state("archive/2026-10-18-direct").closure.archive.codeCommit, directCandidate);
   assert.equal(state("archive/2026-10-18-stopped").status, "cancelled");
-  assert(existsSync(join(documents, "archive/2026-10-18-stopped/requirement.md")));
+  assert.equal(readFileSync(join(documents, "archive/2026-10-18-stopped/requirement.md"), "utf8"), "Stopped work\n\n");
+  assert.deepEqual(readFileSync(join(documents, "archive/2026-10-18-stopped/assets/flow.png")), image);
   assert(!existsSync(join(documents, "changes/stopped")));
   assert.equal(state("changes/planned").branch, "develop");
-  assert.equal(git(documents, ["log", "-1", "--format=%an|%s", "--diff-filter=A", "--",
-    "archive/2026-10-18-direct/change.json"]), "Fixture Author|direct: deliver and archive");
+  assert.equal(git(documents, ["log", "--reverse", "--format=%an|%s", "--",
+    "archive/2026-10-18-direct/change.json"]).split("\n")[0], "Fixture Author|direct: deliver and archive");
 
   const head = git(documents, ["rev-parse", "HEAD"]);
   assert.match(migrate(1), /already has: direct, merged, planned, stopped/);
   assert.equal(git(documents, ["rev-parse", "HEAD"]), head);
+
+  const empty = join(directory, "empty");
+  git(directory, ["init", "-q", "--initial-branch=main", empty]);
+  git(empty, ["commit", "-q", "--allow-empty", "-m", "Initialize"]);
+  git(code, ["checkout", "-q", "-b", "finished"]);
+  git(code, ["rm", "-rq", "docs/project/changes"]);
+  git(code, ["commit", "-qm", "Finish every live Change"]);
+  const finished = JSON.parse(migrate(0, empty));
+  assert.deepEqual([finished.archives, finished.live, finished.cancelledMarks], [2, 0, 0]);
 });

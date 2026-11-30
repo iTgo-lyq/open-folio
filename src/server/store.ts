@@ -479,13 +479,9 @@ export class SnapshotStore {
             change.id,
             {
               stage:
-                (!data.documentStorage &&
-                  releaseArchives[change.id]?.status === "found") ||
-                hasReleaseOverride(
-                  change,
-                  data.integrationBranch,
-                  !!data.documentStorage,
-                )
+                !data.documentStorage &&
+                (releaseArchives[change.id]?.status === "found" ||
+                  hasReleaseOverride(change, data.integrationBranch))
                   ? "releaseMerged"
                   : "unknown",
               changePrs: [],

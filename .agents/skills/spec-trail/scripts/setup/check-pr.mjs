@@ -216,11 +216,10 @@ async function checkExternalPR({ git, event, config, documents, centralTip }, re
     const includes = [];
     for (const row of entries.filter(row => row.archived && row.state?.status === 'completed')) {
       const candidate = row.state.closure?.archive?.codeCommit;
-      // Historical records migrated with an override have no PR to verify.
-      if (!candidate || row.state.deliveryOverride === 'releaseMerged' || !(await ancestor(candidate, pr.head.sha))) continue;
-      const merge = await verifyMerged(row, centralTip);
-      if (await ancestor(merge, pr.base.sha)) continue;
+      // Code already in the release base needs no new proof; this also covers migrated history.
+      if (!candidate || !(await ancestor(candidate, pr.head.sha)) || await ancestor(candidate, pr.base.sha)) continue;
       const record = externalArchive(documents, row.id, entries);
+      const merge = await verifyMerged(record, centralTip);
       assert(await ancestor(merge, pr.head.sha), `Change ${record.id}: its merge is not in the release candidate`);
       includes.push(record.id);
     }
