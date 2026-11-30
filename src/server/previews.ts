@@ -10,12 +10,16 @@ import type {
 import { primaryRecord } from "../lib/model.ts";
 import {
   changeSchema,
+  codeWorkflowValue,
   workflowSchema,
   identity,
   previewsSchema,
 } from "./schema.ts";
 import { integrationFor } from "../../.agents/skills/spec-trail/scripts/core/integration-records.mjs";
-import { cancelledArchive, closedRecord } from "../../.agents/skills/spec-trail/scripts/core/routing.mjs";
+import {
+  cancelledArchive,
+  closedRecord,
+} from "../../.agents/skills/spec-trail/scripts/core/routing.mjs";
 import { entryPath } from "../../.agents/skills/spec-trail/scripts/prototype/contract.mjs";
 import { htmlIssues } from "../../.agents/skills/spec-trail/scripts/prototype/html.mjs";
 import { AppError } from "./errors.ts";
@@ -36,12 +40,14 @@ export function prototypePolicy(data: Collected): Snapshot["prototype"] {
   try {
     if (!doc?.readable) throw Error();
     const workflow = workflowSchema.parse(
-      JSON.parse(data.blobs.get(doc.blob)!.toString()),
+      codeWorkflowValue(JSON.parse(data.blobs.get(doc.blob)!.toString())),
     );
     if (
       !branch ||
       workflow.integrationBranch !== branch ||
-      data.sourceDiagnostics.some((d) => d.code !== "INTEGRATION_INVALID")
+      data.sourceDiagnostics.some(
+        (d) => !["INTEGRATION_INVALID", "DOCUMENT_STORAGE"].includes(d.code),
+      )
     )
       throw Error();
     const status = workflow.prototype?.status ?? "unconfigured";
@@ -175,12 +181,14 @@ export async function readPrototypeConfiguration(
     const path = "docs/project/workflow.json";
     const files = await tree(reader, main, path, signal);
     configuration = workflowSchema.parse(
-      JSON.parse(
-        await body(
-          reader,
-          files.find((f) => f.path === path),
-          limits.jsonBytes,
-          signal,
+      codeWorkflowValue(
+        JSON.parse(
+          await body(
+            reader,
+            files.find((f) => f.path === path),
+            limits.jsonBytes,
+            signal,
+          ),
         ),
       ),
     ).prototype;
@@ -317,7 +325,10 @@ export async function resolvePreview(
           stateFiles[0].path !== `${integration.archivePath}/change.json`)
       )
         return fail("合并提交中的归档路径不一致。");
-      if (!closedRecord(state, stateFiles[0].path.slice(0, -12)) && !cancelledArchive(state))
+      if (
+        !closedRecord(state, stateFiles[0].path.slice(0, -12)) &&
+        !cancelledArchive(state)
+      )
         return fail("交付归档的关闭状态或目录不一致。");
       descriptor.pinned = true;
     }

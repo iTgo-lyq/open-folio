@@ -246,6 +246,12 @@ const routingIssues = (value: unknown, ctx: z.RefinementCtx) => {
     ctx.addIssue({ code: "custom", message });
 };
 export const workflowCoreSchema = workflowFields.superRefine(routingIssues);
+export function codeWorkflowValue(input: unknown): unknown {
+  if (!input || typeof input !== "object" || !("changeStorage" in input))
+    return input;
+  const { changeStorage: _storage, ...code } = input;
+  return code;
+}
 export const workflowSchema = workflowFields
   .extend({
     prototype: prototypeSchema.optional(),

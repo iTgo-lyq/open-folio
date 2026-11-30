@@ -5,11 +5,32 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { test } from "node:test";
+import { checkPullRequest } from "../scripts/setup/check-pr.mjs";
 
 const skill = fileURLToPath(new URL("..", import.meta.url));
 const project = fileURLToPath(new URL("../../../..", import.meta.url));
 const envOverrides = { GIT_CONFIG_NOSYSTEM: "1", GIT_TERMINAL_PROMPT: "0" };
 const mount = "docs/project/specs/.changes";
+
+test("an external PR cannot choose a legacy branch to bypass trusted archive validation", async () => {
+  const head = "a".repeat(40), base = "b".repeat(40), legacy = "c".repeat(40);
+  const legacyWorkflow = { schemaVersion: 3, integrationBranch: "old-develop", releaseBranch: "old-main" };
+  const configurations = new Map([[head, legacyWorkflow], [legacy, legacyWorkflow], [base, {
+    schemaVersion: 3, integrationBranch: "develop", releaseBranch: "main",
+    changeStorage: { repository: "https://github.com/example/my-docs", branch: "main" },
+  }]]);
+  const git = ([command, ...args]) => {
+    if (command === "rev-parse") return args[0] === "HEAD" ? head : legacy;
+    if (command === "ls-tree") return "100644 blob " + head + "\tdocs/project/workflow.json";
+    if (command === "show") return JSON.stringify(configurations.get(args[0].split(":")[0]));
+    throw Error("Unexpected Git command: " + command);
+  };
+  const event = { repository: { id: 123 }, pull_request: {
+    head: { sha: head, ref: "change/attack", repo: { id: 123 } },
+    base: { sha: base, ref: "develop", repo: { id: 123 } },
+  } };
+  await assert.rejects(checkPullRequest(git, event), /changed the trusted document source/);
+});
 
 test("each checked-out code worktree owns documents; code push checks the source worktree", (t) => {
   const directory = mkdtempSync(join(tmpdir(), "spec-trail-documents-"));
@@ -95,8 +116,30 @@ test("each checked-out code worktree owns documents; code push checks the source
   };
   publish(repo, "Delivery plan");
   const delivery = join(directory, "delivery");
+  git(repo, ["worktree", "add", "-b", "change/delivery", delivery]);
+  git(delivery, ["push", "origin", "change/delivery"]);
+  const deliveryRequirement = "changes/delivery/requirement.md";
+  const deliveryDocs = join(delivery, mount);
+  const plan = git(deliveryDocs, ["rev-parse", "HEAD"]);
+  write(deliveryDocs, deliveryRequirement, "Unreviewed local history\n");
+  git(deliveryDocs, ["commit", "-m", "Local draft", "--", deliveryRequirement]);
+  git(deliveryDocs, ["revert", "--no-edit", "HEAD"]);
+  const registration = "changes/delivery/change.json";
+  const state = JSON.parse(readFileSync(join(deliveryDocs, registration), "utf8"));
+  write(deliveryDocs, registration, { ...state, branch: "change/delivery" });
+  git(deliveryDocs, ["commit", "-m", "Attempted registration", "--", registration]);
+  assert.match(cli(repo, ["workspace", "handoff", "--change", "delivery", "--path", delivery], 1), /other unpublished commits/);
+  assert.equal(git(docOrigin, ["rev-parse", "main"]), plan);
+  git(deliveryDocs, ["reset", "--hard", plan]);
+  write(deliveryDocs, deliveryRequirement, "Unreviewed local draft\n");
   cli(repo, ["workspace", "handoff", "--change", "delivery", "--path", delivery]);
+  assert.equal(readFileSync(join(delivery, mount, deliveryRequirement), "utf8"), "Unreviewed local draft\n");
+  assert.equal(git(docOrigin, ["show", "main:" + deliveryRequirement]), "Deliver a code file.");
+  write(join(delivery, mount), deliveryRequirement, "Deliver a code file.\n");
   assert.equal(JSON.parse(cli(delivery, ["change", "show", "--change", "delivery"])).state.branch, "change/delivery");
+  git(codeOrigin, ["update-ref", "-d", "refs/heads/change/delivery"]);
+  assert.match(cli(repo, ["workspace", "prepare", "--change", "delivery", "--path", delivery], 1), /not writable/);
+  git(delivery, ["push", "origin", "change/delivery"]);
   cli(delivery, ["stage", "execute", "--change", "delivery"]);
   cli(delivery, ["task", "start", "--change", "delivery", "--task", "T1"]);
   publish(delivery, "Start work");
@@ -135,8 +178,10 @@ test("each checked-out code worktree owns documents; code push checks the source
   const event = join(directory, "event.json");
   writeFileSync(event, JSON.stringify({ repository: { id: 123 }, pull_request: pull }));
   const documentRevision = git(join(delivery, mount), ["rev-parse", "HEAD"]);
-  assert.equal(JSON.parse(cli(delivery, ["setup", "check-pr", "--event", event, "--documents-repo", join(delivery, mount),
+  assert.equal(JSON.parse(cli(delivery, ["setup", "check-pr", "--event", event, "--integration-branch", "develop", "--documents-repo", join(delivery, mount),
     "--documents-revision", documentRevision])).kind, "change");
+  assert.match(cli(delivery, ["setup", "check-pr", "--event", event, "--documents-repo", join(delivery, mount),
+    "--documents-revision", documentRevision], 1), /trusted configuration/);
   const restore = ["stage", "rework", "--change", "delivery", "--stage", "execution", "--reason", "Document correction",
     "--approach", "Repeat verification"];
   assert.match(cli(delivery, restore, 1), /convert the open code PR to Draft/);

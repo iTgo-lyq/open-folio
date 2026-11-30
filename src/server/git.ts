@@ -26,7 +26,11 @@ import type {
 import { inspectMarkdown } from "../lib/markdown.ts";
 import { AppError } from "./errors.ts";
 import { isSvgImage } from "./svg.ts";
-import { changeSchema, workflowCoreSchema } from "./schema.ts";
+import {
+  changeSchema,
+  workflowCoreSchema,
+  codeWorkflowValue,
+} from "./schema.ts";
 import {
   routeCatalog,
   changeLocation,
@@ -91,7 +95,7 @@ export class GitReader {
   private transport?: GitTransport;
   signal?: AbortSignal;
   openDocuments?: (
-    config: Pick<DocumentStorageSource, "repository" | "branch">,
+    config: DocumentStorageSource,
     signal: AbortSignal,
   ) => Promise<{
     reader: GitReader;
@@ -847,10 +851,14 @@ export class GitReader {
     }
     await collectSource(collab, ["docs/project/workflow.json"]);
     let workflow;
+    let invalidDocumentConfig = false;
     try {
-      workflow = workflowCoreSchema.parse(
-        readJson(collab.name, "docs/project/workflow.json"),
-      );
+      const config = readJson(collab.name, "docs/project/workflow.json");
+      const parsed = workflowCoreSchema.safeParse(config);
+      workflow = parsed.success
+        ? parsed.data
+        : workflowCoreSchema.parse(codeWorkflowValue(config));
+      invalidDocumentConfig = !parsed.success;
       if (workflow.integrationBranch !== integrationBranch) throw Error();
     } catch {
       diagnostic(
@@ -860,11 +868,24 @@ export class GitReader {
     }
     await collectSource(
       collab,
-      [workflow.changeStorage ? "docs/project/specs/" : "docs/project/"],
+      [
+        workflow.changeStorage || invalidDocumentConfig
+          ? "docs/project/specs/"
+          : "docs/project/",
+      ],
       undefined,
       true,
     );
     releaseSource = { branch: workflow.releaseBranch, commit: null };
+    if (invalidDocumentConfig) {
+      sourceDiagnostics.push({
+        code: "DOCUMENT_STORAGE",
+        severity: "warning",
+        message: "独立文档仓库配置无效，请检查 changeStorage。",
+        path: "docs/project/workflow.json",
+      });
+      return finish();
+    }
     // PR records determine integrations after the known Change catalog is loaded.
     // Fetch complete Git history so PR ancestry and immutable diffs can be verified.
     if (
@@ -887,7 +908,15 @@ export class GitReader {
     integrations.tip = collab.commit;
     if (workflow.changeStorage) {
       documentStorage = { ...workflow.changeStorage };
-      let reauthorize: (() => Promise<void>) | undefined;
+      const previous = cache?.snapshot.documentStorage;
+      const priorKey =
+        previous?.repository === documentStorage.repository &&
+        previous.branch === documentStorage.branch
+          ? previous.repositoryKey
+          : undefined;
+      let opened:
+        | Awaited<ReturnType<NonNullable<GitReader["openDocuments"]>>>
+        | undefined;
       try {
         if (!this.openDocuments)
           throw new AppError(
@@ -895,8 +924,10 @@ export class GitReader {
             "未配置独立文档仓库读取连接。",
             403,
           );
-        const opened = await this.openDocuments(documentStorage, signal);
-        reauthorize = opened.reauthorize;
+        opened = await this.openDocuments(
+          { ...documentStorage, repositoryKey: priorKey },
+          signal,
+        );
         const reader = opened.reader;
         await reader.initialize(signal);
         const branchRef = `refs/heads/${documentStorage.branch}`;
@@ -969,20 +1000,44 @@ export class GitReader {
         if (
           error instanceof AppError &&
           error.code === "GIT_READ_FAILED" &&
-          reauthorize
+          opened?.reauthorize
         ) {
-          await reauthorize().catch((authorizationError) => {
-            if (
-              authorizationError instanceof AppError &&
-              ["TOKEN_INVALID", "IDENTITY_CHANGED"].includes(
-                authorizationError.code,
+          const authorized = await opened.reauthorize().then(
+            () => true,
+            (authorizationError) => {
+              if (
+                authorizationError instanceof AppError &&
+                ["TOKEN_INVALID", "IDENTITY_CHANGED"].includes(
+                  authorizationError.code,
+                )
               )
-            )
-              throw authorizationError;
-          });
+                throw authorizationError;
+              return false;
+            },
+          );
+          if (
+            authorized &&
+            previous?.commit &&
+            previous.repositoryKey === opened.repositoryKey &&
+            previous.repository === documentStorage.repository &&
+            previous.branch === documentStorage.branch &&
+            (await opened.reader
+              .run(["cat-file", "-e", previous.commit + "^{commit}"], signal)
+              .then(
+                () => true,
+                () => false,
+              ))
+          ) {
+            Object.assign(documentStorage, {
+              repositoryKey: opened.repositoryKey,
+              commit: previous.commit,
+            });
+            documentReader = opened.reader;
+          }
         }
-        documentStorage.message =
-          error instanceof AppError && error.code.startsWith("DOCUMENT_")
+        documentStorage.message = documentReader
+          ? "独立文档仓库刷新失败，暂时显示上次已读取的文档提交。"
+          : error instanceof AppError && error.code.startsWith("DOCUMENT_")
             ? error.message
             : "独立文档仓库暂不可读取，请检查当前 Token 权限与远端分支。";
       }

@@ -24,7 +24,7 @@ function archive(records, id) {
 }
 
 /** Read only the PR's fixed Git objects; never fetch, execute project code or change state. */
-export async function checkPullRequest(git, event, readPullRequests = githubPullRequests, openDocuments = undefined) {
+export async function checkPullRequest(git, event, readPullRequests = githubPullRequests, openDocuments = undefined, integrationBranch = undefined) {
   const pr = event?.pull_request;
   assert(pr && sha(pr.head?.sha) && sha(pr.base?.sha) &&
     validBranchName(pr.head?.ref) && validBranchName(pr.base?.ref), 'Invalid PR source or target');
@@ -35,9 +35,17 @@ export async function checkPullRequest(git, event, readPullRequests = githubPull
   const config = JSON.parse(git(['show', `${pr.head.sha}:docs/project/workflow.json`]));
   const issues = validateWorkflow(config);
   assert(!issues.length, `Invalid workflow.json: ${issues.join('; ')}`);
-  const centralTip = pr.base.ref === config.integrationBranch ? pr.base.sha :
-    git(['rev-parse','--verify',`refs/remotes/origin/${config.integrationBranch}^{commit}`]);
+  const baseWorkflow = workflowAt({git}, pr.base.sha);
+  const trustedBranch = integrationBranch ?? (baseWorkflow?.changeStorage ? baseWorkflow.integrationBranch : config.integrationBranch);
+  assert(validBranchName(trustedBranch), 'Invalid trusted integration branch');
+  const centralTip = pr.base.ref === trustedBranch ? pr.base.sha :
+    git(['rev-parse','--verify',`refs/remotes/origin/${trustedBranch}^{commit}`]);
   const trusted = workflowAt({git}, centralTip);
+  if (baseWorkflow?.changeStorage)
+    assert(baseWorkflow.integrationBranch === trustedBranch && sameDocumentSource(baseWorkflow.changeStorage, trusted?.changeStorage),
+      'The PR base differs from the trusted document source');
+  if (integrationBranch)
+    assert(trusted?.changeStorage && trusted.integrationBranch === trustedBranch, 'Expected an independent document configuration on the trusted integration branch');
   assert(sameDocumentSource(config.changeStorage, trusted?.changeStorage), 'The PR changed the trusted document source');
   if (config.changeStorage) {
     assert(trusted?.integrationBranch === config.integrationBranch && trusted.releaseBranch === config.releaseBranch,
@@ -208,16 +216,18 @@ async function checkExternalPR({ git, event, config, documents, centralTip }, re
     const includes = [];
     for (const row of entries.filter(row => row.archived && row.state?.status === 'completed')) {
       const candidate = row.state.closure?.archive?.codeCommit;
-      if (!candidate || !(await ancestor(candidate, pr.head.sha)) || (await ancestor(candidate, pr.base.sha))) continue;
+      if (!candidate || !(await ancestor(candidate, pr.head.sha))) continue;
       const record = externalArchive(documents, row.id, entries);
       const merge = await verifyMerged(record, centralTip);
       assert(await ancestor(merge, pr.head.sha), `Change ${record.id}: its merge is not in the release candidate`);
-      includes.push(record.id);
+      if (!(await ancestor(merge, pr.base.sha))) includes.push(record.id);
     }
     return {kind:'release',changes:includes,source:pr.head.sha,documentCommit:documents.commit};
   }
   const registrations = entries.filter(row => row.state?.branch === pr.head.ref);
-  if (!registrations.length && pr.base.ref !== config.integrationBranch)
+  const parentTarget = entries.some(row => !row.archived && row.state?.status === 'active' &&
+    row.state.size === 'xlarge' && row.state.branch === pr.base.ref);
+  if (!registrations.length && pr.base.ref !== config.integrationBranch && !parentTarget)
     return {kind:'unrelated',changes:[],source:pr.head.sha};
   assert(registrations.length === 1, 'Change PR requires one registered code source branch');
   const record = externalArchive(documents, registrations[0].id, entries);
@@ -227,8 +237,10 @@ async function checkExternalPR({ git, event, config, documents, centralTip }, re
     'Child PR requires an active parent');
   const includes = [record.id];
   for (const id of record.state.children ?? []) {
-    const child = entries.find(row => row.id === id);
-    assert(child?.state?.parent === record.id, `Child ${id}: missing relationship`);
+    const children = entries.filter(row => row.id === id);
+    const child = children[0];
+    assert(children.length === 1 && !child.error && child.state?.id === id &&
+      child.state.parent === record.id && !validateChange(child.state).length, `Child ${id}: invalid or ambiguous relationship`);
     if (child.archived && cancelledArchive(child.state)) continue;
     await verifyMerged(externalArchive(documents,id,entries), pr.head.sha);
     includes.push(id);
@@ -242,6 +254,9 @@ export async function runCheckPullRequest(values) {
   const git = args => execFileSync('git', ['-C', resolve(values.repo ?? "."), '--literal-pathspecs', ...args], {
     encoding:'utf8', stdio:['ignore','pipe','pipe'], maxBuffer:32 * 1024 * 1024,
   }).trimEnd();
+  const documentsRequested = values['documents-repo'] || values['documents-revision'];
+  const integrationBranch = values['integration-branch'];
+  assert(!documentsRequested || integrationBranch, 'Provide --integration-branch from trusted configuration with independent documents');
   const result = await checkPullRequest(git, JSON.parse(readFileSync(eventPath, 'utf8')), githubPullRequests,
     config => {
       const path = values['documents-repo'], commit = values['documents-revision'];
@@ -250,7 +265,7 @@ export async function runCheckPullRequest(values) {
       assert(documents.git(['rev-parse', documents.ref]) === commit,
         'Document revision does not match the fetched branch');
       return {...documents,commit};
-    });
+    }, integrationBranch);
   process.stderr.write('Prototype source verification: not executed by archive CI; private submodule objects require authorized local publication/preflight or OpenFolio reads.\n');
   return { output: result };
 }

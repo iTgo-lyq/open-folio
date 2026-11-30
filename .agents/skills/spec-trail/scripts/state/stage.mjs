@@ -21,7 +21,7 @@ function uniqueActive({ branch, config, state, all, id }) {
   );
 }
 
-export const notes = [...stateNotes, "rework restores a completed archive awaiting integration to docs/project/changes/."];
+export const notes = [...stateNotes, "rework restores a completed archive awaiting integration to the configured changes/ directory."];
 
 export const commands = {
   confirm: stateCommand("Record a stage confirmation the user actually gave", {

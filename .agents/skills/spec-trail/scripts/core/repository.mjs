@@ -280,10 +280,14 @@ export function deliveryTarget(repo, catalog, state, {refresh = false} = {}) {
   const branch = parentBranch(state, record.state, catalog.branch, catalog.config.releaseBranch);
   if (catalog.documents) {
     const source = `refs/remotes/origin/${branch}`;
-    const tip = refresh && remoteBranch(repo, branch) ? fetchBranch(repo, branch) : revision(repo, source);
+    const tip = refresh ? (remoteBranch(repo, branch) ? fetchBranch(repo, branch) : null) : revision(repo, source);
     if (tip) return { branch, readBranch: branch, commit: tip, ref: source, parent: record.state };
     if (!record.archived) throw Error(`Child ${state.id}: parent code branch is unavailable`);
-    return { branch, readBranch: catalog.branch, commit: catalog.commit, ref: catalog.ref, parent: record.state };
+    const commit = record.state.closure?.archive?.codeCommit;
+    if (!commit) throw Error(`Child ${state.id}: parent archive has no code candidate`);
+    try { repo.git(["merge-base", "--is-ancestor", commit, catalog.commit]); }
+    catch { throw Error(`Child ${state.id}: archived parent code is not available on ${catalog.branch}`); }
+    return { branch, readBranch: catalog.branch, commit, ref: catalog.ref, parent: record.state };
   }
   return {branch, readBranch: record.branch, commit: record.commit, ref: record.sourceRef, parent: record.state};
 }

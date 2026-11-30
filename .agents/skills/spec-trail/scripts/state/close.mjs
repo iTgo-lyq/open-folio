@@ -1,7 +1,7 @@
 // close group: overall verification, acceptance, Specs sync and archive, in order.
 import { relative } from "node:path";
 import { pinPreviews } from "../prototype/hooks.mjs";
-import { remoteBranch } from "../core/repository.mjs";
+import { collaborationCatalog, deliveryTarget, remoteBranch } from "../core/repository.mjs";
 import { archiveDestination, assert, stateCommand, stateNotes } from "./context.mjs";
 import { requireConfirmations, requireDelivered, requireDocs, requireStage, requireTaskOrder, unblocked } from "./guards.mjs";
 
@@ -117,6 +117,10 @@ export const commands = {
         assert(!ctx.git(["status", "--porcelain", "--untracked-files=all"]), "Commit code and Specs before archiving");
         assert(ctx.git(["rev-parse", "HEAD"]) === codeCommit && remoteBranch(ctx.repo, branch) === codeCommit,
           "Archive requires the exact verified and published code HEAD");
+        const catalog = collaborationCatalog(ctx.repo, { refresh: true });
+        const target = deliveryTarget(ctx.repo, catalog, ctx.state, { refresh: true });
+        assert(ctx.git(["diff", "--name-only", `${target.commit}...${codeCommit}`]),
+          "Independent documents require a deliverable code or Specs change on the source branch");
       } else assert(ctx.opts["code-commit"] === undefined, "--code-commit requires independent document storage");
       recordStep(ctx, "archive", "done", { path: relative(root, archiveDir), ...(codeCommit ? { codeCommit } : {}) });
       ctx.archiveDir = archiveDir;

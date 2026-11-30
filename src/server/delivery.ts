@@ -264,12 +264,27 @@ export async function collectDelivery(input: Input) {
         (input.externalRelease || candidate.branch === input.integrationBranch)
           ? input.integrationTip
           : null);
-      const evidence = changePrsStale
+      let evidence = changePrsStale
         ? {
             status: "unavailable" as const,
             message: localError ?? "Change 来源或 PR 读取能力尚未就绪。",
           }
         : await integrationEvidence(input.ancestor, targetTip, changePrs);
+      if (
+        input.externalRelease &&
+        !changePrsStale &&
+        codeCommit &&
+        evidence.status === "unavailable" &&
+        input.integrationTip &&
+        input.integrationTip !== targetTip
+      ) {
+        const projectEvidence = await integrationEvidence(
+          input.ancestor,
+          input.integrationTip,
+          changePrs,
+        );
+        if (projectEvidence.status === "found") evidence = projectEvidence;
+      }
       let integration =
         evidence.status === "found"
           ? await input.readIntegration(evidence.commit, group.id)
@@ -326,14 +341,19 @@ export async function collectDelivery(input: Input) {
                 ? integration
                 : await input.readIntegration(merge, group.id);
             if (proof.status === "found") {
-              const introduction = await input.externalRelease(merge, [
-                ...releaseCommits.keys(),
-              ]);
-              archive = {
-                status: "found",
-                ...(introduction ? { introduction } : {}),
-              };
-              externalReleaseArchives.set(group.id, archive);
+              const published: ReleaseArchive = { status: "found" };
+              archive = published;
+              externalReleaseArchives.set(group.id, published);
+              try {
+                const introduction = await input.externalRelease(merge, [
+                  ...releaseCommits.keys(),
+                ]);
+                if (introduction) published.introduction = introduction;
+              } catch {
+                signal.throwIfAborted();
+                diagnostics.push("发布批次暂不可核实。");
+                complete = false;
+              }
             }
           }
         } catch (error) {

@@ -8,7 +8,7 @@
 
 关闭时用 `close archive --code-commit <已推代码 HEAD>` 将验收过的候选写入归档。提交完整目录移动并推送，运行 `integration preflight`。PR 使用同一代码仓库的登记源和目标，合并时固定预检确认的 PR head。返工先确认尚未合入，禁用自动合并并确认 PR 是 Draft，再恢复文档归档。重新归档后重跑实时预检和项目已接入的检查。使用 `integration cleanup` 核对对应文档检出的未发布工作后清理。
 
-受信 CI 或受信本地校验器可以将已定向获取的文档分支作为数据传入 `setup check-pr --documents-repo <文档检出> --documents-revision <远端提交>`。现有 CI 规则继续适用。对受限文档仓库，凭据只授予受信校验器，不执行 PR 中的代码或文档脚本。
+受信 CI 或受信本地校验器使用自己的配置指定代码集成分支，通过 `setup check-pr --integration-branch <受信集成分支> --documents-repo <文档检出> --documents-revision <远端提交>` 传入已定向获取的文档数据。现有 CI 规则继续适用。对受限文档仓库，凭据只授予受信校验器，不执行 PR 中的代码或文档脚本。
 
 ## 执行
 

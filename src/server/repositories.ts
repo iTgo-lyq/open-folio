@@ -209,16 +209,13 @@ export class Repositories {
             );
           const selector = provider.parseRepositoryUrl(url);
           const urlKey = `${owner.workspaceId}/${url}`;
-          const resolved =
-            this.childRepositories.get(urlKey) ??
-            (await provider.resolveRepository(owner.context, selector));
-          const documentKey = repositoryKey(resolved);
-          if (
-            documentKey === key ||
-            resolved.providerId !== repository.providerId ||
-            resolved.instanceId !== repository.instanceId ||
-            (source.repositoryKey && source.repositoryKey !== documentKey)
-          )
+          const documentKey =
+            source.repositoryKey ??
+            repositoryKey(
+              this.childRepositories.get(urlKey) ??
+                (await provider.resolveRepository(owner.context, selector)),
+            );
+          if (documentKey === key)
             throw new AppError(
               "DOCUMENT_SOURCE_INVALID",
               "独立文档仓库身份与配置不符。",
@@ -238,6 +235,16 @@ export class Repositories {
                 this.childRepositories.delete(urlKey);
               throw error;
             });
+          if (
+            permitted.providerId !== repository.providerId ||
+            permitted.instanceId !== repository.instanceId ||
+            canonicalGitHubRepository(permitted.webUrl) !== url
+          )
+            throw new AppError(
+              "DOCUMENT_SOURCE_INVALID",
+              "独立文档仓库身份与配置不符。",
+              403,
+            );
           this.childRepositories.set(urlKey, permitted);
           return { permitted, documentKey };
         };
@@ -346,17 +353,17 @@ export class Repositories {
         repositoryUrl: repository.cloneUrl,
         integrationBranch,
       };
+      const modeKey = JSON.stringify([
+        lease.workspaceId,
+        key,
+        integrationBranch,
+      ]);
       const context: ReadContext = {
         lease,
         repository,
         project,
         store,
         assertAnonymous: async () => {
-          const modeKey = JSON.stringify([
-            lease.workspaceId,
-            key,
-            integrationBranch,
-          ]);
           const now = permissions.now();
           const prior = this.anonymousModes.get(modeKey);
           if (
@@ -467,6 +474,16 @@ export class Repositories {
                     : undefined,
                 });
                 await owner.assertCurrent();
+                if (
+                  snapshot.documentStorage ||
+                  snapshot.sourceDiagnostics.some(
+                    (diagnostic) => diagnostic.code === "DOCUMENT_STORAGE",
+                  )
+                )
+                  this.anonymousModes.set(modeKey, {
+                    at: permissions.now(),
+                    allowed: false,
+                  });
                 permissions.assertAllowed(owner, key);
                 return snapshot;
               } catch (error) {

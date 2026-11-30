@@ -405,7 +405,14 @@ export class SnapshotStore {
       const base = indexBase(data, p);
       const changes =
         data.unchanged && previous
-          ? previous.changes
+          ? data.documentStorage
+            ? previous.changes.map((change) => ({
+                ...change,
+                relations: change.relations.map((relation) => ({
+                  ...relation,
+                })),
+              }))
+            : previous.changes
           : await indexChanges(data, reader, signal);
       const releaseTagsPath = join(dir, "release-tags.json");
       const releaseTags = await readFile(releaseTagsPath, "utf8")
@@ -420,6 +427,8 @@ export class SnapshotStore {
         )
         .catch(() => undefined);
       const priorArchives =
+        !data.documentStorage &&
+        !previous?.documentStorage &&
         previous?.scanFingerprint === scanFingerprint(limits) &&
         JSON.stringify(previous.releaseSource) ===
           JSON.stringify(data.releaseSource)
@@ -628,9 +637,11 @@ export class SnapshotStore {
       );
       let releaseLine: Promise<Set<string>> | undefined;
       const samePreviousSource =
-        !data.documentStorage ||
-        (data.documentStorage.repositoryKey ===
-          previous?.documentStorage?.repositoryKey &&
+        (!data.documentStorage && !previous?.documentStorage) ||
+        (!!data.documentStorage &&
+          !!previous?.documentStorage &&
+          data.documentStorage.repositoryKey ===
+            previous?.documentStorage?.repositoryKey &&
           data.documentStorage.branch === previous?.documentStorage?.branch &&
           data.documentStorage.repository ===
             previous?.documentStorage?.repository);
@@ -643,7 +654,8 @@ export class SnapshotStore {
           : async (commits) => {
               const cached = new Set(
                 Object.values(
-                  previous?.integrations.version === INTEGRATION_VERSION
+                  samePreviousSource &&
+                    previous?.integrations.version === INTEGRATION_VERSION
                     ? previous.integrations.records
                     : {},
                 ).flatMap((record) =>
@@ -678,6 +690,7 @@ export class SnapshotStore {
           const batch = integrationRecords?.get(commit)?.get(id);
           if (batch) return Promise.resolve(batch);
           const prior =
+            samePreviousSource &&
             previous?.integrations?.version === INTEGRATION_VERSION
               ? previous.integrations.records[id]
               : undefined;
@@ -735,13 +748,13 @@ export class SnapshotStore {
             (state ? branchTips[state.branch] : undefined);
           for (const relation of change.relations) {
             const integrated = delivery.integrations.records[relation.target];
-            if (
+            relation.ancestry =
               relation.process === "satisfied" &&
               head &&
               integrated?.status === "found" &&
               (await ancestor(integrated.commit, head).catch(() => false))
-            )
-              relation.ancestry = "found";
+                ? "found"
+                : "unknown";
           }
           for (const pr of delivery.deliveryByChange[change.id]?.releasePrs ??
             []) {
@@ -774,7 +787,10 @@ export class SnapshotStore {
         JSON.stringify(releaseArchives) ===
           JSON.stringify(previous.releaseArchives) &&
         JSON.stringify(releaseVersions.cache.files) ===
-          JSON.stringify(previous.releaseVersions?.files)
+          JSON.stringify(previous.releaseVersions?.files) &&
+        (!data.documentStorage ||
+          JSON.stringify(changes.map((change) => change.relations)) ===
+            JSON.stringify(previous.changes.map((change) => change.relations)))
       ) {
         signal.throwIfAborted();
         await context?.beforePublish();

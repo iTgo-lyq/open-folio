@@ -93,17 +93,34 @@ test("external document authority isolates tokens, hot snapshots, historical blo
     accounts.sessions,
     accounts.git,
   );
-  const service = new Repositories(
-    join(accounts.root, "repos"),
-    accounts.sessions,
-    discover,
-    (dir, transport) =>
-      new GitReader(
-        dir,
-        transport.url === docRepository.cloneUrl ? docs.remote : code.remote,
-        "file",
-      ),
-  );
+  let docsProbeUnavailable = false;
+  const makeService = () =>
+    new Repositories(
+      join(accounts.root, "repos"),
+      accounts.sessions,
+      discover,
+      (dir, transport) => {
+        const reader = new GitReader(
+          dir,
+          transport.url === docRepository.cloneUrl ? docs.remote : code.remote,
+          "file",
+        );
+        const run = reader.run.bind(reader);
+        reader.run = (args, ...options) =>
+          docsProbeUnavailable &&
+          transport.url === docRepository.cloneUrl &&
+          args[0] === "ls-remote"
+            ? Promise.reject(
+                new AppError(
+                  "GIT_READ_FAILED",
+                  "Temporary document transport failure",
+                ),
+              )
+            : run(args, ...options);
+        return reader;
+      },
+    );
+  let service = makeService();
   const [authorized, limited] = await Promise.all([
     accounts.connect("", "first"),
     accounts.connect("", "second"),
@@ -141,6 +158,45 @@ test("external document authority isolates tokens, hot snapshots, historical blo
     );
     assert(JSON.stringify(document).includes("Private requirement"));
   });
+  docsProbeUnavailable = true;
+  let historicalSnapshot = initial.id;
+  await read(authorized, async (context) => {
+    const snapshot = await context.refresh(DEFAULT_LIMITS);
+    historicalSnapshot = snapshot.id;
+    assert.equal(
+      snapshot.documentStorage?.commit,
+      initial.documentStorage?.commit,
+    );
+    assert.match(snapshot.documentStorage?.message ?? "", /上次已读取/);
+    assert.equal(snapshot.changes[0]?.id, "feature");
+    assert(
+      (
+        await context.store.document(context.project, material.id, initial.id)
+      ).body.includes("First draft"),
+    );
+  });
+  docsProbeUnavailable = false;
+  const resolveRepository = provider.resolveRepository;
+  provider.resolveRepository = async (context, selector) => {
+    if (selector.fullName === docRepository.fullName)
+      throw new ProviderError(
+        "PROVIDER_UNAVAILABLE",
+        "Temporary repository API outage",
+        503,
+      );
+    return resolveRepository(context, selector);
+  };
+  service = makeService();
+  await read(authorized, async (context) => {
+    assert.equal(
+      (await context.store.snapshot(context.project)).changes[0]?.id,
+      "feature",
+    );
+    const snapshot = await context.refresh(DEFAULT_LIMITS);
+    assert.equal(snapshot.changes[0]?.id, "feature");
+    historicalSnapshot = snapshot.id;
+  });
+  provider.resolveRepository = resolveRepository;
   await read(limited, async (context) => {
     const snapshot = await context.refresh(DEFAULT_LIMITS);
     assert.equal(snapshot.changes.length, 0);
@@ -185,8 +241,29 @@ test("external document authority isolates tokens, hot snapshots, historical blo
     assert.equal(warm.changes.length, 0);
     assert(warm.specs.some((spec) => spec.id === "platform"));
     await assert.rejects(
-      context.store.document(context.project, material.id, initial.id),
+      context.store.document(context.project, material.id, historicalSnapshot),
       /文档不在当前/,
+    );
+  });
+  await code.put(
+    "docs/project/workflow.json",
+    JSON.stringify({
+      ...configuration,
+      changeStorage: {
+        ...configuration.changeStorage,
+        branch: "invalid branch",
+      },
+    }),
+  );
+  code.commit();
+  await read(authorized, async (context) => {
+    const snapshot = await context.refresh(DEFAULT_LIMITS);
+    assert(snapshot.specs.some((spec) => spec.id === "platform"));
+    assert.equal(snapshot.changes.length, 0);
+    assert(
+      snapshot.sourceDiagnostics.some(
+        (diagnostic) => diagnostic.code === "DOCUMENT_STORAGE",
+      ),
     );
   });
 });

@@ -23,3 +23,16 @@ CLI 在代码工作区推送已验证的候选后记录任务完成和文档归�
 工作台按归档固定的代码提交匹配真实 PR，验证普通合并的第二父提交和目标分支可达性。发布状态取自代码发布分支，能够确认版本批次时从对应发布提交读取。源分支删除后仍可读取已核实的代码交付。发布历史回退后，状态随可达性重新计算。
 
 集成、发布及归档回归 63 项通过。双仓夹具覆盖旧候选、普通代码合并、分支删除、版本批次和发布回退，文档提交在状态变化期间保持一致。类型检查通过。
+
+## T5 当前仓库的 GitHub 双仓验收
+
+使用私有文档仓 [open-folio-changes](https://github.com/iTgo-lyq/open-folio-changes) 的唯一分支 `main`，代码验证在 `acceptance/single-branch-change-storage/` 下完成。验收专用代码基线排除了该命名空间的旧同仓 workflow，正式 `develop` 的 `SpecTrail archive` required status 经 GitHub API 核对。两次合并均由受信本地 CLI 读取实际 GitHub PR 事件，并显式指定受信集成分支和已获取文档提交。
+
+| 证据 | 实测结果 |
+| --- | --- |
+| Git 检出与推送 | 原生 `git worktree add` 自动产生独立的文档检出。文档检查点 `fad7946cf91596863bdc27dd48ebf06455a82994` 在本地时阻止代码 push，文档 push 后代码 push 通过。 |
+| 归档校验与返工 | 初次归档前预检和 PR 校验拒绝；首个归档 `fae3f5c5c1110c9255344e16ccc3e306cd7387d1` 通过。Ready PR 拒绝返工，转 Draft 后返工提交 `0e8719b76cd9eed9db2b3f73c95bc0ff01720c47` 使校验失败。重归档 `30f59d02a30740a8965a5dd1d9633cbdfbac032f` 后，两项校验对原代码提交 `c6eb90936e522aaebd2a81546d485d3bd1997511` 再次通过。 |
+| 代码合并 | [验收 Change PR #85](https://github.com/iTgo-lyq/open-folio/pull/85) 普通合并为 `b6a331787f8ada67f5ad5f57920d664a5a68dc20`；CLI 确认固定候选是第二父提交。清理按预期源提交删除验收源分支，安全清除空闲工作区。 |
+| 验收发布 | [验收发布 PR #86](https://github.com/iTgo-lyq/open-folio/pull/86) 通过可信校验，返回唯一的验收 Change。普通合并 `001f0ef5f3e9ef3da28a7d4168a5b3bbdb4597bc` 进入隔离发布分支，保留集成合并为第二父提交。 |
+| 工作台 | 真实 GitHub 凭据下读取私有 Requirement 和 9 项代码 Specs。随归档、代码合并、发布依次观察 `pendingIntegration`、`pendingRelease`、`releaseMerged`，能读取实际代码合入差异，并将已发布 Change 归入 #86 的验收版本 0.1.47。 |
+| 权限反例 | 在禁用 GitHub 凭据的 Git 中，公开代码仓可读，私有文档仓要求登录。工作台的代码可读、文档拒绝、热缓存屏蔽和历史正文屏蔽由受控双凭据夹具验证。本机已配置的 GitHub 验收凭据都可读私有文档仓，真实 GitHub 下的仅代码凭据登录仍待补验。 |

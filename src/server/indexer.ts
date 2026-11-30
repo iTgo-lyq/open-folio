@@ -1,6 +1,6 @@
 import type { DocumentRef, ProjectConfig, Snapshot } from "../lib/model.ts";
 import type { GitReader } from "./git.ts";
-import { workflowCoreSchema } from "./schema.ts";
+import { codeWorkflowValue, workflowCoreSchema } from "./schema.ts";
 export type Collected = Awaited<ReturnType<GitReader["collect"]>>;
 export function indexBase(data: Collected, project: ProjectConfig) {
   const diagnostics: Snapshot["diagnostics"] = [...data.sourceDiagnostics];
@@ -13,8 +13,10 @@ export function indexBase(data: Collected, project: ProjectConfig) {
   const schema = workflowCoreSchema;
   try {
     releaseBranch = schema.parse(
-      JSON.parse(
-        workflow?.readable ? data.blobs.get(workflow.blob)!.toString() : "",
+      codeWorkflowValue(
+        JSON.parse(
+          workflow?.readable ? data.blobs.get(workflow.blob)!.toString() : "",
+        ),
       ),
     ).releaseBranch;
   } catch {
@@ -28,7 +30,9 @@ export function indexBase(data: Collected, project: ProjectConfig) {
   const requested = data.integrationBranch;
   const specBranch =
     requested &&
-    !data.sourceDiagnostics.length &&
+    data.sourceDiagnostics.every(
+      (diagnostic) => diagnostic.code === "DOCUMENT_STORAGE",
+    ) &&
     data.branches.some((b) => b.name === requested)
       ? requested
       : null;
