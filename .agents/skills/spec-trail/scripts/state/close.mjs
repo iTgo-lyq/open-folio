@@ -34,7 +34,7 @@ function recordStep({ state, now, need }, key, result, extra = {}) {
   state.closure[key] = { result, at: now, summary: need("summary"), ...extra };
 }
 
-export const notes = [...stateNotes, "archive moves the Change directory to docs/project/archive/."];
+export const notes = [...stateNotes, "archive moves the complete Change to the configured archive directory."];
 
 export const commands = {
   verify: stateCommand("Record overall verification after every task is done; moves the Change to close", {
@@ -96,7 +96,7 @@ export const commands = {
     help: {
       date: { value: "YYYY-MM-DD", text: "Archive date in the user's timezone" },
       summary: { value: "text", text: "What was accepted, synced and archived" },
-      "code-commit": { value: "sha", text: "Published code HEAD (required with changeStorage)" },
+      "code-commit": { value: "sha", text: "Verified code commit published on the Change branch" },
     },
     notes: ["Then commit, push and run integration preflight."],
     example: " --date 2026-01-31 --summary '验收通过，Specs 已同步'",

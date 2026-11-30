@@ -54,7 +54,8 @@
     },
     "T6": {
       "title": "统一 Skill 的文档仓工作流",
-      "status": "doing"
+      "status": "done",
+      "verification": "独立措辞与命令复核完成。Skill 校验、80 条相对链接、23 项 SpecTrail 测试及 7 项原型发布测试通过。"
     }
   },
   "closure": {},

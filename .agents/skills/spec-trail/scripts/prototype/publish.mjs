@@ -47,7 +47,7 @@ export async function runPrototypePublication(command, values) {
           registered: true,
           entries,
           ...(standalone && {
-            next: "Commit the frontend catalog, then run prototype associate --change <change-id> --entry <entry-id> in the parent for each entry the Change needs.",
+            next: "Publish the frontend catalog, then commit its gitlink in the parent repository. Record the reviewed entry and URL in the Change document.",
           }),
         },
       };

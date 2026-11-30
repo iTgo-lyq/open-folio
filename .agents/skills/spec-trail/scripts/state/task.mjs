@@ -156,7 +156,7 @@ export const commands = {
       verification: { value: "text", text: "Verification actually run and its results" },
       "commit-title": { value: "text", text: "Title of the delivery commit, e.g. '<id> T1: ...', as a lookup hint" },
     },
-    notes: ["Commit and push the implementation together with the done state; on a failed commit use task retry."],
+    notes: ["Publish the done state after the verified code is pushed. Use task retry to resume an unfinished task."],
     example: " --task T1 --verification 'npm test 通过 120 项' --commit-title 'example T1: deliver target behavior'",
     run(ctx) {
       const [taskId, task] = runningTask(ctx);

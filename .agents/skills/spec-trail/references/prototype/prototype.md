@@ -1,6 +1,6 @@
 # SpecTrail 原型
 
-涉及产品 UI 的 Change 按主 skill 的原型接入规则读取本说明；常规 Change 推进回到主 skill。每项目一个原型包，默认 `packages/prototype`。原型包直接引用业务代码，用 mock 代替后端，按业务仓库自己的技术栈构建成多个静态页，产物交给所选服务或 Git。下文脚本涉及的配置、清单和 Change 引用写入遵循[主 skill 的写入状态](../../SKILL.md#写入状态)。
+涉及产品 UI 的 Change 按主 skill 的原型接入规则读取本说明；常规 Change 推进回到主 skill。每项目一个原型包，默认 `packages/prototype`。原型包直接引用业务代码，用 mock 代替后端，按业务仓库自己的技术栈构建成多个静态页，产物交给所选服务或 Git。代码仓维护原型包和当前清单。评审时把原型地址、代码来源提交及验收结论记录到文档仓的 Change 正文。
 
 ## 原型片段
 
@@ -78,7 +78,7 @@ node .agents/skills/spec-trail/cli.mjs prototype configure --openfolio-url https
 
 ## 原型验收
 
-只要绘制或更新了原型，无论 Change 规模，都必须提供预览并由用户明确验收通过，才能开始对应实现。实现后的核对见[执行与交付](../delivery/delivery.md#原型核对)。
+绘制或更新原型后，提供可访问的预览并取得用户明确验收，再开始对应实现。把预览地址和验收结论发布到 Change 正文。实现后的核对见[执行与交付](../delivery/delivery.md#原型核对)。
 
 ## 当前清单
 
@@ -93,7 +93,7 @@ node .agents/skills/spec-trail/cli.mjs prototype configure --openfolio-url https
 }
 ```
 
-id 稳定且项目内唯一，与构建产物的 `<id>` 目录一致；名称可改。page 必须声明 devices，component 在 devices 和 1–4096 CSS px 的 viewport 中二选一。artifact 缺失表示未交付。删除集成分支清单项即从总览移除，不清除旧发布或 Change 历史；源码、引用的业务组件或主题变化不强制重发所有参考原型。
+id 稳定且项目内唯一，与构建产物的 `<id>` 目录一致；名称可改。page 必须声明 devices，component 在 devices 和 1–4096 CSS px 的 viewport 中二选一。artifact 缺失表示未交付。清单项从集成分支移除后，总览随之更新。托管版本和文档仓的评审记录按各自的历史保存。
 
 ## 发布与登记
 
@@ -102,30 +102,27 @@ id 稳定且项目内唯一，与构建产物的 `<id>` 目录一致；名称可
 ```bash
 # entries.json 是 [{"id":"order-form","entryPath":"order-form/index.html"}]
 node .agents/skills/spec-trail/cli.mjs prototype prepare --directory packages/prototype/dist --entries /tmp/entries.json --repository https://example.org/team/project.git --out /tmp/request.json
-# OpenFolio：按 workflow 中的地址上传，并登记当前清单及可选 Change。
-node .agents/skills/spec-trail/cli.mjs prototype upload --request /tmp/request.json --result /tmp/result.json --change change-id
+# OpenFolio：按 workflow 中的地址上传，并登记当前清单。
+node .agents/skills/spec-trail/cli.mjs prototype upload --request /tmp/request.json --result /tmp/result.json
 # custom：由项目适配器读取 request.json，上传并生成 result.json，再登记。
-node .agents/skills/spec-trail/cli.mjs prototype register --request /tmp/request.json --result /tmp/result.json --change change-id
+node .agents/skills/spec-trail/cli.mjs prototype register --request /tmp/request.json --result /tmp/result.json
 ```
 
 请求包含 schemaVersion、repository、sourceCommit、artifactDirectory、digest、entries、requestId。requestId 基于内容和入口确定；实现见 [publishing.mjs](../../scripts/prototype/publishing.mjs)，custom 模式可参考[文件系统适配器示例](./examples/filesystem-host.mjs)。
 
 成功结果包含 schemaVersion:1、status:published、原 requestId/sourceCommit/digest、固定 version 及 entries；每项是 id/url，可提供 thumbnails 数组（device/url；固定 PNG/WebP）。失败返回 status:failed、requestId、code、message、retryable。宿主先完整上传再原子发布，重复请求返回同版本，绝不覆盖旧版本字节，并负责保留被历史引用的版本；失败不替换引用，也不自动提交 dist。
 
-登记命令校验结果后一起更新当前 artifact 与可选 Change previews；无 --change 可只更新当前清单。OpenFolio 上传失败可原请求重试；上传成功但本地登记失败时，用保存的 request/result 重试 register。临时协议文件放仓库外。
-
-需要直接替换 Change 关联的预览时运行 `node .agents/skills/spec-trail/cli.mjs prototype previews --change change-id --file /tmp/previews.json`，文件只含 PreviewEntry 数组，其余状态保留；新增或更新要求原型已启用，停用后仍可删除旧关联。Change 保留自己的显示信息、视口、固定地址和构建源码 commit，不跟随当前清单变化。预览引用使用无凭据、无 query 的 HTTP/HTTPS，可用 hash 路由；上传地址只保存在 workflow，不放进预览引用或成功日志。
+登记命令校验结果并更新当前清单的产物引用。OpenFolio 上传失败可用原请求重试；上传成功但本地登记失败时，用保存的 request/result 重试 register。临时协议文件放仓库外。
 
 多文件登记中断后运行 `node .agents/skills/spec-trail/cli.mjs prototype recover`，遇到新的用户编辑或提交即停止，不覆盖，随后重新运行 register 或 upload。遗留的 Git common-dir 下 `spec-trail-state.lock` 不会被抢占：读取其中的 owner.json，核实持锁进程已结束、仓库无其他状态操作并检查工作区与事务日志后，再清理锁目录；无法确认时保留锁与日志，不删除事务日志来绕过恢复。
 
-引用提交推送后进入集成分支即更新预发布总览，不必等待发布分支；再按[分享链接](../../SKILL.md#分享链接)提供定位此原型的 Change 阅读链接。
+将清单提交推送至代码仓。清单进入集成分支后更新原型总览。需要评审时提供实际预览地址，并按[分享链接](../../SKILL.md#分享链接)提供 Change 材料。
 
 ### 子模块中的原型包
 
 - `packagePath` 相对主仓库，可指向子模块根目录或内部包，如 `frontend/packages/prototype`；清单的 `sourcePath`、Git `artifact.path` 相对子仓库根目录。复用前端工程，子仓库无需另接入 SpecTrail。
-- 前端先提交干净源码 A，再构建发布、登记并提交/推送清单 B。发布命令指定 `--repo 前端目录 --package packages/prototype`（根包用 `.`），directory/repository 属于前端；OpenFolio 上传另传 `--openfolio-url`、`--upload-url` 或 `OPENFOLIO_URL`/`OPENFOLIO_UPLOAD_URL`。前端登记不传 `--change`。
-- 主仓库执行 `node .agents/skills/spec-trail/cli.mjs prototype associate --repo 主仓库目录 --change change-id --entry entry-id`。必须指定 B 中一个已发布的入口 ID。需要关联多个入口时，每个 ID 执行一次，最后一起提交并推送 gitlink B、Change 和 Git 快照。嵌套模块先从内向外提交。新 artifact.source 记录仓库/包路径，sourceCommit 为 A。历史按固定 gitlink 追溯，不随子分支变化，无权限或缺版本明确提示。工具不代提交。
-- 发布登记与关联分别使用所在仓库的 `recover`，不跨库联合写入。
+- 前端先提交干净源码 A，再构建发布、登记并提交/推送清单 B。发布命令指定 `--repo 前端目录 --package packages/prototype`（根包用 `.`），directory/repository 属于前端；OpenFolio 上传另传 `--openfolio-url`、`--upload-url` 或 `OPENFOLIO_URL`/`OPENFOLIO_UPLOAD_URL`。清单保存在前端仓库。
+- 提交主代码仓指向 B 的 gitlink。嵌套模块先从内向外提交。评审记录可注明入口 ID、源码 A、清单 B 与访问地址。
 
 ## 嵌入与验证
 
@@ -143,13 +140,7 @@ validate 检查已登记入口和包内 Git 兜底产物；托管产物发布前
 显式采用 Git 兜底时，build 脚本为每个入口生成 `<packagePath>/preview/<id>/index.html` 自包含 UTF-8 HTML，脚本/CSS/mock 内联，图片字体用 data URL；构建产物不引用外链资源；运行时浏览器能力与托管原型一致。业务工具链的普通多文件产物不是单文件兜底，内联由原型包的构建负责。
 
 ```bash
-node .agents/skills/spec-trail/cli.mjs prototype register --git-entry order-form --change change-id
+node .agents/skills/spec-trail/cli.mjs prototype register --git-entry order-form
 ```
 
-该操作记录源码 commit，当前产物留在包内，并复制一份到 Change 的 previews/id；后续更新当前产物不覆盖旧 Change。不要因为构建一个入口就清空其他入口。
-
-## 归档
-
-主 skill 完成验证、验收与 Specs 同步后提交归档，再按[PR 合入](../delivery/delivery.md#pr-合入)形成合并提交 M。归档命令将 Git 原型固定到本 Change 的 previews 快照目录并更新 artifact.path，保留 sourceCommit；共享目录引用先复制，路径冲突则停止。已合入 Change 从 M 定位固定原型；Git HTML 读取归档快照，hosted 保留原版本、地址、摘要、截图和 sourceCommit。未合入来源仍固定到已推送 SHA。
-
-已归档引用不改写，旧归档没有有效 M 时留空。清理来源前验证 Git 文件、源码对象与托管产物可用性；已准备的公开版本独立保留。
+登记后将当前清单、源码和自包含 HTML 提交到代码仓。按本次评审需要，在 Change 正文记录入口和代码提交。
