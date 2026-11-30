@@ -44,7 +44,8 @@
     },
     "T4": {
       "title": "为工作台提供代码合入和发布证据",
-      "status": "doing"
+      "status": "done",
+      "verification": "63 integration, release and archive tests passed. External sequence includes stale head, code merge, source cleanup, release PR and rollback. Typecheck passed."
     },
     "T5": {
       "title": "在当前仓库完成真实 GitHub 双仓验收",

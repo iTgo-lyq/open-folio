@@ -14,6 +14,7 @@ import {
 import { ProviderError, repositoryKey } from "../src/server/providers/types.ts";
 import { readSharedTarget } from "../src/server/shared-source.ts";
 import { AppError } from "../src/server/errors.ts";
+import { SnapshotStore } from "../src/server/store.ts";
 
 test("external document authority isolates tokens, hot snapshots, historical blobs and anonymous sources", async (t) => {
   const [accounts, code, docs] = await Promise.all([
@@ -188,4 +189,145 @@ test("external document authority isolates tokens, hot snapshots, historical blo
       /文档不在当前/,
     );
   });
+});
+
+test("external archive requires the exact code merge for integration and release", async (t) => {
+  const [code, docs] = await Promise.all([fixture(), fixture()]);
+  t.after(() => Promise.all([code.cleanup(), docs.cleanup()]));
+  const repository = "https://github.com/team/change-docs";
+  const branch = "change/feature";
+  const date = "2026-10-25T00:00:00Z";
+  const releaseBase = code.git(["rev-parse", "main"]);
+  await code.put(
+    "docs/project/workflow.json",
+    JSON.stringify({
+      schemaVersion: 3,
+      integrationBranch: "develop",
+      releaseBranch: "main",
+      changeStorage: { repository, branch: "main" },
+    }),
+  );
+  code.commit();
+  code.git(["checkout", "-b", branch]);
+  await code.put("feature.txt", "Superseded candidate\n");
+  const staleHead = code.commit();
+  await code.put("feature.txt", "Approved candidate\n");
+  await code.put("package.json", JSON.stringify({ version: "1.2.3" }));
+  const head = code.commit();
+
+  docs.git(["checkout", "main"]);
+  docs.git(["rm", "-r", "--", "docs"]);
+  const archive = "archive/2026-10-25-feature";
+  await docs.put(
+    `${archive}/change.json`,
+    JSON.stringify({
+      schemaVersion: 1,
+      id: "feature",
+      title: "Independent archive",
+      branch,
+      stage: "close",
+      size: "small",
+      status: "completed",
+      confirmations: {},
+      tasks: { T1: { title: "Implement", status: "done" } },
+      closure: {
+        verification: { result: "passed", summary: "Passed", at: date },
+        acceptance: {
+          result: "accepted",
+          summary: "Accepted",
+          source: "Fixture",
+          at: date,
+        },
+        specs: { result: "not_needed", summary: "No Specs change", at: date },
+        archive: {
+          result: "done",
+          summary: "Archived",
+          path: archive,
+          codeCommit: head,
+          at: date,
+        },
+      },
+    }),
+  );
+  docs.commit();
+
+  const store = new SnapshotStore(
+    join(code.root, "cache"),
+    (directory) => {
+      const reader = new GitReader(directory, code.remote, "file");
+      const documents = new GitReader(
+        join(docs.root, "cached"),
+        docs.remote,
+        "file",
+      );
+      reader.openDocuments = async () => ({
+        reader: documents,
+        repositoryKey: repository,
+      });
+      return reader;
+    },
+    code.project.id,
+    async () => {},
+  );
+  const refresh = () =>
+    store.refresh(code.project, DEFAULT_LIMITS, code.context);
+  const initial = await refresh();
+  assert.equal(
+    initial.deliveryByChange?.feature.stage,
+    "pendingIntegration",
+    JSON.stringify(initial.changes),
+  );
+
+  const stale = code.recordMerge("feature", branch, staleHead);
+  stale.head.commit = staleHead;
+  assert.equal(
+    (await refresh()).deliveryByChange?.feature.stage,
+    "pendingIntegration",
+  );
+
+  code.git(["checkout", "develop"]);
+  code.git(["merge", "--no-ff", branch, "-m", "Integrate feature"]);
+  code.git(["push", "origin", "develop"]);
+  const change = code.recordMerge("feature", branch);
+  const integrated = await refresh();
+  assert.equal(integrated.deliveryByChange?.feature.stage, "pendingRelease");
+  assert.equal(
+    integrated.deliveryByChange?.feature.changePrs[0].number,
+    change.number,
+  );
+  assert.equal(integrated.integrations.records.feature.status, "found");
+  code.git(["push", "origin", "--delete", branch]);
+
+  code.git(["checkout", "main"]);
+  code.git(["merge", "--no-ff", "develop", "-m", "Release feature"]);
+  code.git(["push", "origin", "main"]);
+  const release = code.recordMerge("release", "develop");
+  release.base.branch = "main";
+  release.mergedAt = date;
+  release.body =
+    "Release\n\nSpecTrail-Version: 1.2.3\nSpecTrail-Includes: feature";
+  const published = await refresh();
+  assert.equal(published.deliveryByChange?.feature.stage, "releaseMerged");
+  assert.equal(
+    published.deliveryByChange?.feature.releaseMergedPrNumber,
+    release.number,
+  );
+  assert.equal(
+    published.deliveryByChange?.feature.releasePrs[0].number,
+    release.number,
+  );
+  assert.equal(
+    published.deliveryByChange?.feature.releasePrs[0].version,
+    "1.2.3",
+  );
+  assert.equal(
+    published.documentStorage?.commit,
+    initial.documentStorage?.commit,
+  );
+
+  code.git(["reset", "--hard", releaseBase]);
+  code.git(["push", "--force-with-lease", "origin", "main"]);
+  const reset = await refresh();
+  assert.equal(reset.deliveryByChange?.feature.stage, "pendingRelease");
+  assert.deepEqual(reset.deliveryByChange?.feature.releasePrs, []);
 });

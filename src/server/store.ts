@@ -10,12 +10,13 @@ import {
 } from "node:fs/promises";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
-import { AUTO_REFRESH_MS } from "../lib/model.ts";
+import { AUTO_REFRESH_MS, primaryRecord } from "../lib/model.ts";
 import type {
   Limits,
   DocumentStorageSource,
   ProjectConfig,
   ProjectSummary,
+  ReleaseArchive,
   ReleaseVersionCache,
   Snapshot,
   Workbench,
@@ -28,6 +29,7 @@ import { prototypePolicy, resolvePreview } from "./previews.ts";
 import { PullRequestCache } from "./pull-requests.ts";
 import {
   INTEGRATION_VERSION,
+  inspectExternalIntegration,
   inspectIntegration,
 } from "../../.agents/skills/spec-trail/scripts/core/integration-records.mjs";
 import {
@@ -468,8 +470,9 @@ export class SnapshotStore {
             change.id,
             {
               stage:
-                releaseArchives[change.id]?.status === "found" ||
-                hasReleaseOverride(change, data.integrationBranch)
+                !data.documentStorage &&
+                (releaseArchives[change.id]?.status === "found" ||
+                  hasReleaseOverride(change, data.integrationBranch))
                   ? "releaseMerged"
                   : "unknown",
               changePrs: [],
@@ -574,21 +577,23 @@ export class SnapshotStore {
           releaseArchives,
           signal,
         );
-      const releaseVersions = await collectReleaseVersions(
-        reader,
-        Object.values(releaseArchives).flatMap((record) =>
-          record.introduction ? [record.introduction] : [],
-        ),
-        limits,
-        signal,
-        {
-          files:
-            previous?.scanFingerprint === scanFingerprint(limits)
-              ? (previous.releaseVersions?.files ?? {})
-              : {},
-          ...(releaseTags ? { tags: releaseTags } : {}),
-        },
-      );
+      const versionsFor = (archives: Record<string, ReleaseArchive>) =>
+        collectReleaseVersions(
+          reader,
+          Object.values(archives).flatMap((record) =>
+            record.introduction ? [record.introduction] : [],
+          ),
+          limits,
+          signal,
+          {
+            files:
+              previous?.scanFingerprint === scanFingerprint(limits)
+                ? (previous.releaseVersions?.files ?? {})
+                : {},
+            ...(releaseTags ? { tags: releaseTags } : {}),
+          },
+        );
+      let releaseVersions = await versionsFor(releaseArchives);
       // Tag freshness lives beside the snapshot so a TTL check alone never publishes one.
       const saveCaches = async () => {
         if (prCache)
@@ -604,32 +609,72 @@ export class SnapshotStore {
         | undefined;
       let integrationBatchUnavailable = false;
       const ancestors = new Map<string, Promise<Set<string>>>();
+      const branchTips = Object.fromEntries(
+        data.branches.map((b) => [b.name, b.commit]),
+      );
+      const ancestor = async (before: string, after: string) => {
+        if (before === after) return true;
+        let history = ancestors.get(after);
+        if (!history) {
+          history = reader
+            .run(["rev-list", after], signal)
+            .then((body) => new Set(body.toString().trim().split("\n")));
+          ancestors.set(after, history);
+        }
+        return (await history).has(before);
+      };
+      const primary = new Map(
+        changes.map((change) => [change.id, primaryRecord(change)]),
+      );
+      let releaseLine: Promise<Set<string>> | undefined;
+      const samePreviousSource =
+        !data.documentStorage ||
+        (data.documentStorage.repositoryKey ===
+          previous?.documentStorage?.repositoryKey &&
+          data.documentStorage.branch === previous?.documentStorage?.branch &&
+          data.documentStorage.repository ===
+            previous?.documentStorage?.repository);
       const delivery = await collectDelivery({
         changes,
         integrationTip: data.integrations.tip,
-        branchTips: Object.fromEntries(
-          data.branches.map((b) => [b.name, b.commit]),
-        ),
-        prepareIntegrations: async (commits) => {
-          const cached = new Set(
-            Object.values(
-              previous?.integrations.version === INTEGRATION_VERSION
-                ? previous.integrations.records
-                : {},
-            ).flatMap((record) =>
-              record.status === "found" ? [record.commit] : [],
-            ),
-          );
-          integrationRecords = await integrationBatch(
-            reader,
-            commits.filter((commit) => !cached.has(commit)),
-            signal,
-          ).catch(() => {
-            integrationBatchUnavailable = true;
-            return new Map();
-          });
-        },
+        branchTips,
+        prepareIntegrations: data.documentStorage
+          ? undefined
+          : async (commits) => {
+              const cached = new Set(
+                Object.values(
+                  previous?.integrations.version === INTEGRATION_VERSION
+                    ? previous.integrations.records
+                    : {},
+                ).flatMap((record) =>
+                  record.status === "found" ? [record.commit] : [],
+                ),
+              );
+              integrationRecords = await integrationBatch(
+                reader,
+                commits.filter((commit) => !cached.has(commit)),
+                signal,
+              ).catch(() => {
+                integrationBatchUnavailable = true;
+                return new Map();
+              });
+            },
         readIntegration: (commit, id) => {
+          if (data.documentStorage) {
+            const record = primary.get(id);
+            const candidate = record?.state?.closure.archive?.codeCommit;
+            return record?.validCompleted && candidate
+              ? inspectExternalIntegration(
+                  (args) => reader.run(args, signal),
+                  commit,
+                  candidate,
+                  record.directory,
+                )
+              : Promise.resolve({
+                  status: "invalid",
+                  message: "缺少固定代码提交的文档归档。",
+                });
+          }
           const batch = integrationRecords?.get(commit)?.get(id);
           if (batch) return Promise.resolve(batch);
           const prior =
@@ -653,22 +698,60 @@ export class SnapshotStore {
         releaseSource: data.releaseSource,
         releaseArchives,
         releaseVersions: releaseVersions.versions,
-        previous: previous?.deliveryByChange,
+        externalRelease: data.documentStorage
+          ? async (merge, releaseMerges) => {
+              const releaseTip = data.releaseSource.commit;
+              if (!releaseTip || !releaseMerges.length) return undefined;
+              releaseLine ??= reader
+                .run(["rev-list", "--first-parent", releaseTip], signal)
+                .then((body) => new Set(body.toString().trim().split("\n")));
+              const line = await releaseLine;
+              const introduced = [];
+              for (const boundary of releaseMerges) {
+                if (
+                  line.has(boundary) &&
+                  (await ancestor(merge, boundary)) &&
+                  !(await ancestor(merge, boundary + "^1"))
+                )
+                  introduced.push(boundary);
+              }
+              return introduced.length === 1 ? introduced[0] : undefined;
+            }
+          : undefined,
+        previous: samePreviousSource ? previous?.deliveryByChange : undefined,
         reader: context?.delivery,
         cache: prCache,
         signal,
-        ancestor: async (before, after) => {
-          if (before === after) return true;
-          let history = ancestors.get(after);
-          if (!history) {
-            history = reader
-              .run(["rev-list", after], signal)
-              .then((body) => new Set(body.toString().trim().split("\n")));
-            ancestors.set(after, history);
-          }
-          return (await history).has(before);
-        },
+        ancestor,
       });
+      if (data.documentStorage) {
+        releaseArchives = delivery.externalReleaseArchives;
+        releaseVersions = await versionsFor(releaseArchives);
+        for (const change of changes) {
+          const record = primary.get(change.id);
+          const state = record?.state;
+          const head =
+            state?.closure.archive?.codeCommit ??
+            (state ? branchTips[state.branch] : undefined);
+          for (const relation of change.relations) {
+            const integrated = delivery.integrations.records[relation.target];
+            if (
+              relation.process === "satisfied" &&
+              head &&
+              integrated?.status === "found" &&
+              (await ancestor(integrated.commit, head).catch(() => false))
+            )
+              relation.ancestry = "found";
+          }
+          for (const pr of delivery.deliveryByChange[change.id]?.releasePrs ??
+            []) {
+            const version =
+              pr.mergeCommit &&
+              releaseVersions.versions[pr.mergeCommit]?.version;
+            if (version) pr.version = version;
+          }
+        }
+      }
       const deliveryLastSuccess = delivery.complete
         ? new Date().toISOString()
         : checked?.deliveryLastSuccess;

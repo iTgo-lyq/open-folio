@@ -17,3 +17,9 @@ CLI 在代码工作区推送已验证的候选后记录任务完成和文档归�
 工作台读取固定代码提交和独立文档提交，正文、索引和作者历史采用文档来源。个人工作台分别核对仓库权限。文档不可读时保留 Specs 和项目当前原型，匿名入口拒绝独立文档模式。
 
 工作台与分享回归 59 项通过，覆盖两个凭据、文档单独刷新、失权后的热缓存和历史正文、匿名入口及同仓行为。命令为 `node --conditions=react-server --test tests/external-document-storage.test.ts tests/repositories.test.ts tests/shares.test.ts tests/central-reading.test.ts tests/incremental-cache.test.ts tests/remote-refresh-batching.test.ts`。`npm run typecheck` 通过。
+
+## T4 从代码历史核验合入和发布状态
+
+工作台按归档固定的代码提交匹配真实 PR，验证普通合并的第二父提交和目标分支可达性。发布状态取自代码发布分支，能够确认版本批次时从对应发布提交读取。源分支删除后仍可读取已核实的代码交付。发布历史回退后，状态随可达性重新计算。
+
+集成、发布及归档回归 63 项通过。双仓夹具覆盖旧候选、普通代码合并、分支删除、版本批次和发布回退，文档提交在状态变化期间保持一致。类型检查通过。
