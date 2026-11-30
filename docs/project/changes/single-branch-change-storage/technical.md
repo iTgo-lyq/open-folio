@@ -20,11 +20,25 @@
 }
 ```
 
-文档仓库保留 `docs/project/changes/<id>/` 和 `docs/project/archive/YYYY-MM-DD-<id>/`，因此 `closure.archive.path`、预览快照目录和材料相对路径沿用现有契约。文档仓库的 `docs/project/change-store.json` 由项目维护者提交，使用 `schemaVersion: 1`、`codeRepository` 和 `integrationBranch` 反向声明所属项目。两边都通过同一平台适配器核对规范仓库身份与分支。一套独立文档来源服务一个代码项目的集成入口。服务初版支持现有 GitHub.com 相同平台来源，拒绝跨实例、同一仓库、凭据型 URL 和未经适配器解析的地址。CLI 使用 Git 的现有认证配置，规范地址校验兼容同一仓库的常用 HTTPS 和 SSH clone 地址。
+独立文档仓库根目录直接跟踪 `changes/<id>/` 与 `archive/YYYY-MM-DD-<id>/`。代码集成分支上的 `changeStorage` 是文档来源声明。一套独立文档来源服务一个代码项目的集成入口，CLI 初始化时检查规范远端身份并记录在本地 Git 管理区。服务通过平台适配器验证项目配置和文档仓库稳定身份，按两者共同界定快照与权限。初版使用现有 GitHub.com 来源，拒绝跨实例、同一仓库、凭据型 URL 和未经适配器解析的地址。CLI 使用 Git 的现有认证配置，规范地址校验兼容同一仓库的常用 HTTPS 和 SSH clone 地址。
+
+文档 Git 内的 `closure.archive.path`、`previews` 中的 Git 产物路径和读取范围以文档仓库根目录为基准，例如 `archive/YYYY-MM-DD-<id>/`。在本机这些路径位于 `docs/project/` 下，OpenFolio 的项目链接与 Change 内部的相对链接保持原有用户语义。同仓模式继续使用它的 `docs/project/` Git 路径。两种格式由显式模式和来源区分。
 
 `change.json` 继续使用 `schemaVersion: 1`。`branch` 和任务的 `branch` 始终指代码分支，文档分支来自配置。普通代码交付的外置完成归档必须在 `closure.archive.codeCommit` 固定最终代码候选的完整提交号。只交付 Change 材料的 small、medium 或 large Change 可在创建时显式选择 `deliveryKind: "docs-only"`，记录留在代码集成分支归属，无代码移交、任务分支或 PR，可由文档归档关闭。更新 `specs/` 属于代码交付。取消归档无需候选提交。可选字段在共享结构校验、模式相关约束和服务解析中一致处理。
 
-本地文档 checkout 由代码仓库的 `git config --local spectrail.documentsPath /path/to/docs` 指定。这项 Git 配置由代码 worktree 共享。每次写入先核对实际仓库、`origin`、反向声明和检出的唯一文档分支。有多个写入者时每位开发者可用独立 clone，使用同一检出目录的会话共享本地状态锁，同一 Change 的规划、审核与交付动作由所属会话协调。
+### 在 `docs/project/` 共用物理目录
+
+`cli setup init` 以代码主工作区的 `docs/project/` 作为文档 Git 的工作目录，在代码仓库的 Git 公共管理区保存独立的文档 Git 目录、对象与索引，例如 `$GIT_COMMON_DIR/spectrail/documents.git`。CLI 用 `--git-dir` 和 `--work-tree` 指定文档操作的范围。两套索引各自管理自己的文件，`docs/project/` 里无需新增 `.git` 或 gitlink，代码仓库的 `specs/` 和 `workflow.json` 可以继续在原路径提交。常规代码 Git 命令仍定位代码仓库，文档提交用 `documents` 命令。
+
+```text
+<代码主工作区>/docs/project/
+├── workflow.json      代码仓库跟踪
+├── specs/             代码仓库跟踪
+├── changes/           文档仓库根目录的 changes/
+└── archive/           文档仓库根目录的 archive/
+```
+
+同一代码 clone 的所有 worktree 共用这一个文档检出以及其状态锁。独立 clone 有各自的检出。初始化、快进、归档及暂存只处理文档仓库所属路径。先检查代码索引及当前代码提交和文档目标树，遇到路径重叠、额外的文档根路径、现存文件冲突或来源变化即诊断并保留现场。维护者切换到仍跟踪旧 Change 目录的历史提交时使用未挂载文档的代码工作区。文档路径保留 Git 的未跟踪覆盖保护，初始化不把它们加入代码忽略规则。代码提交校验拒绝包含这两个目录的提交。文档工具使用限定路径操作，用户清理代码工作区时排除共享文档目录。Git 默认允许检出覆盖已忽略文件。 [Git checkout 文档](https://git-scm.com/docs/git-checkout)
 
 ## CLI 契约
 
@@ -32,8 +46,9 @@
 
 | 命令 | 独立模式的行为 |
 | --- | --- |
-| `setup check`、`setup preview-routing` | 检查两仓库配置、工作目录、分支、反向声明、提交校验入口和读写前置。路由预览分别报告文档来源、代码分支和本地工作区。保留只读诊断和原命令的网络限制。 |
-| `setup pre-commit --documents <path>` | 从指定文档仓库的实际暂存区校验受影响的记录与目录，保留暂存选择和现有 hook。代码侧继续校验配置，并诊断本模式下再次引入 Change 目录。文档侧钩子由用户从可信 CLI 安装。 |
+| `setup init`、`setup check`、`setup preview-routing` | `init` 校验目录归属并初始化共享文档检出，检测或接入本地 hooks。`check` 检查两仓库配置、工作目录、分支和 hooks。路由预览分别报告文档来源、代码分支和本地工作区。后两个命令保留原有的只读和网络约定。 |
+| `setup pre-commit`、`post-checkout`、`pre-push` | 使用实际索引校验代码与文档的提交范围。代码分支检出后安全初始化或快进文档，代码推送前核实文档提交已发布。保留项目自己的 hook，异仓 Git 调用显式指定两套上下文。 |
+| `documents status`、`sync`、`commit`、`push` | 给出文档路径、分支、修改和发布状态。`sync` 复用检出钩子的快进规则，`commit --change <id> --message <text>` 限定当前 Change，包括归档移动的两端。`push` 向配置的唯一文档分支普通推送。 |
 | `change create`、`change show` | 在文档检出创建唯一记录。`create --docs-only` 标记纯材料交付。`show` 从已知的文档 ref 读取，返回文档仓库、分支、路径、提交及新鲜度，同时返回已登记代码分支。需要查看本地状态时明确标为本地。重复 ID、live/archive 双记录及坏记录有诊断。 |
 | `workspace handoff`、`locate`、`prepare` | `handoff` 复用代码仓库 worktree 逻辑，先从已核实的代码交付目标建立、推送代码分支，再在文档仓库登记。`locate` 只读展示两侧归属，`prepare` 仅准备已登记的代码工作区。纯材料交付无需移交。 |
 | `clarify`、`stage`、`task`、`change depends`、`change follow-up` | 继续使用已有转换和校验。任务冻结、计划、确认、关闭结果取文档记录与历史。代码任务进入执行、合回或完成时校验相应代码分支，前置按已推送的流程证据及代码交付是否在当前目标可用判定。 |
@@ -48,10 +63,12 @@
 Skill 的独立模式示例从代码检出调用 `cli`。下列命令展示配置、移交和归档检查点，中间按规模执行确认、任务与关闭操作：
 
 ```bash
-git config --local spectrail.documentsPath /path/to/project-changes
+cli setup init
 cli setup check
 cli change create --change example --title '实现示例能力' --size medium
-# 在文档仓库写、提交并推送已确认的 Requirement 和状态。
+# 在共享文档检出写入已确认的 Requirement 和状态。
+cli documents commit --change example --message '整理并确认示例需求'
+cli documents push
 cli workspace handoff --change example
 cli workspace locate --change example
 # 在代码工作区实现、验收并推送最终代码候选，在文档仓库记录关闭结果。
@@ -59,6 +76,12 @@ cli close archive --change example --code-commit "$verified_code_commit"
 # 在文档仓库提交目录移动和 JSON，一次普通推送发布归档。
 cli integration preflight --change example
 ```
+
+### 代码仓库本地 hooks
+
+- **`post-checkout`** 在分支或提交检出后运行，也覆盖已经接入 hooks 的 `git worktree add`。路径检出的标志为 `0`，直接跳过。根据已提交的工作流配置定位主工作区，缺少文档 Git 时初始化，已有检出时定向 fetch 并仅快进。遇到文档未提交修改（含未跟踪材料）、未发布提交、分叉、路径冲突、锁占用或远端失败时保留现场并提示，不回滚已完成的代码检出。首次 clone 未安装本地 hooks 时先运行 `cli setup init`。
+- **`pre-push`** 从 Git 提供的实际推送引用及已提交工作流识别独立模式，避免把当前工作区的未提交配置当成推送依据。在共享锁内定向读取配置的文档远端分支，并在检查时验证本地候选。文档本地分支提交等于或是远端 tip 的祖先时放行，落后于远端也满足已发布条件。存在未发布提交、分叉、未初始化、路径归属异常或无法证明远端状态时拒绝代码推送并给出原因。只改文件但尚未提交是草稿，草稿不会触发该发布检查。该 hook 不代为提交、推送或变更文档工作树。
+- 和项目现有 hooks 串联时保留参数、`pre-push` 的 stdin 和退出行为。执行第二个 Git 上下文前清除代码仓库导出的 Git 环境变量，文档操作采用自己的锁和索引。`workspace` 等命令在调用会触发代码 hook 的 Git 操作之前释放文档锁，回到文档阶段时重新取得锁并核对状态。PR 校验继续检查远端归档和代码候选。 [Git hooks 文档](https://git-scm.com/docs/githooks)
 
 ## 并发和部分成功
 
@@ -95,13 +118,13 @@ GitHub 模板从已受信的代码 ref 加载配置和校验器。PR head 及文
 
 | 材料 | 必须补齐的可执行内容 |
 | --- | --- |
-| 主 `SKILL.md` | 从代码项目识别存储模式。说明唯一文档分支、权威目录、代码与文档归属、路径定位、语义写入、已推状态和本地状态。独立模式的检查点使用限定范围的普通提交，包含确认、并发重读、取消和分享。 |
-| 接入说明及示例 | 创建文档仓库、提交配对声明、配置 `workflow.json` 与本地检出、运行两侧检查、准备文档提交校验和可读 CI、核对旧记录与回退边界。示例只使用占位地址及凭据名称。 |
+| 主 `SKILL.md` | 从代码项目识别存储模式。说明唯一文档分支、共享检出、文件归属、语义写入和已推送状态。独立模式的检查点用 `documents commit` / `push` 限定普通提交，包含确认、并发重读、取消和分享。 |
+| 接入说明及示例 | 创建只有 `changes/`、`archive/` 两个材料位置的文档仓库，配置 `workflow.json` 并初始化到 `docs/project/`，接入 `post-checkout` 与 `pre-push`、文档提交校验和可读 CI，说明旧路径冲突、草稿保护及回退边界。示例只使用占位地址及凭据名称。 |
 | 执行与交付 | 写明先推代码再推 `done`、归档前候选固定、人工验收与 Specs 归属、归档后重跑 CI、合入前返工、父子/依赖、发布和清理。给出只交付材料和部分成功恢复路径。 |
 | 原型说明 | 代码清单先推、单入口关联、快照提交、权限、归档与恢复；覆盖本仓包和子模块。 |
 | 公开安装说明与长期 Specs | 增加模式选择、接入示例和能力限制；实现验证后同步已生效的稳定契约，版本仍按根应用与 Skill 的统一约定处理。 |
 
-首版启用路径针对新项目或没有待迁移记录的项目。已有 Change 的仓库执行接入检查时报告待处理记录，实际切换需先对权威分支和归档逐项盘点，明确审计历史与候选证明如何承接。迁移时先暂停写入并验证目标记录及权限，再变更配置和路径归属。两模式没有叠加读取。配置上线前先让支持独立模式的 CLI、校验入口和工作台就绪。独立模式开始有新写入后，回切需先同步新事实再切配置。OpenFolio 自用数据的迁移计划和执行另行确认。
+首版启用路径针对新项目或没有待迁移记录的项目。`setup init` 检出已经存在的文档远端分支，空仓可由维护者用一次空树初始化提交建立该分支。没有记录时无需创建空目录占位。已有 Change 的仓库执行接入检查时报告待处理记录，实际切换需先对权威分支和归档逐项盘点，明确审计历史与候选证明如何承接。迁移时先暂停写入并验证目标记录及权限，再变更配置和路径归属。两模式没有叠加读取。配置上线前先让支持独立模式的 CLI、校验入口和工作台就绪。独立模式开始有新写入后，回切需先同步新事实再切配置。OpenFolio 自用数据的迁移计划和执行另行确认。
 
 ## 简化取舍
 
