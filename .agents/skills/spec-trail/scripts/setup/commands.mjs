@@ -21,6 +21,16 @@ export const commands = {
     summary: "Verify that the document commits for the code refs on stdin are published",
     optional: ["repo"],
   }),
+  migrate: define(async (values) => (await import("./migrate.mjs")).runMigrate(values), {
+    summary: "Export same-repository Changes with their Git history into a document checkout and commit locally",
+    required: ["to"],
+    optional: ["ref", "repo"],
+    help: {
+      to: { value: "path", text: "Clean checkout of the configured document branch" },
+      ref: { value: "branch", text: "Same-repository branch to export (default: current branch)" },
+    },
+    example: "--to ../project-changes",
+  }),
   check: define(async (values) => (await import("./check-setup.mjs")).runSetupCheck(values), {
     summary: "Read-only readiness check of workflow, branches, validator resources and hook entry; exit 1 when not ready",
     optional: ["repo"],

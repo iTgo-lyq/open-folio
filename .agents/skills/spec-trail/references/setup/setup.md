@@ -57,6 +57,17 @@ node "$(git rev-parse --show-toplevel)/.agents/skills/spec-trail/cli.mjs" setup 
 
 `setup check` 只读报告配置、资源、已知引用和 hook 入口，可用 `--repo <代码仓目录>` 从其他目录检查。用隔离工作区实测 hooks：新 worktree 检出文档，文档未发布时代码 push 失败，发布后重试成功。
 
+## 从同仓模式迁移
+
+已在代码仓 `docs/project/changes/`、`archive/` 维护 Change 的项目，先完成或取消已移交的 Change，再从集成分支或 Change 分支导出到文档仓的干净检出：
+
+```sh
+git fetch origin
+node .agents/skills/spec-trail/cli.mjs setup migrate --to <文档仓检出>
+```
+
+命令保留原提交、作者和时间，把旧归档改为 `archive/` 路径，从集成分支历史推算 `codeCommit`，并把取消标记换成所属分支上的取消归档。结果只在本地提交，校验失败时目标检出恢复原状。审阅后推送文档分支，再在代码集成分支写入 `changeStorage`、删除 `docs/project/changes/` 与 `archive/`，然后按上文初始化各工作区。这次切换改变了受信文档来源，归档校验会拒绝，由维护者一次性跳过检查合入。
+
 ## 受信归档校验
 
 推荐由受信 CI 或已获授权的本地校验器核对代码 PR。校验器从自身配置取得代码集成分支，读取实际 GitHub PR 事件与已获取的文档分支提交；在校验专用的代码检出中关闭 hooks，使用受信检出中的 CLI，PR 与文档内容只作为数据读取：

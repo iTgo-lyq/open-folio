@@ -1,0 +1,110 @@
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { test } from "node:test";
+
+const skill = fileURLToPath(new URL("..", import.meta.url));
+const at = "2026-10-18T00:00:00.000Z";
+const step = (result) => ({ result, at, summary: "verified" });
+const base = (id, branch, extra) => ({
+  schemaVersion: 1, id, title: id, size: "small", branch, confirmations: {}, closure: {}, ...extra,
+});
+const completed = (id, branch) => base(id, branch, {
+  status: "completed", stage: "close", tasks: { T1: { title: "Deliver", status: "done" } },
+  closure: { verification: step("passed"), acceptance: step("accepted"), specs: step("synced"),
+    archive: { ...step("done"), path: "docs/project/archive/2026-10-18-" + id } },
+});
+const cancelled = (id, branch) => base(id, branch, {
+  status: "cancelled", stage: "requirement", tasks: {}, cancellation: { at, reason: "Stopped" },
+});
+
+test("migrate exports same-repository history and pins archived code commits", (t) => {
+  const directory = mkdtempSync(join(tmpdir(), "spec-trail-migrate-"));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const config = join(directory, "gitconfig");
+  writeFileSync(config, "[user]\n\tname = Fixture Author\n\temail = fixture@example.invalid\n");
+  const env = { ...process.env, GIT_CONFIG_GLOBAL: config, GIT_CONFIG_NOSYSTEM: "1", GIT_TERMINAL_PROMPT: "0" };
+  const run = (cwd, cmd, args, expected = 0) => {
+    const result = spawnSync(cmd, args, { cwd, env, encoding: "utf8" });
+    assert.equal(result.status, expected, cmd + " " + args.join(" ") + "\n" + result.stderr + result.stdout);
+    return expected === 0 ? result.stdout.trim() : result.stderr.trim();
+  };
+  const git = (cwd, args, expected) => run(cwd, "git", args, expected);
+  const write = (path, content) => {
+    mkdirSync(dirname(join(code, path)), { recursive: true });
+    writeFileSync(join(code, path), typeof content === "string" ? content : JSON.stringify(content, null, 2) + "\n");
+  };
+  const code = join(directory, "code"), documents = join(directory, "documents");
+  git(directory, ["init", "--bare", "--initial-branch=develop", join(directory, "code.git")]);
+  git(directory, ["init", "--initial-branch=main", documents]);
+  git(documents, ["commit", "--allow-empty", "-m", "Initialize"]);
+  git(directory, ["init", "--initial-branch=develop", code]);
+  git(code, ["remote", "add", "origin", join(directory, "code.git")]);
+  cpSync(skill, join(code, ".agents/skills/spec-trail"), { recursive: true });
+  write("docs/project/workflow.json", { schemaVersion: 3, integrationBranch: "develop", releaseBranch: "main" });
+  write("docs/project/changes/planned/change.json",
+    base("planned", "develop", { status: "active", stage: "requirement", tasks: {} }));
+  git(code, ["add", "."]);
+  git(code, ["commit", "-m", "Plan work"]);
+
+  git(code, ["checkout", "-b", "change/merged"]);
+  write("src/merged.txt", "merged\n");
+  write("docs/project/archive/2026-10-18-merged/change.json", completed("merged", "change/merged"));
+  git(code, ["add", "."]);
+  git(code, ["commit", "-m", "merged: deliver and archive"]);
+  const mergedCandidate = git(code, ["rev-parse", "HEAD"]);
+  git(code, ["checkout", "develop"]);
+  git(code, ["merge", "--no-ff", "-m", "Merge merged", "change/merged"]);
+  write("src/direct.txt", "direct\n");
+  write("docs/project/archive/2026-10-18-direct/change.json", completed("direct", "change/direct"));
+  git(code, ["add", "."]);
+  git(code, ["commit", "-m", "direct: deliver and archive"]);
+  const directCandidate = git(code, ["rev-parse", "HEAD"]);
+
+  git(code, ["checkout", "-b", "change/stopped"]);
+  write("docs/project/archive/2026-10-18-stopped/change.json", cancelled("stopped", "change/stopped"));
+  write("docs/project/archive/2026-10-18-stopped/requirement.md", "Stopped work\n");
+  git(code, ["add", "."]);
+  git(code, ["commit", "-m", "stopped: cancel and keep"]);
+  git(code, ["checkout", "develop"]);
+  write("docs/project/changes/stopped/change.json", cancelled("stopped", "change/stopped"));
+  write("docs/project/changes/away/change.json",
+    base("away", "change/away", { status: "active", stage: "execution", tasks: {} }));
+  git(code, ["add", "."]);
+  git(code, ["commit", "-m", "Mark stopped and register away"]);
+  git(code, ["push", "origin", "develop", "change/stopped"]);
+  git(code, ["fetch", "origin"]);
+
+  const migrate = (expected) => run(code, process.execPath,
+    [".agents/skills/spec-trail/cli.mjs", "setup", "migrate", "--to", documents], expected);
+  const initial = git(documents, ["rev-parse", "HEAD"]);
+  assert.match(migrate(1), /away is owned by change\/away/);
+  assert.equal(git(documents, ["rev-parse", "HEAD"]), initial);
+
+  git(code, ["rm", "-rq", "docs/project/changes/away"]);
+  git(code, ["commit", "-m", "Finish away elsewhere"]);
+  git(code, ["push", "origin", "develop"]);
+  git(code, ["fetch", "origin"]);
+  const result = JSON.parse(migrate());
+  assert.deepEqual([result.archives, result.codeCommits, result.cancelledMarks, result.live],
+    [2, { merge: 1, direct: 1 }, 1, 1]);
+  assert.equal(git(documents, ["status", "--porcelain"]), "");
+  assert.deepEqual(git(documents, ["ls-tree", "--name-only", "HEAD"]).split("\n"), ["archive", "changes"]);
+  const state = (path) => JSON.parse(readFileSync(join(documents, path, "change.json"), "utf8"));
+  assert.deepEqual(state("archive/2026-10-18-merged").closure.archive,
+    { ...step("done"), path: "archive/2026-10-18-merged", codeCommit: mergedCandidate });
+  assert.equal(state("archive/2026-10-18-direct").closure.archive.codeCommit, directCandidate);
+  assert.equal(state("archive/2026-10-18-stopped").status, "cancelled");
+  assert(existsSync(join(documents, "archive/2026-10-18-stopped/requirement.md")));
+  assert(!existsSync(join(documents, "changes/stopped")));
+  assert.equal(state("changes/planned").branch, "develop");
+  assert.equal(git(documents, ["log", "-1", "--format=%an|%s", "--diff-filter=A", "--",
+    "archive/2026-10-18-direct/change.json"]), "Fixture Author|direct: deliver and archive");
+
+  const head = git(documents, ["rev-parse", "HEAD"]);
+  assert.match(migrate(1), /already has: direct, merged, planned, stopped/);
+  assert.equal(git(documents, ["rev-parse", "HEAD"]), head);
+});
