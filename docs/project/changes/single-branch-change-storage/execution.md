@@ -36,3 +36,5 @@ CLI 在代码工作区推送已验证的候选后记录任务完成和文档归�
 | 验收发布 | [验收发布 PR #86](https://github.com/iTgo-lyq/open-folio/pull/86) 通过可信校验，返回唯一的验收 Change。普通合并 `001f0ef5f3e9ef3da28a7d4168a5b3bbdb4597bc` 进入隔离发布分支，保留集成合并为第二父提交。 |
 | 工作台 | 真实 GitHub 凭据下读取私有 Requirement 和 9 项代码 Specs。随归档、代码合并、发布依次观察 `pendingIntegration`、`pendingRelease`、`releaseMerged`，能读取实际代码合入差异，并将已发布 Change 归入 #86 的验收版本 0.1.47。 |
 | 权限反例 | 在禁用 GitHub 凭据的 Git 中，公开代码仓可读，私有文档仓要求登录。工作台的代码可读、文档拒绝、热缓存屏蔽和历史正文屏蔽由受控双凭据夹具验证。本机已配置的 GitHub 验收凭据都可读私有文档仓，真实 GitHub 下的仅代码凭据登录仍待补验。 |
+
+从代码仓根目录运行默认 ripgrep，命中独立检出的活动 Change 并排除归档；Git 忽略文档检出，原 Specs 目录无变更。最终候选通过 TypeScript、Next.js 生产构建、应用测试 477 项和 SpecTrail 测试 23 项。隔离工作台使用真实 GitHub 授权，从 Chrome 打开已归档 Change、核对发布 PR #86 并读取 Draft 返工后新增的正文。测试会话已退出并复查为匿名。

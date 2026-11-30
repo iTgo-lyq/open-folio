@@ -49,7 +49,8 @@
     },
     "T5": {
       "title": "在当前仓库完成真实 GitHub 双仓验收",
-      "status": "doing"
+      "status": "done",
+      "verification": "Private GitHub main and isolated PRs #85/#86 verified through init, push guard, archive rework, merge, release and cleanup; authenticated browser smoke, typecheck, build, 477 app and 23 CLI tests passed. See execution.md for the credential coverage limitation."
     }
   },
   "closure": {},
