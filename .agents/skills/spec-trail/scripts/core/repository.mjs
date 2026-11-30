@@ -2,9 +2,10 @@ import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { validateChange, validateWorkflow } from "./state-schema.mjs";
+import { fetchDocuments, openDocuments, sameDocumentSource, verifyDocumentTree } from "./document-storage.mjs";
 import { changeLocation, routeCatalog, validBranchName, parentBranch, parentArchive, sourceOwnership, resolvePlanningRoute, planningRecord, matchesCancellation } from "./routing.mjs";
 
-export function repository(cwd = ".") {
+export function gitCheckout(cwd = ".") {
   const git = (args) =>
     execFileSync("git", ["-C", resolve(cwd), "--literal-pathspecs", ...args], {
       encoding: "utf8",
@@ -12,23 +13,39 @@ export function repository(cwd = ".") {
       maxBuffer: 32 * 1024 * 1024,
     }).trimEnd();
   const root = git(["rev-parse", "--show-toplevel"]);
-  const workflow = join(root, "docs/project/workflow.json");
-  if (!existsSync(workflow))
-    throw Error("SpecTrail is not set up here (docs/project/workflow.json is missing); follow .agents/skills/spec-trail/references/setup/setup.md");
-  const config = JSON.parse(readFileSync(workflow, "utf8"));
-  const issues = validateWorkflow(config);
-  if (issues.length) throw Error(`Invalid workflow.json: ${issues.join("; ")}`);
   let branch = null;
   try {
     branch = git(["symbolic-ref", "--quiet", "--short", "HEAD"]);
   } catch {}
   return {
     root,
-    config,
     branch,
     git,
     common: git(["rev-parse", "--path-format=absolute", "--git-common-dir"]),
   };
+}
+
+export function repository(cwd = ".") {
+  const checkout = gitCheckout(cwd);
+  const workflow = join(checkout.root, "docs/project/workflow.json");
+  if (!existsSync(workflow))
+    throw Error("SpecTrail is not set up here (docs/project/workflow.json is missing); follow .agents/skills/spec-trail/references/setup/setup.md");
+  return { ...checkout, config: parseWorkflow(readFileSync(workflow, "utf8")) };
+}
+
+function parseWorkflow(json) {
+  const config = JSON.parse(json);
+  const issues = validateWorkflow(config);
+  if (issues.length) throw Error(`Invalid workflow.json: ${issues.join("; ")}`);
+  return config;
+}
+
+export function workflowAt(repo, ref) {
+  const path = "docs/project/workflow.json";
+  const entry = repo.git(["ls-tree", ref, "--", path]);
+  if (!entry) return null;
+  if (!/^100(?:644|755) blob /.test(entry)) throw Error(`Expected a regular workflow.json at ${ref}`);
+  return parseWorkflow(repo.git(["show", `${ref}:${path}`]));
 }
 
 export function revision(repo, ref) {
@@ -68,6 +85,7 @@ export function fetchBranch(repo, branch) {
 }
 
 export function recordsAt(repo, ref, id) {
+  const prefix = repo.external ? "" : "docs/project/";
   const rows = repo
     .git([
       "ls-tree",
@@ -75,15 +93,15 @@ export function recordsAt(repo, ref, id) {
       "--full-tree",
       ref,
       "--",
-      "docs/project/changes/",
-      "docs/project/archive/",
+      prefix + "changes/",
+      prefix + "archive/",
     ])
     .split("\0");
   return rows.flatMap((row) => {
     const tab = row.indexOf("\t");
     if (tab < 0) return [];
     const path = row.slice(tab + 1),
-      location = changeLocation(path);
+      location = changeLocation(path, repo.external);
     if (!location || (id && location.id !== id)) return [];
     const [mode, kind, blob] = row.slice(0, tab).split(" ");
     let state = null,
@@ -125,14 +143,21 @@ export function collaborationCatalog(
     throw Error(
       "The collaboration configuration is invalid or disagrees with this checkout; complete Setup first",
     );
-  const entries = recordsAt(repo, commit);
+  if (!sameDocumentSource(repo.config.changeStorage, config.changeStorage))
+    throw Error("This checkout disagrees with the collaboration branch's changeStorage.");
+  const documents = config.changeStorage ? openDocuments(repo, config.changeStorage) : null;
+  const documentCommit = documents && (refresh ? fetchDocuments(documents) : revision(documents, documents.ref));
+  if (documents && !documentCommit) throw Error("Sync the document branch with documents sync first.");
+  if (documents && !refresh) verifyDocumentTree(documents, documentCommit);
+  const entries = recordsAt(documents ?? repo, documentCommit ?? commit);
   return {
     branch: name,
     ref,
     commit,
     config,
+    ...(documents ? { documents: { ...documents, commit: documentCommit } } : {}),
     entries,
-    routes: routeCatalog(entries, name, config.releaseBranch),
+    routes: routeCatalog(entries, name, config.releaseBranch, !!documents),
     freshness: ref.startsWith("refs/heads/")
       ? "local-only"
       : refresh
@@ -147,6 +172,16 @@ export function routedRecord(repo, catalog, id, { refresh = false } = {}) {
     throw Error(`Change ${id} is not registered on ${catalog.branch}`);
   if (route.errors.length) throw Error(`${id}: ${route.errors.join("; ")}`);
   const centralEntry = catalog.entries.find(row => row.id === id);
+  if (catalog.documents) return {
+    ...centralEntry,
+    branch: route.branch,
+    commit: catalog.documents.commit,
+    sourceRef: catalog.documents.ref,
+    entryPath: route.entryPath,
+    entryCommit: catalog.documents.commit,
+    errors: validateChange(centralEntry.state),
+    freshness: catalog.freshness,
+  };
   const hasParentTarget = route.kind === 'target' && route.parent &&
     centralEntry?.state?.status !== "cancelled";
   let unstartedChild = false;
@@ -243,5 +278,12 @@ export function deliveryTarget(repo, catalog, state, {refresh = false} = {}) {
   if (!record.archived && record.branch === catalog.branch)
     throw Error(`Child ${state.id}: parent has not actually been handed off`);
   const branch = parentBranch(state, record.state, catalog.branch, catalog.config.releaseBranch);
+  if (catalog.documents) {
+    const source = `refs/remotes/origin/${branch}`;
+    const tip = refresh && remoteBranch(repo, branch) ? fetchBranch(repo, branch) : revision(repo, source);
+    if (tip) return { branch, readBranch: branch, commit: tip, ref: source, parent: record.state };
+    if (!record.archived) throw Error(`Child ${state.id}: parent code branch is unavailable`);
+    return { branch, readBranch: catalog.branch, commit: catalog.commit, ref: catalog.ref, parent: record.state };
+  }
   return {branch, readBranch: record.branch, commit: record.commit, ref: record.sourceRef, parent: record.state};
 }

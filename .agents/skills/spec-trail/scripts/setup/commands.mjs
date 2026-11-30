@@ -3,6 +3,21 @@
 import { define } from "../define.mjs";
 
 export const commands = {
+  init: define(async (values) => (await import("../documents.mjs")).setupDocuments(values), {
+    summary: "Initialize the configured independent document checkout and local hooks",
+    optional: ["repo"],
+    example: "--repo .",
+  }),
+  "post-checkout": define(async (values) => (await import("../documents.mjs")).checkoutDocuments(values), {
+    summary: "Initialize or fast-forward documents after checkout or worktree add",
+    required: ["commit", "kind"],
+    optional: ["repo"],
+    example: '--commit "$2" --kind "$3"',
+  }),
+  "pre-push": define(async (values) => (await import("../documents.mjs")).checkDocumentPush(values), {
+    summary: "Verify that the document commits for the code refs on stdin are published",
+    optional: ["repo"],
+  }),
   check: define(async (values) => (await import("./check-setup.mjs")).runSetupCheck(values), {
     summary: "Read-only readiness check of workflow, branches, validator resources and hook entry; exit 1 when not ready",
     optional: ["repo"],

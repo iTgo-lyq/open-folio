@@ -15,3 +15,4 @@ next-env.d.ts
 packages/ui/dist/
 dist/
 .cache/
+/docs/project/specs/.changes/

@@ -33,6 +33,8 @@ description: 管控项目需求澄清、技术方案、计划、执行、验收�
 
 工程文档统一放在根目录 `docs/project/`。
 
+若 `workflow.json.changeStorage` 指定独立文档仓库，`workflow.json` 和 Specs 仍在代码仓库。每个代码工作区的 `docs/project/specs/.changes/` 是自己的文档检出，根目录保存 `changes/` 与 `archive/`，所有检出跟踪配置中的同一远端分支。按[独立文档接入](./references/setup/setup.md#独立文档仓库)初始化和配置 hooks。日常搜索包含当前检出的 `changes/`，归档按需查找。用 `documents status` 定位材料与本地状态，用 `documents sync` 安全快进，用 `documents commit --change <id> --message <说明>` 和 `documents push` 发布检查点。
+
 | 位置（相对 `docs/project/`） | 职责 |
 | --- | --- |
 | `workflow.json` | 集成分支、发布分支与项目配置 |

@@ -18,6 +18,7 @@ import { randomUUID } from "node:crypto";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { define } from "../define.mjs";
 import { withStateLock } from "../core/lock.mjs";
+import { advanceDocuments, documentAncestor } from "../core/document-storage.mjs";
 import { closedRecord } from "../core/routing.mjs";
 import { changeIntegration } from "../core/github-prs.mjs";
 import { validateChange, validateWorkflow } from "../core/state-schema.mjs";
@@ -33,7 +34,7 @@ export const changeIdPattern = /^[a-z0-9]+(-[a-z0-9]+)*$/;
 export const stages = ["requirement", "technical", "plan", "execution", "close"];
 export const stateNotes = [
   "Plan on the integration branch; after handoff, run on the registered work branch.",
-  "Commands change only local files in docs/project/ and never commit or push.",
+  "Changes are written to the configured local checkout. State commands never commit or push.",
 ];
 
 /** Resolve the repository, collaboration catalog and local records of a Change without locking. */
@@ -51,7 +52,12 @@ export function locate(opts, { refresh }) {
       stdio: ["ignore", "pipe", "pipe"],
       maxBuffer: 16 * 1024 * 1024,
     }).trim();
-  const root = git(["rev-parse", "--show-toplevel"]);
+  const repo = repository(cwd);
+  const catalog = collaborationCatalog(repo, { refresh, local: repo.branch === repo.config.integrationBranch });
+  const documents = catalog.documents;
+  const root = documents?.root ?? repo.root;
+  const recordsGit = documents?.git ?? git;
+  const prefix = documents ? "" : "docs/project/";
   // Reject symlinks in every component, not only the final JSON file.
   const safe = (path) => {
     const absolute = resolve(root, path),
@@ -70,10 +76,10 @@ export function locate(opts, { refresh }) {
   };
   const records = () =>
     ["changes", "archive"].flatMap((kind) => {
-      const dir = safe(`docs/project/${kind}`);
+      const dir = safe(prefix + kind);
       if (!existsSync(dir)) return [];
       return readdirSync(dir).flatMap((name) => {
-        const file = safe(`docs/project/${kind}/${name}/change.json`);
+        const file = safe(`${prefix}${kind}/${name}/change.json`);
         if (!existsSync(file)) return [];
         let state;
         try {
@@ -84,16 +90,14 @@ export function locate(opts, { refresh }) {
         return [{ file, state, archived: kind === "archive" }];
       });
     });
-  safe("docs/project/workflow.json");
-  const repo = repository(root);
-  const catalog = collaborationCatalog(repo, { refresh, local: repo.branch === repo.config.integrationBranch });
+  if (!documents) safe("docs/project/workflow.json");
   const route = catalog?.routes.find((entry) => entry.id === id);
   if (route?.kind === "target" && !["delete", "mark"].includes(opts.mode))
     routedRecord(repo, catalog, id, { refresh });
   return {
-    opts, need, id, cwd, git, root, safe, records, repo, catalog, route,
+    opts, need, id, cwd, git, recordsGit, root, safe, records, repo, catalog, route, documents, prefix,
     matches: records().filter((r) => r.state.id === id),
-    liveDir: safe(`docs/project/changes/${id}`),
+    liveDir: safe(`${prefix}changes/${id}`),
   };
 }
 
@@ -121,7 +125,14 @@ export function stateCommand(summary, { run, initial, restore = false, collabora
 async function runState(spec, opts) {
   const ctx = locate(opts, { refresh: !opts["dry-run"] });
   assert(ctx.matches.length <= 1, "Duplicate Change id; resolve the source records first");
-  return withStateLock(ctx.repo.common, ctx.root, async () => {
+  const working = ctx.documents ?? ctx.repo;
+  return withStateLock(working.common, working.root, async () => {
+    if (ctx.documents && !opts["dry-run"]) {
+      const result = advanceDocuments(ctx.documents, ctx.documents.commit);
+      assert(result !== "local-edits" && (result !== "local-commits" ||
+        documentAncestor(ctx.documents, ctx.documents.commit, "HEAD")),
+      "The document checkout is behind or diverged; preserve local work and sync before changing state.");
+    }
     ctx.name = spec.name;
     await open(ctx, spec);
     await spec.run(ctx);
@@ -135,7 +146,7 @@ async function open(ctx, spec) {
   const { id, git, root, safe, repo, catalog, route, liveDir } = ctx;
   const creating = !!spec.initial;
   const branch = git(["symbolic-ref", "--short", "HEAD"]);
-  const config = readJson(safe("docs/project/workflow.json"));
+  const config = ctx.documents ? repo.config : readJson(safe("docs/project/workflow.json"));
   const central = spec.collaboration && ["mark", "delete"].includes(ctx.opts.mode);
   assert(!central || branch === config.integrationBranch, "Use the collaboration branch for this cancellation step");
   assert(!validateWorkflow(config).length, "Invalid workflow.json");
@@ -214,14 +225,14 @@ export function checkInvariants({ id, state, branch, config }) {
   else assert(!state.children?.length, "Only xlarge can have children");
 }
 
-export function archiveDestination({ safe, id }, date) {
+export function archiveDestination({ safe, id, prefix }, date) {
   assert(
     /^\d{4}-\d{2}-\d{2}$/.test(date) &&
       Number.isFinite(Date.parse(`${date}T00:00:00Z`)) &&
       new Date(`${date}T00:00:00Z`).toISOString().startsWith(date),
     "Use a valid YYYY-MM-DD date in the user timezone",
   );
-  const directory = safe(`docs/project/archive/${date}-${id}`);
+  const directory = safe(`${prefix}archive/${date}-${id}`);
   assert(!existsSync(directory), "Archive destination already exists");
   return directory;
 }
@@ -229,11 +240,12 @@ export function archiveDestination({ safe, id }, date) {
 // Write the new state atomically through a temporary file. Archive and restore
 // move the whole directory; a task retry also repairs the staged copy.
 function write(ctx) {
-  const { opts, name, git, cwd, root, safe, file, original, state, liveDir, restoring, archiveDir, archiveCopies, indexRecovery, availability } = ctx;
+  const { opts, name, git, recordsGit, cwd, root, safe, file, original, state, liveDir, restoring, archiveDir, archiveCopies, indexRecovery, availability } = ctx;
   const result = {
     command: name,
     dryRun: opts["dry-run"],
     path: relative(root, archiveDir ? join(archiveDir, "change.json") : restoring ? join(liveDir, "change.json") : file),
+    ...(ctx.documents ? { documentRoot: root } : {}),
     ...(ctx.deleteChange ? { deleted: true } : { state }),
     ...(availability.length ? { availability } : {}),
   };
@@ -244,7 +256,7 @@ function write(ctx) {
   );
   if (ctx.deleteChange) {
     assert(git(["symbolic-ref", "--short", "HEAD"]) === ctx.branch, "Branch changed during the operation");
-    git(["rm", "-r", "--", relative(root, liveDir)]);
+    recordsGit(["rm", "-r", "--", relative(root, liveDir)]);
     result.next = "Commit and push the deleted collaboration entry.";
     return result;
   }
@@ -267,15 +279,15 @@ function write(ctx) {
     assert(git(["symbolic-ref", "--short", "HEAD"]) === ctx.branch, "Branch changed during the operation");
     if (indexRecovery) {
       assert(
-        git(["ls-files", "--stage", "--", relative(root, file)]) === indexRecovery.indexed,
+        recordsGit(["ls-files", "--stage", "--", relative(root, file)]) === indexRecovery.indexed,
         "Index changed during task recovery",
       );
-      const blob = execFileSync("git", ["-C", cwd, "hash-object", "-w", "--stdin"], {
+      const blob = ctx.documents ? recordsGit(["hash-object", "-w", "--stdin"], indexRecovery.content) : execFileSync("git", ["-C", cwd, "hash-object", "-w", "--stdin"], {
         input: indexRecovery.content,
         encoding: "utf8",
         stdio: ["pipe", "pipe", "pipe"],
       }).trim();
-      git(["update-index", "--cacheinfo", indexRecovery.mode, blob, relative(root, file)]);
+      recordsGit(["update-index", "--cacheinfo", indexRecovery.mode, blob, relative(root, file)]);
       updatedBlob = blob;
     }
     if (archiveDir) {
@@ -290,7 +302,7 @@ function write(ctx) {
           closeSync(descriptor);
         }
       }
-      mkdirSync(safe("docs/project/archive"), { recursive: true });
+      mkdirSync(safe(ctx.prefix + "archive"), { recursive: true });
       renameSync(liveDir, archiveDir);
       try {
         renameSync(join(archiveDir, relative(liveDir, temporary)), join(archiveDir, "change.json"));
@@ -311,8 +323,8 @@ function write(ctx) {
   } catch (error) {
     for (const path of copiedFiles.reverse()) rmSync(path, { force: true });
     for (const path of createdDirectories.reverse()) rmdirSync(path);
-    if (updatedBlob && git(["rev-parse", `:${relative(root, file)}`]) === updatedBlob)
-      git(["update-index", "--cacheinfo", indexRecovery.mode, indexRecovery.blob, relative(root, file)]);
+    if (updatedBlob && recordsGit(["rev-parse", `:${relative(root, file)}`]) === updatedBlob)
+      recordsGit(["update-index", "--cacheinfo", indexRecovery.mode, indexRecovery.blob, relative(root, file)]);
     throw error;
   } finally {
     rmSync(temporary, { force: true });

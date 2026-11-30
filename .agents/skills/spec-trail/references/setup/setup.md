@@ -1,5 +1,22 @@
 # 接入 SpecTrail
 
+## 独立文档仓库
+
+在代码仓库已提交的 `docs/project/workflow.json` 增加 `changeStorage`，填写文档仓库的 GitHub HTTPS 地址及已有分支，例如 `{"repository":"https://github.com/example/project-changes","branch":"main"}`。文档仓库保留一条长期分支，根目录的材料按 `changes/` 与 `archive/` 组织。空仓可先建立一次空树初始化提交。既有同仓记录需要在独立启用前单独完成迁移评估。
+
+代码仓库忽略 `/docs/project/specs/.changes/`。使用 ripgrep 的项目可以在 `.ignore` 中加入 `!/docs/project/specs/.changes/`、`/docs/project/specs/.changes/archive/`，日常搜索包含活动 Change 并排除归档。保留既有代码提交检查。
+
+在每个新的代码 clone 中运行 `cli setup init`。它创建该工作区的普通文档检出，对已有匹配检出可重复执行。默认 Git hooks 目录中缺少入口时安装 `post-checkout` 与 `pre-push`。有自管 hooks 时，在现有入口串联下列命令，保留参数和 `pre-push` 的输入，校验失败时终止代码推送。
+
+```sh
+# post-checkout
+node .agents/skills/spec-trail/cli.mjs setup post-checkout --commit "$2" --kind "$3" >/dev/null
+# pre-push
+node .agents/skills/spec-trail/cli.mjs setup pre-push >/dev/null
+```
+
+`git worktree add` 在检出代码后同步初始化新工作区的文档检出。后续检出安全快进，保留本地改动和分叉。初始化失败时保留代码工作区，可从该工作区重跑 `setup init`。`setup check` 只读报告本机配置与入口。使用双仓夹具或隔离测试分支核实 hooks 实际执行、文档推送检查和失败重试。
+
 接入时配置集成分支和发布分支，准备主工作区，检查环境并接通提交校验。常规 Change 推进回到主 skill。
 
 SpecTrail 提供校验脚本、调用命令和只读 setup 检查。用户或业务项目的 Agent 根据项目现有流程完成 hook 接入，SpecTrail 不规定 hook 目录或管理工具。Change 创建与状态更新遵循[主 skill 的写入状态](../../SKILL.md#写入状态)。

@@ -26,7 +26,9 @@
   "tasks": {
     "T1": {
       "title": "建立独立文档来源与本地状态操作",
-      "status": "doing"
+      "status": "done",
+      "verification": "SpecTrail 22 项测试与 npm run typecheck 通过，覆盖真实 Git hooks 与双仓状态操作。",
+      "commitTitle": "single-branch-change-storage T1: add per-worktree document storage"
     },
     "T2": {
       "title": "跑通跨仓库开发与代码 PR 交付",

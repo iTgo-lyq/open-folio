@@ -53,7 +53,7 @@ function stageAfterResize(state, size) {
 
 // Prefer the local working copy on the owning branch; otherwise read the pushed record.
 function show(opts) {
-  const { root, repo, catalog, route, matches, id } = locate(opts, { refresh: false });
+  const { root, repo, catalog, route, matches, id, documents } = locate(opts, { refresh: false });
   if (route?.errors.length) throw Error(route.errors.join("; "));
   const local =
     (!route || (route.kind !== "archive" && route.branch === repo.branch &&
@@ -66,14 +66,15 @@ function show(opts) {
   if (local && local.length === 1 && (route || repo.branch === repo.config.integrationBranch))
     return {
       path: relative(root, local[0].file),
+      ...(documents ? { documentRoot: root } : {}),
       state: local[0].state,
       errors: validateChange(local[0].state),
       source: "working-tree",
       branch: repo.branch,
-      entryCommit: catalog.commit,
+      entryCommit: documents?.commit ?? catalog.commit,
       freshness: catalog.freshness,
     };
-  return { ...routedRecord(repo, catalog, id), source: "pushed-record" };
+  return { ...routedRecord(repo, catalog, id), ...(documents ? { documentRoot: root } : {}), source: "pushed-record" };
 }
 
 function cancel(ctx) {
