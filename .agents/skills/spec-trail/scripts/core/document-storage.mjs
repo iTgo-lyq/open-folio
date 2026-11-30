@@ -41,10 +41,13 @@ function mount(repo) {
 
 export function openDocuments(repo, config = repo.config.changeStorage) {
   if (!config) throw Error("This project does not use an independent document repository.");
-  const root = mount(repo);
+  return openDocumentCheckout(repo.root, mount(repo), config);
+}
+
+export function openDocumentCheckout(codeRoot, root, config) {
   if (!lstatSync(join(root, ".git"), { throwIfNoEntry: false })?.isDirectory())
     throw Error("Initialize an independent document checkout with setup init: " + root);
-  const call = documentGit(repo.root);
+  const call = documentGit(codeRoot);
   const git = (args, input) => call(args, root, input);
   if (git(["rev-parse", "--show-toplevel"]) !== realpathSync(root))
     throw Error("Expected an independent checkout: " + root);

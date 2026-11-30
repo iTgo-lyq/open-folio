@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { changePullRequests, integrationEvidence, sourcePullRequests } from './integration-records.mjs';
+import { changePullRequests, inspectExternalIntegration, integrationEvidence, sourcePullRequests } from './integration-records.mjs';
 import { deliveryTarget } from './repository.mjs';
 
 const assert = (value, message) => { if (!value) throw Error(message); };
@@ -45,6 +45,8 @@ export async function githubPullRequests(repo, base, request = args => execFileS
         (p.merge_commit_sha === null || sha(p.merge_commit_sha)), 'Incomplete or inconsistent GitHub PR records');
       seen.add(p.number);
       pullRequests.push({number:p.number,state:p.merged_at ? 'merged' : p.state,
+        ...(typeof p.draft === 'boolean' ? { draft: p.draft } : {}),
+        ...(Object.hasOwn(p, 'auto_merge') ? { autoMerge: p.auto_merge !== null } : {}),
         base:{repositoryId:String(p.base.repo.id),branch:p.base.ref,commit:p.base.sha},
         head:{repositoryId:p.head.repo ? String(p.head.repo.id) : null,branch:p.head.ref,commit:p.head.sha},
         mergeCommit:p.merged_at ? p.merge_commit_sha : null});
@@ -54,8 +56,31 @@ export async function githubPullRequests(repo, base, request = args => execFileS
   return {repositoryId:String(repository.id),pullRequests};
 }
 
+async function externalDelivery(repo, catalog, state, read) {
+  const target = deliveryTarget(repo, catalog, state, { refresh: true });
+  const { repositoryId, pullRequests } = await read(repo, target.branch);
+  const related = sourcePullRequests(pullRequests, {repositoryId, integrationBranch:target.branch, branch:state.branch});
+  const candidate = state.closure?.archive?.codeCommit;
+  const matches = candidate ? related.filter((pr) => pr.head.commit === candidate) : [];
+  let integration = await integrationEvidence(async (before, after) => {
+    try { repo.git(['merge-base','--is-ancestor',before,after]); return true; }
+    catch (error) { if (error.status === 1) return false; throw error; }
+  }, target.commit, matches);
+  if (integration.status === 'found') {
+    const metadata = await inspectExternalIntegration(async args => repo.git(args), integration.commit,
+      candidate, state.closure.archive.path);
+    if (metadata.status !== 'found') integration = metadata;
+  }
+  const open = related.filter(pr => pr.state === 'open');
+  return { target, integration, open };
+}
+
 export async function changeDelivery(repo, catalog, id, branch, read = githubPullRequests) {
   const state = catalog.entries.find(row => row.id === id)?.state;
+  if (catalog.documents) {
+    assert(state?.branch === branch, 'The document Change does not own this code branch');
+    return externalDelivery(repo, catalog, state, read);
+  }
   const central = await read(repo,catalog.branch);
   const direct = changePullRequests(central.pullRequests,{repositoryId:central.repositoryId,integrationBranch:catalog.branch,id,branch});
   let target = {branch:catalog.branch, readBranch:catalog.branch, commit:catalog.commit, ref:catalog.ref};

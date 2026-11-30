@@ -32,7 +32,9 @@
     },
     "T2": {
       "title": "跑通跨仓库开发与代码 PR 交付",
-      "status": "doing"
+      "status": "done",
+      "verification": "双 bare 档案、Draft 返工、PR 校验与清理夹具通过，27 项同仓集成测试和类型检查通过。",
+      "commitTitle": "single-branch-change-storage T2: bind archives to code delivery"
     },
     "T3": {
       "title": "支持工作台从文档仓库安全读取",

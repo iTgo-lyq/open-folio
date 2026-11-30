@@ -1,6 +1,7 @@
 // close group: overall verification, acceptance, Specs sync and archive, in order.
 import { relative } from "node:path";
 import { pinPreviews } from "../prototype/hooks.mjs";
+import { remoteBranch } from "../core/repository.mjs";
 import { archiveDestination, assert, stateCommand, stateNotes } from "./context.mjs";
 import { requireConfirmations, requireDelivered, requireDocs, requireStage, requireTaskOrder, unblocked } from "./guards.mjs";
 
@@ -89,12 +90,13 @@ export const commands = {
       recordStep(ctx, "specs", ctx.opts.result);
     },
   }),
-  archive: stateCommand("Move the Change to docs/project/archive/<date>-<id> and mark it completed (not on the integration branch)", {
+  archive: stateCommand("Move the Change to the configured archive and mark it completed (not on the integration branch)", {
     required: ["date", "summary"],
-    optional: ["availability-note"],
+    optional: ["availability-note", "code-commit"],
     help: {
       date: { value: "YYYY-MM-DD", text: "Archive date in the user's timezone" },
       summary: { value: "text", text: "What was accepted, synced and archived" },
+      "code-commit": { value: "sha", text: "Published code HEAD (required with changeStorage)" },
     },
     notes: ["Then commit, push and run integration preflight."],
     example: " --date 2026-01-31 --summary '验收通过，Specs 已同步'",
@@ -109,9 +111,16 @@ export const commands = {
       await completeTasks(ctx);
       requireTaskOrder(ctx);
       const archiveDir = archiveDestination(ctx, need("date"));
-      recordStep(ctx, "archive", "done", { path: relative(root, archiveDir) });
+      const codeCommit = ctx.documents ? need("code-commit") : undefined;
+      if (ctx.documents) {
+        assert(!ctx.state.previews?.length, "Fixed Change prototypes are not supported for independent documents");
+        assert(!ctx.git(["status", "--porcelain", "--untracked-files=all"]), "Commit code and Specs before archiving");
+        assert(ctx.git(["rev-parse", "HEAD"]) === codeCommit && remoteBranch(ctx.repo, branch) === codeCommit,
+          "Archive requires the exact verified and published code HEAD");
+      } else assert(ctx.opts["code-commit"] === undefined, "--code-commit requires independent document storage");
+      recordStep(ctx, "archive", "done", { path: relative(root, archiveDir), ...(codeCommit ? { codeCommit } : {}) });
       ctx.archiveDir = archiveDir;
-      ctx.archiveCopies.push(...pinPreviews(ctx, archiveDir));
+      if (!ctx.documents) ctx.archiveCopies.push(...pinPreviews(ctx, archiveDir));
       ctx.state.status = "completed";
     },
   }),

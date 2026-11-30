@@ -2,6 +2,14 @@
 
 进入 execution 后读取本说明，覆盖任务实施、关闭、合入、清理与正式发布。状态、确认、返工与提交推送规则见[主 skill](../../SKILL.md)，文中 `cli …` 同主 skill。
 
+## 独立文档仓库的交付
+
+已提交的文档检查点先通过 `documents push` 发布。推送已验证的代码与 Specs 后，使用状态命令记录任务完成，执行 `documents commit --change <id> --message <说明>` 并发布。代码推送成功但文档失败时，从已推代码和最新文档状态继续。文档分支保留普通快进推送。非快进时核对当前增量，同一 Change 需基于最新状态重做语义操作。
+
+关闭时用 `close archive --code-commit <已推代码 HEAD>` 将验收过的候选写入归档。提交完整目录移动并推送，运行 `integration preflight`。PR 使用同一代码仓库的登记源和目标，合并时固定预检确认的 PR head。返工先确认尚未合入，禁用自动合并并确认 PR 是 Draft，再恢复文档归档。重新归档后重跑实时预检和项目已接入的检查。使用 `integration cleanup` 核对对应文档检出的未发布工作后清理。
+
+受信 CI 或受信本地校验器可以将已定向获取的文档分支作为数据传入 `setup check-pr --documents-repo <文档检出> --documents-revision <远端提交>`。现有 CI 规则继续适用。对受限文档仓库，凭据只授予受信校验器，不执行 PR 中的代码或文档脚本。
+
 ## 执行
 
 开始前按[核对状态](../../SKILL.md#核对状态)核对状态与有效确认，读取本任务相关的 Requirement、Technical、Plan、Execution、Specs 和项目规则。

@@ -1,4 +1,4 @@
-import { readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { prepare, register, recover, associate } from "./publishing.mjs";
 import { uploadToOpenFolio } from "./openfolio-client.mjs";
@@ -7,6 +7,9 @@ const read = path => JSON.parse(readFileSync(path, "utf8"));
 
 export async function runPrototypePublication(command, values) {
   const root = resolve(values.repo ?? ".");
+  const workflow = resolve(root, "docs/project/workflow.json");
+  if (values.change && existsSync(workflow) && read(workflow).changeStorage)
+    throw Error("Fixed Change prototypes are not supported for independent documents.");
   switch (command) {
     case "prepare": {
       const request = prepare(root, values.directory, read(values.entries), values.repository, values.package);

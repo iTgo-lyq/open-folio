@@ -41,8 +41,12 @@ export const commands = {
   }),
   "check-pr": define(async (values) => (await import("./check-pr.mjs")).runCheckPullRequest(values), {
     summary: "Require valid completed archives for a pull request (archive CI)",
-    optional: ["event", "repo"],
-    help: { event: { value: "file", text: "GitHub pull_request event JSON (default: GITHUB_EVENT_PATH)" } },
+    optional: ["event", "repo", "documents-repo", "documents-revision"],
+    help: {
+      event: { value: "file", text: "GitHub pull_request event JSON (default: GITHUB_EVENT_PATH)" },
+      "documents-repo": { value: "path", text: "Authorized independent document checkout" },
+      "documents-revision": { value: "sha", text: "Exact fetched commit of the configured document branch" },
+    },
     example: '--event "$GITHUB_EVENT_PATH"',
   }),
 };

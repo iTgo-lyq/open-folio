@@ -20,7 +20,7 @@ import { define } from "../define.mjs";
 import { withStateLock } from "../core/lock.mjs";
 import { advanceDocuments, documentAncestor } from "../core/document-storage.mjs";
 import { closedRecord } from "../core/routing.mjs";
-import { changeIntegration } from "../core/github-prs.mjs";
+import { changeDelivery, changeIntegration } from "../core/github-prs.mjs";
 import { validateChange, validateWorkflow } from "../core/state-schema.mjs";
 import { collaborationCatalog, deliveryTarget, repository, routedRecord } from "../core/repository.mjs";
 
@@ -156,7 +156,7 @@ async function open(ctx, spec) {
   if (route) {
     assert(!route.errors.length, route.errors.join("; "));
     assert(
-      (central || route.branch === branch) && route.kind !== "archive",
+      (central || route.branch === branch) && (route.kind !== "archive" || (ctx.documents && spec.restore)),
       `Use the registered Change branch ${route.branch}; inherited entries are read-only`,
     );
   } else assert(branch === config.integrationBranch, "Register this Change on the collaboration branch before writing it");
@@ -187,20 +187,27 @@ async function open(ctx, spec) {
   if (restoring) {
     assert(!existsSync(liveDir), "The active Change directory already exists");
     assert(closedRecord(state, relative(root, dirname(file))), "Only valid completed archives can be restored");
-    assert(!catalog.routes.some((entry) => entry.id === id && entry.kind === "archive"), "Integrated archives are read-only");
+    assert(ctx.documents || !catalog.routes.some((entry) => entry.id === id && entry.kind === "archive"), "Integrated archives are read-only");
     const delivered = routedRecord(repo, catalog, id, { refresh: true });
     assert(!delivered.archived || delivered.branch === state.branch, "Integrated archives are read-only");
     const target = deliveryTarget(repo, catalog, state, { refresh: true });
     let included = false;
     try {
-      git(["merge-base", "--is-ancestor", "HEAD", target.commit]);
+      git(["merge-base", "--is-ancestor", ctx.documents ? state.closure.archive.codeCommit : "HEAD", target.commit]);
       included = true;
     } catch (error) {
       if (error.status !== 1) throw error;
     }
     assert(!included, "Source commits are already included in the integration branch");
-    const integration = await changeIntegration(repo, catalog, id, state.branch);
-    assert(integration.status === "missing", "Integrated or unverifiable PR deliveries are read-only");
+    if (ctx.documents) {
+      const delivery = await changeDelivery(repo, catalog, id, state.branch);
+      assert(delivery.integration.status === "missing", "Integrated or unverifiable PR deliveries are read-only");
+      assert(delivery.open.every(pr => pr.draft === true && pr.autoMerge === false),
+        "Disable auto-merge and convert the open code PR to Draft before restoring its document archive");
+    } else {
+      const integration = await changeIntegration(repo, catalog, id, state.branch);
+      assert(integration.status === "missing", "Integrated or unverifiable PR deliveries are read-only");
+    }
   } else assert(state.status === "active", "Only active Changes can be modified");
   ctx.recordDir = restoring ? dirname(file) : liveDir;
 }
@@ -329,7 +336,9 @@ function write(ctx) {
   } finally {
     rmSync(temporary, { force: true });
   }
-  result.next = archiveDir && state.status === "cancelled"
+  result.next = ctx.documents && archiveDir && state.status === "cancelled"
+    ? "Commit and push the cancelled archive with documents commit and documents push."
+    : archiveDir && state.status === "cancelled"
     ? ctx.branch === ctx.config.integrationBranch
       ? "Commit and push the cancelled archive on the collaboration branch."
       : "Commit and push the cancelled archive, then use change cancel --mode mark on the collaboration branch."

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -21,7 +21,7 @@ test("each checked-out code worktree owns documents; code push checks the source
   const run = (cwd, cmd, args, expected = 0) => {
     const result = spawnSync(cmd, args, { cwd, env, encoding: "utf8" });
     assert.equal(result.status, expected, cmd + " " + args.join(" ") + "\n" + result.stderr + result.stdout);
-    return result.stdout.trim() + result.stderr.trim();
+    return result.stdout.trim() + (expected === 0 ? "" : result.stderr.trim());
   };
   const git = (cwd, args, expected) => run(cwd, "git", args, expected);
   const write = (root, path, content) => {
@@ -34,9 +34,11 @@ test("each checked-out code worktree owns documents; code push checks the source
   const codeOrigin = join(directory, "code.git");
   const author = join(directory, "author");
   const remote = "https://github.com/example/my-docs";
+  const codeRemote = "https://github.com/example/my-code";
   git(directory, ["config", "--file", config, "user.name", "SpecTrail Fixture"]);
   git(directory, ["config", "--file", config, "user.email", "fixture@example.invalid"]);
   git(directory, ["config", "--file", config, "url." + docOrigin + ".insteadOf", remote]);
+  git(directory, ["config", "--file", config, "url." + codeOrigin + ".insteadOf", codeRemote]);
   git(directory, ["init", "--bare", "--initial-branch=main", docOrigin]);
   git(directory, ["init", "--bare", "--initial-branch=develop", codeOrigin]);
   git(directory, ["clone", docOrigin, author]);
@@ -50,7 +52,7 @@ test("each checked-out code worktree owns documents; code push checks the source
     schemaVersion: 3, integrationBranch: "develop", releaseBranch: "main",
     changeStorage: { repository: remote, branch: "main" },
   });
-  git(repo, ["remote", "add", "origin", codeOrigin]);
+  git(repo, ["remote", "add", "origin", codeRemote]);
   git(repo, ["add", "."]);
   git(repo, ["commit", "-m", "Configure document storage"]);
   git(repo, ["config", "core.hooksPath", ".githooks"]);
@@ -83,4 +85,81 @@ test("each checked-out code worktree owns documents; code push checks the source
   git(repo, ["push", "origin", "change/hello"]);
   git(repo, ["add", "-A"]);
   assert.equal(git(repo, ["diff", "--cached", "--name-only"]), "");
+
+  cli(repo, ["change", "create", "--change", "delivery", "--title", "Delivery", "--size", "small"]);
+  cli(repo, ["task", "add", "--change", "delivery", "--title", "Implement"]);
+  write(join(repo, mount), "changes/delivery/requirement.md", "Deliver a code file.\n");
+  const publish = (cwd, message) => {
+    cli(cwd, ["documents", "commit", "--change", "delivery", "--message", message]);
+    cli(cwd, ["documents", "push"]);
+  };
+  publish(repo, "Delivery plan");
+  const delivery = join(directory, "delivery");
+  cli(repo, ["workspace", "handoff", "--change", "delivery", "--path", delivery]);
+  assert.equal(JSON.parse(cli(delivery, ["change", "show", "--change", "delivery"])).state.branch, "change/delivery");
+  cli(delivery, ["stage", "execute", "--change", "delivery"]);
+  cli(delivery, ["task", "start", "--change", "delivery", "--task", "T1"]);
+  publish(delivery, "Start work");
+  write(delivery, "implementation.txt", "Delivered\n");
+  git(delivery, ["add", "implementation.txt"]);
+  git(delivery, ["commit", "-m", "Implement delivery"]);
+  assert.match(cli(delivery, ["task", "complete", "--change", "delivery", "--task", "T1",
+    "--verification", "Fixture"], 1), /push verified code/);
+  git(delivery, ["push", "origin", "change/delivery"]);
+  const head = git(delivery, ["rev-parse", "HEAD"]);
+  const base = git(repo, ["rev-parse", "HEAD"]);
+  cli(delivery, ["task", "complete", "--change", "delivery", "--task", "T1", "--verification", "Fixture"]);
+
+  const cliPath = join(directory, "bin");
+  const response = join(directory, "pulls.json");
+  const gh = join(cliPath, "gh");
+  write(directory, "bin/gh", "#!/usr/bin/env node\n" +
+    'const fs = require("node:fs");\n' +
+    'console.log(process.argv.at(-1).includes("/pulls?") ? fs.readFileSync(process.env.FIXTURE_PULLS,"utf8") : JSON.stringify({id:123,full_name:"example/my-code"}));\n');
+  chmodSync(gh, 0o755);
+  env.PATH = cliPath + ":" + process.env.PATH;
+  env.FIXTURE_PULLS = response;
+  const pull = { number: 1, state: "open", body: null, merged_at: null, merge_commit_sha: null, draft: false,
+    auto_merge: null, head: { ref: "change/delivery", sha: head, repo: { id: 123 } },
+    base: { ref: "develop", sha: base, repo: { id: 123 } } };
+  writeFileSync(response, JSON.stringify([pull]));
+  const close = () => {
+    cli(delivery, ["close", "verify", "--change", "delivery", "--result", "passed", "--summary", "Verified"]);
+    cli(delivery, ["close", "accept", "--change", "delivery", "--mode", "agent", "--summary", "Accepted", "--source", "Fixture"]);
+    cli(delivery, ["close", "specs", "--change", "delivery", "--result", "not_needed", "--summary", "No change"]);
+    cli(delivery, ["close", "archive", "--change", "delivery", "--date", "2026-11-30", "--summary", "Archived", "--code-commit", head]);
+    publish(delivery, "Archive delivery");
+  };
+  close();
+  assert.equal(JSON.parse(cli(delivery, ["integration", "preflight", "--change", "delivery"])).source.commit, head);
+  const event = join(directory, "event.json");
+  writeFileSync(event, JSON.stringify({ repository: { id: 123 }, pull_request: pull }));
+  const documentRevision = git(join(delivery, mount), ["rev-parse", "HEAD"]);
+  assert.equal(JSON.parse(cli(delivery, ["setup", "check-pr", "--event", event, "--documents-repo", join(delivery, mount),
+    "--documents-revision", documentRevision])).kind, "change");
+  const restore = ["stage", "rework", "--change", "delivery", "--stage", "execution", "--reason", "Document correction",
+    "--approach", "Repeat verification"];
+  assert.match(cli(delivery, restore, 1), /convert the open code PR to Draft/);
+  pull.draft = true;
+  writeFileSync(response, JSON.stringify([pull]));
+  cli(delivery, restore);
+  publish(delivery, "Restore for document correction");
+  close();
+  git(repo, ["fetch", "origin", "change/delivery"]);
+  git(repo, ["merge", "--no-ff", "-m", "Merge delivery", "origin/change/delivery"]);
+  git(repo, ["push", "origin", "develop"]);
+  pull.state = "closed";
+  pull.merged_at = "2026-11-30T18:00:00Z";
+  pull.merge_commit_sha = git(repo, ["rev-parse", "HEAD"]);
+  writeFileSync(response, JSON.stringify([pull]));
+  assert.equal(JSON.parse(cli(repo, ["integration", "verify", "--change", "delivery"])).integration.commit,
+    pull.merge_commit_sha);
+  const cleanupArgs = ["integration", "cleanup", "--change", "delivery", "--verified-commit", pull.merge_commit_sha,
+    "--idle-worktree", delivery];
+  const draft = "archive/2026-11-30-delivery/draft.md";
+  write(join(delivery, mount), draft, "Local draft\n");
+  assert.match(cli(repo, cleanupArgs, 2), /unsaved files/);
+  rmSync(join(delivery, mount, draft));
+  cli(repo, cleanupArgs);
+  assert(!existsSync(delivery));
 });

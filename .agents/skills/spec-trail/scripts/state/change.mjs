@@ -78,15 +78,18 @@ function show(opts) {
 }
 
 function cancel(ctx) {
-  const { state, need, opts, catalog, repo, id, branch, git, root, liveDir } = ctx;
+  const { state, need, opts, catalog, repo, id, branch, recordsGit, root, liveDir } = ctx;
   const mode = need("mode");
+  if (ctx.documents) assert(mode !== "mark", "An independent document checkout directly publishes its cancelled archive with --mode keep");
   if (mode === "delete") {
-    const pending = git(["status", "--porcelain", "--untracked-files=all",
+    const pending = recordsGit(["status", "--porcelain", "--untracked-files=all",
       "--ignored=matching", "--", relative(root, liveDir)]);
     assert(!pending, "Inspect and resolve uncommitted Change files before deleting the record");
     if (state.branch !== branch && !opts["dry-run"]) {
       const source = state.branch;
       const remote = remoteBranch(repo, source) && fetchBranch(repo, source);
+      if (ctx.documents) assert(!remote && !revision(repo, `refs/heads/${source}`),
+        `Remove the verified Change branch ${source} before deleting its document record`);
       for (const tip of [remote, revision(repo, `refs/heads/${source}`)]) {
         if (!tip) continue;
         assert(sourceOwnership(recordsAt(repo, tip, id), id, source) === "unclaimed",
@@ -110,7 +113,7 @@ function cancel(ctx) {
     state.cancellation = source.state.cancellation;
   } else {
     ctx.archiveDir = archiveDestination(ctx, need("date"));
-    ctx.archiveCopies.push(...pinPreviews(ctx, ctx.archiveDir));
+    if (!ctx.documents) ctx.archiveCopies.push(...pinPreviews(ctx, ctx.archiveDir));
     state.branch = branch;
     state.cancellation = { at: ctx.now, reason: need("reason") };
   }

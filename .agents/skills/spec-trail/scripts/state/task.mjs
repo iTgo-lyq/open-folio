@@ -2,6 +2,7 @@
 import { relative } from "node:path";
 import { changeLocation } from "../core/routing.mjs";
 import { validateChange } from "../core/state-schema.mjs";
+import { remoteBranch } from "../core/repository.mjs";
 import { assert, json, stateCommand, stateNotes } from "./context.mjs";
 import { requirePredecessors, requireStage, unblocked } from "./guards.mjs";
 
@@ -162,6 +163,11 @@ export const commands = {
       assert(task.status === "doing", "Start the task before completing it");
       requirePredecessors(ctx, taskId);
       task.status = "done";
+      if (ctx.documents) {
+        assert(!ctx.git(["status", "--porcelain", "--untracked-files=all"]) &&
+          remoteBranch(ctx.repo, ctx.branch) === ctx.git(["rev-parse", "HEAD"]),
+        "Commit and push verified code before recording task completion");
+      }
       task.verification = ctx.need("verification");
       if (ctx.opts["commit-title"]) task.commitTitle = ctx.opts["commit-title"];
       delete task.reason;

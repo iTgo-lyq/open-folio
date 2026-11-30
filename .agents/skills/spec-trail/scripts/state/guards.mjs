@@ -53,7 +53,7 @@ export function requirePredecessors(ctx, taskId) {
  * (e.g. after a squash), --availability-note records the evidence instead.
  */
 export async function requireDelivered(ctx, target, allowCancelled = false) {
-  const { repo, catalog, git, opts, state } = ctx;
+  const { repo, catalog, git, recordsGit, opts, state } = ctx;
   const record = routedRecord(repo, catalog, target, { refresh: !opts["dry-run"] });
   const source = record.state;
   assert(!validateChange(source).length, `Dependency/child ${target} has invalid state`);
@@ -63,15 +63,15 @@ export async function requireDelivered(ctx, target, allowCancelled = false) {
   );
   const remote = record.sourceRef;
   assert(
-    isDeepStrictEqual(JSON.parse(git(["show", `${remote}:${record.path}`])), source),
+    isDeepStrictEqual(JSON.parse(recordsGit(["show", `${remote}:${record.path}`])), source),
     `Dependency/child ${target} has unpushed or divergent state; fetch origin and inspect`,
   );
   if (allowCancelled) assert(source.parent === state.id, `Child ${target} does not belong to this parent`);
   if (source.status === "cancelled") return;
   let deliveryCommit = remote;
-  if (source.parent && record.branch !== catalog.branch) {
+  if (ctx.documents || (source.parent && record.branch !== catalog.branch)) {
     const evidence = await changeIntegration(repo, catalog, target, source.branch);
-    assert(evidence.status === "found", `Child ${target} requires verified parent PR integration`);
+    assert(evidence.status === "found", `Change ${target} requires verified code PR integration`);
     deliveryCommit = evidence.commit;
   }
   try {
