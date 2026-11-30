@@ -59,7 +59,9 @@
     },
     "T7": {
       "title": "提供同仓到独立文档仓的迁移工具",
-      "status": "todo"
+      "status": "done",
+      "verification": "migrate.test 覆盖 merge、直接提交、取消标记、移交中记录、冲突与失败回滚；OpenFolio 实际历史试跑 6 秒导出 1058 个提交，目录树一致，49 个 PR 交付归档的 codeCommit 均等于 PR head；SpecTrail 24 项测试通过。",
+      "commitTitle": "single-branch-change-storage T7: migrate same-repository Changes with history"
     },
     "T8": {
       "title": "兼容历史记录并自动固定代码候选",
