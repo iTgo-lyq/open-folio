@@ -4,7 +4,7 @@
   "title": "支持在独立单分支仓库维护 Change 和归档",
   "size": "large",
   "status": "active",
-  "stage": "execution",
+  "stage": "close",
   "branch": "change/single-branch-change-storage",
   "confirmations": {
     "requirement": {
@@ -53,7 +53,13 @@
       "verification": "Private GitHub main and isolated PRs #85/#86 verified through init, push guard, archive rework, merge, release and cleanup; authenticated browser smoke, typecheck, build, 477 app and 23 CLI tests passed. See execution.md for the credential coverage limitation."
     }
   },
-  "closure": {},
+  "closure": {
+    "verification": {
+      "result": "passed",
+      "at": "2026-11-30T16:21:26.259Z",
+      "summary": "两名独立 Agent 评审并复验，应用 477 项、CLI 23 项、类型、构建及隔离浏览器通过。真实 GitHub PR #85/#86 覆盖完整交付。仅代码权限的工作台反例由双凭据夹具验证，真实 GitHub 对应凭据仍待提供。"
+    }
+  },
   "types": [
     "新功能",
     "流程"
@@ -66,5 +72,9 @@
       "answer": "为当前代码仓库创建独立 GitHub 文档仓库用于真实流程验收。",
       "source": "本次验收要给当前仓库创建独立的 github 文档仓库，验证流程顺畅能走通。"
     }
+  },
+  "waitingFor": {
+    "kind": "confirmation",
+    "summary": "等待用户确认实现候选及权限反例的当前证据，再同步 Specs、归档和合入 develop。"
   }
 }
