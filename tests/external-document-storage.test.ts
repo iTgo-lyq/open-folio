@@ -295,35 +295,45 @@ test("external archive requires the exact code merge for integration and release
   docs.git(["checkout", "main"]);
   docs.git(["rm", "-r", "--", "docs"]);
   const archive = "archive/2026-10-25-feature";
+  const completed = (id: string, path: string, codeCommit: string) => ({
+    schemaVersion: 1,
+    id,
+    title: "Independent archive",
+    branch: `change/${id}`,
+    stage: "close",
+    size: "small",
+    status: "completed",
+    confirmations: {},
+    tasks: { T1: { title: "Implement", status: "done" } },
+    closure: {
+      verification: { result: "passed", summary: "Passed", at: date },
+      acceptance: {
+        result: "accepted",
+        summary: "Accepted",
+        source: "Fixture",
+        at: date,
+      },
+      specs: { result: "not_needed", summary: "No Specs change", at: date },
+      archive: {
+        result: "done",
+        summary: "Archived",
+        path,
+        codeCommit,
+        at: date,
+      },
+    },
+  });
   await docs.put(
     `${archive}/change.json`,
+    JSON.stringify({ ...completed("feature", archive, head), branch }),
+  );
+  // A record migrated from same-repository history keeps its release override without a PR.
+  const history = "archive/2026-10-01-history";
+  await docs.put(
+    `${history}/change.json`,
     JSON.stringify({
-      schemaVersion: 1,
-      id: "feature",
-      title: "Independent archive",
-      branch,
-      stage: "close",
-      size: "small",
-      status: "completed",
-      confirmations: {},
-      tasks: { T1: { title: "Implement", status: "done" } },
-      closure: {
-        verification: { result: "passed", summary: "Passed", at: date },
-        acceptance: {
-          result: "accepted",
-          summary: "Accepted",
-          source: "Fixture",
-          at: date,
-        },
-        specs: { result: "not_needed", summary: "No Specs change", at: date },
-        archive: {
-          result: "done",
-          summary: "Archived",
-          path: archive,
-          codeCommit: head,
-          at: date,
-        },
-      },
+      ...completed("history", history, staleHead),
+      deliveryOverride: "releaseMerged",
     }),
   );
   docs.commit();
@@ -354,6 +364,7 @@ test("external archive requires the exact code merge for integration and release
     "pendingIntegration",
     JSON.stringify(initial.changes),
   );
+  assert.equal(initial.deliveryByChange?.history.stage, "releaseMerged");
 
   const stale = code.recordMerge("feature", branch, staleHead);
   stale.head.commit = staleHead;

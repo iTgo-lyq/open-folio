@@ -56,15 +56,17 @@ const message = (error: unknown) => {
     : "PR 信息暂不可读取，请稍后重试。";
 };
 
+/** Migrated document archives keep their historical override; in-repository ones must be on integration. */
 export function hasReleaseOverride(
   change: ChangeGroup,
   integrationBranch: string | null,
+  external = false,
 ) {
   const candidate = primaryRecord(change);
   return !!(
     candidate?.validCompleted &&
     candidate.archived &&
-    candidate.branch === integrationBranch &&
+    (external || candidate.branch === integrationBranch) &&
     candidate.state?.deliveryOverride === "releaseMerged"
   );
 }
@@ -374,9 +376,11 @@ export async function collectDelivery(input: Input) {
       let stage: Delivery["stage"];
       let datedRelease: PullRequest | undefined;
       // candidate.branch is the read source; state.branch retains historical ownership.
-      const overridden =
-        !input.externalRelease &&
-        hasReleaseOverride(group, input.integrationBranch);
+      const overridden = hasReleaseOverride(
+        group,
+        input.integrationBranch,
+        !!input.externalRelease,
+      );
       if (integratedCommit && !inProject) {
         stage = projectError ? "unknown" : "pendingIntegration";
         diagnostics.push(

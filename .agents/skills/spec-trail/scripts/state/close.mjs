@@ -92,13 +92,13 @@ export const commands = {
   }),
   archive: stateCommand("Move the Change to the configured archive and mark it completed (not on the integration branch)", {
     required: ["date", "summary"],
-    optional: ["availability-note", "code-commit"],
+    optional: ["availability-note"],
     help: {
       date: { value: "YYYY-MM-DD", text: "Archive date in the user's timezone" },
       summary: { value: "text", text: "What was accepted, synced and archived" },
-      "code-commit": { value: "sha", text: "Verified code HEAD pushed on the Change branch; required with independent documents" },
     },
-    notes: ["Then commit, push and run integration preflight."],
+    notes: ["With independent documents, the pushed code HEAD is recorded as the code candidate.",
+      "Then commit, push and run integration preflight."],
     example: " --date 2026-01-31 --summary '验收通过，Specs 已同步'",
     async run(ctx) {
       const { branch, config, need, root } = ctx;
@@ -111,17 +111,17 @@ export const commands = {
       await completeTasks(ctx);
       requireTaskOrder(ctx);
       const archiveDir = archiveDestination(ctx, need("date"));
-      const codeCommit = ctx.documents ? need("code-commit") : undefined;
+      let codeCommit;
       if (ctx.documents) {
         assert(!ctx.state.previews?.length, "Fixed Change prototypes are not supported for independent documents");
         assert(!ctx.git(["status", "--porcelain", "--untracked-files=all"]), "Commit code and Specs before archiving");
-        assert(ctx.git(["rev-parse", "HEAD"]) === codeCommit && remoteBranch(ctx.repo, branch) === codeCommit,
-          "Archive requires the exact verified and published code HEAD");
+        codeCommit = ctx.git(["rev-parse", "HEAD"]);
+        assert(remoteBranch(ctx.repo, branch) === codeCommit, "Push the verified code HEAD before archiving");
         const catalog = collaborationCatalog(ctx.repo, { refresh: true });
         const target = deliveryTarget(ctx.repo, catalog, ctx.state, { refresh: true });
         assert(ctx.git(["diff", "--name-only", `${target.commit}...${codeCommit}`]),
           "Independent documents require a deliverable code or Specs change on the source branch");
-      } else assert(ctx.opts["code-commit"] === undefined, "--code-commit requires independent document storage");
+      }
       recordStep(ctx, "archive", "done", { path: relative(root, archiveDir), ...(codeCommit ? { codeCommit } : {}) });
       ctx.archiveDir = archiveDir;
       if (!ctx.documents) ctx.archiveCopies.push(...pinPreviews(ctx, archiveDir));

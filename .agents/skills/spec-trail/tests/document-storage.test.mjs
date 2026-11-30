@@ -170,7 +170,11 @@ test("each checked-out code worktree owns documents; code push checks the source
     cli(delivery, ["close", "verify", "--change", "delivery", "--result", "passed", "--summary", "Verified"]);
     cli(delivery, ["close", "accept", "--change", "delivery", "--mode", "agent", "--summary", "Accepted", "--source", "Fixture"]);
     cli(delivery, ["close", "specs", "--change", "delivery", "--result", "not_needed", "--summary", "No change"]);
-    cli(delivery, ["close", "archive", "--change", "delivery", "--date", "2026-11-30", "--summary", "Archived", "--code-commit", head]);
+    const archive = ["close", "archive", "--change", "delivery", "--date", "2026-11-30", "--summary", "Archived"];
+    git(delivery, ["commit", "--allow-empty", "-m", "Unpushed"]);
+    assert.match(cli(delivery, archive, 1), /Push the verified code HEAD/);
+    git(delivery, ["reset", "-q", "--hard", head]);
+    cli(delivery, archive);
     publish(delivery, "Archive delivery");
   };
   close();

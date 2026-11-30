@@ -275,8 +275,13 @@ export async function resolvePreview(
     return fail("未找到可判定的 Change 主来源，请先核对已推送分支。");
   descriptor.revision = revision;
   const signal = AbortSignal.timeout(limits.refreshMs);
+  // Migrated document archives keep their pinned previews in the code merge on integration.
+  const tipBranch =
+    completedArchive && latest.documentStorage
+      ? latest.integrationBranch
+      : route.branch;
   const tips = latest.branches
-    .filter((branch) => branch.name === route.branch)
+    .filter((branch) => branch.name === tipBranch)
     .map((branch) => branch.commit);
   try {
     if (

@@ -69,7 +69,9 @@ export async function requireDelivered(ctx, target, allowCancelled = false) {
   if (allowCancelled) assert(source.parent === state.id, `Child ${target} does not belong to this parent`);
   if (source.status === "cancelled") return;
   let deliveryCommit = remote;
-  if (ctx.documents || (source.parent && record.branch !== catalog.branch)) {
+  // Migrated historical records have no PR; their pinned code commit stands in.
+  if (ctx.documents && source.deliveryOverride === "releaseMerged") deliveryCommit = source.closure.archive.codeCommit;
+  else if (ctx.documents || (source.parent && record.branch !== catalog.branch)) {
     const evidence = await changeIntegration(repo, catalog, target, source.branch);
     assert(evidence.status === "found", `Change ${target} requires verified code PR integration`);
     deliveryCommit = evidence.commit;
