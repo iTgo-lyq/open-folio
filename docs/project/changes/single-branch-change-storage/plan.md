@@ -52,8 +52,8 @@
 
 ## T9 准备 OpenFolio 切换
 
-- **交付**　在 Change 分支准备切换提交：写入 `changeStorage`，删除仓内 Change 材料，更新 `AGENTS.md` 和 CI 工作流；为文档仓配置只读 deploy key 与 Actions secret。
-- **验收**　试跑迁移的结果通过 CLI 路由与发布校验；CI 工作流能用 deploy key 检出文档仓并运行校验；切换提交通过本地 hooks。
+- **交付**　准备切换提交 S 的内容并在临时克隆演练：写入 `changeStorage`，删除仓内 Change 材料，更新 `AGENTS.md` 和 CI 工作流。为文档仓配置只读 deploy key 与 Actions secret。S 在归档时按[迁移顺序](technical.md#从同仓模式迁移)生成。
+- **验收**　试跑迁移的结果通过 CLI 路由与发布校验；deploy key 只读且能检出文档仓；切换提交通过本地 hooks，文档未发布时代码推送被拦截。
 - **验证**　在临时检出试跑迁移与校验，核对 CI 步骤和 secret；正式发布、管理员合入、清理与服务更新按[迁移顺序](technical.md#从同仓模式迁移)在归档后执行。
 
 ## 整体验证与交付

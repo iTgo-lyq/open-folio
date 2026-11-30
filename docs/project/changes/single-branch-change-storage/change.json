@@ -71,7 +71,8 @@
     },
     "T9": {
       "title": "准备 OpenFolio 切换",
-      "status": "todo"
+      "status": "done",
+      "verification": "临时克隆演练切换：setup check 就绪，pre-commit 放行删除仓内材料的切换提交，文档未发布时 pre-push 拦截；切换后 change show 正确读取取消归档、直接提交、PR 交付和进行中记录。只读 deploy key 可克隆、推送被拒，Actions secret 已配置并删除本地私钥。CI 工作流草稿待 S 提交；切换 PR 的检查按设计失败，首个后续 PR 验证完整 CI。"
     }
   },
   "closure": {},
