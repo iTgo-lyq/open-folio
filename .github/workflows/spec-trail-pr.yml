@@ -19,11 +19,34 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
+      - name: Require a source branch in this repository
+        if: github.event.pull_request.head.repo.id != github.event.repository.id
+        run: |
+          echo 'SpecTrail requires a registered branch in the code repository.' >&2
+          exit 1
+
+      - name: Check out trusted validator
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          path: trusted
+          persist-credentials: false
+
       - name: Check out PR source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.event.pull_request.head.sha }}
           fetch-depth: 0
+          path: source
+          persist-credentials: false
+
+      - name: Check out document branch
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: iTgo-lyq/open-folio-changes
+          ref: main
+          path: documents
+          ssh-key: ${{ secrets.SPEC_TRAIL_DOCUMENTS_KEY }}
           persist-credentials: false
 
       - name: Set up Node.js
@@ -34,4 +57,7 @@ jobs:
       - name: Require completed archives
         env:
           GH_TOKEN: ${{ github.token }}
-        run: node .agents/skills/spec-trail/cli.mjs setup check-pr
+        run: |
+          node trusted/.agents/skills/spec-trail/cli.mjs setup check-pr \
+            --repo source --integration-branch develop --documents-repo documents \
+            --documents-revision "$(git -C documents rev-parse HEAD)"

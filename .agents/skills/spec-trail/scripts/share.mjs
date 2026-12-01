@@ -58,6 +58,8 @@ export async function getShareLink({
   )
     throw new Error("文档须为 Change 内的相对路径。");
   const repo = repository(cwd);
+  if (repo.config.changeStorage)
+    throw Error("Open this Change from the signed-in OpenFolio workbench. Independent documents have no anonymous Change link.");
   if (!repo.config.openfolioUrl)
     throw new Error("尚未配置 workflow.openfolioUrl；请提供仓库材料链接。");
   const link = safeUrl(repo.config.openfolioUrl);

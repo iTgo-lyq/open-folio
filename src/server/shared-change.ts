@@ -13,6 +13,8 @@ export function projectChange(
   changeId: string,
   projectName: string,
 ): SharedChange {
+  if (snapshot.documentStorage)
+    throw new AppError("SHARE_UNAVAILABLE", "内容不存在或暂不可读。", 404);
   const source = snapshot.changes.find((g) => g.id === changeId);
   if (!source || !primaryRecord(source))
     throw new AppError(

@@ -117,6 +117,20 @@ export async function inspectIntegration(run, commit, id) {
   } catch { return {status:'unavailable',message:'合入提交暂不可读取。',candidates:[commit]}; }
 }
 
+/** @param {GitRun} run @param {string} commit @param {string} candidate @param {string} archivePath @returns {Promise<IntegrationResult>} */
+export async function inspectExternalIntegration(run, commit, candidate, archivePath) {
+  if (!sha(commit) || !sha(candidate)) throw Error("Invalid integration identity");
+  try {
+    const [meta] = commits(await run(["log", "-1", "--format=" + format, commit, "--"]));
+    const [base, source] = meta.parents;
+    if (meta.parents.length !== 2 || source !== candidate)
+      return { status: "invalid", message: "合并提交的来源与归档固定的代码提交不符。", candidates: [commit] };
+    return { status: "found", commit, base, source, archivePath, title: meta.title, committedAt: meta.committedAt };
+  } catch {
+    return { status: "unavailable", message: "合入提交暂不可读取。", candidates: [commit] };
+  }
+}
+
 /** @param {IntegrationIndex} index @param {string} id @returns {IntegrationResult} */
 export function integrationFor(index, id) {
   if (!validChangeId(id)) throw Error('Invalid Change id');

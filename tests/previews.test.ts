@@ -5,6 +5,11 @@ import { rm, rename, mkdir, symlink } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { fixture } from "./fixture.ts";
 import { DEFAULT_LIMITS, primaryRecord } from "../src/lib/model.ts";
+import { GitReader } from "../src/server/git.ts";
+import { AppError } from "../src/server/errors.ts";
+import { repositoryResponse } from "../src/server/repository-api.ts";
+import type { Repositories, ReadContext } from "../src/server/repositories.ts";
+import { SnapshotStore } from "../src/server/store.ts";
 const confirmedAt = "2026-10-03T01:50:00+08:00";
 const workflow = {
   schemaVersion: 3,
@@ -166,7 +171,7 @@ test("a cancelled planning Change serves its preview from current and historical
   }
 });
 
-test("integrated archive uses its merge after source deletion and cold rebuild, preserving current prototype policy", async (t) => {
+test("integrated archive previews survive source deletion, a cold rebuild, and document migration", async (t) => {
   const f = await source();
   t.after(f.cleanup);
   const directory = "docs/project/archive/2026-10-03-preview-demo",
@@ -259,6 +264,209 @@ test("integrated archive uses its merge after source deletion and cold rebuild, 
     assert.equal(denied.html, undefined);
     assert.match(denied.descriptor.message!, /固定合并提交/);
   }
+
+  const documents = await fixture();
+  t.after(documents.cleanup);
+  documents.git(["checkout", "main"]);
+  documents.git(["rm", "-r", "docs"]);
+  const path = directory.slice("docs/project/".length);
+  const original = JSON.parse(
+    f.git(["show", `${merged}:${directory}/change.json`]),
+  );
+  const migrated = {
+    ...original,
+    closure: {
+      ...original.closure,
+      archive: { ...original.closure.archive, path, codeCommit: archived },
+    },
+  };
+  await documents.put(`${path}/change.json`, JSON.stringify(migrated));
+  documents.commit();
+  f.git(["rm", "-r", directory]);
+  const repository = "https://github.com/fixture/preview-documents";
+  await f.put(
+    "docs/project/workflow.json",
+    JSON.stringify({
+      ...workflow,
+      changeStorage: { repository, branch: "main" },
+    }),
+  );
+  f.commit();
+
+  let canReadDocuments = true;
+  let remainingAuthorizations = Infinity;
+  const migratedStore = new SnapshotStore(
+    join(f.root, "migrated-cache"),
+    (dir) => {
+      const reader = new GitReader(dir, f.remote, "file");
+      reader.openDocuments = async () => ({
+        reader: new GitReader(
+          join(documents.root, "cache"),
+          documents.remote,
+          "file",
+        ),
+        repositoryKey: repository,
+      });
+      return reader;
+    },
+    f.project.id,
+    async () => {
+      if (!canReadDocuments || remainingAuthorizations-- <= 0)
+        throw Error("Document read revoked");
+    },
+  );
+  const refresh = () =>
+    migratedStore.refresh(f.project, DEFAULT_LIMITS, f.context);
+  const read = (revision?: string) =>
+    migratedStore.preview(
+      f.project,
+      state.id,
+      revision,
+      DEFAULT_LIMITS,
+      undefined,
+      entry.id,
+    );
+  await refresh();
+  const fromMerge = await read();
+  assert.equal(
+    fromMerge.descriptor.revision,
+    merged,
+    fromMerge.descriptor.message,
+  );
+  assert.equal(fromMerge.descriptor.workspaceOnly, true);
+  assert.match(fromMerge.html!, /fixed archive/);
+  assert.equal((await read(archived)).html, undefined);
+  await assert.rejects(
+    migratedStore.preview(
+      f.project,
+      state.id,
+      merged,
+      DEFAULT_LIMITS,
+      undefined,
+      entry.id,
+      true,
+      "publish",
+    ),
+    { code: "DOCUMENT_PROTOTYPE_UNSUPPORTED" },
+  );
+
+  f.pullRequests.splice(0);
+  await documents.put(
+    `${path}/change.json`,
+    JSON.stringify({ ...migrated, deliveryOverride: "releaseMerged" }),
+  );
+  documents.commit();
+  await refresh();
+  assert.equal((await read()).html, undefined);
+  f.git(["checkout", "main"]);
+  f.git(["merge", "--no-ff", "-m", "Release historical prototype", merged]);
+  f.git(["push", "origin", "main"]);
+  await refresh();
+  const historical = await migratedStore.snapshot(f.project);
+  const fromHistory = await read();
+  assert.equal(
+    fromHistory.descriptor.revision,
+    archived,
+    fromHistory.descriptor.message,
+  );
+  assert.match(fromHistory.html!, /fixed archive/);
+  assert.equal((await read(merged)).html, undefined);
+
+  const corrected = {
+    ...archivedEntry,
+    title: "Corrected historical prototype",
+  };
+  await f.put(
+    `${directory}/change.json`,
+    JSON.stringify({ ...original, previews: [corrected] }),
+  );
+  await f.put(
+    `${directory}/previews/page/index.html`,
+    html("published archive correction"),
+  );
+  const correction = f.commit();
+  f.git(["rm", "-r", directory]);
+  f.commit();
+  await documents.put(
+    `${path}/change.json`,
+    JSON.stringify({
+      ...migrated,
+      previews: [corrected],
+    }),
+  );
+  documents.commit();
+  await refresh();
+  const correctedSnapshot = await migratedStore.snapshot(f.project);
+  const correctedHistory = await read(correction);
+  assert.equal(
+    correctedHistory.descriptor.revision,
+    correction,
+    correctedHistory.descriptor.message,
+  );
+  assert.match(correctedHistory.html!, /published archive correction/);
+  assert.equal((await read(archived)).html, undefined);
+
+  const service = {
+    sessions: {
+      get: async (cookie: string) => ({ authenticated: cookie === "fixture" }),
+    },
+    read: async (
+      cookie: string,
+      _connection: string,
+      _key: string,
+      operation: (context: ReadContext) => Promise<Response>,
+    ) => {
+      if (cookie !== "fixture")
+        throw new AppError("SESSION_REQUIRED", "Login required", 401);
+      return operation({
+        project: f.project,
+        store: migratedStore,
+      } as ReadContext);
+    },
+  } as unknown as Repositories;
+  const endpoint = (cookie?: string, method = "GET", revision = correction) =>
+    repositoryResponse(
+      new Request(
+        `https://folio.test/preview?connectionId=00000000-0000-4000-a000-000000000001&snapshot=${correctedSnapshot.id}&revision=${revision}`,
+        {
+          method,
+          ...(cookie
+            ? { headers: { Cookie: `openfolio-account=${cookie}` } }
+            : {}),
+        },
+      ),
+      f.project.id,
+      ["previews", state.id, entry.id],
+      service,
+      DEFAULT_LIMITS,
+    );
+  const privateHtml = await endpoint("fixture");
+  assert.equal(privateHtml.status, 200);
+  assert.match(
+    privateHtml.headers.get("Content-Security-Policy")!,
+    /sandbox allow-scripts/,
+  );
+  assert.equal(privateHtml.headers.get("Cache-Control"), "private, no-store");
+  assert.match(await privateHtml.text(), /published archive correction/);
+  assert.equal(await (await endpoint("fixture", "HEAD")).text(), "");
+  assert.equal((await endpoint("fixture", "GET", archived)).status, 404);
+  assert.equal((await endpoint()).status, 401);
+
+  remainingAuthorizations = 1;
+  await assert.rejects(
+    migratedStore.preview(
+      f.project,
+      state.id,
+      correction,
+      DEFAULT_LIMITS,
+      historical.id,
+      entry.id,
+    ),
+    { code: "DOCUMENT_PROTOTYPE_UNSUPPORTED" },
+  );
+
+  canReadDocuments = false;
+  await assert.rejects(read(), { code: "DOCUMENT_PROTOTYPE_UNSUPPORTED" });
 });
 
 test("Change previews ignore historical workflow and fail on invalid current config, moved paths or invalid references", async (t) => {

@@ -1,6 +1,7 @@
 // close group: overall verification, acceptance, Specs sync and archive, in order.
 import { relative } from "node:path";
 import { pinPreviews } from "../prototype/hooks.mjs";
+import { collaborationCatalog, deliveryTarget, remoteBranch } from "../core/repository.mjs";
 import { archiveDestination, assert, stateCommand, stateNotes } from "./context.mjs";
 import { requireConfirmations, requireDelivered, requireDocs, requireStage, requireTaskOrder, unblocked } from "./guards.mjs";
 
@@ -33,7 +34,7 @@ function recordStep({ state, now, need }, key, result, extra = {}) {
   state.closure[key] = { result, at: now, summary: need("summary"), ...extra };
 }
 
-export const notes = [...stateNotes, "archive moves the Change directory to docs/project/archive/."];
+export const notes = [...stateNotes, "archive moves the complete Change to the configured archive directory."];
 
 export const commands = {
   verify: stateCommand("Record overall verification after every task is done; moves the Change to close", {
@@ -89,14 +90,15 @@ export const commands = {
       recordStep(ctx, "specs", ctx.opts.result);
     },
   }),
-  archive: stateCommand("Move the Change to docs/project/archive/<date>-<id> and mark it completed (not on the integration branch)", {
+  archive: stateCommand("Move the Change to the configured archive and mark it completed (not on the integration branch)", {
     required: ["date", "summary"],
     optional: ["availability-note"],
     help: {
       date: { value: "YYYY-MM-DD", text: "Archive date in the user's timezone" },
       summary: { value: "text", text: "What was accepted, synced and archived" },
     },
-    notes: ["Then commit, push and run integration preflight."],
+    notes: ["With independent documents, the pushed code HEAD is recorded as the code candidate.",
+      "Then commit, push and run integration preflight."],
     example: " --date 2026-01-31 --summary '验收通过，Specs 已同步'",
     async run(ctx) {
       const { branch, config, need, root } = ctx;
@@ -109,9 +111,20 @@ export const commands = {
       await completeTasks(ctx);
       requireTaskOrder(ctx);
       const archiveDir = archiveDestination(ctx, need("date"));
-      recordStep(ctx, "archive", "done", { path: relative(root, archiveDir) });
+      let codeCommit;
+      if (ctx.documents) {
+        assert(!ctx.state.previews?.length, "Fixed Change prototypes are not supported for independent documents");
+        assert(!ctx.git(["status", "--porcelain", "--untracked-files=all"]), "Commit code and Specs before archiving");
+        codeCommit = ctx.git(["rev-parse", "HEAD"]);
+        assert(remoteBranch(ctx.repo, branch) === codeCommit, "Push the verified code HEAD before archiving");
+        const catalog = collaborationCatalog(ctx.repo, { refresh: true });
+        const target = deliveryTarget(ctx.repo, catalog, ctx.state, { refresh: true });
+        assert(ctx.git(["diff", "--name-only", `${target.commit}...${codeCommit}`]),
+          "Independent documents require a deliverable code or Specs change on the source branch");
+      }
+      recordStep(ctx, "archive", "done", { path: relative(root, archiveDir), ...(codeCommit ? { codeCommit } : {}) });
       ctx.archiveDir = archiveDir;
-      ctx.archiveCopies.push(...pinPreviews(ctx, archiveDir));
+      if (!ctx.documents) ctx.archiveCopies.push(...pinPreviews(ctx, archiveDir));
       ctx.state.status = "completed";
     },
   }),

@@ -2,13 +2,14 @@
 import { relative } from "node:path";
 import { changeLocation } from "../core/routing.mjs";
 import { validateChange } from "../core/state-schema.mjs";
+import { remoteBranch } from "../core/repository.mjs";
 import { assert, json, stateCommand, stateNotes } from "./context.mjs";
 import { requirePredecessors, requireStage, unblocked } from "./guards.mjs";
 
 const taskIdPattern = /^T[1-9][0-9]*$/;
 
 // New numbers must exceed every task ever committed for this Change, archives included.
-function largestTaskNumber(git, id, current) {
+function largestTaskNumber(git, prefix, id, current) {
   assert(
     git(["rev-parse", "--is-shallow-repository"]) === "false",
     "Task numbering requires complete Change history; fetch with --unshallow and retry",
@@ -17,8 +18,8 @@ function largestTaskNumber(git, id, current) {
   const history = git([
     "log", "--full-history", "-m", "--format=", "--raw", "--no-abbrev",
     "--no-renames", "HEAD", "--",
-    `docs/project/changes/${id}/change.json`,
-    `:(glob)docs/project/archive/????-??-??-${id}/change.json`,
+    `${prefix}changes/${id}/change.json`,
+    `:(glob)${prefix}archive/????-??-??-${id}/change.json`,
   ]);
   for (const match of history.matchAll(/^:\d+ \d+ ([a-f0-9]+) ([a-f0-9]+) /gm)) {
     for (const blob of match.slice(1)) if (!/^0+$/.test(blob)) blobs.add(blob);
@@ -39,13 +40,13 @@ function largestTaskNumber(git, id, current) {
   return largest;
 }
 
-function requireUncommitted({ git, root, file, id }, taskId) {
+function requireUncommitted({ recordsGit: git, root, file, id, prefix, documents }, taskId) {
   const path = relative(root, file);
   const committedPath =
     git(["ls-tree", "--name-only", "HEAD", "--", path]) ||
-    git(["ls-tree", "-r", "--name-only", "HEAD", "--", "docs/project/archive/"])
+    git(["ls-tree", "-r", "--name-only", "HEAD", "--", `${prefix}archive/`])
       .split("\n")
-      .find((entry) => changeLocation(entry)?.id === id);
+      .find((entry) => changeLocation(entry, !!documents)?.id === id);
   const committed = committedPath ? JSON.parse(git(["show", `HEAD:${committedPath}`])) : undefined;
   assert(committed?.tasks?.[taskId]?.status !== "done", "Committed completed tasks are immutable");
 }
@@ -92,8 +93,8 @@ export const commands = {
     example: " --title '实现目标行为'",
     run(ctx) {
       editableTask(ctx);
-      const { state, opts, git, id, need } = ctx;
-      const largest = largestTaskNumber(git, id, state.tasks);
+      const { state, opts, recordsGit, prefix, id, need } = ctx;
+      const largest = largestTaskNumber(recordsGit, prefix, id, state.tasks);
       const taskId = opts.task ?? `T${largest + 1n}`;
       assert(BigInt(taskId.slice(1)) > largest, `Task number must be greater than ${largest} (current and committed tasks)`);
       state.tasks[taskId] = { title: need("title"), status: "todo", ...(opts.branch ? { branch: opts.branch } : {}) };
@@ -155,13 +156,18 @@ export const commands = {
       verification: { value: "text", text: "Verification actually run and its results" },
       "commit-title": { value: "text", text: "Title of the delivery commit, e.g. '<id> T1: ...', as a lookup hint" },
     },
-    notes: ["Commit and push the implementation together with the done state; on a failed commit use task retry."],
+    notes: ["Publish the done state after the verified code is pushed. Use task retry to resume an unfinished task."],
     example: " --task T1 --verification 'npm test 通过 120 项' --commit-title 'example T1: deliver target behavior'",
     run(ctx) {
       const [taskId, task] = runningTask(ctx);
       assert(task.status === "doing", "Start the task before completing it");
       requirePredecessors(ctx, taskId);
       task.status = "done";
+      if (ctx.documents) {
+        assert(!ctx.git(["status", "--porcelain", "--untracked-files=all"]) &&
+          remoteBranch(ctx.repo, ctx.branch) === ctx.git(["rev-parse", "HEAD"]),
+        "Commit and push verified code before recording task completion");
+      }
       task.verification = ctx.need("verification");
       if (ctx.opts["commit-title"]) task.commitTitle = ctx.opts["commit-title"];
       delete task.reason;
@@ -172,7 +178,7 @@ export const commands = {
     example: " --task T1",
     run(ctx) {
       requireStage(ctx, "execution");
-      const { state, git, root, file, need } = ctx;
+      const { state, recordsGit: git, root, file, need } = ctx;
       const taskId = need("task");
       assert(Object.hasOwn(state.tasks, taskId) && state.tasks[taskId].status === "done", "Only an uncommitted done task can be retried");
       requireUncommitted(ctx, taskId);

@@ -25,7 +25,7 @@ export function setFollowUp(ctx, target) {
 }
 
 // Walk the predecessor chain, validating each record and collecting group titles.
-function followUpTitles({ id, repo, catalog, git, opts }, target) {
+function followUpTitles({ id, repo, catalog, recordsGit: git, opts, prefix }, target) {
   const records = new Map(),
     checked = new Set(),
     checking = new Set();
@@ -64,7 +64,7 @@ function followUpTitles({ id, repo, catalog, git, opts }, target) {
     }
     if (prior.status === "completed") {
       valid(record.archived && closedRecord(prior, dirname(record.path)));
-      valid(!git(["ls-tree", "-r", "--name-only", record.commit, "--", `docs/project/changes/${priorId}/`]).trim());
+      valid(!git(["ls-tree", "-r", "--name-only", record.commit, "--", `${prefix}changes/${priorId}/`]).trim());
       valid(prior.size === "xlarge" ? prior.children?.length : Object.keys(prior.tasks).length);
       let plan;
       try {

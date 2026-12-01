@@ -1,0 +1,2 @@
+#!/bin/sh
+exec node "$(git rev-parse --show-toplevel)/.agents/skills/spec-trail/cli.mjs" setup post-checkout --commit "$2" --kind "$3" >/dev/null

@@ -71,6 +71,58 @@ test("Change previews switch declared devices without changing layout dimensions
   );
   await expect(panel.getByText("自定义组件")).toBeVisible();
 });
+
+test("a private historical Git preview loads in a sandbox without preparing a public link", async ({
+  page,
+}) => {
+  let publicRequests = 0;
+  const base = `/api/repositories/${repoKey}/previews`;
+  await page.route(
+    (url) => url.pathname === `${base}/prepare`,
+    (route) => {
+      publicRequests++;
+      return route.abort();
+    },
+  );
+  await page.route(
+    (url) => url.pathname === `${base}/document-reader`,
+    async (route) => {
+      const response = await route.fetch();
+      await route.fulfill({
+        response,
+        json: { ...(await response.json()), workspaceOnly: true },
+      });
+    },
+  );
+  await page.route(
+    (url) => url.pathname === `${base}/document-reader/orders`,
+    async (route) => {
+      const query = new URL(route.request().url()).searchParams;
+      expect(query.get("connectionId")).toBeTruthy();
+      expect(query.get("snapshot")).toBeTruthy();
+      expect(query.get("revision")).toMatch(/^[0-9a-f]{40}$/);
+      await route.fulfill({
+        contentType: "text/html",
+        body:
+          route.request().method() === "HEAD"
+            ? undefined
+            : "<!doctype html><h1>Historical archive</h1><script>document.querySelector('h1').append(' loaded')</script>",
+      });
+    },
+  );
+  await page.goto(path);
+  const iframe = page.locator('iframe[title="原型：订单列表"]');
+  await expect(iframe).toHaveAttribute("sandbox", "allow-scripts");
+  await expect(
+    page
+      .frameLocator('iframe[title="原型：订单列表"]')
+      .getByRole("heading", { name: "Historical archive loaded" }),
+  ).toBeVisible();
+  await expect(
+    page.getByRole("button", { name: "复制固定版本链接" }),
+  ).toHaveCount(0);
+  expect(publicRequests).toBe(0);
+});
 test("fixed revision links restore the entry and invalid exports remain readable errors", async ({
   page,
   context,

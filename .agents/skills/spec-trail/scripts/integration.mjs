@@ -8,6 +8,8 @@ import { validChangeId } from './core/integration-records.mjs';
 import { changeDelivery, githubPullRequests } from './core/github-prs.mjs';
 import { verifyArchivedPreviews } from './prototype/hooks.mjs';
 import { withStateLock } from './core/lock.mjs';
+import { documentAncestor, documentMount, fetchDocuments, openDocuments } from './core/document-storage.mjs';
+import { externalArchive } from './core/external-archive.mjs';
 import { define } from './define.mjs';
 
 const assert = (value, message) => { if (!value) throw Error(message); };
@@ -111,6 +113,23 @@ export async function preflight(repo, id, readPullRequests = githubPullRequests)
   const {branch,route} = sourceIdentity(catalog,id);
   const {integration,target,open} = await changeDelivery(repo,catalog,id,branch,readPullRequests);
   assert(!['invalid','unavailable'].includes(integration.status), integration.message);
+  if (catalog.documents) {
+    const record = externalArchive(catalog.documents, id);
+    const commit = record.state.closure.archive.codeCommit;
+    if (integration.status === 'found') return {...inclusion(repo,catalog,id,target),integration};
+    assert(!target.parent || target.parent.status === 'active', 'The parent must be active to receive a child delivery');
+    assert(open.length < 2, 'Multiple open code PRs match this Change');
+    assert(!open.length || open[0].head.commit === commit, 'Open PR HEAD differs from the archived code commit');
+    assert(remoteBranch(repo, branch) === commit, 'Push the exact archived code candidate before merging');
+    assert(fetchBranch(repo, branch) === commit, 'The code source changed during preflight');
+    for (const tree of worktrees(repo).filter(tree => tree.branch === branch)) {
+      visibleIndex(tree.path);
+      assert(!tree.locked && !tree.prunable && !at(tree.path,['status','--porcelain','--untracked-files=all']), 'Source worktree has unsaved code files');
+    }
+    return {integrationBranch:target.branch,projectIntegrationBranch:catalog.branch,tip:target.commit,
+      integration, pullRequest:open[0]?.number ?? null, source:{branch,commit}, documentCommit:catalog.documents.commit,
+      sourceIncluded:ancestor(repo,commit,target.commit)};
+  }
   if (route.kind === 'archive' || integration.status === 'found') return {...inclusion(repo,catalog,id,target),integration};
   assert(!target.parent || target.parent.status === 'active', 'The parent must be active to receive a child delivery');
   assert(open.length < 2, `发现多个相同源分支和目标分支的未合并 PR：${open.map(pr => '#' + pr.number).join('、')}`);
@@ -128,6 +147,7 @@ export async function verify(repo, id, readPullRequests = githubPullRequests) {
   const catalog = collaborationCatalog(repo, {refresh:true});
   const {branch} = sourceIdentity(catalog,id);
   const {integration,target} = await changeDelivery(repo,catalog,id,branch,readPullRequests);
+  if (catalog.documents) externalArchive(catalog.documents, id);
   const result = inclusion(repo,catalog,id,target);
   if (integration.status !== 'found') throw Error(`No verified Change PR integration: ${integration.message}`);
   assert(result.sourceIncluded !== false, 'Remote integration branch does not contain all current source commits; retain the source');
@@ -154,9 +174,28 @@ function treeReady(repo, branch, idleWorktree) {
   for (const name of ['index.lock','HEAD.lock','MERGE_HEAD','CHERRY_PICK_HEAD','REVERT_HEAD','rebase-merge','rebase-apply','BISECT_START'])
     assert(!existsSync(join(gitdir,name)), `Worktree has an active Git operation: ${name}`);
   visibleIndex(tree.path);
-  assert(!at(tree.path,['status','--porcelain','--untracked-files=all','--ignored=matching','--ignore-submodules=none']), 'Worktree contains unsaved or ignored files; preserve private data and remove only known rebuildable outputs before retrying');
+  const changes = at(tree.path,['status','--porcelain','-z','--untracked-files=all','--ignored=matching','--ignore-submodules=none'])
+    .split('\0').filter(Boolean);
+  assert(changes.every(change => repo.config.changeStorage && change === `!! ${documentMount}/`),
+    'Worktree contains unsaved or ignored files; preserve private data and remove only known rebuildable outputs before retrying');
   checkSubmoduleRemoval(tree.path,gitdir);
   return tree;
+}
+
+function dispensableDocuments(repo, tree, operation) {
+  if (!repo.config.changeStorage || !tree || !existsSync(join(tree.path, documentMount))) return operation();
+  const documents = openDocuments({ root: tree.path, config: repo.config });
+  return withStateLock(documents.common, documents.root, () => {
+    const tip = fetchDocuments(documents);
+    assert(documentAncestor(documents, 'HEAD', tip), 'The document checkout has unpublished commits');
+    assert(!documents.git(['status','--porcelain','--untracked-files=all','--ignored=matching']), 'The document checkout has unsaved files');
+    const references = documents.git(['for-each-ref','--format=%(refname)','refs/heads/','refs/tags/','refs/stash']);
+    assert(references === `refs/heads/${documents.branch}`, 'The document checkout has other local refs or a stash');
+    visibleIndex(documents.root);
+    assert(!['index.lock','HEAD.lock','MERGE_HEAD','CHERRY_PICK_HEAD','REVERT_HEAD','rebase-merge','rebase-apply','BISECT_START']
+      .some(name => existsSync(join(documents.common,name))), 'The document checkout has an active Git operation');
+    return operation();
+  });
 }
 
 /** Cleanup is separate so project deployment and artifact validation happen first.
@@ -167,15 +206,19 @@ export async function cleanup(repo, id, options = {}) {
   return withStateLock(repo.common, repo.root, async () => {
     const catalog = collaborationCatalog(repo, {refresh:true});
     const {route,branch,record} = sourceIdentity(catalog,id);
-    const target = route.kind === 'archive' ? catalog : deliveryTarget(repo,catalog,record.state,{refresh:true});
+    const target = route.kind === 'archive' && !catalog.documents ? catalog : deliveryTarget(repo,catalog,record.state,{refresh:true});
     const result = {...inclusion(repo,catalog,id,target),cleanup:{
       remote:{status:'retained',reason:'Preflight not complete'},worktree:{status:'retained',reason:'Preflight not complete'},branch:{status:'retained',reason:'Preflight not complete'},
     }};
     let remote, local;
-    const precheck = () => {
+    const precheck = async () => {
       const delivered = routedRecord(repo,catalog,id,{refresh:true});
-      assert(delivered.archived && !delivered.errors.length && delivered.commit === target.commit,
-        'Complete the Change archive on its integration target before cleanup');
+      if (catalog.documents) {
+        externalArchive(catalog.documents, id);
+        const delivery = await changeDelivery(repo,catalog,id,branch);
+        assert(delivery.integration.status === 'found', 'Complete verified code PR integration before cleanup');
+      } else assert(delivered.archived && !delivered.errors.length && delivered.commit === target.commit,
+          'Complete the Change archive on its integration target before cleanup');
       assert(typeof options.verifiedCommit === 'string' && /^[a-f0-9]{40}(?:[a-f0-9]{24})?$/.test(options.verifiedCommit) &&
         ancestor(repo,options.verifiedCommit,target.commit), 'Validate project delivery/service and artifacts, then pass --verified-commit <included delivery commit>');
       dependencies(catalog,branch,id);
@@ -185,9 +228,9 @@ export async function cleanup(repo, id, options = {}) {
       assert(!local || ancestor(repo,local,options.verifiedCommit), 'Local source has new/unmerged work');
       assert(ancestor(repo,options.verifiedCommit,revision(repo,'HEAD') ?? ''), 'Run cleanup from a checkout containing the verified delivery');
       assert(!existsSync(join(repo.common,'packed-refs.lock')) && !existsSync(join(repo.common,`refs/heads/${branch}.lock`)), 'Source refs are locked');
-      treeReady(repo,branch,options.idleWorktree);
+      dispensableDocuments(repo,treeReady(repo,branch,options.idleWorktree),() => {});
     };
-    try { precheck(); }
+    try { await precheck(); }
     catch (error) { for (const item of Object.values(result.cleanup)) item.reason = error.message; return result; }
     try {
       if (remote) repo.git(['push',`--force-with-lease=refs/heads/${branch}:${remote}`,'origin',`:refs/heads/${branch}`]);
@@ -198,7 +241,7 @@ export async function cleanup(repo, id, options = {}) {
       // Recheck local state immediately before each destructive step.
       assert(localSource(repo,branch) === local, 'Local source tip changed');
       const tree = treeReady(repo,branch,options.idleWorktree);
-      if (tree) repo.git(['worktree','remove',tree.path]);
+      if (tree) dispensableDocuments(repo,tree,() => repo.git(['worktree','remove',tree.path]));
       result.cleanup.worktree = {status:'cleaned',reason:tree ? 'Removed clean idle worktree' : 'Already absent'};
     } catch (error) { result.cleanup.worktree = {status:'failed',reason:error.message}; return result; }
     try {

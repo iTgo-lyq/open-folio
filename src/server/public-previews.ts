@@ -152,6 +152,7 @@ export class PublicPreviews {
           input.snapshot,
           input.entry,
           true,
+          "publish",
         )
       : await store.currentPreview(
           project,

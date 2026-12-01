@@ -1,10 +1,12 @@
 import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { recordsAt } from '../core/repository.mjs';
+import { recordsAt, workflowAt } from '../core/repository.mjs';
+import { openDocumentCheckout, sameDocumentSource, verifyDocumentTree } from '../core/document-storage.mjs';
+import { externalArchive } from '../core/external-archive.mjs';
 import { validateChange, validateWorkflow } from '../core/state-schema.mjs';
 import { cancelledArchive, closedRecord, matchesCancellation, validBranchName, parentBranch } from '../core/routing.mjs';
-import { changePullRequests, deliveryPullRequests, integrationEvidence } from '../core/integration-records.mjs';
+import { changePullRequests, deliveryPullRequests, inspectExternalIntegration, integrationEvidence, sourcePullRequests } from '../core/integration-records.mjs';
 import { githubPullRequests } from '../core/github-prs.mjs';
 
 const assert = (value, message) => { if (!value) throw Error(message); };
@@ -22,7 +24,7 @@ function archive(records, id) {
 }
 
 /** Read only the PR's fixed Git objects; never fetch, execute project code or change state. */
-export async function checkPullRequest(git, event, readPullRequests = githubPullRequests) {
+export async function checkPullRequest(git, event, readPullRequests = githubPullRequests, openDocuments = undefined, integrationBranch = undefined) {
   const pr = event?.pull_request;
   assert(pr && sha(pr.head?.sha) && sha(pr.base?.sha) &&
     validBranchName(pr.head?.ref) && validBranchName(pr.base?.ref), 'Invalid PR source or target');
@@ -33,9 +35,27 @@ export async function checkPullRequest(git, event, readPullRequests = githubPull
   const config = JSON.parse(git(['show', `${pr.head.sha}:docs/project/workflow.json`]));
   const issues = validateWorkflow(config);
   assert(!issues.length, `Invalid workflow.json: ${issues.join('; ')}`);
+  const baseWorkflow = workflowAt({git}, pr.base.sha);
+  const trustedBranch = integrationBranch ?? (baseWorkflow?.changeStorage ? baseWorkflow.integrationBranch : config.integrationBranch);
+  assert(validBranchName(trustedBranch), 'Invalid trusted integration branch');
+  const centralTip = pr.base.ref === trustedBranch ? pr.base.sha :
+    git(['rev-parse','--verify',`refs/remotes/origin/${trustedBranch}^{commit}`]);
+  const trusted = workflowAt({git}, centralTip);
+  if (baseWorkflow?.changeStorage)
+    assert(baseWorkflow.integrationBranch === trustedBranch && sameDocumentSource(baseWorkflow.changeStorage, trusted?.changeStorage),
+      'The PR base differs from the trusted document source');
+  if (integrationBranch)
+    assert(trusted?.changeStorage && trusted.integrationBranch === trustedBranch, 'Expected an independent document configuration on the trusted integration branch');
+  assert(sameDocumentSource(config.changeStorage, trusted?.changeStorage), 'The PR changed the trusted document source');
+  if (config.changeStorage) {
+    assert(trusted?.integrationBranch === config.integrationBranch && trusted.releaseBranch === config.releaseBranch,
+      'The PR changed the trusted code branch configuration');
+    assert(typeof openDocuments === 'function', 'Provide an authorized document checkout and fixed revision');
+    const documents = openDocuments(trusted.changeStorage);
+    verifyDocumentTree(documents, documents.commit);
+    return checkExternalPR({ git, event, config: trusted, documents, centralTip }, readPullRequests);
+  }
   const records = recordsAt({git}, pr.head.sha);
-  const centralTip = pr.base.ref === config.integrationBranch ? pr.base.sha :
-    git(['rev-parse','--verify',`refs/remotes/origin/${config.integrationBranch}^{commit}`]);
   const central = recordsAt({git}, centralTip);
   const collectionCache = new Map();
   const collection = async base => {
@@ -166,13 +186,100 @@ export async function checkPullRequest(git, event, readPullRequests = githubPull
   return {kind:'release', changes:includes, source:pr.head.sha};
 }
 
+async function checkExternalPR({ git, event, config, documents, centralTip }, read) {
+  const pr = event.pull_request;
+  const entries = recordsAt(documents, documents.commit);
+  const repositoryId = String(event.repository.id);
+  const cache = new Map();
+  const targetOf = (state) => parentBranch(state,
+    entries.find(row => row.id === state.parent)?.state, config.integrationBranch, config.releaseBranch);
+  const ancestor = async (before, after) => {
+    try { git(['merge-base','--is-ancestor',before,after]); return true; }
+    catch (error) { if (error.status === 1) return false; throw error; }
+  };
+  const verifyMerged = async (record, tip, releaseRange) => {
+    const state = record.state;
+    const target = targetOf(state);
+    if (!cache.has(target)) cache.set(target, read({git},target));
+    const response = await cache.get(target);
+    assert(response.repositoryId === repositoryId, 'PR repository does not match the event');
+    const candidate = state.closure.archive.codeCommit;
+    const pulls = sourcePullRequests(response.pullRequests, {repositoryId, integrationBranch:target, branch:state.branch})
+      .filter(item => item.head.commit === candidate);
+    if (releaseRange) {
+      let introduced = false;
+      for (const pull of pulls) {
+        if (pull.state !== 'merged' || !pull.mergeCommit) continue;
+        if (await ancestor(pull.mergeCommit, releaseRange.head) && !(await ancestor(pull.mergeCommit, releaseRange.base))) {
+          introduced = true;
+          break;
+        }
+      }
+      if (!introduced) return null;
+    }
+    const archive = externalArchive(documents, record.id, entries);
+    const evidence = await integrationEvidence(ancestor, tip, pulls);
+    assert(evidence.status === 'found', `Change ${state.id}: required code PR integration is unverified`);
+    const check = await inspectExternalIntegration(async args => git(args), evidence.commit, candidate, archive.directory);
+    assert(check.status === 'found', `Change ${state.id}: code merge does not match its archived candidate`);
+    return evidence.commit;
+  };
+  if (pr.base.ref === config.releaseBranch) {
+    const includes = [];
+    for (const row of entries.filter(row => row.archived && row.state?.status === 'completed')) {
+      const candidate = row.state.closure?.archive?.codeCommit;
+      if (!candidate || !(await ancestor(candidate, pr.head.sha))) continue;
+      // An already published candidate adds a delivery only if its actual merge enters this release.
+      const releaseRange = await ancestor(candidate, pr.base.sha) ? {base:pr.base.sha, head:pr.head.sha} : undefined;
+      const merge = await verifyMerged(row, centralTip, releaseRange);
+      if (!merge) continue;
+      assert(await ancestor(merge, pr.head.sha), `Change ${row.id}: its merge is not in the release candidate`);
+      includes.push(row.id);
+    }
+    return {kind:'release',changes:includes,source:pr.head.sha,documentCommit:documents.commit};
+  }
+  const registrations = entries.filter(row => row.state?.branch === pr.head.ref);
+  const parentTarget = entries.some(row => !row.archived && row.state?.status === 'active' &&
+    row.state.size === 'xlarge' && row.state.branch === pr.base.ref);
+  if (!registrations.length && pr.base.ref !== config.integrationBranch && !parentTarget)
+    return {kind:'unrelated',changes:[],source:pr.head.sha};
+  assert(registrations.length === 1, 'Change PR requires one registered code source branch');
+  const record = externalArchive(documents, registrations[0].id, entries);
+  assert(pr.head.sha === record.state.closure.archive.codeCommit, 'PR HEAD differs from the archived code commit');
+  assert(pr.base.ref === targetOf(record.state), 'PR target differs from the configured code target');
+  if (record.state.parent) assert(entries.find(row => row.id === record.state.parent)?.state?.status === 'active',
+    'Child PR requires an active parent');
+  const includes = [record.id];
+  for (const id of record.state.children ?? []) {
+    const children = entries.filter(row => row.id === id);
+    const child = children[0];
+    assert(children.length === 1 && !child.error && child.state?.id === id &&
+      child.state.parent === record.id && !validateChange(child.state).length, `Child ${id}: invalid or ambiguous relationship`);
+    if (child.archived && cancelledArchive(child.state)) continue;
+    await verifyMerged(child, pr.head.sha);
+    includes.push(id);
+  }
+  return {kind:'change',changes:includes,source:pr.head.sha,documentCommit:documents.commit};
+}
+
 export async function runCheckPullRequest(values) {
   const eventPath = values.event ?? process.env.GITHUB_EVENT_PATH;
   assert(eventPath, 'Provide --event <PR event JSON> or GITHUB_EVENT_PATH');
   const git = args => execFileSync('git', ['-C', resolve(values.repo ?? "."), '--literal-pathspecs', ...args], {
     encoding:'utf8', stdio:['ignore','pipe','pipe'], maxBuffer:32 * 1024 * 1024,
   }).trimEnd();
-  const result = await checkPullRequest(git, JSON.parse(readFileSync(eventPath, 'utf8')));
+  const documentsRequested = values['documents-repo'] || values['documents-revision'];
+  const integrationBranch = values['integration-branch'];
+  assert(!documentsRequested || integrationBranch, 'Provide --integration-branch from trusted configuration with independent documents');
+  const result = await checkPullRequest(git, JSON.parse(readFileSync(eventPath, 'utf8')), githubPullRequests,
+    config => {
+      const path = values['documents-repo'], commit = values['documents-revision'];
+      assert(path && sha(commit), 'Provide --documents-repo and --documents-revision');
+      const documents = openDocumentCheckout(resolve(values.repo ?? '.'), resolve(path), config);
+      assert(documents.git(['rev-parse', documents.ref]) === commit,
+        'Document revision does not match the fetched branch');
+      return {...documents,commit};
+    }, integrationBranch);
   process.stderr.write('Prototype source verification: not executed by archive CI; private submodule objects require authorized local publication/preflight or OpenFolio reads.\n');
   return { output: result };
 }
