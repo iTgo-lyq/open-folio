@@ -146,10 +146,13 @@ test("migrate exports same-repository history and pins archived code commits", (
   assert.equal(readFileSync(ignored, "utf8"), "Ignored local draft\n");
   assert.equal(git(planningDocs, ["rev-parse", "HEAD"]), original);
   rmSync(ignored);
+  const checkoutHook = join(planningDocs, ".git/hooks/post-checkout");
+  writeFileSync(checkoutHook, "#!/bin/sh\nprintf 'Local checkout note' > local-note.md\n", { mode: 0o755 });
 
   const imported = JSON.parse(migrate(0, planningDocs, "--repo", planningCode));
   assert.deepEqual([imported.archives, imported.live], [0, 1]);
   assert.equal(git(planningDocs, ["rev-list", "--first-parent", "--count", original + "..HEAD"]), "1");
   assert.equal(JSON.parse(readFileSync(ignored, "utf8")).id, "planned");
+  assert(!existsSync(join(planningDocs, "local-note.md")));
   assert.equal(git(planningDocs, ["for-each-ref", "refs/spec-trail/migration"]), "");
 });

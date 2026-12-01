@@ -94,6 +94,7 @@ export function ChangePreviews({
     return () => controller.abort();
   }, [requestKey, projectId, change?.id, current, data, q.revision, readUrl]);
   const result = response.key === requestKey ? response.value : undefined;
+  const workspaceOnly = result?.workspaceOnly === true;
   useEffect(() => {
     if (current && result?.revision) heading.current?.focus();
   }, [current, result?.revision]);
@@ -105,7 +106,7 @@ export function ChangePreviews({
     result?.entries[0];
   const publication = usePublication(entry?.id, result?.revision ?? undefined, {
     change: current ? undefined : change?.id,
-    enabled: !!entry?.available && !sharing,
+    enabled: !!entry?.available && !sharing && !workspaceOnly,
   });
   const chosenDevice = (
     entry?.devices?.includes(q.device as Device)
@@ -137,12 +138,30 @@ export function ChangePreviews({
   );
   const hosted =
     entry?.artifact?.type === "hosted" ? entry.artifact : undefined;
+  const historyUrl =
+    workspaceOnly &&
+    entry?.available &&
+    change &&
+    data &&
+    result?.revision &&
+    load
+      ? readUrl(
+          `previews/${encodeURIComponent(change.id)}/${encodeURIComponent(entry.id)}?${new URLSearchParams(
+            {
+              snapshot: data.id,
+              revision: result.revision,
+              load,
+            },
+          )}`,
+        )
+      : undefined;
   const [hostStatus, setHostStatus] = useState("pending");
   const url = sharing
     ? entry?.url && !hosted
       ? `${entry.url}&load=${load}`
       : entry?.url
     : (hosted?.url ??
+      historyUrl ??
       (publication.publication && load
         ? `/api/public-previews/${publication.publication.id}/index.html?load=${load}`
         : undefined));
@@ -609,6 +628,9 @@ export function ChangePreviews({
                   key={load}
                   title={`原型：${entry.title}`}
                   src={url}
+                  sandbox={
+                    workspaceOnly && !hosted ? "allow-scripts" : undefined
+                  }
                   onLoad={() => setLoaded(load)}
                   referrerPolicy="no-referrer"
                   width={size.width}
@@ -643,7 +665,7 @@ export function ChangePreviews({
               <code>{result.revision?.slice(0, 12)}</code>
               {result.pinned ? "归档版本" : "已推送版本"}
             </span>
-            {!sharing && (
+            {!sharing && !workspaceOnly && (
               <button
                 type="button"
                 className={previewClass("text-button")}

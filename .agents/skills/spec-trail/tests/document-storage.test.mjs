@@ -218,6 +218,8 @@ test("each checked-out code worktree owns documents; code push checks the source
   const historicalPath = "archive/2026-11-30-historical";
   write(checkout, historicalPath + "/change.json", {
     ...delivered, id: "historical", branch: "change/historical", deliveryOverride: "releaseMerged",
+    previews: [{ id: "page", title: "Historical", kind: "page", devices: ["pc-web"],
+      artifact: { type: "git", path: "docs/project/" + historicalPath + "/previews/page", sourceCommit: base } }],
     closure: { ...delivered.closure, archive: { ...delivered.closure.archive, path: historicalPath, codeCommit: base } },
   });
   cli(repo, ["documents", "commit", "--change", "historical", "--message", "Import already released history"]);

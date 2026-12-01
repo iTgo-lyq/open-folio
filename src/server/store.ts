@@ -937,16 +937,21 @@ export class SnapshotStore {
     snapshotId?: string,
     entry?: string,
     selectedOnly = false,
+    purpose: "read" | "publish" = "read",
   ) {
     const latest = await this.snapshot(p);
-    if (latest.documentStorage)
+    if (latest.documentStorage && purpose === "publish")
       throw new AppError(
         "DOCUMENT_PROTOTYPE_UNSUPPORTED",
         "独立文档模式暂不支持固定 Change 原型。",
         422,
       );
     const source =
-      snapshotId && !revision ? await this.snapshot(p, snapshotId) : latest;
+      snapshotId &&
+      snapshotId !== latest.id &&
+      (latest.documentStorage || !revision)
+        ? await this.snapshot(p, snapshotId)
+        : latest;
     const reader = this.readerFactory(join(this.directory(), "git"), p);
     return resolvePreview(
       reader,

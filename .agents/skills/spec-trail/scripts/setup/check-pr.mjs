@@ -217,9 +217,10 @@ async function checkExternalPR({ git, event, config, documents, centralTip }, re
       }
       if (!introduced) return null;
     }
+    const archive = externalArchive(documents, record.id, entries);
     const evidence = await integrationEvidence(ancestor, tip, pulls);
     assert(evidence.status === 'found', `Change ${state.id}: required code PR integration is unverified`);
-    const check = await inspectExternalIntegration(async args => git(args), evidence.commit, candidate, record.directory);
+    const check = await inspectExternalIntegration(async args => git(args), evidence.commit, candidate, archive.directory);
     assert(check.status === 'found', `Change ${state.id}: code merge does not match its archived candidate`);
     return evidence.commit;
   };
@@ -230,11 +231,10 @@ async function checkExternalPR({ git, event, config, documents, centralTip }, re
       if (!candidate || !(await ancestor(candidate, pr.head.sha))) continue;
       // An already published candidate adds a delivery only if its actual merge enters this release.
       const releaseRange = await ancestor(candidate, pr.base.sha) ? {base:pr.base.sha, head:pr.head.sha} : undefined;
-      const record = externalArchive(documents, row.id, entries);
-      const merge = await verifyMerged(record, centralTip, releaseRange);
+      const merge = await verifyMerged(row, centralTip, releaseRange);
       if (!merge) continue;
-      assert(await ancestor(merge, pr.head.sha), `Change ${record.id}: its merge is not in the release candidate`);
-      includes.push(record.id);
+      assert(await ancestor(merge, pr.head.sha), `Change ${row.id}: its merge is not in the release candidate`);
+      includes.push(row.id);
     }
     return {kind:'release',changes:includes,source:pr.head.sha,documentCommit:documents.commit};
   }
@@ -256,7 +256,7 @@ async function checkExternalPR({ git, event, config, documents, centralTip }, re
     assert(children.length === 1 && !child.error && child.state?.id === id &&
       child.state.parent === record.id && !validateChange(child.state).length, `Child ${id}: invalid or ambiguous relationship`);
     if (child.archived && cancelledArchive(child.state)) continue;
-    await verifyMerged(externalArchive(documents,id,entries), pr.head.sha);
+    await verifyMerged(child, pr.head.sha);
     includes.push(id);
   }
   return {kind:'change',changes:includes,source:pr.head.sha,documentCommit:documents.commit};

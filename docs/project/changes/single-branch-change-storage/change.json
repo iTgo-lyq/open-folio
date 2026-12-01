@@ -92,7 +92,8 @@
     },
     "T13": {
       "title": "恢复迁入的固定原型读取",
-      "status": "doing"
+      "status": "done",
+      "verification": "TypeScript、生产构建、浏览器私有 iframe 与原型权限相关回归通过。真实归档在本地迁移后 16 个 Change 的 30 个原型入口全部读取成功。迁移和发布评审回归通过。"
     }
   },
   "closure": {},

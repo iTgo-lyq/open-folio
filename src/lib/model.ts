@@ -404,6 +404,7 @@ export type PreviewDescriptor = {
   changeId: string;
   revision: string | null;
   pinned: boolean;
+  workspaceOnly?: true;
   policy: Snapshot["prototype"];
   message?: string;
   failed?: boolean;

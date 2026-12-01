@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import type { Collected } from "./indexer.ts";
 import type { GitReader } from "./git.ts";
 import type {
@@ -204,6 +205,60 @@ export async function readPrototypeConfiguration(
     throw new AppError("PROTOTYPE_DISABLED", "默认分支尚未启用原型协作。", 400);
   return configuration;
 }
+async function historicalPreviewRevision(
+  reader: GitReader,
+  candidate: string,
+  release: string,
+  archivePath: string,
+  previews: unknown,
+  limits: Limits,
+  signal: AbortSignal,
+) {
+  const expected = previewsSchema.safeParse(previews);
+  if (!expected.success) return candidate;
+  const path = `${archivePath}/change.json`;
+  const matches = async (commit: string) => {
+    try {
+      const files = await tree(reader, commit, path, signal);
+      const value = JSON.parse(
+        await body(
+          reader,
+          files.find((file) => file.path === path),
+          limits.jsonBytes,
+          signal,
+        ),
+      );
+      const parsed = previewsSchema.safeParse(value.previews);
+      return parsed.success && isDeepStrictEqual(parsed.data, expected.data);
+    } catch {
+      signal.throwIfAborted();
+      return false;
+    }
+  };
+  if (await matches(candidate)) return candidate;
+  const corrections = (
+    await reader.run(
+      [
+        "log",
+        "--first-parent",
+        "--diff-merges=first-parent",
+        "--format=%H",
+        `${candidate}..${release}`,
+        "--",
+        path,
+      ],
+      signal,
+    )
+  )
+    .toString()
+    .trim()
+    .split("\n")
+    .filter(Boolean);
+  for (const revision of corrections)
+    if (await matches(revision)) return revision;
+  return candidate;
+}
+
 export async function resolvePreview(
   reader: GitReader,
   latest: Snapshot,
@@ -225,6 +280,7 @@ export async function resolvePreview(
     revision: null,
     pinned: false,
     policy: latest.prototype,
+    ...(latest.documentStorage ? { workspaceOnly: true as const } : {}),
     entries: [],
   };
   const fail = (message: string, failed = true) => ({
@@ -246,29 +302,54 @@ export async function resolvePreview(
     !candidate.diagnostics.some((d) => d.code === "PREVIEWS_INVALID")
   )
     return fail("这个 Change 还没有关联原型。", false);
+  const latestGroup = latest.changes.find((group) => group.id === changeId);
+  const latestRecord = latestGroup && primaryRecord(latestGroup);
+  const latestState = latestRecord?.state;
+  if (
+    latest.documentStorage &&
+    (!latestRecord?.archived ||
+      !latestRecord.validCompleted ||
+      !candidate?.archived ||
+      !candidate.validCompleted ||
+      !source.documentStorage?.repositoryKey ||
+      source.documentStorage.repositoryKey !==
+        latest.documentStorage.repositoryKey)
+  )
+    throw new AppError(
+      "DOCUMENT_PROTOTYPE_UNSUPPORTED",
+      "当前文档归档没有可读取的历史原型。",
+      422,
+    );
   const route = latest.routes.find((route) => route.id === changeId);
   if (!route || route.errors.length)
     return fail("未找到可判定的 Change 主来源，请先核对已推送分支。");
-  const latestGroup = latest.changes.find((group) => group.id === changeId);
-  const latestState = latestGroup && primaryRecord(latestGroup)?.state;
   const completedArchive =
     route.kind === "archive" && latestState?.status !== "cancelled";
-  const integration = completedArchive
-    ? integrationFor(latest.integrations, changeId)
-    : undefined;
+  let fixedArchivePath: string | undefined;
+  let historicalReleaseTip: string | undefined;
   if (completedArchive) {
-    if (integration?.status !== "found")
+    const integration = integrationFor(latest.integrations, changeId);
+    const archivedCode = latestState?.closure.archive?.codeCommit;
+    if (integration.status === "found") {
+      revision = integration.commit;
+      fixedArchivePath = integration.archivePath;
+    } else if (
+      latest.documentStorage &&
+      latestRecord &&
+      archivedCode &&
+      latest.releaseSource?.commit
+    ) {
+      revision = archivedCode;
+      fixedArchivePath = latestRecord.directory;
+      historicalReleaseTip = latest.releaseSource.commit;
+    } else {
       return fail(
-        integration?.status === "missing"
+        integration.status === "missing"
           ? "未记录可定位的交付版本。"
-          : (integration?.message ?? "合入记录暂不可读。"),
-        integration?.status !== "missing",
+          : integration.message,
+        integration.status !== "missing",
       );
-    if (requestedRevision && requestedRevision !== integration.commit)
-      return fail(
-        "已合入 Change 的预览须使用固定合并提交，不能替换为其他版本。",
-      );
-    revision = integration.commit;
+    }
     descriptor.pinned = true;
   }
   if (!revision)
@@ -280,9 +361,11 @@ export async function resolvePreview(
     completedArchive && latest.documentStorage
       ? latest.integrationBranch
       : route.branch;
-  const tips = latest.branches
-    .filter((branch) => branch.name === tipBranch)
-    .map((branch) => branch.commit);
+  const tips = historicalReleaseTip
+    ? [historicalReleaseTip]
+    : latest.branches
+        .filter((branch) => branch.name === tipBranch)
+        .map((branch) => branch.commit);
   try {
     if (
       (await reader.run(["cat-file", "-t", revision], signal))
@@ -300,6 +383,25 @@ export async function resolvePreview(
   } catch {
     return fail("该 Git 版本已不可用，请重新获取对应交付历史。");
   }
+  if (historicalReleaseTip && fixedArchivePath) {
+    // Historical archive corrections can update the preview without changing its delivery candidate.
+    revision = await historicalPreviewRevision(
+      reader,
+      revision,
+      historicalReleaseTip,
+      fixedArchivePath,
+      latestState?.previews,
+      limits,
+      signal,
+    );
+    descriptor.revision = revision;
+  }
+  if (completedArchive && requestedRevision && requestedRevision !== revision)
+    return fail(
+      historicalReleaseTip
+        ? "历史 Change 的预览须使用固定代码提交。"
+        : "已合入 Change 的预览须使用固定合并提交，不能替换为其他版本。",
+    );
   const documents = await tree(reader, revision, "docs/project/", signal);
   const stateFiles = documents.filter(
     (f) =>
@@ -310,6 +412,11 @@ export async function resolvePreview(
   );
   if (stateFiles.length !== 1)
     return fail("指定版本中缺少唯一的 Change 记录。");
+  if (
+    completedArchive &&
+    stateFiles[0].path !== `${fixedArchivePath}/change.json`
+  )
+    return fail("交付提交中的归档路径不一致。");
   let raw: Record<string, unknown>;
   try {
     raw = JSON.parse(
@@ -324,12 +431,6 @@ export async function resolvePreview(
     )
       return fail("这个 Change 还没有关联原型。", false);
     if (stateFiles[0].path.startsWith("docs/project/archive/")) {
-      if (
-        completedArchive &&
-        (integration?.status !== "found" ||
-          stateFiles[0].path !== `${integration.archivePath}/change.json`)
-      )
-        return fail("合并提交中的归档路径不一致。");
       if (
         !closedRecord(state, stateFiles[0].path.slice(0, -12)) &&
         !cancelledArchive(state)

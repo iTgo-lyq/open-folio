@@ -2,7 +2,7 @@
 // into an independent document checkout. Commits locally and never pushes.
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { gitCheckout, recordsAt, revision, workflowAt } from "../core/repository.mjs";
@@ -130,21 +130,32 @@ function migrateTo(repo, target, git, config, owner, source) {
   assert(!conflicts.length, "The document repository already has: " + [...new Set(conflicts)].join(", "));
   const temporary = mkdtempSync(join(tmpdir(), "spec-trail-migration-"));
   const importRef = imported + "/" + randomUUID();
+  const isolated = (args, cwd) => git(["-c", "core.hooksPath=/dev/null", ...args], cwd);
+  const safePath = (path) => {
+    let location = temporary;
+    for (const part of path.split("/")) {
+      location = join(location, part);
+      assert(!lstatSync(location, { throwIfNoEntry: false })?.isSymbolicLink(), "Migration would follow a symbolic link: " + path);
+    }
+    return location;
+  };
   try {
     const history = stream(repo.root, ["fast-export", "--signed-tags=strip", "--tag-of-filtered-object=drop",
       "--reencode=yes", source, "--", "--", prefix + "changes", prefix + "archive"]);
     stream(target, ["fast-import", "--quiet"], rewriteExport(history, importRef));
-    git(["worktree", "add", "--detach", "--", temporary, original]);
-    const edit = (args) => git(args, temporary);
+    isolated(["worktree", "add", "--detach", "--", temporary, original]);
+    const edit = (args) => isolated(args, temporary);
     edit(["merge", "--allow-unrelated-histories", "--no-edit", "-m", "Import Change history from " + source, importRef]);
-    for (const directory of migration.removals) rmSync(join(temporary, directory), { recursive: true, force: true });
+    for (const directory of migration.removals) rmSync(safePath(directory), { recursive: true, force: true });
     for (const [file, content] of migration.writes) {
-      mkdirSync(dirname(join(temporary, file)), { recursive: true });
-      writeFileSync(join(temporary, file), content);
+      const path = safePath(file);
+      mkdirSync(dirname(path), { recursive: true });
+      writeFileSync(path, content);
     }
     edit(["add", "-A"]);
-    if (validateDocumentIndex({ git: edit }, ["changes/", "archive/"]))
+    if (validateDocumentIndex({ git: edit }))
       edit(["commit", "-q", "-m", "Convert migrated Change records for independent storage"]);
+    verifyDocumentTree({ git: edit }, "HEAD");
     const entries = recordsAt({ git: edit, external: true }, "HEAD");
     const invalid = routeCatalog(entries, config.integrationBranch, config.releaseBranch, true)
       .filter((route) => route.errors.length).map((route) => route.id + ": " + route.errors.join("; "));

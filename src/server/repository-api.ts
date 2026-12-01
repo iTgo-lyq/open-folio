@@ -152,18 +152,40 @@ export async function repositoryResponse(
               )
             ).descriptor,
           );
-        if (segments.length === 2 && segments[0] === "previews")
-          return personalJson(
-            (
-              await store.preview(
-                p,
-                segments[1],
-                q.get("revision") ?? undefined,
-                limits ?? limitsFor(await readConfig()),
-                snapshot,
-              )
-            ).descriptor,
+        if ([2, 3].includes(segments.length) && segments[0] === "previews") {
+          const entry = segments[2];
+          const revision = q.get("revision") ?? undefined;
+          if (entry && (!snapshot || !revision))
+            throw new AppError(
+              "INVALID_PARAMETER",
+              "读取历史原型时必须指定快照和固定提交。",
+              400,
+            );
+          const preview = await store.preview(
+            p,
+            segments[1],
+            revision,
+            limits ?? limitsFor(await readConfig()),
+            snapshot,
+            entry,
+            !!entry,
           );
+          if (!entry) return personalJson(preview.descriptor);
+          if (!preview.descriptor.workspaceOnly || !preview.html)
+            throw new AppError(
+              "PREVIEW_UNAVAILABLE",
+              "历史原型不可读取。",
+              404,
+            );
+          return new Response(preview.html, {
+            headers: {
+              ...privateHeaders,
+              "Content-Type": "text/html; charset=utf-8",
+              "Content-Security-Policy":
+                "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:; base-uri 'none'; form-action 'none'; frame-ancestors 'self'",
+            },
+          });
+        }
         if (
           segments.length === 2 &&
           ["documents", "assets"].includes(segments[0])
