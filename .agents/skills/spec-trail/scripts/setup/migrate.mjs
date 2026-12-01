@@ -1,10 +1,13 @@
 // One-time export of same-repository Change records, with their Git history,
 // into an independent document checkout. Commits locally and never pushes.
 import { execFileSync } from "node:child_process";
-import { mkdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { gitCheckout, recordsAt, revision, workflowAt } from "../core/repository.mjs";
 import { documentGit, validateDocumentIndex, verifyDocumentTree } from "../core/document-storage.mjs";
+import { withStateLock } from "../core/lock.mjs";
 import { routeCatalog } from "../core/routing.mjs";
 
 const assert = (value, message) => { if (!value) throw Error(message); };
@@ -107,10 +110,16 @@ export function runMigrate(values) {
   const config = workflowAt(repo, source);
   assert(config && !config.changeStorage, "Migrate from a same-repository workflow");
   const target = realpathSync(resolve(values.to));
-  const git = (args, input) => documentGit(target)(args, target, input);
+  const git = documentGit(target);
   assert(git(["rev-parse", "--show-toplevel"]) === target, "--to must be the root of a document checkout");
+  const common = git(["rev-parse", "--path-format=absolute", "--git-common-dir"]);
+  return withStateLock(common, target, () => migrateTo(repo, target, git, config, owner, source));
+}
+
+function migrateTo(repo, target, git, config, owner, source) {
   const branch = git(["symbolic-ref", "--quiet", "--short", "HEAD"]);
-  assert(!git(["status", "--porcelain", "--untracked-files=all"]), "Commit or remove local changes in " + target);
+  const status = ["status", "--porcelain", "--untracked-files=all", "--ignored=matching"];
+  assert(!git(status), "Use a clean document checkout without untracked or ignored files: " + target);
   const original = git(["rev-parse", "HEAD"]);
   const documents = { git, root: target };
   verifyDocumentTree(documents, "HEAD");
@@ -119,30 +128,37 @@ export function runMigrate(values) {
   const existing = new Set(recordsAt({ git, external: true }, "HEAD").map((row) => row.id));
   const conflicts = rows.filter((row) => existing.has(row.id)).map((row) => row.id);
   assert(!conflicts.length, "The document repository already has: " + [...new Set(conflicts)].join(", "));
+  const temporary = mkdtempSync(join(tmpdir(), "spec-trail-migration-"));
+  const importRef = imported + "/" + randomUUID();
   try {
     const history = stream(repo.root, ["fast-export", "--signed-tags=strip", "--tag-of-filtered-object=drop",
       "--reencode=yes", source, "--", "--", prefix + "changes", prefix + "archive"]);
-    stream(target, ["fast-import", "--quiet"], rewriteExport(history));
-    git(["merge", "--allow-unrelated-histories", "--no-edit", "-m", "Import Change history from " + source, imported]);
-    for (const directory of migration.removals) rmSync(join(target, directory), { recursive: true, force: true });
+    stream(target, ["fast-import", "--quiet"], rewriteExport(history, importRef));
+    git(["worktree", "add", "--detach", "--", temporary, original]);
+    const edit = (args) => git(args, temporary);
+    edit(["merge", "--allow-unrelated-histories", "--no-edit", "-m", "Import Change history from " + source, importRef]);
+    for (const directory of migration.removals) rmSync(join(temporary, directory), { recursive: true, force: true });
     for (const [file, content] of migration.writes) {
-      mkdirSync(dirname(join(target, file)), { recursive: true });
-      writeFileSync(join(target, file), content);
+      mkdirSync(dirname(join(temporary, file)), { recursive: true });
+      writeFileSync(join(temporary, file), content);
     }
-    git(["add", "-A"]);
-    validateDocumentIndex(documents, ["changes/", "archive/"]);
-    git(["commit", "-q", "-m", "Convert migrated Change records for independent storage"]);
-    const entries = recordsAt({ git, external: true }, "HEAD");
+    edit(["add", "-A"]);
+    if (validateDocumentIndex({ git: edit }, ["changes/", "archive/"]))
+      edit(["commit", "-q", "-m", "Convert migrated Change records for independent storage"]);
+    const entries = recordsAt({ git: edit, external: true }, "HEAD");
     const invalid = routeCatalog(entries, config.integrationBranch, config.releaseBranch, true)
       .filter((route) => route.errors.length).map((route) => route.id + ": " + route.errors.join("; "));
     assert(!invalid.length, "Migrated records are invalid:\n" + invalid.join("\n"));
-  } catch (error) {
-    // The checkout was clean, so returning to its original commit discards only this migration.
-    git(["reset", "-q", "--hard", original]);
-    git(["clean", "-qfd"]);
-    throw error;
+    assert(git(["symbolic-ref", "--quiet", "--short", "HEAD"]) === branch &&
+      git(["rev-parse", "HEAD"]) === original && !git(status), "Document checkout changed during migration: " + target);
+    git(["merge", "--ff-only", "--no-overwrite-ignore", edit(["rev-parse", "HEAD"])]);
   } finally {
-    git(["update-ref", "-d", imported]);
+    try {
+      if (existsSync(join(temporary, ".git"))) git(["worktree", "remove", "--force", "--", temporary]);
+      else rmSync(temporary, { recursive: true, force: true });
+    } finally {
+      git(["update-ref", "-d", importRef]);
+    }
   }
   return { output: {
     source, target, branch, head: git(["rev-parse", "HEAD"]), previous: original,

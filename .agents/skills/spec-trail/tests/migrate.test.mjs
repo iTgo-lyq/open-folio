@@ -50,6 +50,7 @@ test("migrate exports same-repository history and pins archived code commits", (
     base("planned", "develop", { status: "active", stage: "requirement", tasks: {} }));
   git(code, ["add", "."]);
   git(code, ["commit", "-m", "Plan work"]);
+  const planning = git(code, ["rev-parse", "HEAD"]);
 
   git(code, ["checkout", "-b", "change/merged"]);
   write("src/merged.txt", "merged\n");
@@ -127,4 +128,28 @@ test("migrate exports same-repository history and pins archived code commits", (
   git(code, ["commit", "-qm", "Finish every live Change"]);
   const finished = JSON.parse(migrate(0, empty));
   assert.deepEqual([finished.archives, finished.live, finished.cancelledMarks], [2, 0, 0]);
+
+  const planningCode = join(directory, "planning-code");
+  git(code, ["branch", "planning-only", planning]);
+  git(directory, ["clone", "-q", "--branch", "planning-only", "--", code, planningCode]);
+  git(planningCode, ["update-ref", "refs/remotes/origin/develop", planning]);
+  const planningDocs = join(directory, "planning-docs");
+  git(directory, ["init", "-q", "--initial-branch=main", planningDocs]);
+  git(planningDocs, ["commit", "-q", "--allow-empty", "-m", "Initialize"]);
+  const original = git(planningDocs, ["rev-parse", "HEAD"]);
+  const ignored = join(planningDocs, "changes/planned/change.json");
+  mkdirSync(dirname(ignored), { recursive: true });
+  writeFileSync(ignored, "Ignored local draft\n");
+  writeFileSync(join(planningDocs, ".git/info/exclude"), "/changes/planned/change.json\n");
+  assert.equal(git(planningDocs, ["status", "--porcelain"]), "");
+  assert.match(migrate(1, planningDocs, "--repo", planningCode), /clean document checkout.*ignored files/);
+  assert.equal(readFileSync(ignored, "utf8"), "Ignored local draft\n");
+  assert.equal(git(planningDocs, ["rev-parse", "HEAD"]), original);
+  rmSync(ignored);
+
+  const imported = JSON.parse(migrate(0, planningDocs, "--repo", planningCode));
+  assert.deepEqual([imported.archives, imported.live], [0, 1]);
+  assert.equal(git(planningDocs, ["rev-list", "--first-parent", "--count", original + "..HEAD"]), "1");
+  assert.equal(JSON.parse(readFileSync(ignored, "utf8")).id, "planned");
+  assert.equal(git(planningDocs, ["for-each-ref", "refs/spec-trail/migration"]), "");
 });

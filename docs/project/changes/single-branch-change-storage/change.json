@@ -82,7 +82,8 @@
     },
     "T11": {
       "title": "保护迁移检出并支持无转换的导入",
-      "status": "doing"
+      "status": "done",
+      "verification": "迁移测试通过，覆盖 ignored 草稿保全、仅活动 Change 成功导入、已有迁移类型、临时引用清理。"
     },
     "T12": {
       "title": "用实际代码合并确定发布范围",
