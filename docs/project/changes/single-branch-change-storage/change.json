@@ -4,7 +4,7 @@
   "title": "支持在独立单分支仓库维护 Change 和归档",
   "size": "large",
   "status": "active",
-  "stage": "close",
+  "stage": "execution",
   "branch": "change/single-branch-change-storage",
   "confirmations": {
     "requirement": {
@@ -79,15 +79,21 @@
       "status": "done",
       "verification": "R8–R14 均修正并回归；OpenFolio 实际迁移重跑一致，取消归档逐字节一致，发布校验模拟通过。类型检查、应用 477 项、SpecTrail 24 项测试通过。",
       "commitTitle": "single-branch-change-storage T10: fix migration review findings"
+    },
+    "T11": {
+      "title": "保护迁移检出并支持无转换的导入",
+      "status": "doing"
+    },
+    "T12": {
+      "title": "用实际代码合并确定发布范围",
+      "status": "todo"
+    },
+    "T13": {
+      "title": "恢复迁入的固定原型读取",
+      "status": "todo"
     }
   },
-  "closure": {
-    "verification": {
-      "result": "passed",
-      "at": "2026-11-30T18:11:37.633Z",
-      "summary": "迁移返工经独立评审，R8–R14 已修正复验。类型检查、应用 477 项、SpecTrail 24 项测试通过；OpenFolio 实际迁移、切换演练与发布校验模拟通过。CI 完整运行待切换后的首个 PR 验证。"
-    }
-  },
+  "closure": {},
   "types": [
     "新功能",
     "流程"
@@ -144,12 +150,8 @@
     }
   },
   "rework": {
-    "at": "2026-11-30T17:36:48.861Z",
-    "reason": "用户要求 OpenFolio 自身切换到独立文档仓并全量迁移现有记录。",
-    "approach": "补充迁移工具、历史记录兼容与自动固定代码提交，追加任务完成切换。"
-  },
-  "waitingFor": {
-    "kind": "confirmation",
-    "summary": "等待用户验收。验收后仍以同仓模式完成 Specs 与关闭记录，再按 technical.md「从同仓模式迁移」的顺序迁移、切换并合入 #84。"
+    "at": "2026-12-01T09:44:29.678Z",
+    "reason": "复核发现历史原型、迁移文件保全、空转换和发布范围四个问题。",
+    "approach": "修复迁移事务、按实际合并识别发布、从代码历史恢复原型。记录两个分支的切换步骤，分别复验。"
   }
 }
