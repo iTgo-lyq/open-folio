@@ -30,7 +30,7 @@ This block is written and re-added by `next dev` — verify at `node_modules/nex
 
 ## 工作流
 
-本仓库已接入 SpecTrail，需求、方案、计划、执行与交付遵循 spec-trail skill。
+本仓库已接入 SpecTrail，需求、方案、计划、执行与交付遵循 spec-trail skill。 Change 与归档在独立文档仓维护，每个代码工作区的文档检出位于 `docs/project/specs/.changes/`。Specs 随代码提交到 `docs/project/specs/`。
 
 ## SpecTrail 分发
 
