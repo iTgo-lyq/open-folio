@@ -45,7 +45,7 @@ register 校验成功结果后更新当前清单及可选 Change 引用；发布
 
 ## 子模块来源与前端发布
 
-主仓库管理 SpecTrail、Change 和归档，prototype.packagePath 可指向已记录的 Git submodule 根目录或内部包，也支持沿配置路径经过嵌套 gitlink。清单的 sourcePath 和 Git artifact.path 相对所属子仓库根目录。主项目按固定父提交中的 .gitmodules 与逐层 gitlink 读取清单、源码及 Git 产物，不使用子分支最新提交或本地检出替代固定版本。接入复用前端工程、组件及构建，不向父包管理器登记子模块 workspace，子仓库无需另接入 SpecTrail。
+代码仓库管理 SpecTrail、原型配置与代码，文档仓库保存 Change 原型记录与固定 HTML。prototype.packagePath 可指向已记录的 Git submodule 根目录或内部包，也支持沿配置路径经过嵌套 gitlink。清单的 sourcePath 和 Git artifact.path 相对所属子仓库根目录。按固定父提交中的 .gitmodules 与逐层 gitlink 读取清单、源码和 Git 产物。
 
 前端以 --package 独立提交干净源码 A、构建发布并登记，再提交/推送清单 B；根包用空包路径表示，命令使用 `.`。前端无需 workflow，不提前更新主仓库 gitlink，登记只写前端。主仓库 `prototype associate` 读取已提交且干净的 B，每次必须通过 `--entry <id>` 指定一个已发布入口，关联该入口的固定引用并复制适用的 Git HTML 到 Change。多个入口逐个关联，最后一次父提交 P 同时更新 gitlink B、Change 与快照。嵌套子模块从内向外提交，工具不自动提交或推送。子模块映射须已按接入步骤提交，关联不回写子清单。
 
@@ -69,7 +69,7 @@ GET/HEAD /prototype-assets/version/path 公开读取已发布文件，不校验�
 
 本仓库的原型包通过 custom 适配器发布至 Cloudflare R2。源码保存在 Git，dist 与桶级 S3 凭据不提交；凭据由发布机器环境提供。适配器以 requestId 固定对象路径，使用条件创建并核对重复请求的既有字节，拒绝覆盖不同内容；全部文件公开 GET 的内容和类型验证通过后，才输出可登记的成功结果。
 
-原型 HTML 与 PC Web、iPad、Mobile 截图一起发布，当前清单与 Change 记录固定 hosted 地址、源码提交和摘要。失败不替换引用。R2 保留当前各分支（含已归档 Change）引用的版本；获授权清理时可删除只被历史提交或旧公开版本引用的版本，不保证这些旧地址仍可访问。发布与配置说明见[原型包 README](../../../../../packages/prototype/README.md)。
+原型 HTML 与 PC Web、iPad、Mobile 截图一起发布，当前清单与 Change 记录固定 hosted 地址、源码提交和摘要。失败不替换引用。R2 保留当前项目清单和 Change 记录所引用的版本；获授权清理时可删除只被历史提交或旧公开版本引用的版本，不保证这些旧地址仍可访问。发布与配置说明见[原型包 README](../../../../../packages/prototype/README.md)。
 
 ## 总览、详情与二级预览
 
@@ -85,11 +85,11 @@ GET/HEAD /prototype-assets/version/path 公开读取已发布文件，不校验�
 
 ## 固定链接与归档保留
 
-当前原型准备固定到集成分支清单提交，要求该提交属于已推送集成分支的历史；总览仍读取最新清单，不提供历史浏览入口。活动及已归档但尚未合入的 Change 通过自身登记分支中已推送的固定提交准备原型，无需先合入集成分支。
+当前原型准备固定到集成分支清单提交，要求该提交属于已推送集成分支的历史；总览读取最新清单。Change 原型按其文档来源修订准备，核对文档分支可达性和同一工作台的双仓读取权限。
 
-取消留存的原型从所属分支读取。当前入口使用取消归档，取消前的快照或显式提交继续读取对应版本，仍按当前配置和登记分支的可达性校验。
+留存的取消 Change 使用文档归档内的原型记录。历史修订须属于配置的文档分支，并满足当前配置和授权。
 
-准备时固定完整 revision；Git 按该提交读取，hosted 使用记录中的固定地址。当前开关、来源可达性和入口范围每次检查，本人仓库权限沿用[个人访问](../access/spec.md)的周期复验；新增公开版本在发布前即时检查，复用已发布版本不重复远端鉴权。已合入 Change 从[合入变更](../change-tracking/spec.md#合入变更)的唯一有效 M 读取归档 previews，显式 revision 也必须等于 M。Git HTML 位于 M 的归档快照内；hosted 的 version、url、digest、thumbnails 与 sourceCommit 保持原值。来源分支及标签删除后仍可准备和分享，外部产物仍由宿主保留。
+准备时固定完整 revision。Git HTML 从文档归档的 `previews/` 读取，hosted 的 version、url、digest、thumbnails 与 sourceCommit 保持原值。迁移旧记录保留的 Git 引用通过已核实的代码合并提交定位原材料，核对 Change 身份、入口、路径和双仓读取授权。当前开关与来源可达性按既有规则复验。来源分支删除后仍可准备和分享，外部产物由宿主保留。
 
 不创建或读取原型保留标签。无可识别 M 的旧关联显示“未记录可定位的交付版本”，重复或非法记录与历史不可读分别诊断，不通过显式 revision、当前分支或 sourceCommit 恢复旧关联。旧归档正文继续可读，未关联原型仍显示原有空态。已有公开版本独立保留，不因标签退出而回收。
 
