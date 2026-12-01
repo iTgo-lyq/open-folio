@@ -197,7 +197,7 @@ async function checkExternalPR({ git, event, config, documents, centralTip }, re
     try { git(['merge-base','--is-ancestor',before,after]); return true; }
     catch (error) { if (error.status === 1) return false; throw error; }
   };
-  const verifyMerged = async (record, tip) => {
+  const verifyMerged = async (record, tip, releaseRange) => {
     const state = record.state;
     const target = targetOf(state);
     if (!cache.has(target)) cache.set(target, read({git},target));
@@ -206,6 +206,17 @@ async function checkExternalPR({ git, event, config, documents, centralTip }, re
     const candidate = state.closure.archive.codeCommit;
     const pulls = sourcePullRequests(response.pullRequests, {repositoryId, integrationBranch:target, branch:state.branch})
       .filter(item => item.head.commit === candidate);
+    if (releaseRange) {
+      let introduced = false;
+      for (const pull of pulls) {
+        if (pull.state !== 'merged' || !pull.mergeCommit) continue;
+        if (await ancestor(pull.mergeCommit, releaseRange.head) && !(await ancestor(pull.mergeCommit, releaseRange.base))) {
+          introduced = true;
+          break;
+        }
+      }
+      if (!introduced) return null;
+    }
     const evidence = await integrationEvidence(ancestor, tip, pulls);
     assert(evidence.status === 'found', `Change ${state.id}: required code PR integration is unverified`);
     const check = await inspectExternalIntegration(async args => git(args), evidence.commit, candidate, record.directory);
@@ -216,10 +227,12 @@ async function checkExternalPR({ git, event, config, documents, centralTip }, re
     const includes = [];
     for (const row of entries.filter(row => row.archived && row.state?.status === 'completed')) {
       const candidate = row.state.closure?.archive?.codeCommit;
-      // Code already in the release base needs no new proof; this also covers migrated history.
-      if (!candidate || !(await ancestor(candidate, pr.head.sha)) || await ancestor(candidate, pr.base.sha)) continue;
+      if (!candidate || !(await ancestor(candidate, pr.head.sha))) continue;
+      // An already published candidate adds a delivery only if its actual merge enters this release.
+      const releaseRange = await ancestor(candidate, pr.base.sha) ? {base:pr.base.sha, head:pr.head.sha} : undefined;
       const record = externalArchive(documents, row.id, entries);
-      const merge = await verifyMerged(record, centralTip);
+      const merge = await verifyMerged(record, centralTip, releaseRange);
+      if (!merge) continue;
       assert(await ancestor(merge, pr.head.sha), `Change ${record.id}: its merge is not in the release candidate`);
       includes.push(record.id);
     }

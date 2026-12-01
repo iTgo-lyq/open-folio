@@ -211,4 +211,27 @@ test("each checked-out code worktree owns documents; code push checks the source
   rmSync(join(delivery, mount, draft));
   cli(repo, cleanupArgs);
   assert(!existsSync(delivery));
+
+  cli(repo, ["documents", "sync"]);
+  const checkout = join(repo, mount);
+  const delivered = JSON.parse(readFileSync(join(checkout, "archive/2026-11-30-delivery/change.json"), "utf8"));
+  const historicalPath = "archive/2026-11-30-historical";
+  write(checkout, historicalPath + "/change.json", {
+    ...delivered, id: "historical", branch: "change/historical", deliveryOverride: "releaseMerged",
+    closure: { ...delivered.closure, archive: { ...delivered.closure.archive, path: historicalPath, codeCommit: base } },
+  });
+  cli(repo, ["documents", "commit", "--change", "historical", "--message", "Import already released history"]);
+  cli(repo, ["documents", "push"]);
+  const revision = git(checkout, ["rev-parse", "HEAD"]);
+  const release = (target) => {
+    writeFileSync(event, JSON.stringify({ repository: { id: 123 }, pull_request: {
+      head: { ref: "develop", sha: pull.merge_commit_sha, repo: { id: 123 } },
+      base: { ref: "main", sha: target, repo: { id: 123 } },
+    } }));
+    return JSON.parse(cli(repo, ["setup", "check-pr", "--event", event, "--integration-branch", "develop",
+      "--documents-repo", checkout, "--documents-revision", revision])).changes;
+  };
+  assert.deepEqual(release(base), ["delivery"]);
+  assert.deepEqual(release(head), ["delivery"]);
+  assert.deepEqual(release(pull.merge_commit_sha), []);
 });
