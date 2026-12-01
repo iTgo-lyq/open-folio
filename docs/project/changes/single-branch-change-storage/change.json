@@ -4,7 +4,7 @@
   "title": "支持在独立单分支仓库维护 Change 和归档",
   "size": "large",
   "status": "active",
-  "stage": "execution",
+  "stage": "close",
   "branch": "change/single-branch-change-storage",
   "confirmations": {
     "requirement": {
@@ -96,7 +96,13 @@
       "verification": "TypeScript、生产构建、浏览器私有 iframe 与原型权限相关回归通过。真实归档在本地迁移后 16 个 Change 的 30 个原型入口全部读取成功。迁移和发布评审回归通过。"
     }
   },
-  "closure": {},
+  "closure": {
+    "verification": {
+      "result": "passed",
+      "at": "2026-12-01T10:04:32.232Z",
+      "summary": "四项复核问题已修复并经独立复核。477 项应用、24 项 CLI、类型检查、生产构建、私有原型浏览器及真实归档本地重放通过。"
+    }
+  },
   "types": [
     "新功能",
     "流程"
@@ -156,5 +162,9 @@
     "at": "2026-12-01T09:44:29.678Z",
     "reason": "复核发现历史原型、迁移文件保全、空转换和发布范围四个问题。",
     "approach": "修复迁移事务、按实际合并识别发布、从代码历史恢复原型。记录两个分支的切换步骤，分别复验。"
+  },
+  "waitingFor": {
+    "kind": "confirmation",
+    "summary": "等待验收四项修正与实现候选，然后同步 Specs、归档并按文档仓迁移顺序切换。"
   }
 }
