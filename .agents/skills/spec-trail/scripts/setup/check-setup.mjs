@@ -1,5 +1,5 @@
 import { execFileSync, spawnSync } from "node:child_process";
-import { readFileSync, statSync } from "node:fs";
+import { accessSync, constants, readFileSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
@@ -89,6 +89,7 @@ export async function runSetupCheck({ repo = "." }) {
   }
   const workflow = { path: workflowPath, status: "not_ready" };
   let integration;
+  let documentStorage;
   try {
     const value = JSON.parse(readFileSync(join(root, workflowPath), "utf8"));
     if (schema) {
@@ -119,6 +120,30 @@ export async function runSetupCheck({ repo = "." }) {
             `${workflowPath}: prepare integration branch ${value.integrationBranch} before starting Changes`,
           );
         else workflow.status = "ready";
+        if (value.changeStorage) {
+          const { documentMount, openDocuments } = await import("../core/document-storage.mjs");
+          const operationalHooks = ["post-checkout", "pre-push"].map((name) => {
+            const path = git(["rev-parse", "--path-format=absolute", "--git-path", `hooks/${name}`]);
+            try {
+              accessSync(path, constants.X_OK);
+            } catch {
+              issues.push(`Connect the executable ${name} hook: ${path}`);
+            }
+            return path;
+          });
+          try {
+            const documents = openDocuments({ root, config: value });
+            documentStorage = { path: documents.root, branch: documents.branch, hooks: operationalHooks };
+          } catch (error) {
+            issues.push(error.message);
+          }
+          try {
+            git(["check-ignore", "--no-index", documentMount + "/"]);
+          } catch (error) {
+            if (error.status !== 1) throw error;
+            issues.push(`Ignore ${documentMount}/ in the code repository.`);
+          }
+        }
       }
     }
   } catch (error) {
@@ -159,6 +184,7 @@ export async function runSetupCheck({ repo = "." }) {
       resources,
       workflow,
       integration,
+      ...(documentStorage ? { documentStorage } : {}),
       hook,
       command,
       issues,

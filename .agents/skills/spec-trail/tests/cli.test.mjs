@@ -22,7 +22,7 @@ test("CLI help and argument errors work outside a Git project", async t => {
   const { groups } = await import("../scripts/commands.mjs");
   const overview = run(["--help"]).stdout;
   const listed = overview.split("\n").filter(line => /^  \S/.test(line)).map(line => line.trim().split(/\s+/)[0]);
-  assert.deepEqual(listed, ["change", "clarify", "task", "stage", "close", "workspace", "integration", "share"]);
+  assert.deepEqual(listed, ["change", "clarify", "task", "stage", "close", "workspace", "integration", "documents", "share"]);
   for (const group of Object.keys(groups)) assert.equal(run([group, "--help"]).status, 0, group);
 
   for (const [args, expected] of [

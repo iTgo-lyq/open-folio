@@ -25,6 +25,7 @@ import {
 import { closedRecord, validBranchName, planningRecord } from "./core/routing.mjs";
 import { validateChange } from "./core/state-schema.mjs";
 import { withStateLock } from "./core/lock.mjs";
+import { advanceDocuments, documentMount, fetchDocuments, initializeDocuments } from "./core/document-storage.mjs";
 import { define } from "./define.mjs";
 
 const assert = (value, message) => {
@@ -106,7 +107,7 @@ function ready(repo, catalog, record, note, refresh) {
     "Handoff requires planning or an xlarge parent ready to close",
   );
   assert(state.waitingFor?.kind !== "pause", "Resolve the pause before handoff");
-  textAt(repo, record.commit, `${record.directory}/requirement.md`);
+  textAt(catalog.documents ?? repo, record.commit, record.directory + "/requirement.md");
   if (state.size !== "small")
     assert(state.confirmations.requirement, "Missing requirement confirmation");
   if (!["execution", "close"].includes(state.stage)) return;
@@ -266,8 +267,76 @@ function handoffChild(repo, catalog, record, branch, path, options, remote) {
     planningWorkspace:syncPlanningWorktree(repo,catalog.branch,verified.commit)};
 }
 
+function externalHandoff(repo, catalog, id, options) {
+  const record = routedRecord(repo, catalog, id);
+  assert(!record.errors.length && !record.archived && record.state.status === "active",
+    "Only an active live Change can be handed off");
+  const registered = record.state.branch !== catalog.branch;
+  const branch = options.branch ?? (registered ? record.state.branch : "change/" + id);
+  assert(validBranchName(branch) && ![catalog.branch, catalog.config.releaseBranch].includes(branch),
+    "Choose an independent, non-protected code branch");
+  assert(!registered || branch === record.state.branch, "This Change already owns a different work branch");
+  assert(!catalog.entries.some(row => row.id !== id && row.state?.branch === branch),
+    "Another Change owns this work branch");
+  const target = deliveryTarget(repo, catalog, record.state, { refresh: !options["dry-run"] });
+  if (target.parent) assert(target.parent.status === "active", "The parent must be active before child handoff");
+  const path = resolve(options.path ?? defaultPath(repo, id));
+  if (!registered) ready(repo, catalog, record, options["availability-note"], !options["dry-run"]);
+  const remote = remoteBranch(repo, branch);
+  const local = revision(repo, "refs/heads/" + branch);
+  assert(registered || [local, remote].every(tip => !tip || tip === target.commit),
+    "The unregistered code branch has additional work; inspect the branch before retrying");
+  assert(!registered || remote, "The registered code branch is missing on origin");
+  if (options["dry-run"]) return { command: "handoff", dryRun: true, id, branch,
+    worktree: ownedWorktree(repo, branch)?.path ?? path, sourceCommit: target.commit, documentCommit: record.commit };
+  if (remote) fetchBranch(repo, branch);
+  const tree = prepareWorktree(repo, branch, path, remote ?? target.commit);
+  const code = repository(tree.path);
+  const documents = initializeDocuments(code);
+  const commit = code.git(["rev-parse", "HEAD"]);
+  if (!registered) {
+    assert(commit === target.commit, "Code baseline changed during handoff");
+    if (!remote) code.git(["push", "origin", "HEAD:refs/heads/" + branch]);
+    assert(remoteBranch(repo, branch) === commit, "Code branch changed before document registration");
+    const file = join(documents.root, record.path);
+    const state = { ...record.state, branch };
+    withStateLock(documents.common, documents.root, () => {
+      const tip = fetchDocuments(documents);
+      const sync = advanceDocuments(documents, tip);
+      const published = JSON.parse(documents.git(["show", tip + ":" + record.path]));
+      const current = JSON.parse(readFileSync(file, "utf8"));
+      assert(isDeepStrictEqual(published, record.state), "Published Change changed during handoff; retry");
+      if (sync === "local-commits") {
+        assert(documents.git(["show", "-s", "--format=%P", "HEAD"]) === tip &&
+          documents.git(["diff", "--name-only", tip, "HEAD"]) === record.path &&
+          isDeepStrictEqual(JSON.parse(documents.git(["show", "HEAD:" + record.path])), state) &&
+          isDeepStrictEqual(current, state),
+          "The document branch has other unpublished commits; inspect before retrying handoff");
+      } else {
+        assert(isDeepStrictEqual(current, record.state) || isDeepStrictEqual(current, state),
+          "The local Change changed during handoff; inspect before retrying");
+      }
+      if (!isDeepStrictEqual(current, state)) {
+        const temporary = file + "." + randomUUID() + ".tmp";
+        try {
+          writeFileSync(temporary, json(state), { flag: "wx" });
+          renameSync(temporary, file);
+        } finally {
+          rmSync(temporary, { force: true });
+        }
+      }
+      if (sync !== "local-commits")
+        documents.git(["commit", "--only", "-m", id + ": register code work branch", "--", record.path]);
+      documents.git(["push", "origin", "HEAD:refs/heads/" + documents.branch]);
+    });
+  }
+  return { command: "handoff", phase: "registered", id, branch, commit, worktree: tree.path, reused: tree.reused,
+    documentRoot: documents.root, documentCommit: documents.git(["rev-parse", documents.ref]) };
+}
+
 function handoff(repo, id, options) {
   let catalog = collaborationCatalog(repo, { refresh: !options["dry-run"] });
+  if (catalog.documents) return externalHandoff(repo, catalog, id, options);
   if (options["dry-run"])
     assert(
       remoteBranch(repo, catalog.branch) === catalog.commit,
@@ -500,13 +569,20 @@ function locate(repo, id, refresh = false) {
     dirty = null,
     ahead = null,
     behind = null;
-  if (localCommit) {
+  const sourceCommit = catalog.documents
+    ? refresh && !planning
+      ? (remoteBranch(repo, record.branch) ? fetchBranch(repo, record.branch) : null)
+      : revision(repo, "refs/remotes/origin/" + record.branch)
+    : record.commit;
+  if (catalog.documents && refresh && !planning && !record.archived && !sourceCommit)
+    diagnostics.push("Registered code branch is missing on origin.");
+  if (localCommit && sourceCommit) {
     [ahead, behind] = repo
       .git([
         "rev-list",
         "--left-right",
         "--count",
-        `${localCommit}...${record.commit}`,
+        localCommit + "..." + sourceCommit,
       ])
       .split(/\s+/)
       .map(Number);
@@ -527,7 +603,11 @@ function locate(repo, id, refresh = false) {
     command: "locate",
     id,
     branch: record.branch,
-    sourceCommit: record.commit,
+    sourceCommit,
+    ...(catalog.documents ? {
+      documentCommit: record.commit,
+      documentRoot: tree ? join(tree.path, documentMount) : catalog.documents.root,
+    } : {}),
     entryCommit: catalog.commit,
     entryPath: record.entryPath,
     recordPath: record.path,
@@ -577,8 +657,9 @@ function prepare(repo, id, options) {
     repo,
     result.branch,
     path,
-    `refs/remotes/origin/${result.branch}`,
+    result.sourceCommit ?? `refs/remotes/origin/${result.branch}`,
   );
+  if (repo.config.changeStorage) initializeDocuments(repository(tree.path));
   return { ...locate(repo, id), command: "prepare", reused: tree.reused };
 }
 

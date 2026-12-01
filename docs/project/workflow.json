@@ -9,5 +9,9 @@
     "hosting": {
       "provider": "custom"
     }
+  },
+  "changeStorage": {
+    "repository": "https://github.com/iTgo-lyq/open-folio-changes",
+    "branch": "main"
   }
 }

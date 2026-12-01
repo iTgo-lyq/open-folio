@@ -15,7 +15,7 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
-import { workflowCoreSchema } from "./schema.ts";
+import { codeWorkflowValue, workflowCoreSchema } from "./schema.ts";
 import { GitReader } from "./git.ts";
 import { AppError } from "./errors.ts";
 import { repositoryPermissions } from "./repository-permissions.ts";
@@ -323,7 +323,9 @@ export class Discovery {
     let workflow: z.infer<typeof workflowCoreSchema>;
     try {
       workflow = workflowCoreSchema.parse(
-        JSON.parse(Buffer.from(probe.bytes).toString("utf8")),
+        codeWorkflowValue(
+          JSON.parse(Buffer.from(probe.bytes).toString("utf8")),
+        ),
       );
     } catch {
       return {

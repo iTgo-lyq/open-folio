@@ -12,9 +12,10 @@ export const groups = {
   close: { summary: "Overall verification, acceptance, Specs sync and archive", load: () => import("./state/close.mjs") },
   workspace: { summary: "Work branch registration and Change worktrees", load: () => import("./workspace.mjs") },
   integration: { summary: "Pull request delivery checks and source cleanup after archiving", load: () => import("./integration.mjs") },
+  documents: { summary: "Inspect, sync, commit and push an independent Change checkout", load: () => import("./documents.mjs") },
   share: { summary: "OpenFolio links to Change materials", load: () => import("./share.mjs") },
   setup: {
-    summary: "Project readiness, routing preview and commit/PR validators",
+    summary: "Project setup, readiness, routing preview, Git hook entries and PR validation",
     hidden: true,
     load: () => import("./setup/commands.mjs"),
   },

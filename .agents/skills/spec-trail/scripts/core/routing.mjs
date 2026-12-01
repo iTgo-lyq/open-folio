@@ -12,6 +12,15 @@ export const validBranchName = (value) =>
     .split("/")
     .every((part) => !part.startsWith(".") && !part.endsWith(".lock"));
 
+export function canonicalGitHubRepository(value) {
+  if (typeof value !== "string") return null;
+  const match = /^(?:https:\/\/github\.com\/|git@github\.com:|ssh:\/\/git@github\.com\/)([\w-]+)\/([\w.-]+?)\/?$/i.exec(value);
+  if (!match) return null;
+  const name = match[2].replace(/\.git$/i, "");
+  if (!name || name === "." || name === "..") return null;
+  return `https://github.com/${match[1].toLowerCase()}/${name.toLowerCase()}`;
+}
+
 export function workflowRoutingIssues(value) {
   const errors = [];
   if (!value || typeof value !== "object" || Array.isArray(value)) return errors;
@@ -26,9 +35,10 @@ export function workflowRoutingIssues(value) {
   return errors;
 }
 
-export function changeLocation(path) {
-  const match =
-    /^docs\/project\/(changes|archive)\/([^/]+)\/change\.json$/.exec(path);
+export function changeLocation(path, external = false) {
+  const match = (external
+    ? /^(changes|archive)\/([^/]+)\/change\.json$/
+    : /^docs\/project\/(changes|archive)\/([^/]+)\/change\.json$/).exec(path);
   if (!match) return null;
   const archived = match[1] === "archive";
   const date = archived ? match[2].slice(0, 10) : null;
@@ -143,16 +153,18 @@ export function resolvePlanningRoute(route, state, ownership, integrationBranch)
  * @param {{path: string, state: any, error?: string}[]} entries
  * @param {string} integrationBranch
  * @param {string} [releaseBranch]
+ * @param {boolean} [external]
  * @returns {ChangeRoute[]}
  */
 export function routeCatalog(
   entries,
   integrationBranch,
   releaseBranch,
+  external = false,
 ) {
   const groups = new Map();
   for (const entry of entries) {
-    const location = changeLocation(entry.path);
+    const location = changeLocation(entry.path, external);
     if (!location) continue;
     const group = groups.get(location.id) ?? [];
     group.push({ ...entry, ...location });
@@ -181,10 +193,12 @@ export function routeCatalog(
           ? "planning"
           : "target";
       if (entry.archived && !closedRecord(state, entry.directory) &&
-          !(state?.branch === integrationBranch && cancelledArchive(state)))
+          !((external || state?.branch === integrationBranch) && cancelledArchive(state)))
         errors.push(
           "The collaboration archive does not contain a valid completed or cancelled record",
         );
+      if (external && entry.archived && state?.status === "completed" && !state.closure?.archive?.codeCommit)
+        errors.push("The document archive does not pin a code commit");
       if (!entry.archived && releaseBranch && releaseBranch === state?.branch)
         errors.push("A live Change cannot be owned by the release branch");
       if (!entry.archived && state?.branch === integrationBranch && state.status === "cancelled")
@@ -195,7 +209,7 @@ export function routeCatalog(
         ...(state?.parent ? {parent: state.parent} : {}),
         branch: errors.length
           ? null
-          : kind === "archive"
+          : kind === "archive" && !external
             ? integrationBranch
             : state.branch,
         kind: errors.length ? "invalid" : kind,

@@ -118,6 +118,7 @@ export async function readSharedTarget<T>(
         async (ctx) => {
           if (ctx.repository.fullName.toLowerCase() !== fullName)
             throw new AppError("REPOSITORY_MISMATCH", "仓库地址已变化。", 403);
+          await ctx.assertAnonymous?.();
           return operation(ctx);
         },
         signal,

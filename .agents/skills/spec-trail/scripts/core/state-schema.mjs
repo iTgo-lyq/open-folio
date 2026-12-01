@@ -1,4 +1,4 @@
-import { validBranchName, workflowRoutingIssues } from "./routing.mjs";
+import { canonicalGitHubRepository, validBranchName, workflowRoutingIssues } from "./routing.mjs";
 
 const pointer = (path, key) =>
   `${path}/${String(key).replaceAll("~", "~0").replaceAll("/", "~1")}`;
@@ -252,6 +252,12 @@ const workflow = object(
     prototype: prototypeRule,
     openfolioUrl: () => {}, // Validated together with the hosting choice below.
     releaseBranch: branch,
+    changeStorage: object({
+      repository: (value, path, errors) => {
+        if (!canonicalGitHubRepository(value)) report(errors, path, "must be a GitHub.com repository URL without credentials");
+      },
+      branch,
+    }),
   },
   ["schemaVersion", "integrationBranch", "releaseBranch"],
 );
@@ -313,9 +319,10 @@ const changeFields = object(
           oneOf("done"),
           {
             path: stringRule(
-              /^docs\/project\/archive\/[0-9]{4}-[0-9]{2}-[0-9]{2}-[a-z0-9]+(-[a-z0-9]+)*$/,
-              "must be docs/project/archive/YYYY-MM-DD-<id>",
+              /^(?:docs\/project\/)?archive\/[0-9]{4}-[0-9]{2}-[0-9]{2}-[a-z0-9]+(-[a-z0-9]+)*$/,
+              "must be an archive directory ending in archive/YYYY-MM-DD-<id>",
             ),
+            codeCommit: stringRule(/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/, "must be a full lowercase Git commit id"),
           },
           ["path"],
         ),

@@ -68,6 +68,14 @@ export function runPreCommit({ repo = "." }) {
     }
   };
   const workflow = readState(":docs/project/workflow.json");
+  if (workflow?.changeStorage) {
+    const externalPath = /^docs\/project\/(?:changes\/|archive\/|specs\/\.changes(?:\/|$))/;
+    for (const path of allChanged) {
+      if (!indexed.has(path) || !externalPath.test(path)) continue;
+      console.error(`${path}: independent Change material belongs to the document repository.`);
+      failed = true;
+    }
+  }
   let branch;
   try {
     branch = git(["symbolic-ref", "--quiet", "--short", "HEAD"]).trim();

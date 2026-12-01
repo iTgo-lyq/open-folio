@@ -13,6 +13,7 @@ import {
   INTEGRATION_VERSION,
   deliveryPullRequests,
   integrationEvidence,
+  sourcePullRequests,
   type IntegrationResult,
 } from "../../.agents/skills/spec-trail/scripts/core/integration-records.mjs";
 import {
@@ -34,6 +35,10 @@ type Input = {
   releaseSource: ReleaseSource;
   releaseArchives?: Record<string, ReleaseArchive>;
   releaseVersions?: Record<string, ReleaseVersion>;
+  externalRelease?: (
+    merge: string,
+    releaseMerges: string[],
+  ) => Promise<string | undefined>;
   previous?: Record<string, Delivery>;
   reader?: DeliveryReader;
   cache?: PullRequestCache;
@@ -51,15 +56,17 @@ const message = (error: unknown) => {
     : "PR 信息暂不可读取，请稍后重试。";
 };
 
+/** Migrated document archives keep their historical override; in-repository ones must be on integration. */
 export function hasReleaseOverride(
   change: ChangeGroup,
   integrationBranch: string | null,
+  external = false,
 ) {
   const candidate = primaryRecord(change);
   return !!(
     candidate?.validCompleted &&
     candidate.archived &&
-    candidate.branch === integrationBranch &&
+    (external || candidate.branch === integrationBranch) &&
     candidate.state?.deliveryOverride === "releaseMerged"
   );
 }
@@ -187,6 +194,7 @@ export async function collectDelivery(input: Input) {
       : {}),
   };
   const deliveryByChange: Record<string, Delivery> = {};
+  const externalReleaseArchives = new Map<string, ReleaseArchive>();
   let complete = !changeError && !releaseError;
   const remaining = [...input.changes];
   const worker = async () => {
@@ -194,6 +202,9 @@ export async function collectDelivery(input: Input) {
       signal.throwIfAborted();
       const prior = input.previous?.[group.id];
       const candidate = group.candidates.find((c) => c.key === group.primary);
+      const codeCommit = candidate?.validCompleted
+        ? candidate.state?.closure.archive?.codeCommit
+        : undefined;
       const branch = candidate?.state?.branch;
       const target = targets.get(group.id);
       const localError =
@@ -209,33 +220,41 @@ export async function collectDelivery(input: Input) {
         changePrsStale = true;
         changePrs = prior?.changePrs ?? [];
       } else if (branch) {
-        changePrs = deliveryPullRequests(changeIndex.get(branch) ?? [], {
+        const identity = {
           repositoryId: reader!.repositoryId,
           integrationBranch: input.integrationBranch!,
           id: group.id,
           branch,
           parentBranch: target?.branch,
-        });
+        };
+        changePrs = input.externalRelease
+          ? sourcePullRequests(changeIndex.get(branch) ?? [], {
+              ...identity,
+              integrationBranch: target?.branch ?? identity.integrationBranch,
+            })
+          : deliveryPullRequests(changeIndex.get(branch) ?? [], identity);
       } else {
         diagnostics.push("Change 来源或 PR 读取能力尚未就绪。");
         changePrsStale = true;
       }
-      let releasePrs: PullRequest[];
-      const archive = input.releaseArchives?.[group.id];
-      const matched =
-        !releaseError && archive?.introduction
-          ? (releaseCommits.get(archive.introduction) ?? [])
-          : [];
-      if (releaseError) {
-        diagnostics.push(releaseError);
-        releasePrs = prior?.releasePrs ?? [];
-      } else releasePrs = matched;
       const changeConflict =
         changePrs.filter((p) => p.state === "open").length > 1;
       if (changeConflict)
         diagnostics.push(
           "存在多个待合入 PR，无法确定当前交付，请核对登记分支和交付目标。",
         );
+      if (input.externalRelease) {
+        if (
+          codeCommit &&
+          changePrs.some(
+            (pr) => pr.state === "open" && pr.head.commit !== codeCommit,
+          )
+        )
+          diagnostics.push("当前 PR 候选与文档归档固定的代码提交不符。");
+        changePrs = changePrs.filter((pr) =>
+          codeCommit ? pr.head.commit === codeCommit : pr.state !== "merged",
+        );
+      }
       const merged = changePrs.filter((p) => p.state === "merged");
       const targetBranch =
         merged.length === 1
@@ -243,15 +262,31 @@ export async function collectDelivery(input: Input) {
           : (target?.branch ?? input.integrationBranch);
       const targetTip =
         branchTip(targetBranch) ??
-        (candidate?.archived && candidate.branch === input.integrationBranch
+        (candidate?.archived &&
+        (input.externalRelease || candidate.branch === input.integrationBranch)
           ? input.integrationTip
           : null);
-      const evidence = changePrsStale
+      let evidence = changePrsStale
         ? {
             status: "unavailable" as const,
             message: localError ?? "Change 来源或 PR 读取能力尚未就绪。",
           }
         : await integrationEvidence(input.ancestor, targetTip, changePrs);
+      if (
+        input.externalRelease &&
+        !changePrsStale &&
+        codeCommit &&
+        evidence.status === "unavailable" &&
+        input.integrationTip &&
+        input.integrationTip !== targetTip
+      ) {
+        const projectEvidence = await integrationEvidence(
+          input.ancestor,
+          input.integrationTip,
+          changePrs,
+        );
+        if (projectEvidence.status === "found") evidence = projectEvidence;
+      }
       let integration =
         evidence.status === "found"
           ? await input.readIntegration(evidence.commit, group.id)
@@ -264,7 +299,16 @@ export async function collectDelivery(input: Input) {
       });
       if (evidence.status === "unavailable") complete = false;
       const integratedCommit =
-        evidence.status === "found" ? evidence.commit : null;
+        evidence.status === "found" &&
+        (!input.externalRelease || integration.status === "found")
+          ? evidence.commit
+          : null;
+      if (
+        input.externalRelease &&
+        evidence.status === "found" &&
+        integration.status !== "found"
+      )
+        diagnostics.push(integration.message);
       if (integratedCommit && integration.status !== "found")
         diagnostics.push(
           "PR 合入已核实，合入差异暂不可用。" + integration.message,
@@ -283,10 +327,68 @@ export async function collectDelivery(input: Input) {
           complete = false;
         }
       }
+      let archive = input.releaseArchives?.[group.id];
+      if (
+        input.externalRelease &&
+        codeCommit &&
+        releaseSource.commit &&
+        merged.length === 1 &&
+        merged[0].mergeCommit
+      ) {
+        const merge = merged[0].mergeCommit;
+        try {
+          if (await input.ancestor(merge, releaseSource.commit)) {
+            const proof =
+              integration.status === "found" && integration.commit === merge
+                ? integration
+                : await input.readIntegration(merge, group.id);
+            if (proof.status === "found") {
+              const published: ReleaseArchive = { status: "found" };
+              archive = published;
+              externalReleaseArchives.set(group.id, published);
+              try {
+                const introduction = await input.externalRelease(merge, [
+                  ...releaseCommits.keys(),
+                ]);
+                if (introduction) published.introduction = introduction;
+              } catch {
+                signal.throwIfAborted();
+                diagnostics.push("发布批次暂不可核实。");
+                complete = false;
+              }
+            }
+          }
+        } catch (error) {
+          signal.throwIfAborted();
+          diagnostics.push("独立归档的代码发布历史暂不可核实。");
+          complete = false;
+        }
+      }
+      let releasePrs: PullRequest[];
+      const matched =
+        !releaseError && archive?.introduction
+          ? (releaseCommits.get(archive.introduction) ?? [])
+          : [];
+      if (releaseError) {
+        diagnostics.push(releaseError);
+        releasePrs = prior?.releasePrs ?? [];
+      } else releasePrs = matched;
       let stage: Delivery["stage"];
       let datedRelease: PullRequest | undefined;
       // candidate.branch is the read source; state.branch retains historical ownership.
-      const overridden = hasReleaseOverride(group, input.integrationBranch);
+      // Document archives change without a PR, so their override needs code already released.
+      const overridden =
+        hasReleaseOverride(
+          group,
+          input.integrationBranch,
+          !!input.externalRelease,
+        ) &&
+        (!input.externalRelease ||
+          (!!codeCommit &&
+            !!releaseSource.commit &&
+            (await input
+              .ancestor(codeCommit, releaseSource.commit)
+              .catch(() => false))));
       if (integratedCommit && !inProject) {
         stage = projectError ? "unknown" : "pendingIntegration";
         diagnostics.push(
@@ -367,6 +469,9 @@ export async function collectDelivery(input: Input) {
   );
   return {
     integrations,
+    externalReleaseArchives: Object.fromEntries(
+      [...externalReleaseArchives].sort(([a], [b]) => a.localeCompare(b)),
+    ),
     deliveryByChange: Object.fromEntries(
       Object.entries(deliveryByChange).sort(([a], [b]) => a.localeCompare(b)),
     ),

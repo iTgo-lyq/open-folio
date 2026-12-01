@@ -11,7 +11,7 @@ description: 管控项目需求澄清、技术方案、计划、执行、验收�
 
 ## 接到任务时
 
-用户派发任务时，先检查分支、工作区和相关 Change。
+用户派发任务时，先检查代码分支、工作区和已检出的文档仓。接入项目时先按[接入说明](./references/setup/setup.md)配置并初始化文档仓。
 
 ### 是否需要 Change
 
@@ -20,7 +20,7 @@ description: 管控项目需求澄清、技术方案、计划、执行、验收�
 
 ### 复用、拆分或新建
 
-创建 Change 前先定向 fetch 集成分支，按最新远端记录检查关联 Change，再决定复用、延续或独立新建。
+创建 Change 前定向同步代码集成分支与文档分支，按已发布记录检查关联 Change，再决定复用、延续或新建。
 
 - **复用已有 Change**：目标被现有 `active` Change 覆盖时询问用户是否复用。
 - **讨论中先行交付**：讨论现有 Change 时，用户提出先实现相关内容、其余方案继续讨论，主动询问是否拆为独立 Change，并简述范围与依赖。确认后按[创建](#创建)建立新 Change，调整原 Change 范围；仅有实际交付依赖时按[依赖规则](#依赖)登记 `dependsOn`，不因执行先后而声明依赖。
@@ -31,18 +31,18 @@ description: 管控项目需求澄清、技术方案、计划、执行、验收�
 
 ### 文档位置
 
-工程文档统一放在根目录 `docs/project/`。
+Change 材料由独立 Git 文档仓库维护。每个代码 worktree 在 `docs/project/specs/.changes/` 有自己的文档检出，全部检出跟踪 `workflow.json.changeStorage` 指定的同一远端分支。
 
-| 位置（相对 `docs/project/`） | 职责 |
-| --- | --- |
-| `workflow.json` | 集成分支、发布分支与项目配置 |
-| `specs/<capability-path>/spec.md` | 当前已实现、验证且仍有效的产品能力与核心技术方案；内容范围见[Specs 同步](./references/delivery/delivery.md#specs-同步) |
-| `changes/<id>/` | 进行中的 Change，以及指向工作分支的取消标记 |
-| `archive/YYYY-MM-DD-<id>/` | 完成交付或取消留存的完整 Change，只读 |
+| 仓库 | 相对路径 | 职责 |
+| --- | --- | --- |
+| 代码仓库 | `docs/project/workflow.json` | 代码集成分支、发布分支、文档仓库及其分支 |
+| 代码仓库 | `docs/project/specs/<capability-path>/spec.md` | 已实现且有效的产品能力与核心技术方案，见[Specs 同步](./references/delivery/delivery.md#specs-同步) |
+| 文档仓库 | `changes/<id>/` | 进行中的 Change |
+| 文档仓库 | `archive/YYYY-MM-DD-<id>/` | 完成交付或取消留存的完整 Change |
 
 ### Change 文件与状态
 
-`change.json` 是流程状态的唯一来源，并保存澄清问答；Markdown 保存正文与证据，Git 保存历史。Markdown 不维护阶段、完成勾选、任务或审批状态，也不能用正文证据替代 JSON 状态。协作者以推送到中心仓库的 Change 文档为准；本地工作区、暂存区及未推送提交不算已持久化的流程事实。
+`change.json` 是流程状态的唯一来源，并保存澄清问答；Markdown 保存正文与证据，Git 保存历史。Markdown 不维护阶段、完成勾选、任务或审批状态，也不能用正文证据替代 JSON 状态。协作者以文档远端分支已发布的 Change 文档为准。
 
 一个 Change 对应一个内聚目标。正文按阶段创建，省略空章节，不生成占位文件、额外索引、TODO、重复状态表或版本计数器，不按固定篇幅或评分凑内容；需求、技术和计划均不写逐文件操作说明。
 
@@ -58,7 +58,7 @@ description: 管控项目需求澄清、技术方案、计划、执行、验收�
 
 medium 及以上 Change 涉及数据结构、时序流程等明显变化时，建议按变更模块分别评估配图，并放入相关需求或技术方案。图片保存到所属文档旁的 `assets/` 目录，以 Markdown 相对图片链接引用。
 
-已完成交付的归档在合入前可[恢复返修](./references/delivery/delivery.md#合入前返修)。已集成归档和取消归档保持只读。历史勘误仅限用户明确要求，在所属分支做最小人工修正，以独立提交说明原因，不改写已推送 Git 历史。
+已完成交付的归档在合入前可[恢复返修](./references/delivery/delivery.md#合入前返修)。已集成归档和取消归档保持只读。用户明确要求历史勘误时，在文档分支提交最小修正并说明原因，保留已发布历史。
 
 ### 规模
 
@@ -87,8 +87,9 @@ type ISODateTime = string;
 
 interface WorkflowConfig {
   schemaVersion: 3;
-  integrationBranch: string; // 集中规划、预发布集成和默认合入目标
+  integrationBranch: string; // 代码集成分支和默认合入目标
   releaseBranch: string; // 用户明确要求时提交发布 PR
+  changeStorage: { repository: string; branch: string }; // 文档仓地址与唯一长期分支
   openfolioUrl?: string | null; // null 为无自建服务
   prototype?: PrototypeConfig; // 可选原型接入；缺失表示未选择
 }
@@ -140,9 +141,8 @@ interface ChangeState {
   stage: "requirement" | "technical" | "plan" | "execution" | "close";
   branch: string; // 新规划优先填集成分支；移交默认 change/<id>
   clarifications?: Record<`Q${number}`, Clarification>; // 实际问过的问题
-  previews?: object[]; // 本次固定交付的原型引用，契约见原型说明；项目当前清单位于原型包 prototype.json
   dependsOn?: string[]; // 前置 Change id；全部满足后执行，xlarge 父 Change 不填
-  followUpOf?: string; // 同仓库已归档的直接前序，仅表示延续交付，不是执行依赖
+  followUpOf?: string; // 本项目已归档的直接前序，仅表示延续交付
   followUpTitle?: string; // 后继声明的独立分组标题，概括共同目标；后续成员默认继承
   parent?: string; // 所属 xlarge 父 Change 的 id
   children?: string[]; // 子 Change id，按 Plan 展示顺序排列；不表示串行依赖
@@ -162,7 +162,7 @@ interface ChangeState {
     verification?: ClosureStep<"passed" | "failed">;
     acceptance?: ClosureStep<"accepted"> & { source?: string }; // 验收方式按关闭规则；摘要注明方式与依据
     specs?: ClosureStep<"synced" | "not_needed">;
-    archive?: ClosureStep<"done"> & { path: string }; // docs/project/archive/YYYY-MM-DD-<id>
+    archive?: ClosureStep<"done"> & { path: string; codeCommit: string }; // 文档仓 archive/YYYY-MM-DD-<id> 与已发布的代码候选
   };
   cancellation?: { at: ISODateTime; reason: string };
 }
@@ -172,14 +172,14 @@ interface ChangeState {
 
 ### 分支角色
 
-- 集成分支由 `workflow.json.integrationBranch` 指定，承担集中讨论与持续交付；Change 关闭后默认通过 PR 交付到这里。`releaseBranch` 为正式版本基线，仅在用户要求正式发布时提交发布 PR。
-- 主工作区使用项目实际配置的集成分支，不随 Change 或任务切换分支，Change 和任务切换在各自 worktree 内进行。主工作区仅安全快进；除恢复本次 amend 外，不为推送切换或重置主工作区。
-- 工作分支只推进所属 Change；继承的其他记录按集中入口读取。只有所属分支更新完整状态，集中分支仅登记工作分支；任务分支仍可用 `task/<id>/T<n>`，只提交实现和证据。
+- 代码集成分支由 `workflow.json.integrationBranch` 指定，提供规划和交付的代码基线；Change 关闭后默认通过代码 PR 交付到这里。`releaseBranch` 为正式版本基线，仅在用户要求正式发布时提交发布 PR。
+- 主工作区使用项目实际配置的集成分支，不随 Change 或任务切换分支，Change 和任务切换在各自 worktree 内进行。主工作区仅安全快进，不为推送切换或重置主工作区。
+- Change 的 `branch` 登记所属代码分支。移交后从该分支的 worktree 更新 Change，统一提交到文档分支。需要并行实现时可建立 `task/<id>/T<n>` 代码分支。
 - 普通 Change 不在集成分支进入实现，xlarge 父项在所属工作分支集成子项并关闭。
 
 ### 移交
 
-新 Change 在集成分支整理需求，branch 指向自身；移交前的规划继续直接提交集成分支。需求文档提交并按规模确认后，从最新交付目标（子项为父分支，其余为集成分支）移交到独立工作分支（默认 `change/<id>`）和 worktree，不等待技术方案、Plan、任务或依赖交付。
+在代码集成分支的 worktree 整理需求，`branch` 初始指向集成分支。文档发布并按规模确认后，从最新代码交付目标移交到独立工作分支（默认 `change/<id>`）和 worktree。子项以父分支为目标，其余以集成分支为目标。移交推送代码分支，并在文档仓发布归属登记。
 
 ```bash
 cli workspace handoff --change example --dry-run
@@ -188,7 +188,7 @@ cli workspace handoff --change example
 
 移交不授予阶段确认、不进入 execution。原型、技术方案、Plan 和实现都在该 worktree 中继续，Draft PR 按[Draft PR](#draft-pr) 创建。
 
-已移交 Change 的修改误写到集成分支时，保留现场，核对归属后迁往正确工作区，不清空不属于本 Change 的修改。
+已移交 Change 的修改误写到其他文档检出时，保留现场，核对归属后将本次增量迁往登记 worktree。
 
 ### 工作区
 
@@ -210,7 +210,7 @@ cli workspace prepare --change example --dry-run
 cli workspace prepare --change example
 ```
 
-在 worktree 中继续前，定向同步集成分支与所需工作分支，核对实际工作目录、分支和仓库身份。同一 worktree 有多个写入方时需协调。
+在 worktree 中继续前，核对代码分支、文档仓身份和本地修改，用 `documents status` 检查当前文档检出。
 
 ### 并行
 
@@ -218,11 +218,11 @@ cli workspace prepare --change example
 
 ## 读取现状
 
-在主工作区回应涉及现状的任何询问前，先检查远端协作分支更新并安全快进本地分支；无法安全同步时保留现场并说明。
+回应涉及现状的询问前，核对文档远端分支和相关代码分支。用 `documents sync` 同步当前检出；有本地修改或分叉时保留现场并按对应提交核对。
 
 ### 定位 Change
 
-用 `change show` 读取 Change：它从集成分支按 id 定位，按 `branch` 读取所属工作分支的已推送状态，子项已合入父分支时读父分支归档；只有在所属分支才展示未推送的本地状态。本地缺少 ref 时定向拉取远端；本地工作区用 `workspace locate` 定位。
+用 `change show --change <id>` 读取 Change，核对返回的文档路径、发布提交与本地状态。用 `workspace locate --change <id>` 查登记的代码分支及 worktree。验收依赖、合入与发布时，再核对相应的代码 PR 和 Git 历史。
 
 ### 核对状态
 
@@ -236,13 +236,13 @@ cli workspace prepare --change example
 
 ### 搜索范围
 
-日常调查与搜索默认排除 `docs/project/archive/`，优先读取当前 Specs、未归档 Change 和实现；仅明确需要追溯历史时，按相关 Change 或主题限定归档搜索范围。ID 查重、依赖及子 Change 状态核对可按 ID 定点读取归档元数据。
+日常调查读取当前 Specs、实现和 `docs/project/specs/.changes/changes/`。追溯历史时，在当前文档检出的 `archive/` 按相关 Change 或主题定向搜索。ID 查重、依赖及子 Change 状态核对可按 ID 读取归档元数据。
 
 ## 写入状态
 
 ### 语义命令
 
-分支移交与工作区定位见[移交](#移交)与[工作区](#工作区)，其中 handoff 仅负责 branch 登记；其余常规 `change.json` 创建和修改使用语义命令 `cli <group> <command> --change <id>`，按职责分为 change、clarify、task、stage、close 五组。`cli --help` 列出命令组，`cli <group> --help` 列出组内命令，命令后加 `--help` 查看参数说明与示例。
+分支移交与工作区定位见[移交](#移交)与[工作区](#工作区)，文档发布见[检查点](#检查点)。常规 `change.json` 创建和修改使用语义命令 `cli <group> <command> --change <id>`，按职责分为 change、clarify、task、stage、close 五组。`cli --help` 列出命令组，`cli <group> --help` 列出组内命令，命令后加 `--help` 查看参数说明与示例。
 
 脚本负责前置检查和失效状态清理；Agent 负责实际确认、验证证据、正文一致性与提交推送。进程异常退出可能遗留状态锁；确认持锁进程已结束、核对工作区后才能清理。
 
@@ -256,17 +256,19 @@ cli workspace prepare --change example
 cli change create --change example --title '具体目标' --size small
 # 按实际需求编辑 requirement.md，然后登记任务。
 cli task add --change example --title '实现目标行为'
-# 需求提交并按规模确认后移交；small 沿用创建前确认。
+# 每个检查点都用以下两条命令发布文档，下文省略。
+cli documents commit --change example --message '整理需求与验收'
+cli documents push
+# 按规模确认后移交，切换到返回的 worktree 继续。
 cli workspace handoff --change example
 cli stage execute --change example
 cli task start --change example --task T1
-# small 提交推送真实执行状态后创建 Draft PR，再开始实现。
-# 完成实现与验证后，填真实结果；提交、推送与 done 一起完成。
+# 代码分支形成可比较提交后创建 Draft PR；实现、验证并推送代码后记录结果。
 cli task complete --change example --task T1 --verification '实际验证命令与结果'
 cli close verify --change example --result passed --summary '实际整体验证与评审结论'
 ```
 
-按[验收](./references/delivery/delivery.md#验收)规则决定自验收或 `stage wait --kind confirmation`。人工验收通过后用 `stage resume` 清除等待；`close accept` 记录真实依据，完成 Specs 同步后执行 `close specs`，再 `close archive`。
+按[验收](./references/delivery/delivery.md#验收)规则决定自验收或 `stage wait --kind confirmation`。人工验收通过后用 `stage resume` 清除等待，再用 `close accept` 记录依据。完成 Specs 同步并推送后执行 `close specs`，按[归档](./references/delivery/delivery.md#归档)固定代码候选和发布文档归档。
 
 ## 阶段推进
 
@@ -430,7 +432,7 @@ medium 及以上基于已确认需求、项目规则和 Research 编写 Technica
 
 ### 原型接入
 
-涉及产品 UI 的 Change，先读 `workflow.json.prototype` 与现有用户选择：缺失时可提议并征求同意；disabled 不重复提议或启用追踪；pending 先完成接入；enabled 复用项目唯一原型包。同意接入后按[原型说明](./references/prototype/prototype.md)初始化，拒绝接入则记录 disabled。已启用时按其中的 UI 影响范围规则决定询问或先绘制原型；片段、构建、托管、当前清单与固定引用沿用其约定，原型专用上传地址按其约定保存到 workflow。子模块原型按[原型说明](./references/prototype/prototype.md#子模块中的原型包)接入。
+涉及产品 UI 的 Change，先读 `workflow.json.prototype` 与现有用户选择：缺失时可提议并征求同意；disabled 不重复提议或启用追踪；pending 先完成接入；enabled 复用项目唯一原型包。同意接入后按[原型说明](./references/prototype/prototype.md)初始化，拒绝接入则记录 disabled。已启用时按其中的 UI 影响范围规则决定询问或先绘制原型；片段、构建、托管与当前清单沿用其约定，原型专用上传地址按其约定保存到 workflow。子模块原型按[原型说明](./references/prototype/prototype.md#子模块中的原型包)接入。
 
 ### 技术问询
 
@@ -505,24 +507,24 @@ Plan 引用 Requirement 与 Technical，说明交付目标、任务与整体验�
 
 ### 编号与调整
 
-任务在 Change 分支提交为 `done` 后冻结，返修追加新任务；此前可以修改、拆分、删除或重排。返修在 Plan 和 Execution 中关联原任务，不覆盖历史验证结论。
+任务在文档仓发布为 `done` 后冻结，返修追加新任务；此前可以修改、拆分、删除或重排。返修在 Plan 和 Execution 中关联原任务，不覆盖历史验证结论。
 
 ### Draft PR
 
-Plan 在工作分支写完并推送后，通过平台工具创建或复用同仓库 Draft PR，子项目标为父项 branch，其余为 integrationBranch，不等待计划确认。small 无 Plan，在移交并推送真实执行状态后、实施前创建。正文说明范围与验证，不携带机器标记；合入见[执行与交付](./references/delivery/delivery.md#pr-合入)。
+在文档仓发布 Plan（small 发布执行状态）。代码工作分支具备可比较的提交后尽早创建或复用 Draft PR。子项目标为父项代码分支，其余为 `integrationBranch`。正文说明范围与验证，合入见[执行与交付](./references/delivery/delivery.md#pr-合入)。
 
 ## 取消
 
 取消前向用户确认是否需要归档留存。取消 xlarge 父项时，同时确认未完成子项的处理。
 
-- **删除**：先核对关联 Change、分支归属和未提交内容，按需解除引用。在协作分支用 `change cancel --mode delete --dry-run` 检查入口，清理专属工作区及本地、远端分支后去掉 `--dry-run` 删除协作记录，提交并推送。
-- **留存**：在所属分支用 `change cancel --mode keep --date <YYYY-MM-DD> --reason <原因>` 归档并及时提交推送，保留原阶段、任务和材料。已移交时回到协作分支用 `change cancel --mode mark` 标记取消，再提交推送。实际工作与完整归档以工作分支为准，保留该分支及任务分支，停止推进和合入。
+- **删除**：先核对关联 Change、分支归属和未提交内容，按需解除引用。在代码集成分支的 worktree 用 `change cancel --mode delete --dry-run` 检查入口。清理专属代码工作区及分支后执行删除，并向文档仓提交推送。
+- **留存**：在所属分支用 `change cancel --mode keep --date <YYYY-MM-DD> --reason <原因>` 将完整材料移动到文档归档，提交并推送至文档分支。保留原阶段、任务、材料和所属代码分支，停止推进与合入。
 
 ## Change 之间的关系
 
 ### 依赖
 
-small / medium / large 用 `change depends` 声明同仓库的前置 Change，在 Requirement 说明用途，与 `parent / children` 独立。
+small / medium / large 用 `change depends` 声明本项目的前置 Change，在 Requirement 说明用途，与 `parent / children` 独立。
 
 进入 execution 前，前置 Change 须已关闭归档，且所需交付已在当前分支可用，`stage execute` 会检查。默认等上游合入交付目标后同步；同父子项从父分支取得已合入交付，不必等待父项整体集成或正式发布。归档存在不代表代码未被回滚，集成交付仍需核对。
 
@@ -544,39 +546,26 @@ active Change 可用 `follow-up --target none` 移除关联；更换前序后按
 
 父 Change 只维护整体目标、架构、共享契约与拆分，不承担产品实现。Plan 列每个子 Change 的 id、目标、边界、依赖、执行顺序和预估规模；JSON 用 `children` 关联，不设实现任务。实际前置依赖由相关子 Change 在 `dependsOn` 声明，父 Plan 汇总，不在父 JSON 声明或向子 Change 自动继承。
 
-父项在需求确认后移交到独立工作分支。子项在集成分支整理需求，用 `parent` 关联并引用父文档；需求就绪后分别从父分支[移交](#移交)，按 small / medium / large 独立推进、验收、归档，再通过 PR 合入父分支，不再向下拆分。
+父项在需求确认后移交到独立工作分支。子项在代码集成分支的 worktree 整理并发布需求，用 `parent` 关联并引用父文档。需求就绪后分别从父代码分支[移交](#移交)，按 small / medium / large 独立推进、验收、归档，再通过代码 PR 合入父分支。父子关系到此一层。
 
-子状态只写自身 JSON；调整拆分同步父 Plan 与 `children`，整体目标或架构变化回到父项相应阶段。全部子项完成或取消，已完成交付在父分支核实并通过整体验收后，父项携所属子项归档整体合入集成分支。子项合入父分支即结束原 Change，后续修正使用后继 Change。
+子状态只写自身 JSON；调整拆分同步父 Plan 与 `children`，整体目标或架构变化回到父项相应阶段。全部子项完成或取消，已完成交付在父分支核实并通过整体验收后，父项的代码 PR 将已经集成的子项整体交付至集成分支。子项合入父分支即结束原 Change，后续修正使用后继 Change。
 
 ## 提交与推送
 
 ### 检查点
 
-使用工作流推进 Change 即包含 Change / 任务分支上的提交推送。文档形成可审阅版本、收到确认、阶段调整、阻塞、任务完成、取消和归档都及时形成检查点，本轮结束前提交。同轮相关正文与状态一起提交，只暂存相关文件，不做空提交、不跳过 hooks；默认以 `git commit --only -m '<说明>' -- docs/project/changes/<id>` 限定提交范围，避免夹带其他会话的暂存内容。
+文档形成可审阅版本、收到确认、阶段调整、阻塞、完成任务、取消或归档后及时发布。正文与状态在文档仓一起提交，代码和 Specs 在代码仓提交。
 
-每个检查点提交后立即推送同名分支，请求审阅或阶段确认前相关文档应已推送；创建前简短确认除外。普通推送非快进时保留现场，在独立工作区整合远端；推送失败时如实报告未同步。除[同阶段小补充](#同阶段小补充)与[归档前提交整理](./references/delivery/delivery.md#归档前提交整理)例外，不改写已推送提交，未推送的本地提交可 rebase。
+```bash
+cli documents status
+cli documents commit --change example --message '更新变更记录'
+cli documents push
+```
 
-完成操作后说明实际结果、位置、验证及提交推送状态；关闭时报告 Specs 范围与归档提交，取消时说明删除或留存结果。未完成、未验收或未推送时不宣称完成。
+文档分支只用普通提交和快进推送，不改写已发布历史。非快进时保留本地成果，核对远端和本次增量；涉及同一 Change 时基于最新状态重做语义操作。代码推送前先发布当前 worktree 的文档提交，代码推送并验证后再发布任务完成记录。请求审阅或阶段确认前核实相关文档已经发布。代码分支的整理见[归档前提交整理](./references/delivery/delivery.md#归档前提交整理)。
+
+完成操作后说明实际结果、验证及两边提交的发布状态；关闭时报告 Specs 范围、文档归档提交和代码候选。未完成、未验收或未发布时不宣称完成。
 
 ### 分享链接
 
-材料提交推送后，使用 `workflow.openfolioUrl`（可含部署前缀）直接提供对应 Change 材料链接，不请求工作台接口、不验证内容或可访问性、不等待同步：
-
-```bash
-cli share link --change change-id --document technical.md
-cli share link --change change-id --preview preview-id
-```
-
-主动贴出返回链接即可，无需分享账号、密码或 Token。未配置 `openfolioUrl` 时提供仓库材料链接。
-
-### 同阶段小补充
-
-同一 Change、同一阶段的小补充，提交前必须检查当前分支的最新提交。该提交是普通讨论提交、原提交与本次修改均只属于该 Change，且符合下述分支与推送条件时，必须 amend 该提交。不跨提交合并。适用分支为集成分支和独立工作分支，发布分支、阶段确认、任务完成、取消、归档、分支移交、合并及固定原型来源提交除外。
-
-未推送时 amend 后正常推送；已推送时：
-
-1. 记录原提交及本次增量。远端已变化则直接追加普通提交。
-2. 远端未变才 amend，并仅尝试一次 `git push --force-with-lease=refs/heads/<branch>:<old-sha> origin HEAD:refs/heads/<branch>`。`old-sha` 固定为被替换的原提交，不随 fetch 更新；禁用裸 `--force`、无预期 SHA 的 lease 或换 SHA 重试。
-3. 远端变化导致拒绝时，取消 amend，仅将本次增量普通提交、同步并推送。若 HEAD 仍为本次 amend 且无后续本地修改，可 `git reset --soft <old-sha>` 后普通提交；否则保留现场核对。同步须合并增量，不用旧文件覆盖远端内容。
-
-响应未知时先查远端是否已包含 amend，再决定回退或重推。不满足 amend 条件时追加普通提交。改用普通提交时，必须在会话中说明具体原因。
+材料发布后，向有权限的读者提供文档仓的具体材料链接。需要固定证据时用文档提交 SHA 定位文件。工作台读者登录后选择代码项目和对应 Change。

@@ -10,11 +10,13 @@ import {
 } from "node:fs/promises";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
-import { AUTO_REFRESH_MS } from "../lib/model.ts";
+import { AUTO_REFRESH_MS, primaryRecord } from "../lib/model.ts";
 import type {
   Limits,
+  DocumentStorageSource,
   ProjectConfig,
   ProjectSummary,
+  ReleaseArchive,
   ReleaseVersionCache,
   Snapshot,
   Workbench,
@@ -27,6 +29,7 @@ import { prototypePolicy, resolvePreview } from "./previews.ts";
 import { PullRequestCache } from "./pull-requests.ts";
 import {
   INTEGRATION_VERSION,
+  inspectExternalIntegration,
   inspectIntegration,
 } from "../../.agents/skills/spec-trail/scripts/core/integration-records.mjs";
 import {
@@ -72,6 +75,50 @@ async function atomic(path: string, data: string | Buffer) {
     await unlink(tmp).catch(() => {});
   }
 }
+
+function withoutDocuments(
+  snapshot: Snapshot,
+  storage: DocumentStorageSource,
+): Snapshot {
+  const message =
+    "独立文档仓库暂不可读取，请检查当前 Token 权限或重新读取项目。";
+  return {
+    ...snapshot,
+    documentStorage: {
+      repository: storage.repository,
+      branch: storage.branch,
+      message,
+    },
+    documents: snapshot.documents.filter(
+      (document) =>
+        !document.source &&
+        !/^docs\/project\/(?:changes|archive)\//.test(document.path),
+    ),
+    changes: [],
+    routes: [],
+    deliveryByChange: {},
+    releaseArchives: {},
+    branches: snapshot.branches.filter(
+      (branch) =>
+        branch.name === snapshot.integrationBranch ||
+        branch.name === snapshot.releaseBranch,
+    ),
+    integrations: {
+      ...snapshot.integrations,
+      complete: false,
+      records: {},
+      issues: [],
+    },
+    diagnostics: [
+      ...snapshot.diagnostics.filter((row) => row.code !== "DOCUMENT_STORAGE"),
+      {
+        code: "DOCUMENT_STORAGE",
+        severity: "warning" as const,
+        message,
+      },
+    ],
+  };
+}
 export class SnapshotStore {
   root: string;
   private pending = new Map<string, Promise<Snapshot>>();
@@ -81,14 +128,17 @@ export class SnapshotStore {
     project: ProjectConfig,
   ) => GitReader;
   private cacheIdentity: string;
+  private authorizeDocuments?: (source: DocumentStorageSource) => Promise<void>;
   constructor(
     root: string,
     readerFactory: (directory: string, p: ProjectConfig) => GitReader,
     cacheIdentity: string,
+    authorizeDocuments?: (source: DocumentStorageSource) => Promise<void>,
   ) {
     this.root = root;
     this.readerFactory = readerFactory;
     this.cacheIdentity = cacheIdentity;
+    this.authorizeDocuments = authorizeDocuments;
   }
   fingerprint() {
     return hash(JSON.stringify([4, this.cacheIdentity]));
@@ -144,8 +194,9 @@ export class SnapshotStore {
     }
     if (!snapshotPattern.test(target))
       throw new AppError("CACHE_INVALID", "缓存版本不兼容，请重新读取。");
+    let s: Snapshot;
     try {
-      const s = JSON.parse(
+      s = JSON.parse(
         await readFile(join(dir, "snapshots", `${target}.json`), "utf8"),
       ) as Snapshot;
       if (
@@ -178,7 +229,6 @@ export class SnapshotStore {
           };
         }
       }
-      return s;
     } catch {
       throw new AppError(
         id ? "SNAPSHOT_EXPIRED" : "CACHE_INVALID",
@@ -188,6 +238,50 @@ export class SnapshotStore {
         id ? 410 : 503,
       );
     }
+    if (id) {
+      const current = (
+        await readFile(join(dir, "current"), "utf8").catch(() => "")
+      ).trim();
+      if (current !== id && snapshotPattern.test(current)) {
+        const latest = await readFile(
+          join(dir, "snapshots", current + ".json"),
+          "utf8",
+        )
+          .then((body) => JSON.parse(body) as Snapshot)
+          .catch(() => undefined);
+        const a = s.documentStorage,
+          b = latest?.documentStorage;
+        if (
+          (a || b) &&
+          (!a ||
+            !b ||
+            a.repository !== b.repository ||
+            a.branch !== b.branch ||
+            a.repositoryKey !== b.repositoryKey)
+        )
+          return withoutDocuments(s, b ?? a!);
+      }
+    }
+    return this.authorizedSnapshot(s);
+  }
+  async authorizedSnapshot(s: Snapshot) {
+    if (s.documentStorage?.repositoryKey) {
+      try {
+        if (!this.authorizeDocuments)
+          return withoutDocuments(s, s.documentStorage);
+        await this.authorizeDocuments(s.documentStorage);
+      } catch (error) {
+        if (
+          error instanceof AppError &&
+          ["TOKEN_INVALID", "IDENTITY_CHANGED", "SESSION_REQUIRED"].includes(
+            error.code,
+          )
+        )
+          throw error;
+        return withoutDocuments(s, s.documentStorage);
+      }
+    }
+    return s;
   }
   async summary(p: ProjectConfig): Promise<ProjectSummary> {
     const summary: ProjectSummary = { id: p.id, name: p.name };
@@ -311,7 +405,14 @@ export class SnapshotStore {
       const base = indexBase(data, p);
       const changes =
         data.unchanged && previous
-          ? previous.changes
+          ? data.documentStorage
+            ? previous.changes.map((change) => ({
+                ...change,
+                relations: change.relations.map((relation) => ({
+                  ...relation,
+                })),
+              }))
+            : previous.changes
           : await indexChanges(data, reader, signal);
       const releaseTagsPath = join(dir, "release-tags.json");
       const releaseTags = await readFile(releaseTagsPath, "utf8")
@@ -326,18 +427,22 @@ export class SnapshotStore {
         )
         .catch(() => undefined);
       const priorArchives =
+        !data.documentStorage &&
+        !previous?.documentStorage &&
         previous?.scanFingerprint === scanFingerprint(limits) &&
         JSON.stringify(previous.releaseSource) ===
           JSON.stringify(data.releaseSource)
           ? previous.releaseArchives
           : undefined;
-      let releaseArchives =
-        priorArchives &&
-        JSON.stringify(previous?.changes.map((change) => change.id).sort()) ===
-          JSON.stringify(changes.map((change) => change.id).sort()) &&
-        Object.values(priorArchives).every(
-          (record) => record.status === "invalid" || record.introduction,
-        )
+      let releaseArchives = data.documentStorage
+        ? {}
+        : priorArchives &&
+            JSON.stringify(
+              previous?.changes.map((change) => change.id).sort(),
+            ) === JSON.stringify(changes.map((change) => change.id).sort()) &&
+            Object.values(priorArchives).every(
+              (record) => record.status === "invalid" || record.introduction,
+            )
           ? priorArchives
           : await collectReleaseArchives(
               reader,
@@ -374,8 +479,9 @@ export class SnapshotStore {
             change.id,
             {
               stage:
-                releaseArchives[change.id]?.status === "found" ||
-                hasReleaseOverride(change, data.integrationBranch)
+                !data.documentStorage &&
+                (releaseArchives[change.id]?.status === "found" ||
+                  hasReleaseOverride(change, data.integrationBranch))
                   ? "releaseMerged"
                   : "unknown",
               changePrs: [],
@@ -388,6 +494,9 @@ export class SnapshotStore {
         integrationBranch: data.integrationBranch,
         routes: data.routes,
         sourceDiagnostics: data.sourceDiagnostics,
+        ...(data.documentStorage
+          ? { documentStorage: data.documentStorage }
+          : {}),
         scanFingerprint: scanFingerprint(limits),
         currentPrototype:
           previous?.scanFingerprint === scanFingerprint(limits) &&
@@ -420,6 +529,18 @@ export class SnapshotStore {
         documents: data.documents,
         changes,
         ...base,
+        diagnostics: [
+          ...base.diagnostics,
+          ...(data.documentStorage?.message
+            ? [
+                {
+                  code: "DOCUMENT_STORAGE",
+                  severity: "warning" as const,
+                  message: data.documentStorage.message,
+                },
+              ]
+            : []),
+        ],
       };
       const publish = async (
         snapshot: Snapshot,
@@ -434,6 +555,15 @@ export class SnapshotStore {
         }
         signal.throwIfAborted();
         await context?.beforePublish();
+        if (snapshot.documentStorage?.repositoryKey) {
+          const permitted = await this.authorizedSnapshot(snapshot);
+          if (!permitted.documentStorage?.repositoryKey)
+            throw new AppError(
+              "DOCUMENT_STORAGE",
+              "独立文档仓库权限在刷新时失效。",
+              403,
+            );
+        }
         signal.throwIfAborted();
         // Platform data read with this credential persists only after the permission check.
         await saveCaches?.();
@@ -449,28 +579,30 @@ export class SnapshotStore {
         context?.onCurrent?.(initial);
         s.id = randomUUID();
       }
-      if (data.releaseSource.commit)
+      if (data.releaseSource.commit && !data.documentStorage)
         releaseArchives = await traceReleaseArchives(
           reader,
           data.releaseSource.commit,
           releaseArchives,
           signal,
         );
-      const releaseVersions = await collectReleaseVersions(
-        reader,
-        Object.values(releaseArchives).flatMap((record) =>
-          record.introduction ? [record.introduction] : [],
-        ),
-        limits,
-        signal,
-        {
-          files:
-            previous?.scanFingerprint === scanFingerprint(limits)
-              ? (previous.releaseVersions?.files ?? {})
-              : {},
-          ...(releaseTags ? { tags: releaseTags } : {}),
-        },
-      );
+      const versionsFor = (archives: Record<string, ReleaseArchive>) =>
+        collectReleaseVersions(
+          reader,
+          Object.values(archives).flatMap((record) =>
+            record.introduction ? [record.introduction] : [],
+          ),
+          limits,
+          signal,
+          {
+            files:
+              previous?.scanFingerprint === scanFingerprint(limits)
+                ? (previous.releaseVersions?.files ?? {})
+                : {},
+            ...(releaseTags ? { tags: releaseTags } : {}),
+          },
+        );
+      let releaseVersions = await versionsFor(releaseArchives);
       // Tag freshness lives beside the snapshot so a TTL check alone never publishes one.
       const saveCaches = async () => {
         if (prCache)
@@ -486,35 +618,79 @@ export class SnapshotStore {
         | undefined;
       let integrationBatchUnavailable = false;
       const ancestors = new Map<string, Promise<Set<string>>>();
+      const branchTips = Object.fromEntries(
+        data.branches.map((b) => [b.name, b.commit]),
+      );
+      const ancestor = async (before: string, after: string) => {
+        if (before === after) return true;
+        let history = ancestors.get(after);
+        if (!history) {
+          history = reader
+            .run(["rev-list", after], signal)
+            .then((body) => new Set(body.toString().trim().split("\n")));
+          ancestors.set(after, history);
+        }
+        return (await history).has(before);
+      };
+      const primary = new Map(
+        changes.map((change) => [change.id, primaryRecord(change)]),
+      );
+      let releaseLine: Promise<Set<string>> | undefined;
+      const samePreviousSource =
+        (!data.documentStorage && !previous?.documentStorage) ||
+        (!!data.documentStorage &&
+          !!previous?.documentStorage &&
+          data.documentStorage.repositoryKey ===
+            previous?.documentStorage?.repositoryKey &&
+          data.documentStorage.branch === previous?.documentStorage?.branch &&
+          data.documentStorage.repository ===
+            previous?.documentStorage?.repository);
       const delivery = await collectDelivery({
         changes,
         integrationTip: data.integrations.tip,
-        branchTips: Object.fromEntries(
-          data.branches.map((b) => [b.name, b.commit]),
-        ),
-        prepareIntegrations: async (commits) => {
-          const cached = new Set(
-            Object.values(
-              previous?.integrations.version === INTEGRATION_VERSION
-                ? previous.integrations.records
-                : {},
-            ).flatMap((record) =>
-              record.status === "found" ? [record.commit] : [],
-            ),
-          );
-          integrationRecords = await integrationBatch(
-            reader,
-            commits.filter((commit) => !cached.has(commit)),
-            signal,
-          ).catch(() => {
-            integrationBatchUnavailable = true;
-            return new Map();
-          });
-        },
+        branchTips,
+        prepareIntegrations: data.documentStorage
+          ? undefined
+          : async (commits) => {
+              const cached = new Set(
+                Object.values(
+                  samePreviousSource &&
+                    previous?.integrations.version === INTEGRATION_VERSION
+                    ? previous.integrations.records
+                    : {},
+                ).flatMap((record) =>
+                  record.status === "found" ? [record.commit] : [],
+                ),
+              );
+              integrationRecords = await integrationBatch(
+                reader,
+                commits.filter((commit) => !cached.has(commit)),
+                signal,
+              ).catch(() => {
+                integrationBatchUnavailable = true;
+                return new Map();
+              });
+            },
         readIntegration: (commit, id) => {
+          if (data.documentStorage) {
+            const record = primary.get(id);
+            const candidate = record?.state?.closure.archive?.codeCommit;
+            return record?.validCompleted && candidate
+              ? inspectExternalIntegration(
+                  (args) => reader.run(args, signal),
+                  commit,
+                  candidate,
+                  record.directory,
+                )
+              : Promise.resolve({
+                  status: "invalid",
+                  message: "缺少固定代码提交的文档归档。",
+                });
+          }
           const batch = integrationRecords?.get(commit)?.get(id);
           if (batch) return Promise.resolve(batch);
           const prior =
+            samePreviousSource &&
             previous?.integrations?.version === INTEGRATION_VERSION
               ? previous.integrations.records[id]
               : undefined;
@@ -535,22 +711,60 @@ export class SnapshotStore {
         releaseSource: data.releaseSource,
         releaseArchives,
         releaseVersions: releaseVersions.versions,
-        previous: previous?.deliveryByChange,
+        externalRelease: data.documentStorage
+          ? async (merge, releaseMerges) => {
+              const releaseTip = data.releaseSource.commit;
+              if (!releaseTip || !releaseMerges.length) return undefined;
+              releaseLine ??= reader
+                .run(["rev-list", "--first-parent", releaseTip], signal)
+                .then((body) => new Set(body.toString().trim().split("\n")));
+              const line = await releaseLine;
+              const introduced = [];
+              for (const boundary of releaseMerges) {
+                if (
+                  line.has(boundary) &&
+                  (await ancestor(merge, boundary)) &&
+                  !(await ancestor(merge, boundary + "^1"))
+                )
+                  introduced.push(boundary);
+              }
+              return introduced.length === 1 ? introduced[0] : undefined;
+            }
+          : undefined,
+        previous: samePreviousSource ? previous?.deliveryByChange : undefined,
         reader: context?.delivery,
         cache: prCache,
         signal,
-        ancestor: async (before, after) => {
-          if (before === after) return true;
-          let history = ancestors.get(after);
-          if (!history) {
-            history = reader
-              .run(["rev-list", after], signal)
-              .then((body) => new Set(body.toString().trim().split("\n")));
-            ancestors.set(after, history);
-          }
-          return (await history).has(before);
-        },
+        ancestor,
       });
+      if (data.documentStorage) {
+        releaseArchives = delivery.externalReleaseArchives;
+        releaseVersions = await versionsFor(releaseArchives);
+        for (const change of changes) {
+          const record = primary.get(change.id);
+          const state = record?.state;
+          const head =
+            state?.closure.archive?.codeCommit ??
+            (state ? branchTips[state.branch] : undefined);
+          for (const relation of change.relations) {
+            const integrated = delivery.integrations.records[relation.target];
+            relation.ancestry =
+              relation.process === "satisfied" &&
+              head &&
+              integrated?.status === "found" &&
+              (await ancestor(integrated.commit, head).catch(() => false))
+                ? "found"
+                : "unknown";
+          }
+          for (const pr of delivery.deliveryByChange[change.id]?.releasePrs ??
+            []) {
+            const version =
+              pr.mergeCommit &&
+              releaseVersions.versions[pr.mergeCommit]?.version;
+            if (version) pr.version = version;
+          }
+        }
+      }
       const deliveryLastSuccess = delivery.complete
         ? new Date().toISOString()
         : checked?.deliveryLastSuccess;
@@ -573,7 +787,10 @@ export class SnapshotStore {
         JSON.stringify(releaseArchives) ===
           JSON.stringify(previous.releaseArchives) &&
         JSON.stringify(releaseVersions.cache.files) ===
-          JSON.stringify(previous.releaseVersions?.files)
+          JSON.stringify(previous.releaseVersions?.files) &&
+        (!data.documentStorage ||
+          JSON.stringify(changes.map((change) => change.relations)) ===
+            JSON.stringify(previous.changes.map((change) => change.relations)))
       ) {
         signal.throwIfAborted();
         await context?.beforePublish();
@@ -720,10 +937,21 @@ export class SnapshotStore {
     snapshotId?: string,
     entry?: string,
     selectedOnly = false,
+    purpose: "read" | "publish" = "read",
   ) {
     const latest = await this.snapshot(p);
+    if (latest.documentStorage && purpose === "publish")
+      throw new AppError(
+        "DOCUMENT_PROTOTYPE_UNSUPPORTED",
+        "独立文档模式暂不支持固定 Change 原型。",
+        422,
+      );
     const source =
-      snapshotId && !revision ? await this.snapshot(p, snapshotId) : latest;
+      snapshotId &&
+      snapshotId !== latest.id &&
+      (latest.documentStorage || !revision)
+        ? await this.snapshot(p, snapshotId)
+        : latest;
     const reader = this.readerFactory(join(this.directory(), "git"), p);
     return resolvePreview(
       reader,

@@ -12,6 +12,7 @@ import {
   validateCollaborators,
 } from "../../.agents/skills/spec-trail/scripts/core/state-schema.mjs";
 import {
+  canonicalGitHubRepository,
   validBranchName,
   workflowRoutingIssues,
 } from "../../.agents/skills/spec-trail/scripts/core/routing.mjs";
@@ -194,8 +195,12 @@ export const changeSchema = z
             path: z
               .string()
               .regex(
-                /^docs\/project\/archive\/[0-9]{4}-[0-9]{2}-[0-9]{2}-[a-z0-9]+(-[a-z0-9]+)*$/,
+                /^(?:docs\/project\/)?archive\/[0-9]{4}-[0-9]{2}-[0-9]{2}-[a-z0-9]+(-[a-z0-9]+)*$/,
               ),
+            codeCommit: z
+              .string()
+              .regex(/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/)
+              .optional(),
           })
           .strict()
           .optional(),
@@ -221,6 +226,15 @@ const workflowFields = z
     schemaVersion: z.literal(3),
     integrationBranch: branchName,
     releaseBranch: branchName,
+    changeStorage: z
+      .object({
+        repository: z
+          .string()
+          .refine((value) => !!canonicalGitHubRepository(value)),
+        branch: branchName,
+      })
+      .strict()
+      .optional(),
     prototype: z.unknown().optional(),
     openfolioUrl: z
       .custom<string | null>((v) => v === null || serviceUrl(v))
@@ -232,6 +246,12 @@ const routingIssues = (value: unknown, ctx: z.RefinementCtx) => {
     ctx.addIssue({ code: "custom", message });
 };
 export const workflowCoreSchema = workflowFields.superRefine(routingIssues);
+export function codeWorkflowValue(input: unknown): unknown {
+  if (!input || typeof input !== "object" || !("changeStorage" in input))
+    return input;
+  const { changeStorage: _storage, ...code } = input;
+  return code;
+}
 export const workflowSchema = workflowFields
   .extend({
     prototype: prototypeSchema.optional(),
