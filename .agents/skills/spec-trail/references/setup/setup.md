@@ -1,12 +1,12 @@
 # 接入 SpecTrail
 
-SpecTrail 使用独立文档仓库维护 Change。接入需要 Node.js 20+、Git、可读写的代码与文档远端，以及读取代码 PR 的权限。本地 CLI 使用已登录的 `gh` 核对 GitHub PR。
+接入需要 Node.js 20+、Git、双仓读写权限及代码 PR 读取权限。GitHub 项目使用已登录的 `gh` 读取 PR。
 
 ## 独立文档仓库
 
 准备文档仓库及一条长期分支。空仓可以先提交一次空树建立分支。文档仓根目录存放 `changes/` 和 `archive/`。
 
-在代码集成分支提交 `docs/project/workflow.json`，填入文档仓在已注册 Git 平台上的地址和文档分支，以及名称不同的代码集成分支和发布分支。分支名称按项目约定填写。
+在代码集成分支提交 `docs/project/workflow.json`，配置文档仓地址、文档分支及两个不同的代码分支。双仓须使用同一已注册的 Git 平台实例。
 
 ```json
 {
@@ -70,7 +70,7 @@ node .agents/skills/spec-trail/cli.mjs setup migrate --to <文档仓检出>
 
 ## 受信归档校验
 
-推荐由受信 CI 或已获授权的本地校验器核对代码 PR。校验器从自身配置取得代码集成分支，读取平台的实际 PR 事件与已获取的文档分支提交；在校验专用的代码检出中关闭 hooks，使用受信检出中的 CLI，PR 与文档内容只作为数据读取：
+从受信检出运行 CLI。由校验器配置集成分支，固定 PR HEAD 和文档提交。检出待校验代码时关闭 hooks。使用 `--event` 传入平台事件文件，GitHub 默认读取 `GITHUB_EVENT_PATH`。
 
 ```sh
 git -C "$SPEC_TRAIL_PR_CHECKOUT" -c core.hooksPath=/dev/null checkout --detach "$SPEC_TRAIL_PR_HEAD"
@@ -81,13 +81,16 @@ node "$SPEC_TRAIL_TRUSTED_CLI" setup check-pr --repo "$SPEC_TRAIL_PR_CHECKOUT" \
 
 私有文档凭据只授予校验器。按项目分支规则设置 required check，验证未归档失败、归档发布后通过、Draft 返工后失败及重新归档后通过。首次接入须提醒：**Change 与发布 PR 均须普通 merge，不开启自动 squash**，按[合并方式检查](../delivery/delivery.md#合并方式检查)核对。
 
-## 接入 Git 平台
+## 新增 Git 平台适配器
 
-代码和文档仓使用同一个已注册平台实例。OpenFolio 在部署侧注册实现 `RepositoryProvider` 的提供方，复用仓库身份、令牌检查、Git transport 和 PR 读取接口。`parseRepositoryUrl` 只接受本连接实例的地址，并为同仓别名返回可比较的选择器。本地 SpecTrail 在受信 Skill 源码中的 `scripts/core/git-platforms.mjs` 注册适配器，GitHub 的实现位于 `scripts/platforms/github.mjs`。
+OpenFolio 在部署侧注册 `RepositoryProvider`。`parseRepositoryUrl` 限定当前连接的实例，将同仓地址别名解析为同一仓库选择器。
 
-适配器通过 `parseRepository` 识别已授权的实例和地址，返回 `instance`、规范仓库名 `fullName` 以及可用 `cloneUrl`。`readPullRequests(repo, base)` 返回代码仓的稳定 `repositoryId` 和完整 PR 集合。每条 PR 使用规范的源目标仓库 ID、分支和提交，合并时提供实际合并提交。`normalizePullRequestEvent` 将平台事件转换为仓库 ID 与源目标 `{repositoryId, ref, sha}`。实现 `repositoryIdentity(repo)` 后，配置 `openfolioUrl` 的项目可生成登录工作台链接。在受信 CI 中通过 `--event` 提供原生事件文件。GitHub 默认读取 `GITHUB_EVENT_PATH`。
+SpecTrail 在 `scripts/core/git-platforms.mjs` 注册 CLI 适配器，GitHub 实现见 `scripts/platforms/github.mjs`。
 
-平台使用各环境已配置的权限。工作台使用读者的连接，CLI 使用本机 Git 和平台凭据，CI 使用已配置的只读访问。新适配器先用测试仓验证独立检出、双仓读取、PR 与发布校验，再注册到目标部署。
+- `parseRepository(address)` 返回 `instance`、规范仓库名 `fullName` 和 `cloneUrl`。
+- `readPullRequests(repo, base)` 返回稳定的 `repositoryId` 和完整 PR 集合，包含源目标仓库 ID、分支、提交及实际合并提交。
+- `normalizePullRequestEvent(event)` 返回 `repositoryId` 及源目标 `{repositoryId, ref, sha}`。
+- `repositoryIdentity(repo)` 为配置了 `openfolioUrl` 的项目提供生成工作台链接所需的仓库身份。
 
 ## 项目入口
 
