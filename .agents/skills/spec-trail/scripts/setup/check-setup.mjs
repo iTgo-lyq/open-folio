@@ -21,6 +21,7 @@ const resourcePaths = [
   `${skillPath}/scripts/core/git-platforms.mjs`,
   `${skillPath}/scripts/platforms/github.mjs`,
   `${skillPath}/scripts/prototype/hooks.mjs`,
+  `${skillPath}/scripts/prototype/html.mjs`,
   `${skillPath}/scripts/prototype/contract.mjs`,
   `${skillPath}/scripts/prototype/source.mjs`,
   `${skillPath}/scripts/prototype/local-source.mjs`,

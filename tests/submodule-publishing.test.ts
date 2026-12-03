@@ -4,6 +4,7 @@ import { mkdir, readFile, writeFile, rm } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { spawnSync } from "node:child_process";
 import { submoduleFixture } from "./submodule-fixture.ts";
+import { fixture } from "./fixture.ts";
 import {
   prepare,
   associate,
@@ -21,6 +22,89 @@ import { DEFAULT_LIMITS } from "../src/lib/model.ts";
 import { preflight } from "../.agents/skills/spec-trail/scripts/integration.mjs";
 import { repository } from "../.agents/skills/spec-trail/scripts/core/repository.mjs";
 const cli = resolve(".agents/skills/spec-trail/cli.mjs");
+test("a submodule publication binds its fixed Git artifact in the independent checkout", async (t) => {
+  const f = await submoduleFixture();
+  const docs = await fixture();
+  t.after(f.cleanup);
+  t.after(docs.cleanup);
+  const address = "https://github.com/fixture/prototype-documents";
+  const id = "submodule-preview";
+  const branch = `change/${id}`;
+  const directory = `changes/${id}`;
+  docs.git(["checkout", "main"]);
+  docs.git(["rm", "-r", "docs"]);
+  await docs.put(
+    `${directory}/change.json`,
+    JSON.stringify({
+      schemaVersion: 1,
+      id,
+      title: id,
+      branch,
+      size: "small",
+      status: "active",
+      stage: "requirement",
+      confirmations: {},
+      tasks: {},
+      closure: {},
+    }),
+  );
+  docs.commit();
+  const checkout = join(f.author, "docs/project/specs/.changes");
+  await mkdir(join(checkout, ".."), { recursive: true });
+  f.git([
+    "clone",
+    "--single-branch",
+    "--branch",
+    "main",
+    docs.remote,
+    checkout,
+  ]);
+  f.git(["remote", "set-url", "origin", address], checkout);
+  f.git(["config", `url.${docs.remote}.insteadOf`, address], checkout);
+  await f.put(".gitignore", "/docs/project/specs/.changes/\n");
+  await f.put(
+    "docs/project/workflow.json",
+    JSON.stringify({
+      schemaVersion: 3,
+      integrationBranch: "develop",
+      releaseBranch: "main",
+      changeStorage: { repository: address, branch: "main" },
+      prototype: {
+        status: "enabled",
+        packagePath: "frontend/packages/prototype",
+      },
+    }),
+  );
+  f.commit();
+  f.git([
+    "remote",
+    "set-url",
+    "origin",
+    "https://github.com/fixture/prototype-code",
+  ]);
+  f.git(["checkout", "-b", branch]);
+  register(f.child, {
+    gitEntry: "screen",
+    packagePath: "packages/prototype",
+    repository: "https://example.test/team/frontend.git",
+  });
+  const catalogCommit = f.childCommit();
+  assert.throws(
+    () => associate(f.author, { change: id, entry: "screen" }),
+    /Commit the published submodule gitlink/,
+  );
+  const parent = f.commit(false);
+  const [bound] = associate(f.author, { change: id, entry: "screen" });
+  assert.equal(bound.artifact.path, `${directory}/previews/screen`);
+  assert.equal(bound.artifact.sourceCommit, f.a);
+  assert.equal(bound.artifact.source.bindingCommit, parent);
+  assert.equal(bound.artifact.source.catalogCommit, catalogCommit);
+  assert.match(
+    await readFile(join(checkout, bound.artifact.path, "index.html"), "utf8"),
+    /fixed A/,
+  );
+});
+
 test("declared source and dependencies inside preview are never exempted as generated output", async (t) => {
   const f = await submoduleFixture();
   t.after(f.cleanup);

@@ -469,6 +469,249 @@ test("integrated archive previews survive source deletion, a cold rebuild, and d
   await assert.rejects(read(), { code: "DOCUMENT_PROTOTYPE_UNSUPPORTED" });
 });
 
+test("independent document bindings retain hosted and Git previews through review and delivery", async (t) => {
+  const code = await fixture();
+  const documents = await fixture();
+  t.after(code.cleanup);
+  t.after(documents.cleanup);
+  const repository = "https://github.com/fixture/new-preview-documents";
+  await code.put(
+    "docs/project/workflow.json",
+    JSON.stringify({
+      ...workflow,
+      changeStorage: { repository, branch: "main" },
+    }),
+  );
+  code.commit();
+  code.git(["checkout", "-b", state.branch]);
+  await code.put("packages/prototype/order.js", "// review A");
+  const sourceCommit = code.commit();
+  const hosted = {
+    ...entry,
+    id: "hosted",
+    artifact: {
+      type: "hosted",
+      url: "https://static.example.test/review-a/index.html",
+      version: "review-a",
+      digest: "sha256:" + "a".repeat(64),
+      sourceCommit,
+    },
+  };
+  const live = `changes/${state.id}`;
+  const archive = `archive/2026-10-03-${state.id}`;
+  const snapshotEntry = (directory: string) => ({
+    ...entry,
+    artifact: {
+      ...entry.artifact,
+      path: `${directory}/previews/page`,
+      sourceCommit,
+    },
+  });
+  documents.git(["checkout", "main"]);
+  documents.git(["rm", "-r", "docs"]);
+  await documents.put(
+    `${live}/change.json`,
+    JSON.stringify({
+      ...state,
+      previews: [hosted, snapshotEntry(live)],
+    }),
+  );
+  await documents.put(`${live}/previews/page/index.html`, html("Git review A"));
+  const reviewed = documents.commit();
+
+  let authorized = true;
+  const store = new SnapshotStore(
+    join(code.root, "external-preview-cache"),
+    (dir) => {
+      const reader = new GitReader(dir, code.remote, "file");
+      reader.openDocuments = async () => ({
+        reader: new GitReader(
+          join(documents.root, "cache"),
+          documents.remote,
+          "file",
+        ),
+        repositoryKey: repository,
+      });
+      return reader;
+    },
+    code.project.id,
+    async () => {
+      if (!authorized) throw Error("Document permission revoked");
+    },
+  );
+  const refresh = () =>
+    store.refresh(code.project, DEFAULT_LIMITS, code.context);
+  const read = (revision?: string, snapshot?: string) =>
+    store.preview(
+      code.project,
+      state.id,
+      revision,
+      DEFAULT_LIMITS,
+      snapshot,
+      entry.id,
+    );
+
+  await refresh();
+  const review = await read();
+  assert.equal(review.descriptor.revision, reviewed, review.descriptor.message);
+  assert.equal(review.descriptor.workspaceOnly, true);
+  assert.equal(review.descriptor.entries[0].url, hosted.artifact.url);
+  assert.equal(review.descriptor.entries[1].sourceAvailable, true);
+  assert.match(review.html!, /Git review A/);
+  assert.equal((await read(sourceCommit)).html, undefined);
+
+  code.git(["checkout", "develop"]);
+  await code.put("packages/prototype/hosted.js", "// catalog B");
+  await code.put(
+    "packages/prototype/prototype.json",
+    JSON.stringify({
+      schemaVersion: 1,
+      entries: [
+        {
+          ...hosted,
+          sourcePath: "packages/prototype/hosted.js",
+          artifact: {
+            ...hosted.artifact,
+            url: "https://static.example.test/catalog-b/index.html",
+            version: "catalog-b",
+          },
+        },
+      ],
+    }),
+  );
+  code.commit();
+  await refresh();
+  assert.match((await read()).html!, /Git review A/);
+  assert.equal((await read()).descriptor.entries[0].url, hosted.artifact.url);
+
+  await mkdir(join(documents.author, "archive"), { recursive: true });
+  await rename(join(documents.author, live), join(documents.author, archive));
+  const step = (result: string) => ({
+    result,
+    at: confirmedAt,
+    summary: "已验证",
+  });
+  await documents.put(
+    `${archive}/change.json`,
+    JSON.stringify({
+      ...state,
+      stage: "close",
+      status: "completed",
+      tasks: { T1: { title: "交付", status: "done" } },
+      previews: [hosted, snapshotEntry(archive)],
+      closure: {
+        verification: step("passed"),
+        acceptance: step("accepted"),
+        specs: step("not_needed"),
+        archive: { ...step("done"), path: archive, codeCommit: sourceCommit },
+      },
+    }),
+  );
+  const archived = documents.commit();
+  await refresh();
+  assert.match((await read()).html!, /Git review A/);
+  code.git(["merge", "--no-ff", "-m", "Deliver review", state.branch]);
+  code.recordMerge(state.id, state.branch);
+  code.git(["push", "origin", "develop"]);
+  code.git(["push", "origin", "--delete", state.branch]);
+  await refresh();
+  const afterMerge = await read();
+  assert.equal(
+    afterMerge.descriptor.revision,
+    archived,
+    afterMerge.descriptor.message,
+  );
+  assert.equal(afterMerge.descriptor.pinned, true);
+  assert.equal(afterMerge.descriptor.entries[0].url, hosted.artifact.url);
+  assert.equal(afterMerge.descriptor.entries[1].sourceAvailable, true);
+  assert.match(afterMerge.html!, /Git review A/);
+  assert.equal((await read(reviewed)).html, undefined);
+
+  const cancelledId = "cancelled-prototype";
+  const cancelledBranch = `change/${cancelledId}`;
+  const cancellation = `archive/2026-10-03-${cancelledId}`;
+  code.git(["checkout", "-b", cancelledBranch]);
+  await code.put("packages/prototype/cancelled.js", "// cancelled prototype");
+  const cancelledSource = code.commit();
+  const cancelPreview = snapshotEntry(cancellation);
+  cancelPreview.artifact.sourceCommit = cancelledSource;
+  await documents.put(
+    `${cancellation}/change.json`,
+    JSON.stringify({
+      ...state,
+      id: cancelledId,
+      branch: cancelledBranch,
+      status: "cancelled",
+      previews: [cancelPreview],
+      cancellation: { at: confirmedAt, reason: "留存原型评审" },
+    }),
+  );
+  await documents.put(
+    `${cancellation}/previews/page/index.html`,
+    html("retained cancellation"),
+  );
+  documents.commit();
+  await refresh();
+  const cancelled = await store.preview(
+    code.project,
+    cancelledId,
+    undefined,
+    DEFAULT_LIMITS,
+    undefined,
+    entry.id,
+  );
+  assert.equal(cancelled.descriptor.pinned, true);
+  assert.equal(cancelled.descriptor.entries[0].sourceAvailable, true);
+  assert.match(cancelled.html!, /retained cancellation/);
+
+  const legacyId = "legacy-package-preview";
+  const legacyBranch = `change/${legacyId}`;
+  const legacyDirectory = `changes/${legacyId}`;
+  code.git(["checkout", "develop"]);
+  code.git(["checkout", "-b", legacyBranch]);
+  await code.put(
+    `${entry.artifact.path}/index.html`,
+    html("legacy package preview"),
+  );
+  const legacySource = code.commit();
+  const legacyState = {
+    ...state,
+    id: legacyId,
+    branch: legacyBranch,
+    previews: [
+      { ...entry, artifact: { ...entry.artifact, sourceCommit: legacySource } },
+    ],
+  };
+  await code.put(
+    `docs/project/${legacyDirectory}/change.json`,
+    JSON.stringify(legacyState),
+  );
+  code.commit();
+  await code.put(
+    `${entry.artifact.path}/index.html`,
+    html("later package preview"),
+  );
+  code.commit();
+  await documents.put(
+    `${legacyDirectory}/change.json`,
+    JSON.stringify(legacyState),
+  );
+  documents.commit();
+  await refresh();
+  const old = await store.preview(
+    code.project,
+    legacyId,
+    undefined,
+    DEFAULT_LIMITS,
+    undefined,
+    entry.id,
+  );
+  assert.match(old.html!, /legacy package preview/);
+
+  authorized = false;
+  await assert.rejects(read(), { code: "DOCUMENT_PROTOTYPE_UNSUPPORTED" });
+});
+
 test("Change previews ignore historical workflow and fail on invalid current config, moved paths or invalid references", async (t) => {
   const f = await source();
   t.after(f.cleanup);

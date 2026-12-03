@@ -1091,6 +1091,7 @@ export class GitReader {
             : "独立文档仓库暂不可读取，请检查当前 Token 权限与远端分支。";
       }
       const archivedCandidates = new Map<string, string>();
+      const cancelledWithPreviews = new Set<string>();
       if (documentReader && documentStorage.commit) {
         const branch = documentStorage.branch;
         await collectSource(
@@ -1117,6 +1118,13 @@ export class GitReader {
                   location.id,
                   state.closure.archive.codeCommit,
                 );
+              if (
+                location.archived &&
+                state.status === "cancelled" &&
+                Array.isArray(state.previews) &&
+                state.previews.length
+              )
+                cancelledWithPreviews.add(location.id);
               return [{ path, state }];
             } catch {
               return [{ path, state: null, error: "文档 JSON 不可读。" }];
@@ -1156,6 +1164,7 @@ export class GitReader {
             const candidate = archivedCandidates.get(route.id);
             return route.kind === "target" ||
               parentIds.has(route.id) ||
+              cancelledWithPreviews.has(route.id) ||
               (candidate && !integrated.has(candidate))
               ? [route.ownerBranch]
               : [];

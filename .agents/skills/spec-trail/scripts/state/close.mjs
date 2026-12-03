@@ -113,7 +113,6 @@ export const commands = {
       const archiveDir = archiveDestination(ctx, need("date"));
       let codeCommit;
       if (ctx.documents) {
-        assert(!ctx.state.previews?.length, "Fixed Change prototypes are not supported for independent documents");
         assert(!ctx.git(["status", "--porcelain", "--untracked-files=all"]), "Commit code and Specs before archiving");
         codeCommit = ctx.git(["rev-parse", "HEAD"]);
         assert(remoteBranch(ctx.repo, branch) === codeCommit, "Push the verified code HEAD before archiving");
@@ -124,7 +123,7 @@ export const commands = {
       }
       recordStep(ctx, "archive", "done", { path: relative(root, archiveDir), ...(codeCommit ? { codeCommit } : {}) });
       ctx.archiveDir = archiveDir;
-      if (!ctx.documents) ctx.archiveCopies.push(...pinPreviews(ctx, archiveDir));
+      ctx.archiveCopies.push(...pinPreviews(ctx, archiveDir));
       ctx.state.status = "completed";
     },
   }),

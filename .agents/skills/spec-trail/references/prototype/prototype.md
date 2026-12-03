@@ -1,6 +1,6 @@
 # SpecTrail 原型
 
-涉及产品 UI 的 Change 按主 skill 的原型接入规则读取本说明；常规 Change 推进回到主 skill。每项目一个原型包，默认 `packages/prototype`。原型包直接引用业务代码，用 mock 代替后端，按业务仓库自己的技术栈构建成多个静态页，产物交给所选服务或 Git。代码仓维护原型包和当前清单。评审时把原型地址、代码来源提交及验收结论记录到文档仓的 Change 正文。
+涉及产品 UI 的 Change 按主 skill 的原型接入规则读取本说明；常规 Change 推进回到主 skill。每项目一个原型包，默认 `packages/prototype`。原型包直接引用业务代码，用 mock 代替后端，按业务仓库自己的技术栈构建成多个静态页，产物交给所选服务或 Git。代码仓维护原型包和当前清单。评审时把固定原型入口关联到 Change，并把验收结论记录到正文。
 
 ## 原型片段
 
@@ -112,7 +112,7 @@ node .agents/skills/spec-trail/cli.mjs prototype register --request /tmp/request
 
 成功结果包含 schemaVersion:1、status:published、原 requestId/sourceCommit/digest、固定 version 及 entries；每项是 id/url，可提供 thumbnails 数组（device/url；固定 PNG/WebP）。失败返回 status:failed、requestId、code、message、retryable。宿主先完整上传再原子发布，重复请求返回同版本，绝不覆盖旧版本字节，并负责保留被历史引用的版本；失败不替换引用，也不自动提交 dist。
 
-登记命令校验结果并更新当前清单的产物引用。OpenFolio 上传失败可用原请求重试；上传成功但本地登记失败时，用保存的 request/result 重试 register。临时协议文件放仓库外。
+登记命令校验结果并更新当前清单的产物引用。在 Change 所属工作区向 `upload` 或 `register` 传入 `--change <id>` 可同时绑定固定版本。关联保存在文档仓的 `change.json`，Git 预览 HTML 随该 Change 一起保存。按正常工作流分别提交和推送文档、代码。OpenFolio 上传失败可用原请求重试；上传成功但本地登记失败时，用保存的 request/result 重试 register。临时协议文件放仓库外。
 
 多文件登记中断后运行 `node .agents/skills/spec-trail/cli.mjs prototype recover`，遇到新的用户编辑或提交即停止，不覆盖，随后重新运行 register 或 upload。遗留的 Git common-dir 下 `spec-trail-state.lock` 不会被抢占：读取其中的 owner.json，核实持锁进程已结束、仓库无其他状态操作并检查工作区与事务日志后，再清理锁目录；无法确认时保留锁与日志，不删除事务日志来绕过恢复。
 
@@ -122,7 +122,7 @@ node .agents/skills/spec-trail/cli.mjs prototype register --request /tmp/request
 
 - `packagePath` 相对主仓库，可指向子模块根目录或内部包，如 `frontend/packages/prototype`；清单的 `sourcePath`、Git `artifact.path` 相对子仓库根目录。复用前端工程，子仓库无需另接入 SpecTrail。
 - 前端先提交干净源码 A，再构建发布、登记并提交/推送清单 B。发布命令指定 `--repo 前端目录 --package packages/prototype`（根包用 `.`），directory/repository 属于前端；OpenFolio 上传另传 `--openfolio-url`、`--upload-url` 或 `OPENFOLIO_URL`/`OPENFOLIO_UPLOAD_URL`。清单保存在前端仓库。
-- 提交主代码仓指向 B 的 gitlink。嵌套模块先从内向外提交。评审记录可注明入口 ID、源码 A、清单 B 与访问地址。
+- 先在父仓提交指向 B 的 gitlink，再通过 `prototype associate --change <id> --entry <id>` 逐个绑定要评审的入口。嵌套模块先从内向外提交。
 
 ## 嵌入与验证
 
@@ -143,4 +143,4 @@ validate 检查已登记入口和包内 Git 兜底产物；托管产物发布前
 node .agents/skills/spec-trail/cli.mjs prototype register --git-entry order-form
 ```
 
-登记后将当前清单、源码和自包含 HTML 提交到代码仓。按本次评审需要，在 Change 正文记录入口和代码提交。
+登记后将当前清单、源码和自包含 HTML 提交到代码仓。使用 `--change <id>` 时，文档仓同时保存一份供 Change 预览与归档使用的 HTML。
