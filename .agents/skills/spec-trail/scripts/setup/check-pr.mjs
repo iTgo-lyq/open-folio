@@ -284,6 +284,6 @@ export async function runCheckPullRequest(values) {
         'Document revision does not match the fetched branch');
       return {...documents,commit};
     }, integrationBranch, platform.normalizePullRequestEvent);
-  process.stderr.write('Prototype source verification: not executed by archive CI; private submodule objects require authorized local publication/preflight or OpenFolio reads.\n');
+  process.stderr.write('Archive CI checks parent code references. Full private submodule source verification uses authorized local publication/preflight or OpenFolio reads.\n');
   return { output: result };
 }

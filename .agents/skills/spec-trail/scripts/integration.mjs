@@ -7,7 +7,7 @@ import { validateChange } from './core/state-schema.mjs';
 import { validChangeId } from './core/integration-records.mjs';
 import { changeDelivery } from './core/delivery-evidence.mjs';
 import { readPlatformPullRequests } from './core/git-platforms.mjs';
-import { verifyArchivedPreviews } from './prototype/hooks.mjs';
+import { verifyArchivedPreviews, verifyDocumentPreviews } from './prototype/hooks.mjs';
 import { withStateLock } from './core/lock.mjs';
 import { documentAncestor, documentMount, fetchDocuments, openDocuments } from './core/document-storage.mjs';
 import { externalArchive } from './core/external-archive.mjs';
@@ -117,12 +117,16 @@ export async function preflight(repo, id, readPullRequests = readPlatformPullReq
   if (catalog.documents) {
     const record = externalArchive(catalog.documents, id);
     const commit = record.state.closure.archive.codeCommit;
-    if (integration.status === 'found') return {...inclusion(repo,catalog,id,target),integration};
+    if (integration.status === 'found') {
+      verifyDocumentPreviews(catalog.documents, record, repo.git, repo.root);
+      return {...inclusion(repo,catalog,id,target),integration};
+    }
     assert(!target.parent || target.parent.status === 'active', 'The parent must be active to receive a child delivery');
     assert(open.length < 2, 'Multiple open code PRs match this Change');
     assert(!open.length || open[0].head.commit === commit, 'Open PR HEAD differs from the archived code commit');
     assert(remoteBranch(repo, branch) === commit, 'Push the exact archived code candidate before merging');
     assert(fetchBranch(repo, branch) === commit, 'The code source changed during preflight');
+    verifyDocumentPreviews(catalog.documents, record, repo.git, repo.root);
     for (const tree of worktrees(repo).filter(tree => tree.branch === branch)) {
       visibleIndex(tree.path);
       assert(!tree.locked && !tree.prunable && !at(tree.path,['status','--porcelain','--untracked-files=all']), 'Source worktree has unsaved code files');
@@ -148,7 +152,7 @@ export async function verify(repo, id, readPullRequests = readPlatformPullReques
   const catalog = collaborationCatalog(repo, {refresh:true});
   const {branch} = sourceIdentity(catalog,id);
   const {integration,target} = await changeDelivery(repo,catalog,id,branch,readPullRequests);
-  if (catalog.documents) externalArchive(catalog.documents, id);
+  if (catalog.documents) externalArchive(catalog.documents, id, undefined, repo.git);
   const result = inclusion(repo,catalog,id,target);
   if (integration.status !== 'found') throw Error(`No verified Change PR integration: ${integration.message}`);
   assert(result.sourceIncluded !== false, 'Remote integration branch does not contain all current source commits; retain the source');
@@ -215,7 +219,7 @@ export async function cleanup(repo, id, options = {}) {
     const precheck = async () => {
       const delivered = routedRecord(repo,catalog,id,{refresh:true});
       if (catalog.documents) {
-        externalArchive(catalog.documents, id);
+        externalArchive(catalog.documents, id, undefined, repo.git);
         const delivery = await changeDelivery(repo,catalog,id,branch);
         assert(delivery.integration.status === 'found', 'Complete verified code PR integration before cleanup');
       } else assert(delivered.archived && !delivered.errors.length && delivered.commit === target.commit,

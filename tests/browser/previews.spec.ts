@@ -123,6 +123,50 @@ test("a private historical Git preview loads in a sandbox without preparing a pu
   ).toHaveCount(0);
   expect(publicRequests).toBe(0);
 });
+test("a workspace-only Change loads the saved hosted URL directly", async ({
+  page,
+}) => {
+  const base = `/api/repositories/${repoKey}/previews`;
+  await page.route(
+    (url) => url.pathname === `${base}/document-reader`,
+    async (route) => {
+      const response = await route.fetch();
+      await route.fulfill({
+        response,
+        json: { ...(await response.json()), workspaceOnly: true },
+      });
+    },
+  );
+  const requests: { method: string; url: string }[] = [];
+  page.on("request", (request) => {
+    if (request.url().startsWith("https://127.0.0.1:10686/"))
+      requests.push({ method: request.method(), url: request.url() });
+  });
+  await page.goto(path + "&preview=hosted");
+  const iframe = page.locator('iframe[title="原型：托管 React"]');
+  await expect(iframe).toHaveAttribute(
+    "src",
+    "https://127.0.0.1:10686/v1/index.html",
+  );
+  await expect(
+    page
+      .frameLocator('iframe[title="原型：托管 React"]')
+      .getByRole("heading", { name: "托管 React 页面" }),
+  ).toBeVisible();
+  await expect(
+    page.getByRole("button", { name: "复制固定版本链接" }),
+  ).toHaveCount(0);
+  expect(requests).toContainEqual({
+    method: "GET",
+    url: "https://127.0.0.1:10686/v1/index.html",
+  });
+  expect(
+    requests.every(
+      (request) => request.method === "GET" && !request.url.includes("load="),
+    ),
+  ).toBe(true);
+});
+
 test("fixed revision links restore the entry and invalid exports remain readable errors", async ({
   page,
   context,

@@ -122,7 +122,7 @@ node .agents/skills/spec-trail/cli.mjs prototype register --request /tmp/request
 
 - `packagePath` 相对主仓库，可指向子模块根目录或内部包，如 `frontend/packages/prototype`；清单的 `sourcePath`、Git `artifact.path` 相对子仓库根目录。复用前端工程，子仓库无需另接入 SpecTrail。
 - 前端先提交干净源码 A，再构建发布、登记并提交/推送清单 B。发布命令指定 `--repo 前端目录 --package packages/prototype`（根包用 `.`），directory/repository 属于前端；OpenFolio 上传另传 `--openfolio-url`、`--upload-url` 或 `OPENFOLIO_URL`/`OPENFOLIO_UPLOAD_URL`。清单保存在前端仓库。
-- 在父仓暂存指向 B 的 gitlink，通过 `prototype associate --change <id> --entry <id>` 逐个绑定要评审的入口，然后提交父仓的 gitlink。嵌套模块先从内向外提交。
+- 先在父仓提交指向 B 的 gitlink，再通过 `prototype associate --change <id> --entry <id>` 逐个绑定要评审的入口。嵌套模块先从内向外提交。
 
 ## 嵌入与验证
 

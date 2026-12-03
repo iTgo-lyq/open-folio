@@ -264,6 +264,14 @@ function documentWorkflow(t, namespace, sample = false) {
   const liveState = () => JSON.parse(readFileSync(join(deliveryDocs, registration), "utf8"));
   assert.deepEqual(liveState().previews.map(p => [p.id, p.artifact.url ?? p.artifact.path]),
     [["hosted", hostedUrl], ["local", "changes/delivery/previews/local"]]);
+  const snapshotFile = join(deliveryDocs, "changes/delivery/previews/local/index.html");
+  const snapshotBytes = readFileSync(snapshotFile);
+  writeFileSync(snapshotFile, Buffer.concat([snapshotBytes, Buffer.from([0xff])]));
+  const previewFile = join(directory, "previews.json");
+  writeFileSync(previewFile, JSON.stringify(liveState().previews));
+  assert.match(cli(delivery, ["prototype", "previews", "--change", "delivery",
+    "--file", previewFile], 1), /not valid UTF-8: local/);
+  writeFileSync(snapshotFile, snapshotBytes);
   publish(delivery, "Record fixed prototype bindings");
   rmSync(join(delivery, "prototype/dist"), { recursive: true });
   write(delivery, "implementation.txt", "Delivered\n");

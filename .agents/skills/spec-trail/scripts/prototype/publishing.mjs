@@ -496,6 +496,7 @@ export function associate(root,options){
       const bindingCommit=git(root,['rev-parse','HEAD']);
       const binding=localPackage(root,bindingCommit,workflow.prototype.packagePath);
       fail(binding.mount===owner.mount&&binding.packagePath===owner.packagePath&&binding.links.at(-1)?.repository===owner.links.at(-1)?.repository,'Commit the submodule mapping as part of initial setup before associating a publication');
+      if (documents) fail(binding.revision === owner.revision, "Commit the published submodule gitlink in the parent before association");
       artifact.source={repository:artifact.source.repository,packagePath:artifact.source.packagePath,submodulePath:owner.mount,catalogCommit:owner.revision,bindingCommit};
     }else verifyPrototypeSource(root,artifact.sourceCommit,id);
     if(artifact.type==='git'){

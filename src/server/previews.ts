@@ -2,6 +2,7 @@ import { isDeepStrictEqual } from "node:util";
 import type { Collected } from "./indexer.ts";
 import type { GitReader } from "./git.ts";
 import type {
+  ChangeCandidate,
   Limits,
   Snapshot,
   PreviewDescriptor,
@@ -259,6 +260,166 @@ async function historicalPreviewRevision(
   return candidate;
 }
 
+async function resolveDocumentPreview(
+  reader: GitReader,
+  latest: Snapshot,
+  source: Snapshot,
+  candidate: ChangeCandidate,
+  descriptor: PreviewDescriptor,
+  options: {
+    requestedRevision?: string;
+    limits: Limits;
+    selectedId?: string;
+    selectedOnly: boolean;
+  },
+) {
+  const { requestedRevision, limits, selectedId, selectedOnly } = options;
+  const storage = source.documentStorage!;
+  const route = source.routes.find((entry) => entry.id === candidate.id);
+  const fail = (message: string, failed = true) => ({
+    descriptor: { ...descriptor, message, failed },
+    html: undefined,
+  });
+  if (
+    !candidate.state ||
+    !route ||
+    route.errors.length ||
+    route.entryPath !== `${candidate.directory}/change.json` ||
+    candidate.commit !== storage.commit ||
+    (candidate.archived &&
+      !candidate.validCompleted &&
+      !cancelledArchive(candidate.state))
+  )
+    return fail("未找到可读取的 Change 原型记录。");
+  if (candidate.diagnostics.some((d) => d.code === "PREVIEWS_INVALID"))
+    return fail("原型关联格式不合法，请检查 change.json。");
+  const directory = candidate.directory.replace(/^docs\/project\//, "");
+  const previews = (candidate.state.previews ?? []).map((preview) => {
+    const artifact = preview.artifact;
+    if (
+      artifact?.type !== "git" ||
+      artifact.path !== `${candidate.directory}/previews/${preview.id}`
+    )
+      return preview;
+    return {
+      ...preview,
+      artifact: {
+        ...artifact,
+        path: `${directory}/previews/${preview.id}`,
+      },
+    };
+  });
+  if (!previews.length) return fail("这个 Change 还没有关联原型。", false);
+  if (requestedRevision && requestedRevision !== candidate.commit)
+    return fail("指定原型版本与这次读取的文档快照不一致。");
+
+  const signal = AbortSignal.timeout(limits.refreshMs);
+  const documents = await reader.openDocuments?.(storage, signal);
+  if (
+    !documents ||
+    documents.repositoryKey !== storage.repositoryKey ||
+    !latest.documentStorage?.commit ||
+    !(await documents.reader.ancestor(
+      candidate.commit,
+      latest.documentStorage.commit,
+      signal,
+    ))
+  )
+    return fail("该原型版本不属于当前可读取的文档历史。");
+
+  const collaboration = source.branches.find(
+    (branch) => branch.name === source.integrationBranch,
+  )?.commit;
+  const working = source.branches.find(
+    (branch) => branch.name === route.ownerBranch,
+  )?.commit;
+  const integration = integrationFor(source.integrations, candidate.id);
+  let revision = working ?? collaboration;
+  if (candidate.validCompleted) {
+    const fixed = candidate.state.closure.archive?.codeCommit;
+    if (integration.status === "found") revision = integration.source;
+    else if (
+      fixed &&
+      ((revision && (await reader.ancestor(fixed, revision, signal))) ||
+        (source.releaseSource?.commit &&
+          (await reader.ancestor(fixed, source.releaseSource.commit, signal))))
+    )
+      revision = fixed;
+    else return fail("归档记录对应的代码交付版本尚不可读取。");
+  }
+  if (!revision) return fail("当前 Change 的代码来源不可读取。");
+
+  const configuration = await readPrototypeConfiguration(
+    reader,
+    latest.branches.find((branch) => branch.name === latest.integrationBranch)
+      ?.commit,
+    limits,
+    signal,
+  );
+  const packagePrefix = `${configuration.packagePath}/preview/`;
+  let legacyCodeRevision: string | undefined;
+  if (
+    previews.some(
+      (preview) =>
+        preview.artifact?.type === "git" &&
+        preview.artifact.path.startsWith(packagePrefix),
+    )
+  ) {
+    const previousRecord = (
+      await reader.run(
+        [
+          "log",
+          "-1",
+          "--diff-filter=AM",
+          "--format=%H",
+          revision,
+          "--",
+          route.entryPath,
+        ],
+        signal,
+      )
+    )
+      .toString()
+      .trim();
+    if (revisionPattern.test(previousRecord)) {
+      try {
+        const file = (
+          await tree(reader, previousRecord, route.entryPath, signal)
+        )[0];
+        const previous = JSON.parse(
+          await body(reader, file, limits.jsonBytes, signal),
+        );
+        const parsed = previewsSchema.safeParse(previous.previews);
+        if (
+          parsed.success &&
+          isDeepStrictEqual(parsed.data, candidate.state.previews)
+        )
+          legacyCodeRevision = previousRecord;
+      } catch {
+        signal.throwIfAborted();
+      }
+    }
+  }
+  descriptor.revision = candidate.commit;
+  descriptor.pinned = candidate.archived;
+  return resolveEntries(
+    reader,
+    descriptor,
+    revision,
+    configuration,
+    previews,
+    limits,
+    selectedId,
+    selectedOnly,
+    directory,
+    {
+      reader: documents.reader,
+      revision: candidate.commit,
+      legacyCodeRevision,
+    },
+  );
+}
+
 export async function resolvePreview(
   reader: GitReader,
   latest: Snapshot,
@@ -294,6 +455,43 @@ export async function resolvePreview(
     );
   const group = source.changes.find((g) => g.id === changeId),
     candidate = group && primaryRecord(group);
+  if (latest.documentStorage) {
+    const storage = source.documentStorage;
+    const latestGroup = latest.changes.find((group) => group.id === changeId);
+    if (
+      !candidate ||
+      !latestGroup ||
+      !storage?.repositoryKey ||
+      storage.repositoryKey !== latest.documentStorage.repositoryKey ||
+      storage.branch !== latest.documentStorage.branch
+    )
+      throw new AppError(
+        "DOCUMENT_PROTOTYPE_UNSUPPORTED",
+        "当前连接无法读取该 Change 的原型记录。",
+        422,
+      );
+    const legacy =
+      candidate.validCompleted &&
+      candidate.state?.previews?.some(
+        (preview) =>
+          preview.artifact?.type === "git" &&
+          preview.artifact.path.startsWith("docs/project/"),
+      );
+    if (!legacy)
+      return resolveDocumentPreview(
+        reader,
+        latest,
+        source,
+        candidate,
+        descriptor,
+        {
+          requestedRevision,
+          limits,
+          selectedId,
+          selectedOnly,
+        },
+      );
+  }
   let revision = requestedRevision ?? candidate?.commit;
   if (
     candidate?.archived &&
@@ -484,8 +682,15 @@ export async function resolveEntries(
   selectedId?: string,
   selectedOnly = false,
   changeDirectory?: string,
+  documentSnapshot?: {
+    reader: GitReader;
+    revision: string;
+    legacyCodeRevision?: string;
+  },
 ) {
   const signal = AbortSignal.timeout(limits.refreshMs);
+  const artifactReader = documentSnapshot?.reader ?? reader;
+  const artifactRevision = documentSnapshot?.revision ?? revision;
   const fail = (message: string) => ({
     descriptor: { ...descriptor, message, failed: true },
     html: undefined,
@@ -500,14 +705,19 @@ export async function resolveEntries(
   );
   let packageFiles: TreeEntry[] = [],
     packageError: string | undefined;
-  if (needsPackage)
+  const packageRevision = documentSnapshot
+    ? documentSnapshot.legacyCodeRevision
+    : revision;
+  if (needsPackage && packageRevision)
     try {
-      packageFiles = await tree(
-        reader,
-        revision,
-        `${configuration.packagePath}/preview/`,
-        signal,
-      );
+      packageFiles = (
+        await tree(
+          reader,
+          packageRevision,
+          `${configuration.packagePath}/preview/`,
+          signal,
+        )
+      ).map((file) => ({ ...file, reader: file.reader ?? reader }));
     } catch (error) {
       signal.throwIfAborted();
       packageError =
@@ -516,7 +726,12 @@ export async function resolveEntries(
   const files = [
     ...packageFiles,
     ...(changeDirectory
-      ? await tree(reader, revision, `${changeDirectory}/previews/`, signal)
+      ? await tree(
+          artifactReader,
+          artifactRevision,
+          `${changeDirectory}/previews/`,
+          signal,
+        )
       : []),
   ];
   const htmlFiles = files.filter(
@@ -713,6 +928,14 @@ export async function resolveEntries(
           error instanceof AppError
             ? error.message
             : "源码提交已不可用，无法追溯。";
+        if (
+          documentSnapshot &&
+          error instanceof AppError &&
+          error.code === "PROTOTYPE_SOURCE"
+        ) {
+          info.message = info.sourceMessage;
+          continue;
+        }
       }
     }
     if (entry.artifact?.type === "hosted") {
@@ -722,8 +945,8 @@ export async function resolveEntries(
       info.thumbnails = artifact.thumbnails;
       continue;
     }
-    const path = entryPath(entry, configuration, changeDirectory),
-      file = files.find((f) => f.path === path);
+    const path = entryPath(entry, configuration, changeDirectory);
+    const file = files.find((f) => f.path === path);
     if (!path) {
       info.message =
         "入口路径不属于默认分支当前配置的原型包或该 Change 的快照目录。";
@@ -738,7 +961,12 @@ export async function resolveEntries(
       continue;
     }
     try {
-      const html = await body(reader, file, limits.previewBytes, signal),
+      const html = await body(
+          artifactReader,
+          file,
+          limits.previewBytes,
+          signal,
+        ),
         issues = htmlIssues(html);
       if (issues.length) {
         info.message = `导出物尚未自包含：${issues.join("；")}`;

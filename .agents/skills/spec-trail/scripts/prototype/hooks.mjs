@@ -24,13 +24,14 @@ export function checkPreviews({ state, config, git, repo, documents, root, safe,
   }
   for (const p of previews) {
     if (documents) {
-      const previous = state.previews?.some((old) => isDeepStrictEqual(old, p));
       checkDocumentPreviewSource(git, p, "HEAD");
       const artifact = p.artifact;
-      verifyPrototypeSource(repo.root, artifact.sourceCommit, p.id, artifact.source, { index: !previous });
+      verifyPrototypeSource(repo.root, artifact.sourceCommit, p.id, artifact.source, { requireCommittedCatalog: true });
       if (artifact.type === "git") {
-        const path = documentPreviewPath(p, relative(root, liveDir));
-        validateDocumentHtml(readFileSync(safe(path)), p.id);
+        const path = safe(documentPreviewPath(p, relative(root, liveDir)));
+        const file = lstatSync(path, { throwIfNoEntry: false });
+        assert(file?.isFile() && file.size <= 10 * 1024 * 1024, `Prototype HTML is unavailable: ${p.id}`);
+        validateDocumentHtml(readFileSync(path), p.id);
       }
       continue;
     }
@@ -83,14 +84,22 @@ export function documentPreviewPath(preview, directory) {
 }
 
 function validateDocumentHtml(html, id) {
-  assert(Buffer.byteLength(html) <= 10 * 1024 * 1024 && !htmlIssues(String(html)).length,
-    `Expected self-contained prototype HTML: ${id}`);
+  let decoded;
+  try {
+    decoded = new TextDecoder("utf-8", { fatal: true }).decode(html);
+  } catch {
+    throw Error(`Prototype HTML is not valid UTF-8: ${id}`);
+  }
+  assert(!htmlIssues(decoded).length, `Expected self-contained prototype HTML: ${id}`);
 }
 
 export function checkDocumentPreviewSource(git, preview, revision) {
   assert(preview.artifact, `Missing fixed prototype artifact: ${preview.id}`);
   const artifact = preview.artifact;
-  const source = artifact.source ? artifact.source.bindingCommit : artifact.sourceCommit;
+  if (artifact.source)
+    assert(artifact.source.submodulePath && artifact.source.bindingCommit && artifact.source.catalogCommit,
+      `Missing fixed submodule provenance: ${preview.id}`);
+  const source = artifact.source?.bindingCommit ?? artifact.sourceCommit;
   try {
     assert(source, "Missing source reference");
     git(["merge-base", "--is-ancestor", source, revision]);
@@ -99,16 +108,18 @@ export function checkDocumentPreviewSource(git, preview, revision) {
   }
 }
 
-export function verifyDocumentPreviews(documents, record, git) {
+export function verifyDocumentPreviews(documents, record, git, codeRoot) {
+  const revision = record.state.closure.archive.codeCommit;
   for (const preview of record.state.previews ?? []) {
-    if (git) checkDocumentPreviewSource(git, preview, record.state.closure.archive.codeCommit);
+    if (git) checkDocumentPreviewSource(git, preview, revision);
     assert(preview.artifact, `Missing fixed prototype artifact: ${preview.id}`);
+    if (codeRoot) verifyPrototypeSource(codeRoot, preview.artifact.sourceCommit, preview.id, preview.artifact.source, { revision, requireCommittedCatalog: true });
     if (preview.artifact.type !== "git") continue;
     const path = documentPreviewPath(preview, record.directory);
     const row = documents.git(["ls-tree", "-l", documents.commit, "--", path]);
-    const blob = /^100(?:644|755) blob [a-f0-9]+ +([0-9]+)\t/.exec(row);
-    assert(blob && Number(blob[1]) <= 10 * 1024 * 1024, `Prototype HTML is unavailable: ${preview.id}`);
-    validateDocumentHtml(documents.git(["show", `${documents.commit}:${path}`]), preview.id);
+    const blob = /^100(?:644|755) blob ([a-f0-9]+) +([0-9]+)\t/.exec(row);
+    assert(blob && Number(blob[2]) <= 10 * 1024 * 1024, `Prototype HTML is unavailable: ${preview.id}`);
+    validateDocumentHtml(documents.readBlob(blob[1]), preview.id);
   }
 }
 
