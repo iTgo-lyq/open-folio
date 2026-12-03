@@ -568,4 +568,4 @@ cli documents push
 
 ### 分享链接
 
-材料提交推送后，直接向用户提供 `documents push` 返回的 OpenFolio 材料链接。可用 `--change <id> --document <相对路径>` 指定篇目，也可用 `share link` 生成链接。无需等待同步或验证工作台正文。缺少可用工作台链接时提供文档仓材料链接。固定证据使用文档提交 SHA。
+直接向用户提供 `documents push` 返回的 OpenFolio 材料链接。可用 `--change <id> --document <相对路径>` 指定篇目，已发布材料可用 `share link` 生成链接。

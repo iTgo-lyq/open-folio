@@ -121,7 +121,7 @@ confirmations 下所有 summary 均为阶段内容简述：requirement 写目标
 
 ## 接入与提交校验
 
-接入时在集成分支的 `docs/project/workflow.json` 声明 v3、不同的 `integrationBranch` 与 `releaseBranch`，以及 `changeStorage.repository` 和 `changeStorage.branch`。文档仓地址使用规范 GitHub HTTPS URL。初始化需要 Node.js 20+、Git、双仓访问与代码 PR 读取权限。操作见 [接入说明](../../../../.agents/skills/spec-trail/references/setup/setup.md)。
+接入时在集成分支的 `docs/project/workflow.json` 声明 v3、不同的 `integrationBranch` 与 `releaseBranch`，以及 `changeStorage.repository` 和 `changeStorage.branch`。双仓使用同一已注册平台实例。适配器负责仓库身份与 Git 地址解析、读取完整 PR 证据和转换受信 CI 事件。初始化需要 Node.js 20+、Git、双仓访问与代码 PR 读取权限。操作见 [接入说明](../../../../.agents/skills/spec-trail/references/setup/setup.md)。
 
 接入完成后在项目的 Agent 入口（如根目录 AGENTS.md）声明本仓库遵循 SpecTrail，后续会话据此得知已接入，主 skill 不单独检查接入状态。未配置 workflow.json 的仓库运行日常命令时，提示按接入说明完成接入。
 
@@ -175,11 +175,7 @@ SpecTrail 脚本引用只使用相对路径或 `node:` 内置模块。本仓库�
 
 ## 材料分享链接
 
-`docs/project/workflow.json` 的可选 `openfolioUrl` 保存服务地址，沿用原型配置中的同一字段。生成分享链接时将 `/share` 附加到部署前缀之后，兼容前缀末尾的斜杠。服务入口须允许匿名访问且存在可读取目标仓库的已接入来源；不另设分享账号、密码或 Token。
-
-材料提交推送后，Agent 直接提供对应 Change 材料链接，不验证工作台接口、远端正文或原型内容，不等待同步。可用零依赖 `share.mjs --change <id> --document <相对路径>` 或 `--preview <入口id>` 生成地址；省略材料参数分享概览。脚本只读取本地 origin 和 workflow，返回含仓库、集成分支、Change 及材料定位参数的 `url`，不附带服务分支或提交信息。
-
-未配置服务地址时提供仓库材料链接。分享页跟随已推送内容，用户打开网页后由页面刷新获取；生成链接不表示工作台已同步最新材料。完整用法见 [Skill 分享链接](../../../../.agents/skills/spec-trail/SKILL.md#分享链接)。
+配置 `workflow.openfolioUrl` 后，`documents push` 可为本次发布的材料或 Change 概览返回 OpenFolio 登录阅读链接。地址标识代码仓、集成分支和材料位置，并携带已发布的文档提交。可用 `--change` 和 `--document` 指定篇目，也可用 `share link` 生成已发布材料的链接。生成链接失败时仍保留成功的推送结果。
 
 ## 归档后的去向
 
