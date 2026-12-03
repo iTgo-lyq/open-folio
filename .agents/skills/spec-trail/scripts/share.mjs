@@ -59,7 +59,7 @@ function workbenchBase(repo) {
   return link;
 }
 
-export async function getWorkbenchLinks(repo, targets) {
+export async function getWorkbenchLinks(repo, targets, documentRevision) {
   if (!repo.config.openfolioUrl || !targets.length) return [];
   const source = codeRepositoryPlatform(repo);
   if (!source?.platform.repositoryIdentity) return [];
@@ -82,6 +82,7 @@ export async function getWorkbenchLinks(repo, targets) {
       integrationBranch: repo.config.integrationBranch,
       m: "changes",
       c: change,
+      ...(documentRevision ? { documentRevision } : {}),
       ct: document ? "documents" : preview ? "prototypes" : "overview",
       ...(document ? { document } : {}),
       ...(preview ? { preview } : {}),

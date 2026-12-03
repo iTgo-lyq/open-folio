@@ -454,7 +454,7 @@ export class GitReader {
       const refs = names
         .map((name) => `refs/heads/${name}`)
         .filter((ref) => advertised.has(ref));
-      if (!refs.length) return;
+      if (!refs.length) return false;
       const localRefs = () =>
         this.run(
           [
@@ -517,6 +517,7 @@ export class GitReader {
           );
         fetched.set(ref, commit);
       }
+      return changed.length > 0;
     };
     const fetchRef = async (
       remote: string,
@@ -607,21 +608,30 @@ export class GitReader {
               path,
             )?.[1] ?? "",
           ));
-      const prior = previous?.branches.find((b) => b.name === branch.name);
+      const prior = external
+        ? previous?.documentStorage
+        : previous?.branches.find((b) => b.name === branch.name);
       const priorIds = previous?.routes
         .filter((r) => r.branch === branch.name)
         .map((r) => r.id)
         .sort();
       if (
-        !external &&
         cache &&
         prior?.commit === branch.commit &&
-        (branch.name === integrationBranch) ===
-          (branch.name === previous!.integrationBranch) &&
-        (!ids || JSON.stringify(ids.toSorted()) === JSON.stringify(priorIds))
+        (external
+          ? previous?.documentStorage?.repositoryKey ===
+              documentStorage?.repositoryKey &&
+            previous?.documentStorage?.branch === branch.name
+          : (branch.name === integrationBranch) ===
+              (branch.name === previous!.integrationBranch) &&
+            (!ids ||
+              JSON.stringify(ids.toSorted()) === JSON.stringify(priorIds)))
       ) {
         for (const doc of previous!.documents.filter(
-          (d) => !d.source && d.branch === branch.name && selected(d.path),
+          (d) =>
+            !!d.source === !!external &&
+            d.branch === branch.name &&
+            selected(d.path),
         )) {
           signal.throwIfAborted();
           if (documentKeys.has(`${doc.branch}:${doc.path}`)) continue;
@@ -652,7 +662,7 @@ export class GitReader {
             await cache
               .readBlob(doc.blob)
               .catch(() =>
-                this.run(
+                (external ?? this).run(
                   ["cat-file", "blob", doc.blob],
                   signal,
                   doc.bytes + 1024,
@@ -839,11 +849,62 @@ export class GitReader {
         unchanged: !!same,
       };
     };
+    const documentProbe = async (config: DocumentStorageSource) => {
+      let opened:
+        | Awaited<ReturnType<NonNullable<GitReader["openDocuments"]>>>
+        | undefined;
+      try {
+        if (!this.openDocuments)
+          throw new AppError(
+            "DOCUMENT_SOURCE_UNAVAILABLE",
+            "未配置独立文档仓库读取连接。",
+            403,
+          );
+        opened = await this.openDocuments(config, signal);
+        const reader = opened.reader;
+        await reader.initialize(signal);
+        const ref = `refs/heads/${config.branch}`;
+        const [commit, branch] = (
+          await reader.run(["ls-remote", "origin", ref], signal)
+        )
+          .toString()
+          .trim()
+          .split("\t");
+        if (branch !== ref || !/^[a-f0-9]{40,64}$/.test(commit))
+          throw new AppError(
+            "DOCUMENT_BRANCH_MISSING",
+            "独立文档仓库的配置分支不存在。",
+            404,
+          );
+        return { opened, commit, ref };
+      } catch (error) {
+        return { opened, error };
+      }
+    };
+    const cachedDocumentSource = previous?.documentStorage;
+    // Speculate only on the previously authorized connection. The current
+    // workflow must still select the same source before using the result.
+    const cachedDocumentProbe =
+      cachedDocumentSource?.commit &&
+      cachedDocumentSource.repositoryKey &&
+      !cachedDocumentSource.message
+        ? documentProbe(cachedDocumentSource)
+        : undefined;
+    const collaborationRef = `refs/heads/${integrationBranch}`;
+    const initialRefs = new Set([collaborationRef]);
+    if (cachedDocumentProbe && previous) {
+      if (previous.releaseSource?.branch)
+        initialRefs.add(`refs/heads/${previous.releaseSource.branch}`);
+      for (const { name } of previous.branches)
+        initialRefs.add(`refs/heads/${name}`);
+      for (const route of previous.routes)
+        if (route.kind === "target" && route.ownerBranch)
+          initialRefs.add(`refs/heads/${route.ownerBranch}`);
+    }
+    const initial = await exact([...initialRefs]);
     const collab = await source(
       integrationBranch,
-      (await exact([`refs/heads/${integrationBranch}`])).get(
-        `refs/heads/${integrationBranch}`,
-      ),
+      initial.get(collaborationRef),
     );
     if (!collab) {
       diagnostic(`集成分支 ${integrationBranch} 不存在，请修复 Setup。`);
@@ -908,45 +969,30 @@ export class GitReader {
     integrations.tip = collab.commit;
     if (workflow.changeStorage) {
       documentStorage = { ...workflow.changeStorage };
-      const previous = cache?.snapshot.documentStorage;
+      const priorStorage = cache?.snapshot.documentStorage;
       const priorKey =
-        previous?.repository === documentStorage.repository &&
-        previous.branch === documentStorage.branch
-          ? previous.repositoryKey
+        priorStorage?.repository === documentStorage.repository &&
+        priorStorage.branch === documentStorage.branch
+          ? priorStorage.repositoryKey
           : undefined;
       let opened:
         | Awaited<ReturnType<NonNullable<GitReader["openDocuments"]>>>
         | undefined;
       try {
-        if (!this.openDocuments)
-          throw new AppError(
-            "DOCUMENT_SOURCE_UNAVAILABLE",
-            "未配置独立文档仓库读取连接。",
-            403,
-          );
-        opened = await this.openDocuments(
-          { ...documentStorage, repositoryKey: priorKey },
-          signal,
-        );
-        const reader = opened.reader;
-        await reader.initialize(signal);
-        const branchRef = `refs/heads/${documentStorage.branch}`;
+        const probe =
+          cachedDocumentProbe &&
+          priorStorage?.repository === documentStorage.repository &&
+          priorStorage.branch === documentStorage.branch
+            ? await cachedDocumentProbe
+            : await documentProbe({
+                ...documentStorage,
+                repositoryKey: priorKey,
+              });
+        opened = probe.opened;
+        if ("error" in probe) throw probe.error;
+        const reader = probe.opened.reader;
+        const branchRef = probe.ref;
         const tracking = `refs/remotes/origin/${documentStorage.branch}`;
-        const advertised = (
-          await reader.run(["ls-remote", "origin", branchRef], signal)
-        )
-          .toString()
-          .trim()
-          .split("\t");
-        if (
-          advertised[1] !== branchRef ||
-          !/^[a-f0-9]{40,64}$/.test(advertised[0])
-        )
-          throw new AppError(
-            "DOCUMENT_BRANCH_MISSING",
-            "独立文档仓库的配置分支不存在。",
-            404,
-          );
         const existing = (
           await reader.run(
             ["for-each-ref", "--format=%(objectname)", tracking],
@@ -955,7 +1001,7 @@ export class GitReader {
         )
           .toString()
           .trim();
-        if (existing !== advertised[0])
+        if (existing !== probe.commit)
           await reader.run(
             [
               "fetch",
@@ -986,7 +1032,7 @@ export class GitReader {
             422,
           );
         Object.assign(documentStorage, {
-          repositoryKey: opened.repositoryKey,
+          repositoryKey: probe.opened.repositoryKey,
           commit,
         });
         documentReader = reader;
@@ -1017,12 +1063,15 @@ export class GitReader {
           );
           if (
             authorized &&
-            previous?.commit &&
-            previous.repositoryKey === opened.repositoryKey &&
-            previous.repository === documentStorage.repository &&
-            previous.branch === documentStorage.branch &&
+            priorStorage?.commit &&
+            priorStorage.repositoryKey === opened.repositoryKey &&
+            priorStorage.repository === documentStorage.repository &&
+            priorStorage.branch === documentStorage.branch &&
             (await opened.reader
-              .run(["cat-file", "-e", previous.commit + "^{commit}"], signal)
+              .run(
+                ["cat-file", "-e", priorStorage.commit + "^{commit}"],
+                signal,
+              )
               .then(
                 () => true,
                 () => false,
@@ -1030,7 +1079,7 @@ export class GitReader {
           ) {
             Object.assign(documentStorage, {
               repositoryKey: opened.repositoryKey,
-              commit: previous.commit,
+              commit: priorStorage.commit,
             });
             documentReader = opened.reader;
           }
@@ -1041,6 +1090,7 @@ export class GitReader {
             ? error.message
             : "独立文档仓库暂不可读取，请检查当前 Token 权限与远端分支。";
       }
+      const archivedCandidates = new Map<string, string>();
       if (documentReader && documentStorage.commit) {
         const branch = documentStorage.branch;
         await collectSource(
@@ -1050,18 +1100,30 @@ export class GitReader {
           false,
           documentReader,
         );
+        const entries = documents
+          .filter((d) => d.source === "documents")
+          .flatMap((d) => {
+            const path = d.path.slice("docs/project/".length);
+            const location = changeLocation(path, true);
+            if (!location) return [];
+            try {
+              const state = readJson(d.branch, d.path);
+              if (
+                location.archived &&
+                state.status === "completed" &&
+                typeof state.closure?.archive?.codeCommit === "string"
+              )
+                archivedCandidates.set(
+                  location.id,
+                  state.closure.archive.codeCommit,
+                );
+              return [{ path, state }];
+            } catch {
+              return [{ path, state: null, error: "文档 JSON 不可读。" }];
+            }
+          });
         routes = routeCatalog(
-          documents
-            .filter((d) => d.source === "documents")
-            .flatMap((d) => {
-              const path = d.path.slice("docs/project/".length);
-              if (!changeLocation(path, true)) return [];
-              try {
-                return [{ path, state: readJson(d.branch, d.path) }];
-              } catch {
-                return [{ path, state: null, error: "文档 JSON 不可读。" }];
-              }
-            }),
+          entries,
           integrationBranch,
           workflow.releaseBranch,
           true,
@@ -1072,28 +1134,56 @@ export class GitReader {
           branch: route.errors.length ? null : branch,
         }));
       }
-      const targets = [
-        ...new Set(
-          routes.flatMap((route) =>
-            route.ownerBranch && route.ownerBranch !== integrationBranch
-              ? [route.ownerBranch]
-              : [],
-          ),
-        ),
-      ];
-      const names = [...new Set([workflow.releaseBranch, ...targets])];
-      const available = await exact(names.map((name) => `refs/heads/${name}`));
-      await fetchBatch(names, available);
-      for (const name of names)
-        await source(name, available.get(`refs/heads/${name}`));
-      releaseSource.commit =
-        fetched.get(`refs/heads/${workflow.releaseBranch}`) ?? null;
-      if (!releaseSource.commit)
-        releaseSource.message = "发布分支尚不存在，发布结果待核实。";
-      const current = (await exact([`refs/heads/${integrationBranch}`])).get(
-        `refs/heads/${integrationBranch}`,
+      // Integrated archive candidates are reachable from the collaboration
+      // tip. Keep live owners, parent targets, and archives awaiting code.
+      const parentIds = new Set(
+        routes.flatMap((route) => (route.parent ? [route.parent] : [])),
       );
-      if (current !== collab.commit) {
+      const integrated = archivedCandidates.size
+        ? await this.run(["rev-list", collab.commit], signal)
+            .then((body) => new Set(body.toString().trim().split("\n")))
+            .catch(() => {
+              signal.throwIfAborted();
+              return new Set<string>();
+            })
+        : new Set<string>();
+      const names = [
+        ...new Set([
+          workflow.releaseBranch,
+          ...routes.flatMap((route) => {
+            if (!route.ownerBranch || route.ownerBranch === integrationBranch)
+              return [];
+            const candidate = archivedCandidates.get(route.id);
+            return route.kind === "target" ||
+              parentIds.has(route.id) ||
+              (candidate && !integrated.has(candidate))
+              ? [route.ownerBranch]
+              : [];
+          }),
+        ]),
+      ];
+      const codeRefs = names.map((name) => `refs/heads/${name}`);
+      const sameHeads =
+        cachedDocumentSource?.commit &&
+        !documentStorage.message &&
+        documentStorage.commit === cachedDocumentSource.commit &&
+        documentStorage.repositoryKey === cachedDocumentSource.repositoryKey &&
+        documentStorage.branch === cachedDocumentSource.branch &&
+        collab.commit === previous?.integrations.tip;
+      const available =
+        sameHeads && codeRefs.every((ref) => initialRefs.has(ref))
+          ? initial
+          : await exact([collaborationRef, ...codeRefs]);
+      const collaborationUnchanged =
+        available.get(collaborationRef) === collab.commit;
+      const fetchedCode =
+        collaborationUnchanged && (await fetchBatch(names, available));
+      if (
+        !collaborationUnchanged ||
+        (fetchedCode &&
+          (await exact([collaborationRef])).get(collaborationRef) !==
+            collab.commit)
+      ) {
         if (routingAttempt < 2)
           return this.collect(
             limits,
@@ -1108,6 +1198,12 @@ export class GitReader {
           503,
         );
       }
+      for (const name of names)
+        await source(name, available.get(`refs/heads/${name}`));
+      releaseSource.commit =
+        fetched.get(`refs/heads/${workflow.releaseBranch}`) ?? null;
+      if (!releaseSource.commit)
+        releaseSource.message = "发布分支尚不存在，发布结果待核实。";
       return finish();
     }
     routes = routeCatalog(

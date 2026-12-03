@@ -189,7 +189,7 @@ async function pushDocuments(options) {
   if (output.published && repo.config.openfolioUrl) {
     try {
       const targets = publishedMaterials(documents, output.head, range, options);
-      const links = await getWorkbenchLinks(repo, targets);
+      const links = await getWorkbenchLinks(repo, targets, output.head);
       if (links.length) output.links = links;
     } catch {
       // Optional link lookup cannot undo an already successful publication.

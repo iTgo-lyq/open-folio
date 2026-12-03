@@ -139,14 +139,16 @@ function documentWorkflow(t, namespace, sample = false) {
   assert.equal(link.searchParams.get("integrationBranch"), "develop");
   assert.equal(link.searchParams.get("document"), "requirement.md");
   assert.equal(link.searchParams.get("c"), "hello");
+  assert.equal(link.searchParams.get("documentRevision"), published.head);
   assert.equal(link.username || link.password, "");
   assert.equal(JSON.parse(cli(repo, ["documents", "push"])).links, undefined);
   assert.equal(JSON.parse(cli(repo, [
     "documents", "push", "--change", "hello", "--document", "requirement.md",
   ])).links[0].url, material.url);
+  link.searchParams.delete("documentRevision");
   assert.equal(JSON.parse(cli(repo, [
     "share", "link", "--change", "hello", "--document", "requirement.md",
-  ])).url, material.url);
+  ])).url, link.href);
   assert.equal(JSON.parse(cli(repo, [
     "documents", "push", "--change", "hello", "--document", "missing.md",
   ])).links, undefined);

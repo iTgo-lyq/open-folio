@@ -264,6 +264,41 @@ export class SnapshotStore {
     }
     return this.authorizedSnapshot(s);
   }
+  async snapshotIncludingDocumentRevision(
+    p: ProjectConfig,
+    expected: string,
+    signal: AbortSignal,
+  ) {
+    const snapshot = await this.snapshot(p).catch((error) => {
+      if (
+        error instanceof AppError &&
+        ["NO_SNAPSHOT", "CACHE_INVALID"].includes(error.code)
+      )
+        return null;
+      throw error;
+    });
+    const storage = snapshot?.documentStorage;
+    if (
+      !snapshot ||
+      !storage?.commit ||
+      !storage.repositoryKey ||
+      storage.message
+    )
+      return null;
+    if (storage.commit === expected) return snapshot;
+    const code = this.readerFactory(join(this.directory(), "git"), p);
+    const documents = await code.openDocuments?.(storage, signal);
+    if (!documents || documents.repositoryKey !== storage.repositoryKey)
+      return null;
+    const contained = await documents.reader.ancestor(
+      expected,
+      storage.commit,
+      signal,
+    );
+    signal.throwIfAborted();
+    return contained ? snapshot : null;
+  }
+
   async authorizedSnapshot(s: Snapshot) {
     if (s.documentStorage?.repositoryKey) {
       try {
@@ -672,28 +707,35 @@ export class SnapshotStore {
               });
             },
         readIntegration: (commit, id) => {
-          if (data.documentStorage) {
-            const record = primary.get(id);
-            const candidate = record?.state?.closure.archive?.codeCommit;
-            return record?.validCompleted && candidate
-              ? inspectExternalIntegration(
-                  (args) => reader.run(args, signal),
-                  commit,
-                  candidate,
-                  record.directory,
-                )
-              : Promise.resolve({
-                  status: "invalid",
-                  message: "缺少固定代码提交的文档归档。",
-                });
-          }
-          const batch = integrationRecords?.get(commit)?.get(id);
-          if (batch) return Promise.resolve(batch);
           const prior =
             samePreviousSource &&
             previous?.integrations?.version === INTEGRATION_VERSION
               ? previous.integrations.records[id]
               : undefined;
+          if (data.documentStorage) {
+            const record = primary.get(id);
+            const candidate = record?.state?.closure.archive?.codeCommit;
+            if (!record?.validCompleted || !candidate)
+              return Promise.resolve({
+                status: "invalid",
+                message: "缺少固定代码提交的文档归档。",
+              });
+            if (
+              prior?.status === "found" &&
+              prior.commit === commit &&
+              prior.source === candidate &&
+              prior.archivePath === record.directory
+            )
+              return Promise.resolve(prior);
+            return inspectExternalIntegration(
+              (args) => reader.run(args, signal),
+              commit,
+              candidate,
+              record.directory,
+            );
+          }
+          const batch = integrationRecords?.get(commit)?.get(id);
+          if (batch) return Promise.resolve(batch);
           return prior?.status === "found" && prior.commit === commit
             ? Promise.resolve(prior)
             : integrationBatchUnavailable

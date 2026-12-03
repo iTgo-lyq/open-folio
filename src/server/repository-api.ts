@@ -93,13 +93,36 @@ export async function repositoryResponse(
             key,
             ctx.project.integrationBranch,
           );
-          const snap = await ctx.refresh(
+          const expected = q.get("documentRevision");
+          if (
+            expected !== null &&
+            !/^[a-f0-9]{40}(?:[a-f0-9]{24})?$/.test(expected)
+          )
+            throw new AppError(
+              "INVALID_PARAMETER",
+              "文档提交参数不合法。",
+              400,
+            );
+          const refreshed = await ctx.refresh(
             limits ?? limitsFor(await readConfig()),
-            q.get("automatic") === "1",
-            q.get("automatic") !== "1",
+            expected === null && q.get("automatic") === "1",
+            expected !== null || q.get("automatic") !== "1",
+            expected ?? undefined,
           );
+          const covered =
+            expected === null ||
+            (refreshed.documentStorage?.commit === expected &&
+              !refreshed.documentStorage.message)
+              ? refreshed
+              : await store.snapshotIncludingDocumentRevision(
+                  p,
+                  expected,
+                  request.signal,
+                );
+          const snap = covered ?? refreshed;
           return personalJson({
             snapshotId: snap.id,
+            ...(expected !== null ? { revisionAvailable: !!covered } : {}),
             capturedAt: snap.capturedAt,
           });
         }

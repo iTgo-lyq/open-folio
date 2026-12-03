@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { fixture } from "./fixture.ts";
 import { personalFixture } from "./personal-fixture.ts";
 import { DEFAULT_LIMITS } from "../src/lib/model.ts";
+import { linkedChangeRefresh } from "../src/lib/reading-location.ts";
 import { Discovery } from "../src/server/discovery.ts";
 import { GitReader } from "../src/server/git.ts";
 import { Repositories, type ReadContext } from "../src/server/repositories.ts";
@@ -88,6 +89,7 @@ test("external document authority isolates tokens, hot snapshots, historical blo
     accounts.git,
   );
   let docsProbeUnavailable = false;
+  let afterDocumentProbe: (() => Promise<void>) | undefined;
   const makeService = () =>
     new Repositories(
       join(accounts.root, "repos"),
@@ -100,17 +102,22 @@ test("external document authority isolates tokens, hot snapshots, historical blo
           "file",
         );
         const run = reader.run.bind(reader);
-        reader.run = (args, ...options) =>
-          docsProbeUnavailable &&
-          transport.url === docRepository.cloneUrl &&
-          args[0] === "ls-remote"
-            ? Promise.reject(
-                new AppError(
-                  "GIT_READ_FAILED",
-                  "Temporary document transport failure",
-                ),
-              )
-            : run(args, ...options);
+        reader.run = async (args, ...options) => {
+          if (
+            transport.url === docRepository.cloneUrl &&
+            args[0] === "ls-remote"
+          ) {
+            if (docsProbeUnavailable)
+              throw new AppError(
+                "GIT_READ_FAILED",
+                "Temporary document transport failure",
+              );
+            const result = await run(args, ...options);
+            await afterDocumentProbe?.();
+            return result;
+          }
+          return run(args, ...options);
+        };
         return reader;
       },
     );
@@ -151,6 +158,29 @@ test("external document authority isolates tokens, hot snapshots, historical blo
       initial.id,
     );
     assert(JSON.stringify(document).includes("Private requirement"));
+  });
+  const documentRevision = initial.documentStorage!.commit!;
+  const materialLink = {
+    m: "changes",
+    c: "feature",
+    ct: "documents",
+    document: "requirement.md",
+    documentRevision,
+  };
+  await read(authorized, async (context) => {
+    const workbench = await context.store.workbench(context.project);
+    assert.equal(linkedChangeRefresh(materialLink, workbench), null);
+    assert.deepEqual(
+      linkedChangeRefresh({ ...materialLink, c: "new-change" }, workbench),
+      { missing: true, expected: documentRevision },
+    );
+    assert.deepEqual(
+      linkedChangeRefresh(
+        { ...materialLink, document: "new-material.md" },
+        workbench,
+      ),
+      { missing: true, expected: documentRevision },
+    );
   });
   docsProbeUnavailable = true;
   let historicalSnapshot = initial.id;
@@ -214,25 +244,105 @@ test("external document authority isolates tokens, hot snapshots, historical blo
     (error) => error instanceof AppError && error.code === "SHARE_UNAVAILABLE",
   );
 
-  await docs.put(
-    "changes/feature/requirement.md",
-    "# Private requirement\n\nSecond draft",
+  const { promise: probed, resolve: signalProbed } =
+    Promise.withResolvers<void>();
+  const { promise: resume, resolve: resumeProbe } =
+    Promise.withResolvers<void>();
+  afterDocumentProbe = () => {
+    afterDocumentProbe = undefined;
+    signalProbed();
+    return resume;
+  };
+  const olderRefresh = read(authorized, (context) =>
+    context.refresh(DEFAULT_LIMITS),
   );
-  docs.commit();
-  await read(authorized, async (context) => {
-    const snapshot = await context.refresh(DEFAULT_LIMITS);
-    assert.notEqual(snapshot.id, initial.id);
-    assert.notEqual(
-      snapshot.documentStorage?.commit,
-      initial.documentStorage?.commit,
-    );
-  });
+  const newRevision = await (async () => {
+    try {
+      await Promise.race([
+        probed,
+        olderRefresh.then(() => {
+          throw Error("Document probe finished early");
+        }),
+      ]);
+      await docs.put(
+        "changes/feature/requirement.md",
+        "# Private requirement\n\nSecond draft",
+      );
+      const revision = docs.commit();
+      const { promise: checking, resolve: signalChecking } =
+        Promise.withResolvers<void>();
+      const newerRefresh = read(authorized, async (context) => {
+        const signal = AbortSignal.timeout(10_000);
+        const snapshotCovering = (commit: string) =>
+          context.store.snapshotIncludingDocumentRevision(
+            context.project,
+            commit,
+            signal,
+          );
+        assert.deepEqual(
+          linkedChangeRefresh(
+            { ...materialLink, documentRevision: revision },
+            await context.store.workbench(context.project),
+          ),
+          { missing: false, expected: revision },
+        );
+        assert.equal(await snapshotCovering(revision), null);
+        const find = context.store.snapshotIncludingDocumentRevision.bind(
+          context.store,
+        );
+        context.store.snapshotIncludingDocumentRevision = (...args) => {
+          signalChecking();
+          return find(...args);
+        };
+        return context.refresh(DEFAULT_LIMITS, false, true, revision);
+      });
+      await Promise.race([
+        checking,
+        newerRefresh.then(() => {
+          throw Error("Link reused the old snapshot");
+        }),
+      ]);
+      resumeProbe();
+      const snapshot = await newerRefresh;
+      assert.equal(
+        (await olderRefresh).documentStorage?.commit,
+        documentRevision,
+      );
+      assert.equal(snapshot.documentStorage?.commit, revision);
+      await read(authorized, async (context) => {
+        const signal = AbortSignal.timeout(10_000);
+        const snapshotCovering = (commit: string) =>
+          context.store.snapshotIncludingDocumentRevision(
+            context.project,
+            commit,
+            signal,
+          );
+        assert.equal((await snapshotCovering(revision))?.id, snapshot.id);
+        assert.equal(
+          (await snapshotCovering(documentRevision))?.id,
+          snapshot.id,
+        );
+        assert.equal(await snapshotCovering("f".repeat(40)), null);
+      });
+      return revision;
+    } finally {
+      resumeProbe();
+    }
+  })();
   accounts.controls.deny.add(docRepository.repositoryId);
   repositoryPermissions(accounts.sessions).now = () =>
     Date.now() + PERMISSION_CHECK_MS + 1;
   await read(authorized, async (context) => {
     const warm = await context.store.snapshot(context.project);
     assert.equal(warm.changes.length, 0);
+    assert.equal(
+      await context.store.snapshotIncludingDocumentRevision(
+        context.project,
+        newRevision,
+        AbortSignal.timeout(10_000),
+      ),
+      null,
+    );
     assert(warm.specs.some((spec) => spec.id === "platform"));
     await assert.rejects(
       context.store.document(context.project, material.id, historicalSnapshot),
@@ -399,6 +509,7 @@ test("external archive requires the exact code merge for integration and release
     JSON.stringify(initial.changes),
   );
   assert.equal(initial.deliveryByChange?.history.stage, "releaseMerged");
+  assert(initial.branches.some((source) => source.name === branch));
   assert.notEqual(initial.deliveryByChange?.spoofed.stage, "releaseMerged");
 
   const stale = code.recordMerge("feature", branch, staleHead);
@@ -419,6 +530,7 @@ test("external archive requires the exact code merge for integration and release
     change.number,
   );
   assert.equal(integrated.integrations.records.feature.status, "found");
+  assert(!integrated.branches.some((source) => source.name === branch));
   code.git(["push", "origin", "--delete", branch]);
 
   code.git(["checkout", "main"]);
