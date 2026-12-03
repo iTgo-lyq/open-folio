@@ -29,7 +29,6 @@ import type {
   Limits,
   DocumentStorageSource,
 } from "../lib/model.ts";
-import { canonicalGitHubRepository } from "../../.agents/skills/spec-trail/scripts/core/routing.mjs";
 import { workflowCoreSchema } from "./schema.ts";
 export interface ReadContext {
   lease: WorkspaceLease;
@@ -196,19 +195,27 @@ export class Repositories {
           owner.context,
           repository,
         );
+        const documentSelector = (address: string) => {
+          try {
+            return provider.parseRepositoryUrl(address, { gitRemote: true });
+          } catch {
+            throw new AppError(
+              "DOCUMENT_SOURCE_INVALID",
+              "当前连接不支持此文档仓库地址。",
+              422,
+            );
+          }
+        };
         const readDocumentRepository = async (
           source: DocumentStorageSource,
           force = false,
         ) => {
-          const url = canonicalGitHubRepository(source.repository);
-          if (!url)
-            throw new AppError(
-              "DOCUMENT_SOURCE_INVALID",
-              "独立文档仓库地址不受支持。",
-              422,
-            );
-          const selector = provider.parseRepositoryUrl(url);
-          const urlKey = `${owner.workspaceId}/${url}`;
+          const selector = documentSelector(source.repository);
+          const urlKey = JSON.stringify([
+            owner.workspaceId,
+            "documents",
+            selector.fullName,
+          ]);
           const documentKey =
             source.repositoryKey ??
             repositoryKey(
@@ -238,7 +245,7 @@ export class Repositories {
           if (
             permitted.providerId !== repository.providerId ||
             permitted.instanceId !== repository.instanceId ||
-            canonicalGitHubRepository(permitted.webUrl) !== url
+            documentSelector(permitted.webUrl).fullName !== selector.fullName
           )
             throw new AppError(
               "DOCUMENT_SOURCE_INVALID",

@@ -94,7 +94,11 @@ export interface RepositoryProvider {
   ): Promise<ProviderPullRequest>;
   id: string;
   describeConnection(): ConnectionDescriptor;
-  parseRepositoryUrl(input: string): RepositorySelector;
+  /** Document sources can use Git aliases. Return a comparable selector for supported aliases. */
+  parseRepositoryUrl(
+    input: string,
+    options?: { gitRemote?: boolean },
+  ): RepositorySelector;
   authenticate(
     secret: SecretHandle,
     signal: AbortSignal,

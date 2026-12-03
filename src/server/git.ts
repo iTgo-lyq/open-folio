@@ -230,7 +230,7 @@ export class GitReader {
     if (this.protocol === "https" && !this.transport)
       throw new AppError(
         "TOKEN_REQUIRED",
-        "请连接自己的 GitHub 账号后读取仓库。",
+        "请连接自己的代码托管账号后读取仓库。",
         401,
       );
     const config = await readFile(join(this.directory, "config"), "utf8").catch(

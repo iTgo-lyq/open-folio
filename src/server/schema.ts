@@ -228,9 +228,7 @@ const workflowFields = z
     releaseBranch: branchName,
     changeStorage: z
       .object({
-        repository: z
-          .string()
-          .refine((value) => validRepositoryAddress(value)),
+        repository: z.string().refine((value) => validRepositoryAddress(value)),
         branch: branchName,
       })
       .strict()

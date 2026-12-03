@@ -14,7 +14,6 @@ import {
 import { ProviderError, repositoryKey } from "../src/server/providers/types.ts";
 import { readSharedTarget } from "../src/server/shared-source.ts";
 import { AppError } from "../src/server/errors.ts";
-import { SnapshotStore } from "../src/server/store.ts";
 
 test("external document authority isolates tokens, hot snapshots, historical blobs and anonymous sources", async (t) => {
   const [accounts, code, docs] = await Promise.all([
@@ -30,8 +29,8 @@ test("external document authority isolates tokens, hot snapshots, historical blo
     ...project,
     repositoryId: "999",
     fullName: "team/change-docs",
-    cloneUrl: "https://github.com/team/change-docs.git",
-    webUrl: "https://github.com/team/change-docs",
+    cloneUrl: "https://sample.test/team/change-docs.git",
+    webUrl: "https://sample.test/team/change-docs",
   };
   accounts.repositories.push(docRepository);
   const configuration = {
@@ -65,11 +64,6 @@ test("external document authority isolates tokens, hot snapshots, historical blo
   );
   docs.commit();
   const provider = accounts.provider;
-  const parse = provider.parseRepositoryUrl;
-  provider.parseRepositoryUrl = (input) =>
-    input === docRepository.webUrl
-      ? { fullName: docRepository.fullName }
-      : parse(input);
   const probe = provider.probeWorkflow;
   provider.probeWorkflow = async (context, repository, branch) =>
     repository === project
@@ -269,9 +263,24 @@ test("external document authority isolates tokens, hot snapshots, historical blo
 });
 
 test("external archive requires the exact code merge for integration and release", async (t) => {
-  const [code, docs] = await Promise.all([fixture(), fixture()]);
-  t.after(() => Promise.all([code.cleanup(), docs.cleanup()]));
-  const repository = "https://github.com/team/change-docs";
+  const [accounts, code, docs] = await Promise.all([
+    personalFixture(),
+    fixture(),
+    fixture(),
+  ]);
+  t.after(() =>
+    Promise.all([accounts.cleanup(), code.cleanup(), docs.cleanup()]),
+  );
+  const project = accounts.repositories[0];
+  const repository = "https://sample.test/team/change-docs";
+  const documentRepository = {
+    ...project,
+    repositoryId: "999",
+    fullName: "team/change-docs",
+    webUrl: repository,
+    cloneUrl: repository + ".git",
+  };
+  accounts.repositories.push(documentRepository);
   const branch = "change/feature";
   const date = "2026-10-25T00:00:00Z";
   const releaseBase = code.git(["rev-parse", "main"]);
@@ -347,26 +356,42 @@ test("external archive requires the exact code merge for integration and release
   );
   docs.commit();
 
-  const store = new SnapshotStore(
-    join(code.root, "cache"),
-    (directory) => {
-      const reader = new GitReader(directory, code.remote, "file");
-      const documents = new GitReader(
-        join(docs.root, "cached"),
-        docs.remote,
+  accounts.provider.listPullRequests = async (_context, target, query) => {
+    assert.equal(target.repositoryId, project.repositoryId);
+    return {
+      items: code.pullRequests
+        .filter((pr) => !query.base || pr.base.branch === query.base)
+        .map((pr) => ({
+          ...pr,
+          url: project.webUrl + "/requests/" + pr.number,
+        })),
+      nextCursor: null,
+    };
+  };
+  const service = new Repositories(
+    join(accounts.root, "workspace"),
+    accounts.sessions,
+    accounts.discovery,
+    (directory, transport) =>
+      new GitReader(
+        directory,
+        transport.url === documentRepository.cloneUrl
+          ? docs.remote
+          : code.remote,
         "file",
-      );
-      reader.openDocuments = async () => ({
-        reader: documents,
-        repositoryKey: repository,
-      });
-      return reader;
-    },
-    code.project.id,
-    async () => {},
+      ),
+  );
+  const { cookie, connection } = await accounts.connect();
+  await accounts.discovery.check(
+    cookie,
+    connection.id,
+    project.webUrl,
+    "develop",
   );
   const refresh = () =>
-    store.refresh(code.project, DEFAULT_LIMITS, code.context);
+    service.read(cookie, connection.id, repositoryKey(project), (context) =>
+      context.refresh(DEFAULT_LIMITS),
+    );
   const initial = await refresh();
   assert.equal(
     initial.deliveryByChange?.feature.stage,

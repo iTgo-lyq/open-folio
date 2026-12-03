@@ -34,7 +34,11 @@ export async function githubRepositoryIdentity(repo, request = requestGitHub) {
   return repositoryIdentity(githubClient(repo, request));
 }
 
-/** Return a complete, normalized collection for one base branch. */
+/** Return a complete, normalized collection for one base branch.
+ * @param {{git: (args: string[]) => string}} repo
+ * @param {string} base
+ * @param {(args: string[]) => string | Promise<string>} [request]
+ */
 export async function githubPullRequests(repo, base, request = requestGitHub) {
   const client = githubClient(repo, request);
   const { repositoryId } = await repositoryIdentity(client);
