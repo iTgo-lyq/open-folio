@@ -179,14 +179,14 @@ interface ChangeState {
 
 ### 移交
 
-在代码集成分支的 worktree 整理需求，`branch` 初始指向集成分支。文档发布并按规模确认后，从最新代码交付目标移交到独立工作分支（默认 `change/<id>`）和 worktree。子项以父分支为目标，其余以集成分支为目标。移交推送代码分支，并在文档仓发布归属登记。
+在集成分支工作区的文档检出中整理需求，`branch` 初始指向集成分支。需求正文发布后即可移交。工作分支默认 `change/<id>`，从最新代码交付目标建立。子项以父分支为目标，其余以集成分支为目标。移交推送代码分支，并在文档仓发布归属登记。
 
 ```bash
 cli workspace handoff --change example --dry-run
 cli workspace handoff --change example
 ```
 
-移交不授予阶段确认、不进入 execution。原型、技术方案、Plan 和实现都在该 worktree 中继续，Draft PR 按[Draft PR](#draft-pr) 创建。
+需要绘制交互原型时及时移交并切到 Change worktree。优先用客户端已有的工作区绑定工具，例如 `attach_worktree` 或 `EnterWorktree`，否则显式指定目标 worktree 路径。移交只登记工作区归属。需求讨论、阶段确认、原型、技术方案、Plan 和实现均可在该 worktree 中继续，Draft PR 按[Draft PR](#draft-pr) 创建。
 
 已移交 Change 的修改误写到其他文档检出时，保留现场，核对归属后将本次增量迁往登记 worktree。
 
@@ -259,7 +259,7 @@ cli task add --change example --title '实现目标行为'
 # 每个检查点都用以下两条命令发布文档，下文省略。
 cli documents commit --change example --message '整理需求与验收'
 cli documents push
-# 按规模确认后移交，切换到返回的 worktree 继续。
+# 需求正文发布后即可移交，切到对应的 worktree 继续。
 cli workspace handoff --change example
 cli stage execute --change example
 cli task start --change example --task T1
@@ -279,7 +279,7 @@ cli close verify --change example --result passed --summary '实际整体验证�
 | 当前阶段 | 完成条件 |
 | --- | --- |
 | requirement，small | 创建前确认的方向未变，需求、方案要点及验收已写入并推送；移交，任务就绪后进入 execution，不记录阶段确认 |
-| requirement，其余规模 | 用户确认完整目标、范围和验收，推送后移交 |
+| requirement，其余规模 | 用户确认完整目标、范围和验收，确认记录随文档发布；需要时可先移交 |
 | technical，medium / xlarge | 用户一起确认 Technical 与 Plan，xlarge 的 Plan 为子 Change 拆分 |
 | technical，large | 用户确认方案与必要契约 |
 | plan，large | 用户确认整体计划，无需逐任务审批 |
@@ -546,7 +546,7 @@ active Change 可用 `follow-up --target none` 移除关联；更换前序后按
 
 父 Change 只维护整体目标、架构、共享契约与拆分，不承担产品实现。Plan 列每个子 Change 的 id、目标、边界、依赖、执行顺序和预估规模；JSON 用 `children` 关联，不设实现任务。实际前置依赖由相关子 Change 在 `dependsOn` 声明，父 Plan 汇总，不在父 JSON 声明或向子 Change 自动继承。
 
-父项在需求确认后移交到独立工作分支。子项在代码集成分支的 worktree 整理并发布需求，用 `parent` 关联并引用父文档。需求就绪后分别从父代码分支[移交](#移交)，按 small / medium / large 独立推进、验收、归档，再通过代码 PR 合入父分支。父子关系到此一层。
+父项可以在需求阶段移交到独立工作分支。子项在代码集成分支的 worktree 整理并发布需求，用 `parent` 关联并引用父文档。需求就绪后分别从父代码分支[移交](#移交)，按 small / medium / large 独立推进、验收、归档，再通过代码 PR 合入父分支。父子关系到此一层。
 
 子状态只写自身 JSON；调整拆分同步父 Plan 与 `children`，整体目标或架构变化回到父项相应阶段。全部子项完成或取消，已完成交付在父分支核实并通过整体验收后，父项的代码 PR 将已经集成的子项整体交付至集成分支。子项合入父分支即结束原 Change，后续修正使用后继 Change。
 

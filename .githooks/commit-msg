@@ -1,0 +1,18 @@
+#!/bin/sh
+set -eu
+
+branch=$(git symbolic-ref --quiet --short HEAD) || exit 0
+protected=$(git show HEAD:docs/project/workflow.json | node -e '
+  const { readFileSync } = require("node:fs");
+  const { integrationBranch, releaseBranch } = JSON.parse(readFileSync(0, "utf8"));
+  process.stdout.write(String([integrationBranch, releaseBranch].includes(process.argv[1])));
+' "$branch")
+[ "$protected" = true ] || exit 0
+
+trailers=$(git interpret-trailers --parse -- "$1")
+if printf '%s\n' "$trailers" | grep -Fxq 'Force-Commit: yes'; then
+  exit 0
+fi
+
+printf '%s\n' '当前分支禁止直接提交。请切换到对应 Change 的 worktree 后重试。确需在当前分支提交时，必须先得到用户对本次提交的明确确认，再在提交消息末尾添加 `Force-Commit: yes`。' >&2
+exit 1
