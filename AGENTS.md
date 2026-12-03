@@ -32,6 +32,8 @@ This block is written and re-added by `next dev` — verify at `node_modules/nex
 
 本仓库已接入 SpecTrail，需求、方案、计划、执行与交付遵循 spec-trail skill。 Change 与归档在独立文档仓维护，每个代码工作区的文档检出位于 `docs/project/specs/.changes/`。Specs 随代码提交到 `docs/project/specs/`。
 
+- 每项需求完成时，如修改了 skill，用同一 tokenizer 统计本次涉及的技能说明和参考文档，在交付说明中报告修改前后的 token 数及净增减。估算时注明口径。交付前自检并删减废话，重点检查重复描述、过度防御性措辞，以及没有兼容要求却暗示需要兼顾旧版本的表述。
+
 ## SpecTrail 分发
 
 `.agents/skills/spec-trail/` 是技能的唯一源码与公开安装入口，与 OpenFolio 在同一仓库维护，不再向独立仓库同步。技能内容及根目录的 `version.json` 一起提交。OpenFolio 与 SpecTrail 对外发布使用同一版本号：根 `package.json`、`package-lock.json` 的应用版本与 `.agents/skills/spec-trail/version.json` 保持一致，发布 PR 使用该版本。安装说明见 [SpecTrail](docs/spec-trail.md)，介绍站源码在 `website/`。
