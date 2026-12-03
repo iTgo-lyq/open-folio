@@ -11,7 +11,11 @@ description: 管控项目需求澄清、技术方案、计划、执行、验收�
 
 ## 接到任务时
 
-用户派发任务时，先检查代码分支、工作区和已检出的文档仓。接入项目时先按[接入说明](./references/setup/setup.md)配置并初始化文档仓。
+接入项目时，按[接入说明](./references/setup/setup.md)配置并初始化文档仓。
+
+### 工作区绑定
+
+创建或继续 Change 前，先检查当前会话的工作区绑定。继续已移交的 Change 时，进入它登记的 worktree。尚未绑定该 worktree 时，优先用当前会话中的工作区绑定工具，例如 `attach_worktree` 或 `EnterWorktree`。没有这类工具时，显式指定目标 worktree 路径。新建或尚未移交的 Change 可在主工作区的独立文档仓整理需求。
 
 ### 是否需要 Change
 
@@ -187,7 +191,7 @@ cli workspace handoff --change example --dry-run
 cli workspace handoff --change example
 ```
 
-需要绘制交互原型时及时移交并切到 Change worktree。优先用客户端已有的工作区绑定工具，例如 `attach_worktree` 或 `EnterWorktree`，否则显式指定目标 worktree 路径。移交只登记工作区归属。需求讨论、阶段确认、原型、技术方案、Plan 和实现均可在该 worktree 中继续，Draft PR 按[Draft PR](#draft-pr) 创建。
+需要绘制交互原型时及时移交，并按[工作区绑定](#工作区绑定)进入 Change worktree。移交只登记工作区归属。需求讨论、阶段确认、原型、技术方案、Plan 和实现均可在该 worktree 中继续，Draft PR 按[Draft PR](#draft-pr) 创建。
 
 已移交 Change 的修改误写到其他文档检出时，保留现场，核对归属后将本次增量迁往登记 worktree。
 
