@@ -12,7 +12,7 @@ import {
   validateCollaborators,
 } from "../../.agents/skills/spec-trail/scripts/core/state-schema.mjs";
 import {
-  canonicalGitHubRepository,
+  validRepositoryAddress,
   validBranchName,
   workflowRoutingIssues,
 } from "../../.agents/skills/spec-trail/scripts/core/routing.mjs";
@@ -230,7 +230,7 @@ const workflowFields = z
       .object({
         repository: z
           .string()
-          .refine((value) => !!canonicalGitHubRepository(value)),
+          .refine((value) => validRepositoryAddress(value)),
         branch: branchName,
       })
       .strict()

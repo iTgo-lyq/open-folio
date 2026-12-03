@@ -12,6 +12,17 @@ export const validBranchName = (value) =>
     .split("/")
     .every((part) => !part.startsWith(".") && !part.endsWith(".lock"));
 
+// Validate the address as data. The platform still selects trusted instances and identities.
+export function validRepositoryAddress(value) {
+  if (typeof value !== "string" || !value || value.length > 2048) return false;
+  const address = value.replace(/^git@([a-z0-9.-]+):/i, "ssh://git@$1/");
+  const match = /^(?:https:\/\/|ssh:\/\/git@)([a-z0-9.-]+(?::[0-9]+)?)\/([\w./~-]+)$/i.exec(address);
+  if (!match) return false;
+  const parts = match[2].replace(/\/$/, "").split("/");
+  if (parts.length < 2 || parts.some((part) => !part || part === "." || part === "..")) return false;
+  return URL.canParse(address);
+}
+
 export function canonicalGitHubRepository(value) {
   if (typeof value !== "string") return null;
   const match = /^(?:https:\/\/github\.com\/|git@github\.com:|ssh:\/\/git@github\.com\/)([\w-]+)\/([\w.-]+?)\/?$/i.exec(value);

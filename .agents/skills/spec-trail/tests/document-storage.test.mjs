@@ -33,6 +33,14 @@ test("an external PR cannot choose a legacy branch to bypass trusted archive val
 });
 
 test("each checked-out code worktree owns documents; code push checks the source worktree", (t) => {
+  documentWorkflow(t, "https://github.com/example");
+});
+
+test("registered sample platform uses the same worktree and document push hooks", (t) => {
+  documentWorkflow(t, "https://sample.test/team/workspace", true);
+});
+
+function documentWorkflow(t, namespace, sample = false) {
   const directory = mkdtempSync(join(tmpdir(), "spec-trail-documents-"));
   t.after(() => rmSync(directory, { recursive: true, force: true }));
   const config = join(directory, "gitconfig");
@@ -54,8 +62,8 @@ test("each checked-out code worktree owns documents; code push checks the source
   const docOrigin = join(directory, "doc.git");
   const codeOrigin = join(directory, "code.git");
   const author = join(directory, "author");
-  const remote = "https://github.com/example/my-docs";
-  const codeRemote = "https://github.com/example/my-code";
+  const remote = namespace + "/my-docs";
+  const codeRemote = namespace + "/my-code";
   git(directory, ["config", "--file", config, "user.name", "SpecTrail Fixture"]);
   git(directory, ["config", "--file", config, "user.email", "fixture@example.invalid"]);
   git(directory, ["config", "--file", config, "url." + docOrigin + ".insteadOf", remote]);
@@ -66,7 +74,14 @@ test("each checked-out code worktree owns documents; code push checks the source
   git(author, ["commit", "--allow-empty", "-m", "Initialize"]);
   git(author, ["push", "origin", "main"]);
   git(directory, ["init", "--initial-branch=develop", repo]);
-  cpSync(skill, join(repo, ".agents/skills/spec-trail"), { recursive: true });
+  const installed = join(repo, ".agents/skills/spec-trail");
+  cpSync(skill, installed, { recursive: true });
+  if (sample) {
+    cpSync(join(skill, "tests/fixtures/sample-platform.mjs"), join(installed, "scripts/platforms/sample.mjs"));
+    const registry = "scripts/core/git-platforms.mjs";
+    write(installed, registry, readFileSync(join(installed, registry), "utf8")
+      .replace("const platforms = [github];", 'import * as sample from "../platforms/sample.mjs";\nconst platforms = [github, sample];'));
+  }
   cpSync(join(project, ".githooks"), join(repo, ".githooks"), { recursive: true });
   write(repo, ".gitignore", "/" + mount + "/\n");
   write(repo, "docs/project/workflow.json", {
@@ -79,6 +94,11 @@ test("each checked-out code worktree owns documents; code push checks the source
   git(repo, ["config", "core.hooksPath", ".githooks"]);
   const cli = (cwd, args, expected) => run(cwd, process.execPath,
     [".agents/skills/spec-trail/cli.mjs", ...args], expected);
+  if (sample) {
+    git(repo, ["remote", "set-url", "origin", codeRemote.replace("sample.test", "other.sample.test")]);
+    assert.match(cli(repo, ["setup", "init"], 1), /same registered Git platform instance/);
+    git(repo, ["remote", "set-url", "origin", codeRemote]);
+  }
   cli(repo, ["setup", "init"]);
   git(repo, ["push", "-u", "origin", "develop"]);
   cli(repo, ["change", "create", "--change", "hello", "--title", "Hello", "--size", "small"]);
@@ -106,6 +126,7 @@ test("each checked-out code worktree owns documents; code push checks the source
   git(repo, ["push", "origin", "change/hello"]);
   git(repo, ["add", "-A"]);
   assert.equal(git(repo, ["diff", "--cached", "--name-only"]), "");
+  if (sample) return;
 
   cli(repo, ["change", "create", "--change", "delivery", "--title", "Delivery", "--size", "small"]);
   cli(repo, ["task", "add", "--change", "delivery", "--title", "Implement"]);
@@ -236,4 +257,4 @@ test("each checked-out code worktree owns documents; code push checks the source
   assert.deepEqual(release(base), ["delivery"]);
   assert.deepEqual(release(head), ["delivery"]);
   assert.deepEqual(release(pull.merge_commit_sha), []);
-});
+}

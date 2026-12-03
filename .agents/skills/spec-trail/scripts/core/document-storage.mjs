@@ -2,7 +2,8 @@ import { execFileSync } from "node:child_process";
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { withStateLock } from "./lock.mjs";
-import { canonicalGitHubRepository, changeLocation } from "./routing.mjs";
+import { changeLocation } from "./routing.mjs";
+import { platformRepository, samePlatformInstance, samePlatformRepository } from "./git-platforms.mjs";
 import { validateChange } from "./state-schema.mjs";
 
 export const documentMount = "docs/project/specs/.changes";
@@ -25,8 +26,20 @@ export function documentGit(root) {
 }
 
 export function sameDocumentSource(a, b) {
-  return a?.branch === b?.branch &&
-    canonicalGitHubRepository(a?.repository) === canonicalGitHubRepository(b?.repository);
+  if (!a || !b) return !a && !b;
+  return a.branch === b.branch &&
+    samePlatformRepository(platformRepository(a.repository), platformRepository(b.repository));
+}
+
+function documentSource(git, config) {
+  const documents = platformRepository(config.repository);
+  if (!documents) throw Error("No registered Git platform accepts the document repository.");
+  const code = platformRepository(git(["config", "--get", "remote.origin.url"]));
+  if (!samePlatformInstance(code, documents))
+    throw Error("Use code and document repositories on the same registered Git platform instance.");
+  if (samePlatformRepository(code, documents))
+    throw Error("Choose a different repository for the documents.");
+  return documents;
 }
 
 function mount(repo) {
@@ -51,8 +64,9 @@ export function openDocumentCheckout(codeRoot, root, config) {
   const git = (args, input) => call(args, root, input);
   if (git(["rev-parse", "--show-toplevel"]) !== realpathSync(root))
     throw Error("Expected an independent checkout: " + root);
-  const origin = canonicalGitHubRepository(git(["config", "--get", "remote.origin.url"]));
-  if (!origin || origin !== canonicalGitHubRepository(config.repository))
+  const expected = documentSource(call, config);
+  const origin = git(["config", "--get", "remote.origin.url"]);
+  if (!samePlatformRepository(platformRepository(origin), expected))
     throw Error("Document checkout origin does not match workflow.json: " + root);
   const branch = git(["symbolic-ref", "--quiet", "--short", "HEAD"]);
   if (branch !== config.branch) throw Error("Check out document branch " + config.branch + " in " + root);
@@ -72,9 +86,8 @@ export function verifyDocumentTree(documents, ref) {
 export function initializeDocuments(repo) {
   const config = repo.config.changeStorage;
   if (!config) throw Error("Configure changeStorage in docs/project/workflow.json first.");
-  const remote = canonicalGitHubRepository(config.repository);
-  const codeRemote = canonicalGitHubRepository(repo.git(["config", "--get", "remote.origin.url"]));
-  if (!remote || remote === codeRemote) throw Error("Choose a different GitHub.com document repository.");
+  const git = documentGit(repo.root);
+  const source = documentSource(git, config);
   const root = mount(repo);
   const gitDir = repo.git(["rev-parse", "--absolute-git-dir"]);
   return withStateLock(gitDir, repo.root, () => {
@@ -83,9 +96,8 @@ export function initializeDocuments(repo) {
     mkdirSync(parent, { recursive: true });
     const temporary = mkdtempSync(join(parent, ".changes-clone-"));
     try {
-      const git = documentGit(repo.root);
       git(["clone", "--single-branch", "--no-tags", "--no-recurse-submodules",
-        "--branch", config.branch, "--", config.repository, temporary]);
+        "--branch", config.branch, "--", source.cloneUrl, temporary]);
       verifyDocumentTree({ git: (args) => git(args, temporary) }, "HEAD");
       if (existsSync(root)) throw Error("Document checkout appeared during initialization: " + root);
       renameSync(temporary, root);

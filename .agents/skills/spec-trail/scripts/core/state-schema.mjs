@@ -1,4 +1,4 @@
-import { canonicalGitHubRepository, validBranchName, workflowRoutingIssues } from "./routing.mjs";
+import { validRepositoryAddress, validBranchName, workflowRoutingIssues } from "./routing.mjs";
 
 const pointer = (path, key) =>
   `${path}/${String(key).replaceAll("~", "~0").replaceAll("/", "~1")}`;
@@ -254,7 +254,7 @@ const workflow = object(
     releaseBranch: branch,
     changeStorage: object({
       repository: (value, path, errors) => {
-        if (!canonicalGitHubRepository(value)) report(errors, path, "must be a GitHub.com repository URL without credentials");
+        if (!validRepositoryAddress(value)) report(errors, path, "must be a supported repository address without embedded credentials");
       },
       branch,
     }),
