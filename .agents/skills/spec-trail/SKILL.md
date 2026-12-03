@@ -174,6 +174,7 @@ interface ChangeState {
 
 - 代码集成分支由 `workflow.json.integrationBranch` 指定，提供规划和交付的代码基线；Change 关闭后默认通过代码 PR 交付到这里。`releaseBranch` 为正式版本基线，仅在用户要求正式发布时提交发布 PR。
 - 主工作区使用项目实际配置的集成分支，不随 Change 或任务切换分支，Change 和任务切换在各自 worktree 内进行。主工作区仅安全快进，不为推送切换或重置主工作区。
+- 任务迭代期间，主工作区的代码仓仅供读取和调查，代码修改和交互原型都在对应 Change 的独立 worktree 中进行。Change 文档可在主工作区的独立文档仓检出中编写。
 - Change 的 `branch` 登记所属代码分支。移交后从该分支的 worktree 更新 Change，统一提交到文档分支。需要并行实现时可建立 `task/<id>/T<n>` 代码分支。
 - 普通 Change 不在集成分支进入实现，xlarge 父项在所属工作分支集成子项并关闭。
 
