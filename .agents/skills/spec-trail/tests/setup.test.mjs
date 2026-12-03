@@ -33,6 +33,7 @@ const resourcePaths = [
   "scripts/core/git-platforms.mjs",
   "scripts/platforms/github.mjs",
   "scripts/prototype/hooks.mjs",
+  "scripts/prototype/html.mjs",
   "scripts/prototype/contract.mjs",
   "scripts/prototype/source.mjs",
   "scripts/prototype/local-source.mjs",

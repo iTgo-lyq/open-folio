@@ -108,7 +108,7 @@ function ready(repo, catalog, record, note, refresh) {
   );
   assert(state.waitingFor?.kind !== "pause", "Resolve the pause before handoff");
   textAt(catalog.documents ?? repo, record.commit, record.directory + "/requirement.md");
-  if (state.size !== "small")
+  if (state.stage !== "requirement" && state.size !== "small")
     assert(state.confirmations.requirement, "Missing requirement confirmation");
   if (!["execution", "close"].includes(state.stage)) return;
 
@@ -684,7 +684,7 @@ export const commands = {
     booleans: ["dry-run"],
     help: { path: { value: "dir", text: "Worktree path (default: <project>-worktrees/<id> beside the primary worktree)" } },
   }),
-  handoff: workspace(handoff, "Register the work branch and its worktree after the Requirement is committed (and confirmed unless small)", {
+  handoff: workspace(handoff, "Register the work branch and its worktree after the Requirement is published, including during the requirement stage", {
     optional: ["branch", "path", "availability-note"],
     booleans: ["dry-run"],
     help: {

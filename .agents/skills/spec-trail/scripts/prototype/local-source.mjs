@@ -285,6 +285,7 @@ export function verifyPrototypeSource(root, commit, id, provenance = undefined, 
     const owner=localPackage(root,binding,path,{historical:true});
     assert(owner.mount===(provenance.submodulePath??''),'原型来源挂载路径与 gitlink 不匹配');
     if(provenance.catalogCommit){
+      if (options.requireCommittedCatalog) assert(owner.revision === provenance.catalogCommit, '原型清单版本与固定父仓 gitlink 不一致');
       assert(gitObject(owner.source,['cat-file','-t',provenance.catalogCommit])==='commit','原型清单版本不可用');
       owner.revision=provenance.catalogCommit;
     }

@@ -8,21 +8,22 @@ import { validateChange } from "./state-schema.mjs";
 
 export const documentMount = "docs/project/specs/.changes";
 
-function invoke(cwd, args, env, input) {
-  return execFileSync("git", ["-C", cwd, ...args], {
-    encoding: "utf8",
+function invoke(cwd, args, env, input, encoding = "utf8") {
+  const output = execFileSync("git", ["-C", cwd, ...args], {
+    encoding,
     stdio: [input === undefined ? "ignore" : "pipe", "pipe", "pipe"],
     input,
     maxBuffer: 32 * 1024 * 1024,
     ...(env ? { env, timeout: 60000 } : {}),
-  }).trimEnd();
+  });
+  return encoding ? output.trimEnd() : output;
 }
 
 export function documentGit(root) {
   const env = { ...process.env, GIT_TERMINAL_PROMPT: "0" };
   for (const name of invoke(root, ["rev-parse", "--local-env-vars"]).split("\n"))
     delete env[name];
-  return (args, cwd = root, input) => invoke(cwd, args, env, input);
+  return (args, cwd = root, input, encoding) => invoke(cwd, args, env, input, encoding);
 }
 
 export function sameDocumentSource(a, b) {
@@ -76,6 +77,7 @@ export function openDocumentCheckout(codeRoot, root, config) {
   if (branch !== config.branch) throw Error("Check out document branch " + config.branch + " in " + root);
   return {
     root, git, branch, origin, external: true,
+    readBlob: (oid) => call(["cat-file", "blob", oid], root, undefined, null),
     ref: "refs/remotes/origin/" + branch,
     common: git(["rev-parse", "--path-format=absolute", "--git-common-dir"]),
   };

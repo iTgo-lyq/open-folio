@@ -103,7 +103,7 @@ export const commands = {
   associate: publication("associate", "In the parent repository, link one committed frontend (submodule) prototype entry to a Change", {
     required: ["change", "entry"],
     help: { entry: { value: "id", text: "Published entry id from the committed frontend prototype.json" } },
-    notes: ["Run once per intended entry ID, then commit the Change, snapshots and gitlink together."],
+    notes: ["Run once per intended entry ID. For independent documents, commit the parent gitlink before associating and publish the Change in the document repository."],
     example: "--change example --entry orders",
   }),
   recover: publication("recover", "Roll back an interrupted multi-file registration to its previous files; stops on newer edits or commits", {
@@ -115,7 +115,6 @@ export const commands = {
     example: " --file /tmp/previews.json",
     run(ctx) {
       requireStage(ctx, "requirement", "technical", "plan", "execution");
-      assert(!ctx.documents, "Fixed Change prototypes are not supported for independent documents");
       const previews = readJson(resolve(ctx.cwd, ctx.need("file")));
       assert(Array.isArray(previews), "--file must contain a preview array");
       checkPreviews(ctx, previews);

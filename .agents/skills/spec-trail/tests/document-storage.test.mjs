@@ -94,16 +94,33 @@ function documentWorkflow(t, namespace, sample = false) {
       .replace("const platforms = [github];", 'import * as sample from "../platforms/sample.mjs";\nconst platforms = [github, sample];'));
   }
   cpSync(join(project, ".githooks"), join(repo, ".githooks"), { recursive: true });
-  write(repo, ".gitignore", "/" + mount + "/\n");
+  write(repo, ".gitignore", "/" + mount + "/\n/prototype/dist/\n");
   write(repo, "docs/project/workflow.json", {
     schemaVersion: 3, integrationBranch: "develop", releaseBranch: "main",
     openfolioUrl: "https://folio.example.test/install",
     changeStorage: { repository: remote, branch: "main" },
+    prototype: { status: "enabled", packagePath: "prototype", hosting: { provider: "custom" } },
   });
+  write(repo, "prototype/prototype.json", { schemaVersion: 1, entries: ["hosted", "local"].map(id => ({
+    id, title: id, sourcePath: `prototype/${id}.js`, kind: "page", devices: ["pc-web"],
+  })) });
+  write(repo, "prototype/local.js", "// Git fixture");
+  write(repo, "prototype/hosted.js", "// Hosted fixture");
+  write(repo, "prototype/preview/local/index.html", "<!doctype html><p>Fixed Git prototype</p>");
   git(repo, ["remote", "add", "origin", codeRemote]);
   git(repo, ["add", "."]);
   git(repo, ["commit", "-m", "Configure document storage"]);
   git(repo, ["config", "core.hooksPath", ".githooks"]);
+  if (!sample) {
+    const commit = ["commit", "--allow-empty", "-m", "Fixture commit"];
+    const rejection = /请切换到对应 Change 的 worktree.*必须先得到用户对本次提交的明确确认/;
+    assert.match(git(repo, commit, 1), rejection);
+    assert.match(git(repo, [...commit, "-m", "Force-Commit: yes\n\nMessage body"], 1), rejection);
+    git(repo, ["switch", "-c", "main"]);
+    assert.match(git(repo, commit, 1), rejection);
+    git(repo, [...commit, "--trailer", "Force-Commit: yes"]);
+    git(repo, ["switch", "develop"]);
+  }
   const cli = (cwd, args, expected) => run(cwd, process.execPath,
     [".agents/skills/spec-trail/cli.mjs", ...args], expected);
   if (sample) {
@@ -122,7 +139,7 @@ function documentWorkflow(t, namespace, sample = false) {
     git(documents, ["config", "--unset", "remote.origin.pushurl"]);
   }
   git(repo, ["push", "-u", "origin", "develop"]);
-  cli(repo, ["change", "create", "--change", "hello", "--title", "Hello", "--size", "small"]);
+  cli(repo, ["change", "create", "--change", "hello", "--title", "Hello", "--size", "medium"]);
   cli(repo, ["task", "add", "--change", "hello", "--title", "Verify"]);
   const requirement = "changes/hello/requirement.md";
   write(join(repo, mount), requirement, "Published\n");
@@ -185,13 +202,27 @@ function documentWorkflow(t, namespace, sample = false) {
   assert.equal(new URL(removed.links[0].url).searchParams.get("ct"), "overview");
 
   const work = join(directory, "work");
-  git(repo, ["worktree", "add", "-b", "change/hello", work]);
+  const handoff = ["workspace", "handoff", "--change", "hello", "--path", work];
+  cli(repo, ["stage", "wait", "--change", "hello", "--kind", "pause", "--summary", "Wait for feedback"]);
+  cli(repo, ["documents", "commit", "--change", "hello", "--message", "Pause discussion"]);
+  cli(repo, ["documents", "push"]);
+  assert.match(cli(repo, [...handoff, "--dry-run"], 1), /Resolve the pause before handoff/);
+  cli(repo, ["stage", "resume", "--change", "hello"]);
+  cli(repo, ["documents", "commit", "--change", "hello", "--message", "Resume discussion"]);
+  cli(repo, ["documents", "push"]);
+  cli(repo, handoff);
   const docWork = join(work, mount);
   assert(existsSync(join(docWork, ".git")));
   assert.equal(readFileSync(join(docWork, requirement), "utf8"), "Published\n");
+  const early = JSON.parse(cli(work, ["change", "show", "--change", "hello"])).state;
+  assert.equal(early.branch, "change/hello");
+  assert.equal(early.stage, "requirement");
+  assert.deepEqual(early.confirmations, {});
+  assert.match(cli(work, ["stage", "execute", "--change", "hello"], 1), /Missing requirement confirmation/);
+  cli(work, ["stage", "confirm", "--change", "hello", "--phase", "requirement",
+    "--summary", "Review fixture requirement", "--source", "Fixture confirmation"]);
   write(docWork, requirement, "Local draft\n");
   assert.equal(readFileSync(join(repo, mount, requirement), "utf8"), "Published\n");
-  git(repo, ["push", "origin", "change/hello"]);
   cli(work, ["documents", "commit", "--change", "hello", "--message", "Worktree checkpoint"]);
   git(work, ["commit", "--allow-empty", "-m", "Code checkpoint"]);
   assert.match(git(repo, ["push", "origin", "change/hello"], 1), /Publish the document commits/);
@@ -236,8 +267,39 @@ function documentWorkflow(t, namespace, sample = false) {
   cli(delivery, ["stage", "execute", "--change", "delivery"]);
   cli(delivery, ["task", "start", "--change", "delivery", "--task", "T1"]);
   publish(delivery, "Start work");
+  const entriesFile = join(directory, "entries.json");
+  const requestFile = join(directory, "request.json");
+  const resultFile = join(directory, "result.json");
+  write(delivery, "prototype/dist/hosted/index.html", "<!doctype html><p>Fixed hosted prototype</p>");
+  writeFileSync(entriesFile, JSON.stringify([{ id: "hosted", entryPath: "hosted/index.html" }]));
+  cli(delivery, ["prototype", "prepare", "--directory", "prototype/dist", "--entries", entriesFile,
+    "--repository", codeRemote, "--out", requestFile]);
+  const request = JSON.parse(readFileSync(requestFile, "utf8"));
+  const hostedUrl = "https://assets.example.test/version/hosted/index.html";
+  writeFileSync(resultFile, JSON.stringify({
+    schemaVersion: 1, status: "published", requestId: request.requestId,
+    sourceCommit: request.sourceCommit, digest: request.digest, version: "version",
+    entries: [{ id: "hosted", url: hostedUrl }],
+  }));
+  cli(delivery, ["prototype", "register", "--request", requestFile, "--result", resultFile, "--change", "delivery"]);
+  const gitRegistration = ["prototype", "register", "--git-entry", "local", "--change", "delivery"];
+  cli(delivery, gitRegistration);
+  cli(delivery, gitRegistration);
+  const liveState = () => JSON.parse(readFileSync(join(deliveryDocs, registration), "utf8"));
+  assert.deepEqual(liveState().previews.map(p => [p.id, p.artifact.url ?? p.artifact.path]),
+    [["hosted", hostedUrl], ["local", "changes/delivery/previews/local"]]);
+  const snapshotFile = join(deliveryDocs, "changes/delivery/previews/local/index.html");
+  const snapshotBytes = readFileSync(snapshotFile);
+  writeFileSync(snapshotFile, Buffer.concat([snapshotBytes, Buffer.from([0xff])]));
+  const previewFile = join(directory, "previews.json");
+  writeFileSync(previewFile, JSON.stringify(liveState().previews));
+  assert.match(cli(delivery, ["prototype", "previews", "--change", "delivery",
+    "--file", previewFile], 1), /not valid UTF-8: local/);
+  writeFileSync(snapshotFile, snapshotBytes);
+  publish(delivery, "Record fixed prototype bindings");
+  rmSync(join(delivery, "prototype/dist"), { recursive: true });
   write(delivery, "implementation.txt", "Delivered\n");
-  git(delivery, ["add", "implementation.txt"]);
+  git(delivery, ["add", "implementation.txt", "prototype/prototype.json"]);
   git(delivery, ["commit", "-m", "Implement delivery"]);
   assert.match(cli(delivery, ["task", "complete", "--change", "delivery", "--task", "T1",
     "--verification", "Fixture"], 1), /push verified code/);
@@ -266,6 +328,10 @@ function documentWorkflow(t, namespace, sample = false) {
     assert.match(cli(delivery, archive, 1), /Push the verified code HEAD/);
     git(delivery, ["reset", "-q", "--hard", head]);
     cli(delivery, archive);
+    const snapshot = "archive/2026-11-30-delivery/previews/local";
+    const archived = JSON.parse(readFileSync(join(deliveryDocs, "archive/2026-11-30-delivery/change.json"), "utf8"));
+    assert.equal(archived.previews.find(p => p.id === "local").artifact.path, snapshot);
+    assert.match(readFileSync(join(deliveryDocs, snapshot, "index.html"), "utf8"), /Fixed Git prototype/);
     publish(delivery, "Archive delivery");
   };
   close();
@@ -294,10 +360,11 @@ function documentWorkflow(t, namespace, sample = false) {
   pull.draft = true;
   writePulls();
   cli(delivery, restore);
+  assert.equal(liveState().previews.find(p => p.id === "local").artifact.path, "changes/delivery/previews/local");
   publish(delivery, "Restore for document correction");
   close();
   git(repo, ["fetch", "origin", "change/delivery"]);
-  git(repo, ["merge", "--no-ff", "-m", "Merge delivery", "origin/change/delivery"]);
+  git(repo, ["merge", "--no-ff", "-m", "Merge delivery\n\nForce-Commit: yes", "origin/change/delivery"]);
   git(repo, ["push", "origin", "develop"]);
   pull.state = "closed";
   pull.merged_at = "2026-11-30T18:00:00Z";

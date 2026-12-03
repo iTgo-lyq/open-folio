@@ -113,7 +113,7 @@ function cancel(ctx) {
     state.cancellation = source.state.cancellation;
   } else {
     ctx.archiveDir = archiveDestination(ctx, need("date"));
-    if (!ctx.documents) ctx.archiveCopies.push(...pinPreviews(ctx, ctx.archiveDir));
+    ctx.archiveCopies.push(...pinPreviews(ctx, ctx.archiveDir));
     state.branch = branch;
     state.cancellation = { at: ctx.now, reason: need("reason") };
   }

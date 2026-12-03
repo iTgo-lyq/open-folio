@@ -290,7 +290,7 @@ export function entryPath(preview, config, changeDirectory) {
   if (
     preview.artifact?.type === "git" &&
     changeDirectory &&
-    /^docs\/project\/(?:changes\/[a-z0-9-]+|archive\/\d{4}-\d{2}-\d{2}-[a-z0-9-]+)$/.test(
+    /^(?:docs\/project\/)?(?:changes\/[a-z0-9-]+|archive\/\d{4}-\d{2}-\d{2}-[a-z0-9-]+)$/.test(
       changeDirectory,
     ) &&
     path === `${changeDirectory}/previews/${preview.id}`

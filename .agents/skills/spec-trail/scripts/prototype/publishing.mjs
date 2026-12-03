@@ -31,6 +31,7 @@ import {
   validateWorkflow,
 } from "../core/state-schema.mjs";
 import { withStateLock } from "../core/lock.mjs";
+import { advanceDocuments, documentAncestor, documentMount, fetchDocuments, openDocuments } from "../core/document-storage.mjs";
 import { htmlIssues } from "./html.mjs";
 import { localPackage, sourceManifest, packageManifest, assertSourceEntry, assertCheckout, verifyOwnerSource, verifyPrototypeSource } from './local-source.mjs';
 import { moduleUrl, treeRows } from './source.mjs';
@@ -175,18 +176,26 @@ function withLocks(roots, fn) {
   const run=i=>i===ordered.length?fn():withLock(ordered[i],()=>run(i+1));
   return run(0);
 }
+function transactionPath(root, path) {
+  if (path === documentMount || path.startsWith(documentMount + "/")) {
+    const mount = join(checkedPath(root, dirname(documentMount)), ".changes");
+    fail(lstatSync(mount).isDirectory(), "Expected a regular document checkout");
+    return path === documentMount ? mount : checkedPath(mount, path.slice(documentMount.length + 1));
+  }
+  return checkedPath(root, path);
+}
 function rollback(root, journal) {
   fail(
     journal.root === root && Array.isArray(journal.files),
     "Transaction belongs to another worktree",
   );
   for (const owner of journal.repositories ?? []) {
-    const directory=owner.path?checkedPath(root,owner.path):root;
+    const directory=owner.path?transactionPath(root,owner.path):root;
     fail(git(directory,['rev-parse','HEAD'])===owner.head,'Transaction recovery conflicts with newer repository commits or changed submodule checkout');
   }
   // Check every file before restoring any, so concurrent edits are not overwritten.
   for (const f of journal.files) {
-    const p = checkedPath(root, f.path),
+    const p = transactionPath(root, f.path),
       actual = existsSync(p) ? readFileSync(p).toString("base64") : null;
     fail(
       actual === f.before || actual === f.after,
@@ -194,7 +203,7 @@ function rollback(root, journal) {
     );
   }
   for (const f of journal.files) {
-    const p = checkedPath(root, f.path);
+    const p = transactionPath(root, f.path);
     if (f.before === null) rmSync(p, { force: true });
     else writeFileSync(p, Buffer.from(f.before, "base64"));
   }
@@ -203,7 +212,7 @@ export function recover(root) {
   root = realpathSync(root);
   if(!existsSync(paths(root).journal))return withLock(root,()=>fail(false,'No pending transaction'));
   const initial=JSON.parse(readFileSync(paths(root).journal,'utf8'));
-  return withLocks([root,...(initial.repositories??[]).map(owner=>owner.path?checkedPath(root,owner.path):root)], () => {
+  return withLocks([root,...(initial.repositories??[]).map(owner=>owner.path?transactionPath(root,owner.path):root)], () => {
     const { journal } = paths(root);
     fail(existsSync(journal), "No pending transaction");
     rollback(root, JSON.parse(readFileSync(journal, "utf8")));
@@ -217,7 +226,7 @@ export function transaction(root, files, participants = [{root}]) {
     "Recover the unfinished prototype transaction first",
   );
   const changes = files.map((f) => {
-    const p = checkedPath(root, f.path);
+    const p = transactionPath(root, f.path);
     fail(
       !existsSync(p) || lstatSync(p).isFile(),
       "Target is not a regular file",
@@ -244,7 +253,7 @@ export function transaction(root, files, participants = [{root}]) {
   );
   try {
     for (const f of changes) {
-      const p = checkedPath(root, f.path);
+      const p = transactionPath(root, f.path);
       mkdirSync(dirname(p), { recursive: true });
       const tmp = p + `.${randomUUID()}.tmp`;
       try {
@@ -268,18 +277,60 @@ function assertSource(root, commit) {
   );
   git(root, ["merge-base", "--is-ancestor", commit, "HEAD"]);
 }
-function changeRecord(root, id, branch) {
+function withPublication(root, workflow, change, run) {
+  const documents = change && workflow.changeStorage
+    ? openDocuments({ root, config: workflow })
+    : undefined;
+  const roots = documents ? [root, documents.root] : [root];
+  return withLocks(roots, () => {
+    fail(!existsSync(paths(root).journal), "Recover the unfinished prototype transaction first");
+    if (documents) {
+      const tip = fetchDocuments(documents);
+      const result = advanceDocuments(documents, tip);
+      fail(result !== "local-edits" && documentAncestor(documents, tip, "HEAD"),
+        "Sync the document checkout before updating Change previews");
+    }
+    return run(documents, roots.map(root => ({ root })));
+  });
+}
+
+function changeRecord(root, id, branch, documents) {
   fail(/^[a-z0-9]+(-[a-z0-9]+)*$/.test(id), "Invalid Change id");
-  const path = `docs/project/changes/${id}/change.json`,
-    state = JSON.parse(readFileSync(checkedPath(root, path), "utf8"));
+  const directory = documents ? `changes/${id}` : `docs/project/changes/${id}`;
+  const prefix = documents ? relative(root, documents.root) + "/" : "";
+  const path = prefix + directory + "/change.json";
+  const state = JSON.parse(readFileSync(checkedPath(documents?.root ?? root, directory + "/change.json"), "utf8"));
+  const registered = documents
+    ? JSON.parse(documents.git(["show", `${documents.ref}:${directory}/change.json`]))
+    : state;
   fail(
     !validateChange(state).length &&
       state.id === id &&
+      registered.id === id &&
+      registered.status === "active" &&
       state.status === "active" &&
+      (!documents || (state.stage !== "close" && registered.stage !== "close")) &&
+      registered.branch === branch &&
       state.branch === branch,
-    "Use the active Change's own branch",
+    "Use the registered active Change's own branch before close",
   );
-  return { path, state };
+  return { directory, prefix, path, state };
+}
+
+function recordedArtifacts(root, documents) {
+  const artifacts = [];
+  for (const folder of ["changes", "archive"]) {
+    const directory = checkedPath(documents?.root ?? root, documents ? folder : `docs/project/${folder}`);
+    if (!existsSync(directory)) continue;
+    for (const id of readdirSync(directory)) {
+      const file = checkedPath(directory, `${id}/change.json`);
+      if (existsSync(file)) {
+        const state = JSON.parse(readFileSync(file, "utf8"));
+        for (const preview of state.previews ?? []) artifacts.push(preview.artifact);
+      }
+    }
+  }
+  return artifacts;
 }
 /** @param {string} root @param {{request?: any, result?: any, change?: string, gitEntry?: string, packagePath?: string, repository?: string}} options */
 export function register(root, { request, result, change, gitEntry, packagePath, repository }) {
@@ -287,11 +338,7 @@ export function register(root, { request, result, change, gitEntry, packagePath,
   packagePath=packagePath??request?.packagePath;
   const prepared = configuration(root,packagePath);
   fail(!prepared.standalone||!change,'Publish the frontend catalog first; use associate in the parent to attach a Change');
-  return withLock(root, () => {
-    fail(
-      !existsSync(paths(root).journal),
-      "Recover the unfinished prototype transaction first",
-    );
+  return withPublication(root, prepared.workflow, change, (documents, participants) => {
     const { workflow, path, manifest, source: currentSource, standalone } = configuration(root,packagePath);
     let branch;
     try{branch=git(root,['symbolic-ref','--short','HEAD']);}catch{fail(standalone,'Use an attached Change branch');}
@@ -313,7 +360,7 @@ export function register(root, { request, result, change, gitEntry, packagePath,
           );
         }
       }
-    const target = change ? changeRecord(root, change, branch) : null,
+    const target = change ? changeRecord(root, change, branch, documents) : null,
       files = [],
       updates = [];
     if (gitEntry) {
@@ -359,9 +406,9 @@ export function register(root, { request, result, change, gitEntry, packagePath,
       if (target) {
         preview.artifact = {
           ...artifact,
-          path: `docs/project/changes/${change}/previews/${entry.id}`,
+          path: `${target.directory}/previews/${entry.id}`,
         };
-        files.push({ path: preview.artifact.path + "/index.html", body });
+        files.push({ path: target.prefix + preview.artifact.path + "/index.html", body });
       }
       updates.push(preview);
     } else {
@@ -383,20 +430,7 @@ export function register(root, { request, result, change, gitEntry, packagePath,
       );
       // Inspect all known historical references to reject known immutable URL collisions.
       const known = manifest.entries.map((e) => e.artifact);
-      for (const folder of standalone?[]:["changes", "archive"]) {
-        const dir = checkedPath(root, `docs/project/${folder}`);
-        if (!existsSync(dir)) continue;
-        for (const name of readdirSync(dir)) {
-          const p = checkedPath(
-            root,
-            `docs/project/${folder}/${name}/change.json`,
-          );
-          if (existsSync(p)) {
-            const s = JSON.parse(readFileSync(p, "utf8"));
-            for (const e of s.previews ?? []) known.push(e.artifact);
-          }
-        }
-      }
+      if (!standalone) known.push(...recordedArtifacts(root, documents));
       for (const e of result.entries) {
         const entry = manifest.entries.find((p) => p.id === e.id);
         fail(entry, "Unknown current entry");
@@ -432,7 +466,7 @@ export function register(root, { request, result, change, gitEntry, packagePath,
       files.push({ path: target.path, body: json(target.state) });
     }
     files.push({ path, body: json(manifest) });
-    transaction(root, files);
+    transaction(root, files, participants);
     return updates;
   });
 }
@@ -441,11 +475,10 @@ export function associate(root,options){
   const {change,entry:id}=options;
   fail(typeof id==='string'&&id.trim(),'--entry is required');
   root=realpathSync(root);
-  return withLock(root,()=>{
-    fail(!existsSync(paths(root).journal),'Recover the unfinished prototype transaction first');
-    const workflow=JSON.parse(readFileSync(checkedPath(root,'docs/project/workflow.json'),'utf8'));
-    fail(!validateWorkflow(workflow).length&&workflow.prototype?.status==='enabled','Prototype collaboration must be enabled');
-    const target=changeRecord(root,change,git(root,['symbolic-ref','--short','HEAD']));
+  const workflow=JSON.parse(readFileSync(checkedPath(root,'docs/project/workflow.json'),'utf8'));
+  fail(!validateWorkflow(workflow).length&&workflow.prototype?.status==='enabled','Prototype collaboration must be enabled');
+  return withPublication(root, workflow, change, (documents, participants) => {
+    const target=changeRecord(root,change,git(root,['symbolic-ref','--short','HEAD']),documents);
     const owner=localPackage(root,git(root,['rev-parse','HEAD']),workflow.prototype.packagePath,{index:true,worktree:true});
     fail(owner.mount,'Association requires a submodule prototype package');
     for(const repository of owner.roots.slice(1))fail(!git(repository.root,['status','--porcelain','--untracked-files=normal']),'Commit the frontend catalog and sources before association');
@@ -453,14 +486,7 @@ export function associate(root,options){
     const entry=manifest.entries.find(entry=>entry.id===id);
     fail(entry?.artifact,`No published prototype entry found for --entry ${JSON.stringify(id)}`);
     const known=sourceManifest(root,git(root,['rev-parse','HEAD'])).manifest.entries.map(entry=>entry.artifact);
-    for(const folder of ['changes','archive']){
-      const directory=checkedPath(root,`docs/project/${folder}`);
-      if(!existsSync(directory))continue;
-      for(const name of readdirSync(directory)){
-        const file=checkedPath(root,`docs/project/${folder}/${name}/change.json`);
-        if(existsSync(file))for(const entry of JSON.parse(readFileSync(file,'utf8')).previews??[])known.push(entry.artifact);
-      }
-    }
+    known.push(...recordedArtifacts(root, documents));
     const files=[];
     const preview=currentPreview(entry),artifact=preview.artifact;
     if(artifact.type==='hosted')for(const old of known)if(old?.type==='hosted'&&old.url===artifact.url)fail(old.digest===artifact.digest&&old.version===artifact.version,'Cannot overwrite a known immutable URL');
@@ -470,6 +496,7 @@ export function associate(root,options){
       const bindingCommit=git(root,['rev-parse','HEAD']);
       const binding=localPackage(root,bindingCommit,workflow.prototype.packagePath);
       fail(binding.mount===owner.mount&&binding.packagePath===owner.packagePath&&binding.links.at(-1)?.repository===owner.links.at(-1)?.repository,'Commit the submodule mapping as part of initial setup before associating a publication');
+      if (documents) fail(binding.revision === owner.revision, "Commit the published submodule gitlink in the parent before association");
       artifact.source={repository:artifact.source.repository,packagePath:artifact.source.packagePath,submodulePath:owner.mount,catalogCommit:owner.revision,bindingCommit};
     }else verifyPrototypeSource(root,artifact.sourceCommit,id);
     if(artifact.type==='git'){
@@ -478,13 +505,13 @@ export function associate(root,options){
       fail(row?.path===path&&['100644','100755'].includes(row.mode)&&row.bytes<=10*1024*1024,'Missing regular fixed Git HTML');
       const html=execFileSync('git',['-C',owner.source,'cat-file','blob',row.oid],{stdio:['ignore','pipe','pipe'],maxBuffer:10*1024*1024+1024});
       fail(!htmlIssues(new TextDecoder('utf-8',{fatal:true}).decode(html)).length,'Git fallback must be self-contained HTML');
-      artifact.path=`docs/project/changes/${change}/previews/${id}`;
-      files.push({path:artifact.path+'/index.html',body:html});
+      artifact.path=`${target.directory}/previews/${id}`;
+      files.push({path:target.prefix+artifact.path+'/index.html',body:html});
     }
     target.state.previews=[...(target.state.previews??[]).filter(p=>p.id!==id),preview];
     fail(!validateChange(target.state).length,'Invalid Change association');
     files.push({path:target.path,body:json(target.state)});
-    transaction(root,files);
+    transaction(root,files,participants);
     return [preview];
   });
 }
