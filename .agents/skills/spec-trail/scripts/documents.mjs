@@ -5,9 +5,11 @@ import {
   advanceDocuments, documentAncestor, fetchDocuments, initializeDocuments, openDocuments,
   validateDocumentIndex,
 } from "./core/document-storage.mjs";
-import { gitCheckout, repository, workflowAt } from "./core/repository.mjs";
+import { gitCheckout, recordsAt, repository, workflowAt } from "./core/repository.mjs";
 import { withStateLock } from "./core/lock.mjs";
 import { changeLocation } from "./core/routing.mjs";
+import { validateChange } from "./core/state-schema.mjs";
+import { getWorkbenchLinks, validateShareTarget } from "./share.mjs";
 
 const lock = (documents, operation) => withStateLock(documents.common, documents.root, operation);
 const identity = (documents) => ({ path: documents.root, branch: documents.branch });
@@ -120,16 +122,80 @@ export function commitDocuments(documents, id, message) {
   });
 }
 
-export function pushDocuments(documents) {
-  return lock(documents, () => {
+function changedMaterials(documents, range) {
+  const materials = new Map();
+  if (!range) return materials;
+  const changed = documents.git([
+    "diff", "--name-only", "--no-renames", "-z", range, "--", "changes/", "archive/",
+  ]);
+  for (const path of changed.split("\0")) {
+    const [section, directory, ...file] = path.split("/");
+    if (!file.length) continue;
+    const location = changeLocation(section + "/" + directory + "/change.json", true);
+    if (!location) continue;
+    const paths = materials.get(location.id) ?? [];
+    if (path.endsWith(".md")) paths.push(path);
+    materials.set(location.id, paths);
+  }
+  return materials;
+}
+
+function publishedMaterials(documents, head, range, { change, document }) {
+  const materials = change ? new Map([[change, []]]) : changedMaterials(documents, range);
+  if (!materials.size) return [];
+  const records = recordsAt(documents, head, new Set(materials.keys()));
+  return [...materials].flatMap(([id, changed]) => {
+    const matching = records.filter(record => record.id === id);
+    const [record] = matching;
+    if (matching.length !== 1 || record.error || record.state?.id !== id ||
+        validateChange(record.state).length) return [];
+    const prefix = record.directory + "/";
+    const paths = document ? [prefix + document] : changed.filter(path => path.startsWith(prefix));
+    const requested = new Set(paths);
+    const tree = paths.length ? documents.git([
+      "--literal-pathspecs", "ls-tree", "-rz", head, "--", ...paths,
+    ]) : "";
+    const targets = tree.split("\0").flatMap(row => {
+      const separator = row.indexOf("\t");
+      if (separator < 0 || !/^100(?:644|755) blob /.test(row)) return [];
+      const path = row.slice(separator + 1);
+      return requested.has(path) ? [{ change: id, document: path.slice(prefix.length) }] : [];
+    });
+    return targets.length || document ? targets : [{ change: id }];
+  });
+}
+
+async function pushDocuments(options) {
+  if (options.change || options.document) validateShareTarget(options);
+  if (options.document && !options.document.endsWith(".md")) throw Error("Choose a Markdown document.");
+  const repo = repository(options.repo);
+  const documents = openDocuments(repo);
+  const { output, range } = lock(documents, () => {
+    const refspec = "HEAD:refs/heads/" + documents.branch;
+    let receipt;
     try {
-      documents.git(["push", "origin", "HEAD:refs/heads/" + documents.branch]);
+      receipt = documents.git(["push", "--porcelain", "origin", refspec]);
     } catch (error) {
       throw Error("Document push failed. Check documents status and sync, then reconcile any divergence. " +
         (error.stderr?.trim() || error.message));
     }
-    return status(documents);
+    const summary = receipt.split("\n").map(line => line.split("\t"))
+      .find(([, ref]) => ref === refspec)?.[2];
+    return {
+      output: status(documents),
+      range: /^[a-f0-9]+\.\.[a-f0-9]+$/.test(summary ?? "") ? summary : null,
+    };
   });
+  if (output.published && repo.config.openfolioUrl) {
+    try {
+      const targets = publishedMaterials(documents, output.head, range, options);
+      const links = await getWorkbenchLinks(repo, targets, output.head);
+      if (links.length) output.links = links;
+    } catch {
+      // Optional link lookup cannot undo an already successful publication.
+    }
+  }
+  return { output };
 }
 
 function defineDocuments(summary, operation, spec = {}) {
@@ -147,5 +213,10 @@ export const commands = {
       help: { message: { value: "text", text: "Commit message describing this checkpoint" } },
       example: " --change example --message 'example: record T1 verification'",
     }),
-  push: defineDocuments("Push the document branch normally; divergence requires reconciliation", pushDocuments),
+  push: define(pushDocuments, {
+    summary: "Push the document branch and return available OpenFolio workbench links",
+    optional: ["repo", "change", "document"],
+    help: { document: { value: "path", text: "Markdown file relative to the selected Change" } },
+    example: "--change example --document requirement.md",
+  }),
 };

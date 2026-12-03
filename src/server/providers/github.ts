@@ -3,6 +3,7 @@ import {
   validBranchName,
 } from "../../lib/collaboration.ts";
 import "server-only";
+import { canonicalGitHubRepository } from "../../../.agents/skills/spec-trail/scripts/core/routing.mjs";
 import { z } from "zod";
 import {
   SecretHandle,
@@ -154,7 +155,11 @@ export class GitHubProvider implements RepositoryProvider {
     this.#fetch = fetcher;
     this.#cooldown = new GitHubCooldown(cooldown);
   }
-  parseRepositoryUrl(input: string) {
+  parseRepositoryUrl(input: string, options?: { gitRemote?: boolean }) {
+    if (options?.gitRemote) {
+      const url = canonicalGitHubRepository(input);
+      if (url) return { fullName: githubRepositoryName(url) };
+    }
     return { fullName: githubRepositoryName(input) };
   }
   describeConnection() {

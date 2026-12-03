@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { fixture } from "./fixture.ts";
 import { personalFixture } from "./personal-fixture.ts";
 import { DEFAULT_LIMITS } from "../src/lib/model.ts";
+import { linkedChangeRefresh } from "../src/lib/reading-location.ts";
 import { Discovery } from "../src/server/discovery.ts";
 import { GitReader } from "../src/server/git.ts";
 import { Repositories, type ReadContext } from "../src/server/repositories.ts";
@@ -14,7 +15,6 @@ import {
 import { ProviderError, repositoryKey } from "../src/server/providers/types.ts";
 import { readSharedTarget } from "../src/server/shared-source.ts";
 import { AppError } from "../src/server/errors.ts";
-import { SnapshotStore } from "../src/server/store.ts";
 
 test("external document authority isolates tokens, hot snapshots, historical blobs and anonymous sources", async (t) => {
   const [accounts, code, docs] = await Promise.all([
@@ -30,8 +30,8 @@ test("external document authority isolates tokens, hot snapshots, historical blo
     ...project,
     repositoryId: "999",
     fullName: "team/change-docs",
-    cloneUrl: "https://github.com/team/change-docs.git",
-    webUrl: "https://github.com/team/change-docs",
+    cloneUrl: "https://sample.test/team/change-docs.git",
+    webUrl: "https://sample.test/team/change-docs",
   };
   accounts.repositories.push(docRepository);
   const configuration = {
@@ -65,11 +65,6 @@ test("external document authority isolates tokens, hot snapshots, historical blo
   );
   docs.commit();
   const provider = accounts.provider;
-  const parse = provider.parseRepositoryUrl;
-  provider.parseRepositoryUrl = (input) =>
-    input === docRepository.webUrl
-      ? { fullName: docRepository.fullName }
-      : parse(input);
   const probe = provider.probeWorkflow;
   provider.probeWorkflow = async (context, repository, branch) =>
     repository === project
@@ -94,6 +89,7 @@ test("external document authority isolates tokens, hot snapshots, historical blo
     accounts.git,
   );
   let docsProbeUnavailable = false;
+  let afterDocumentProbe: (() => Promise<void>) | undefined;
   const makeService = () =>
     new Repositories(
       join(accounts.root, "repos"),
@@ -106,17 +102,22 @@ test("external document authority isolates tokens, hot snapshots, historical blo
           "file",
         );
         const run = reader.run.bind(reader);
-        reader.run = (args, ...options) =>
-          docsProbeUnavailable &&
-          transport.url === docRepository.cloneUrl &&
-          args[0] === "ls-remote"
-            ? Promise.reject(
-                new AppError(
-                  "GIT_READ_FAILED",
-                  "Temporary document transport failure",
-                ),
-              )
-            : run(args, ...options);
+        reader.run = async (args, ...options) => {
+          if (
+            transport.url === docRepository.cloneUrl &&
+            args[0] === "ls-remote"
+          ) {
+            if (docsProbeUnavailable)
+              throw new AppError(
+                "GIT_READ_FAILED",
+                "Temporary document transport failure",
+              );
+            const result = await run(args, ...options);
+            await afterDocumentProbe?.();
+            return result;
+          }
+          return run(args, ...options);
+        };
         return reader;
       },
     );
@@ -157,6 +158,29 @@ test("external document authority isolates tokens, hot snapshots, historical blo
       initial.id,
     );
     assert(JSON.stringify(document).includes("Private requirement"));
+  });
+  const documentRevision = initial.documentStorage!.commit!;
+  const materialLink = {
+    m: "changes",
+    c: "feature",
+    ct: "documents",
+    document: "requirement.md",
+    documentRevision,
+  };
+  await read(authorized, async (context) => {
+    const workbench = await context.store.workbench(context.project);
+    assert.equal(linkedChangeRefresh(materialLink, workbench), null);
+    assert.deepEqual(
+      linkedChangeRefresh({ ...materialLink, c: "new-change" }, workbench),
+      { missing: true, expected: documentRevision },
+    );
+    assert.deepEqual(
+      linkedChangeRefresh(
+        { ...materialLink, document: "new-material.md" },
+        workbench,
+      ),
+      { missing: true, expected: documentRevision },
+    );
   });
   docsProbeUnavailable = true;
   let historicalSnapshot = initial.id;
@@ -220,25 +244,105 @@ test("external document authority isolates tokens, hot snapshots, historical blo
     (error) => error instanceof AppError && error.code === "SHARE_UNAVAILABLE",
   );
 
-  await docs.put(
-    "changes/feature/requirement.md",
-    "# Private requirement\n\nSecond draft",
+  const { promise: probed, resolve: signalProbed } =
+    Promise.withResolvers<void>();
+  const { promise: resume, resolve: resumeProbe } =
+    Promise.withResolvers<void>();
+  afterDocumentProbe = () => {
+    afterDocumentProbe = undefined;
+    signalProbed();
+    return resume;
+  };
+  const olderRefresh = read(authorized, (context) =>
+    context.refresh(DEFAULT_LIMITS),
   );
-  docs.commit();
-  await read(authorized, async (context) => {
-    const snapshot = await context.refresh(DEFAULT_LIMITS);
-    assert.notEqual(snapshot.id, initial.id);
-    assert.notEqual(
-      snapshot.documentStorage?.commit,
-      initial.documentStorage?.commit,
-    );
-  });
+  const newRevision = await (async () => {
+    try {
+      await Promise.race([
+        probed,
+        olderRefresh.then(() => {
+          throw Error("Document probe finished early");
+        }),
+      ]);
+      await docs.put(
+        "changes/feature/requirement.md",
+        "# Private requirement\n\nSecond draft",
+      );
+      const revision = docs.commit();
+      const { promise: checking, resolve: signalChecking } =
+        Promise.withResolvers<void>();
+      const newerRefresh = read(authorized, async (context) => {
+        const signal = AbortSignal.timeout(10_000);
+        const snapshotCovering = (commit: string) =>
+          context.store.snapshotIncludingDocumentRevision(
+            context.project,
+            commit,
+            signal,
+          );
+        assert.deepEqual(
+          linkedChangeRefresh(
+            { ...materialLink, documentRevision: revision },
+            await context.store.workbench(context.project),
+          ),
+          { missing: false, expected: revision },
+        );
+        assert.equal(await snapshotCovering(revision), null);
+        const find = context.store.snapshotIncludingDocumentRevision.bind(
+          context.store,
+        );
+        context.store.snapshotIncludingDocumentRevision = (...args) => {
+          signalChecking();
+          return find(...args);
+        };
+        return context.refresh(DEFAULT_LIMITS, false, true, revision);
+      });
+      await Promise.race([
+        checking,
+        newerRefresh.then(() => {
+          throw Error("Link reused the old snapshot");
+        }),
+      ]);
+      resumeProbe();
+      const snapshot = await newerRefresh;
+      assert.equal(
+        (await olderRefresh).documentStorage?.commit,
+        documentRevision,
+      );
+      assert.equal(snapshot.documentStorage?.commit, revision);
+      await read(authorized, async (context) => {
+        const signal = AbortSignal.timeout(10_000);
+        const snapshotCovering = (commit: string) =>
+          context.store.snapshotIncludingDocumentRevision(
+            context.project,
+            commit,
+            signal,
+          );
+        assert.equal((await snapshotCovering(revision))?.id, snapshot.id);
+        assert.equal(
+          (await snapshotCovering(documentRevision))?.id,
+          snapshot.id,
+        );
+        assert.equal(await snapshotCovering("f".repeat(40)), null);
+      });
+      return revision;
+    } finally {
+      resumeProbe();
+    }
+  })();
   accounts.controls.deny.add(docRepository.repositoryId);
   repositoryPermissions(accounts.sessions).now = () =>
     Date.now() + PERMISSION_CHECK_MS + 1;
   await read(authorized, async (context) => {
     const warm = await context.store.snapshot(context.project);
     assert.equal(warm.changes.length, 0);
+    assert.equal(
+      await context.store.snapshotIncludingDocumentRevision(
+        context.project,
+        newRevision,
+        AbortSignal.timeout(10_000),
+      ),
+      null,
+    );
     assert(warm.specs.some((spec) => spec.id === "platform"));
     await assert.rejects(
       context.store.document(context.project, material.id, historicalSnapshot),
@@ -269,9 +373,24 @@ test("external document authority isolates tokens, hot snapshots, historical blo
 });
 
 test("external archive requires the exact code merge for integration and release", async (t) => {
-  const [code, docs] = await Promise.all([fixture(), fixture()]);
-  t.after(() => Promise.all([code.cleanup(), docs.cleanup()]));
-  const repository = "https://github.com/team/change-docs";
+  const [accounts, code, docs] = await Promise.all([
+    personalFixture(),
+    fixture(),
+    fixture(),
+  ]);
+  t.after(() =>
+    Promise.all([accounts.cleanup(), code.cleanup(), docs.cleanup()]),
+  );
+  const project = accounts.repositories[0];
+  const repository = "https://sample.test/team/change-docs";
+  const documentRepository = {
+    ...project,
+    repositoryId: "999",
+    fullName: "team/change-docs",
+    webUrl: repository,
+    cloneUrl: repository + ".git",
+  };
+  accounts.repositories.push(documentRepository);
   const branch = "change/feature";
   const date = "2026-10-25T00:00:00Z";
   const releaseBase = code.git(["rev-parse", "main"]);
@@ -347,26 +466,42 @@ test("external archive requires the exact code merge for integration and release
   );
   docs.commit();
 
-  const store = new SnapshotStore(
-    join(code.root, "cache"),
-    (directory) => {
-      const reader = new GitReader(directory, code.remote, "file");
-      const documents = new GitReader(
-        join(docs.root, "cached"),
-        docs.remote,
+  accounts.provider.listPullRequests = async (_context, target, query) => {
+    assert.equal(target.repositoryId, project.repositoryId);
+    return {
+      items: code.pullRequests
+        .filter((pr) => !query.base || pr.base.branch === query.base)
+        .map((pr) => ({
+          ...pr,
+          url: project.webUrl + "/requests/" + pr.number,
+        })),
+      nextCursor: null,
+    };
+  };
+  const service = new Repositories(
+    join(accounts.root, "workspace"),
+    accounts.sessions,
+    accounts.discovery,
+    (directory, transport) =>
+      new GitReader(
+        directory,
+        transport.url === documentRepository.cloneUrl
+          ? docs.remote
+          : code.remote,
         "file",
-      );
-      reader.openDocuments = async () => ({
-        reader: documents,
-        repositoryKey: repository,
-      });
-      return reader;
-    },
-    code.project.id,
-    async () => {},
+      ),
+  );
+  const { cookie, connection } = await accounts.connect();
+  await accounts.discovery.check(
+    cookie,
+    connection.id,
+    project.webUrl,
+    "develop",
   );
   const refresh = () =>
-    store.refresh(code.project, DEFAULT_LIMITS, code.context);
+    service.read(cookie, connection.id, repositoryKey(project), (context) =>
+      context.refresh(DEFAULT_LIMITS),
+    );
   const initial = await refresh();
   assert.equal(
     initial.deliveryByChange?.feature.stage,
@@ -374,6 +509,7 @@ test("external archive requires the exact code merge for integration and release
     JSON.stringify(initial.changes),
   );
   assert.equal(initial.deliveryByChange?.history.stage, "releaseMerged");
+  assert(initial.branches.some((source) => source.name === branch));
   assert.notEqual(initial.deliveryByChange?.spoofed.stage, "releaseMerged");
 
   const stale = code.recordMerge("feature", branch, staleHead);
@@ -394,6 +530,7 @@ test("external archive requires the exact code merge for integration and release
     change.number,
   );
   assert.equal(integrated.integrations.records.feature.status, "found");
+  assert(!integrated.branches.some((source) => source.name === branch));
   code.git(["push", "origin", "--delete", branch]);
 
   code.git(["checkout", "main"]);
