@@ -11,3 +11,19 @@ export function parseRepository(address) {
     cloneUrl: address,
   };
 }
+
+export { githubPullRequests as readPullRequests, githubRepositoryIdentity as repositoryIdentity } from "../core/github-prs.mjs";
+
+export function normalizePullRequestEvent(event) {
+  const repoId = value => Number.isSafeInteger(value) && value > 0 ? String(value) : null;
+  const target = (ref) => ({
+    repositoryId: repoId(ref?.repo?.id),
+    ref: ref?.ref,
+    sha: ref?.sha,
+  });
+  return {
+    repositoryId: repoId(event?.repository?.id),
+    head: target(event?.pull_request?.head),
+    base: target(event?.pull_request?.base),
+  };
+}

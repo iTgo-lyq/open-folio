@@ -20,3 +20,20 @@ export function samePlatformInstance(a, b) {
 export function samePlatformRepository(a, b) {
   return samePlatformInstance(a, b) && a.fullName === b.fullName;
 }
+
+export function codeRepositoryPlatform(repo) {
+  try {
+    return platformRepository(repo.git(["config", "--get", "remote.origin.url"]));
+  } catch (error) {
+    if (error.status !== 1) throw error;
+    return null;
+  }
+}
+
+export function readPlatformPullRequests(repo, base) {
+  const source = codeRepositoryPlatform(repo);
+  if (!source && repo.config?.changeStorage)
+    throw Error("No registered Git platform accepts the code origin.");
+  const platform = source?.platform ?? github;
+  return platform.readPullRequests(repo, base);
+}

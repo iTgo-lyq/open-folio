@@ -3,7 +3,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { relative } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { closedRecord } from "../core/routing.mjs";
-import { changeIntegration } from "../core/github-prs.mjs";
+import { changeIntegration } from "../core/delivery-evidence.mjs";
 import { routedRecord } from "../core/repository.mjs";
 import { validateChange } from "../core/state-schema.mjs";
 import { parseTaskOrder, unfinishedPredecessors } from "../core/task-order.mjs";

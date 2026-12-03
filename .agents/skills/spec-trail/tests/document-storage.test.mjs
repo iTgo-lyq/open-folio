@@ -36,7 +36,7 @@ test("each checked-out code worktree owns documents; code push checks the source
   documentWorkflow(t, "https://github.com/example");
 });
 
-test("registered sample platform uses the same worktree and document push hooks", (t) => {
+test("registered sample platform uses the same document, hook, PR and release commands", (t) => {
   documentWorkflow(t, "https://sample.test/team/workspace", true);
 });
 
@@ -126,7 +126,6 @@ function documentWorkflow(t, namespace, sample = false) {
   git(repo, ["push", "origin", "change/hello"]);
   git(repo, ["add", "-A"]);
   assert.equal(git(repo, ["diff", "--cached", "--name-only"]), "");
-  if (sample) return;
 
   cli(repo, ["change", "create", "--change", "delivery", "--title", "Delivery", "--size", "small"]);
   cli(repo, ["task", "add", "--change", "delivery", "--title", "Implement"]);
@@ -183,10 +182,18 @@ function documentWorkflow(t, namespace, sample = false) {
   chmodSync(gh, 0o755);
   env.PATH = cliPath + ":" + process.env.PATH;
   env.FIXTURE_PULLS = response;
+  if (sample) writeFileSync(gh, "#!/bin/sh\nexit 99\n");
   const pull = { number: 1, state: "open", body: null, merged_at: null, merge_commit_sha: null, draft: false,
     auto_merge: null, head: { ref: "change/delivery", sha: head, repo: { id: 123 } },
     base: { ref: "develop", sha: base, repo: { id: 123 } } };
-  writeFileSync(response, JSON.stringify([pull]));
+  const sampleRef = (ref) => ({ repository: "sample-repository", branch: ref.ref, revision: ref.sha });
+  const sampleRequest = (pr) => ({ source: sampleRef(pr.head), target: sampleRef(pr.base), number: pr.number,
+    status: pr.merged_at ? "merged" : pr.state, merge: pr.merge_commit_sha, draft: pr.draft, autoMerge: false });
+  const eventPayload = (pr) => sample
+    ? { repository: "sample-repository", request: sampleRequest(pr) }
+    : { repository: { id: 123 }, pull_request: pr };
+  const writePulls = () => writeFileSync(response, JSON.stringify([sample ? sampleRequest(pull) : pull]));
+  writePulls();
   const close = () => {
     cli(delivery, ["close", "verify", "--change", "delivery", "--result", "passed", "--summary", "Verified"]);
     cli(delivery, ["close", "accept", "--change", "delivery", "--mode", "agent", "--summary", "Accepted", "--source", "Fixture"]);
@@ -201,17 +208,28 @@ function documentWorkflow(t, namespace, sample = false) {
   close();
   assert.equal(JSON.parse(cli(delivery, ["integration", "preflight", "--change", "delivery"])).source.commit, head);
   const event = join(directory, "event.json");
-  writeFileSync(event, JSON.stringify({ repository: { id: 123 }, pull_request: pull }));
+  writeFileSync(event, JSON.stringify(eventPayload(pull)));
   const documentRevision = git(join(delivery, mount), ["rev-parse", "HEAD"]);
-  assert.equal(JSON.parse(cli(delivery, ["setup", "check-pr", "--event", event, "--integration-branch", "develop", "--documents-repo", join(delivery, mount),
-    "--documents-revision", documentRevision])).kind, "change");
+  const checkArgs = ["setup", "check-pr", "--event", event, "--integration-branch", "develop",
+    "--documents-repo", join(delivery, mount), "--documents-revision", documentRevision];
+  assert.equal(JSON.parse(cli(delivery, checkArgs)).kind, "change");
+  if (sample) {
+    const wrong = eventPayload(pull);
+    wrong.request.source.repository = "another-repository";
+    writeFileSync(event, JSON.stringify(wrong));
+    assert.match(cli(delivery, checkArgs, 1), /requires a same-repository PR/);
+    writeFileSync(event, JSON.stringify(eventPayload(pull)));
+    writeFileSync(response, "{}");
+    assert.match(cli(delivery, ["integration", "preflight", "--change", "delivery"], 1), /collection is incomplete/);
+    writePulls();
+  }
   assert.match(cli(delivery, ["setup", "check-pr", "--event", event, "--documents-repo", join(delivery, mount),
     "--documents-revision", documentRevision], 1), /trusted configuration/);
   const restore = ["stage", "rework", "--change", "delivery", "--stage", "execution", "--reason", "Document correction",
     "--approach", "Repeat verification"];
   assert.match(cli(delivery, restore, 1), /convert the open code PR to Draft/);
   pull.draft = true;
-  writeFileSync(response, JSON.stringify([pull]));
+  writePulls();
   cli(delivery, restore);
   publish(delivery, "Restore for document correction");
   close();
@@ -221,7 +239,7 @@ function documentWorkflow(t, namespace, sample = false) {
   pull.state = "closed";
   pull.merged_at = "2026-11-30T18:00:00Z";
   pull.merge_commit_sha = git(repo, ["rev-parse", "HEAD"]);
-  writeFileSync(response, JSON.stringify([pull]));
+  writePulls();
   assert.equal(JSON.parse(cli(repo, ["integration", "verify", "--change", "delivery"])).integration.commit,
     pull.merge_commit_sha);
   const cleanupArgs = ["integration", "cleanup", "--change", "delivery", "--verified-commit", pull.merge_commit_sha,
@@ -247,10 +265,10 @@ function documentWorkflow(t, namespace, sample = false) {
   cli(repo, ["documents", "push"]);
   const revision = git(checkout, ["rev-parse", "HEAD"]);
   const release = (target) => {
-    writeFileSync(event, JSON.stringify({ repository: { id: 123 }, pull_request: {
+    writeFileSync(event, JSON.stringify(eventPayload({
       head: { ref: "develop", sha: pull.merge_commit_sha, repo: { id: 123 } },
       base: { ref: "main", sha: target, repo: { id: 123 } },
-    } }));
+    })));
     return JSON.parse(cli(repo, ["setup", "check-pr", "--event", event, "--integration-branch", "develop",
       "--documents-repo", checkout, "--documents-revision", revision])).changes;
   };

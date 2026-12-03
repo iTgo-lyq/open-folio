@@ -7,7 +7,8 @@ import { externalArchive } from '../core/external-archive.mjs';
 import { validateChange, validateWorkflow } from '../core/state-schema.mjs';
 import { cancelledArchive, closedRecord, matchesCancellation, validBranchName, parentBranch } from '../core/routing.mjs';
 import { changePullRequests, deliveryPullRequests, inspectExternalIntegration, integrationEvidence, sourcePullRequests } from '../core/integration-records.mjs';
-import { githubPullRequests } from '../core/github-prs.mjs';
+import { codeRepositoryPlatform } from '../core/git-platforms.mjs';
+import * as github from '../platforms/github.mjs';
 
 const assert = (value, message) => { if (!value) throw Error(message); };
 const sha = value => typeof value === 'string' && /^[a-f0-9]{40}(?:[a-f0-9]{24})?$/.test(value);
@@ -24,12 +25,14 @@ function archive(records, id) {
 }
 
 /** Read only the PR's fixed Git objects; never fetch, execute project code or change state. */
-export async function checkPullRequest(git, event, readPullRequests = githubPullRequests, openDocuments = undefined, integrationBranch = undefined) {
-  const pr = event?.pull_request;
+export async function checkPullRequest(git, event, readPullRequests = github.readPullRequests, openDocuments = undefined, integrationBranch = undefined,
+  normalizeEvent = github.normalizePullRequestEvent) {
+  const pr = normalizeEvent(event);
+  const repositoryId = pr?.repositoryId;
   assert(pr && sha(pr.head?.sha) && sha(pr.base?.sha) &&
     validBranchName(pr.head?.ref) && validBranchName(pr.base?.ref), 'Invalid PR source or target');
-  assert(Number.isSafeInteger(event.repository?.id) && event.repository.id > 0 &&
-    pr.head.repo?.id === event.repository.id && pr.base.repo?.id === event.repository.id,
+  assert(typeof repositoryId === 'string' && repositoryId.trim() && repositoryId.length <= 256 &&
+    pr.head.repositoryId === repositoryId && pr.base.repositoryId === repositoryId,
   'SpecTrail delivery requires a same-repository PR');
   assert(git(['rev-parse', 'HEAD']) === pr.head.sha, 'Check out the exact PR head SHA before validation');
   const config = JSON.parse(git(['show', `${pr.head.sha}:docs/project/workflow.json`]));
@@ -53,7 +56,7 @@ export async function checkPullRequest(git, event, readPullRequests = githubPull
     assert(typeof openDocuments === 'function', 'Provide an authorized document checkout and fixed revision');
     const documents = openDocuments(trusted.changeStorage);
     verifyDocumentTree(documents, documents.commit);
-    return checkExternalPR({ git, event, config: trusted, documents, centralTip }, readPullRequests);
+    return checkExternalPR({ git, pr, repositoryId, config: trusted, documents, centralTip }, readPullRequests);
   }
   const records = recordsAt({git}, pr.head.sha);
   const central = recordsAt({git}, centralTip);
@@ -61,7 +64,7 @@ export async function checkPullRequest(git, event, readPullRequests = githubPull
   const collection = async base => {
     if (!collectionCache.has(base)) collectionCache.set(base, readPullRequests({git},base));
     const result = await collectionCache.get(base);
-    assert(result.repositoryId === String(event.repository.id), 'PR collection repository does not match the event');
+    assert(result.repositoryId === repositoryId, 'PR collection repository does not match the event');
     return result.pullRequests;
   };
   const ancestor = async (before, after) => {
@@ -70,12 +73,12 @@ export async function checkPullRequest(git, event, readPullRequests = githubPull
   };
   const evidence = async (state, parent, tip) => {
     const direct = await collection(config.integrationBranch);
-    const legacy = parent?.branch === config.integrationBranch && changePullRequests(direct,{repositoryId:String(event.repository.id),integrationBranch:config.integrationBranch,id:state.id,branch:state.branch}).some(pr => pr.state === 'merged');
+    const legacy = parent?.branch === config.integrationBranch && changePullRequests(direct,{repositoryId,integrationBranch:config.integrationBranch,id:state.id,branch:state.branch}).some(pr => pr.state === 'merged');
     const target = state.parent && !legacy ? parentBranch(state,parent,config.integrationBranch,config.releaseBranch) : config.integrationBranch;
     const prs = [...direct, ...(target !== config.integrationBranch ? await collection(target) : [])];
     const unique = [...new Map(prs.map(pr => [pr.number,pr])).values()];
     return integrationEvidence(ancestor,tip,deliveryPullRequests(unique,{
-      repositoryId:String(event.repository.id),integrationBranch:config.integrationBranch,
+      repositoryId,integrationBranch:config.integrationBranch,
       parentBranch:target,id:state.id,branch:state.branch}));
   };
   const registrations = central.filter(row => !row.archived && row.state?.branch === pr.head.ref && pr.head.ref !== config.integrationBranch);
@@ -186,10 +189,8 @@ export async function checkPullRequest(git, event, readPullRequests = githubPull
   return {kind:'release', changes:includes, source:pr.head.sha};
 }
 
-async function checkExternalPR({ git, event, config, documents, centralTip }, read) {
-  const pr = event.pull_request;
+async function checkExternalPR({ git, pr, repositoryId, config, documents, centralTip }, read) {
   const entries = recordsAt(documents, documents.commit);
-  const repositoryId = String(event.repository.id);
   const cache = new Map();
   const targetOf = (state) => parentBranch(state,
     entries.find(row => row.id === state.parent)?.state, config.integrationBranch, config.releaseBranch);
@@ -271,7 +272,10 @@ export async function runCheckPullRequest(values) {
   const documentsRequested = values['documents-repo'] || values['documents-revision'];
   const integrationBranch = values['integration-branch'];
   assert(!documentsRequested || integrationBranch, 'Provide --integration-branch from trusted configuration with independent documents');
-  const result = await checkPullRequest(git, JSON.parse(readFileSync(eventPath, 'utf8')), githubPullRequests,
+  const source = codeRepositoryPlatform({git});
+  assert(source || !documentsRequested, 'No registered Git platform accepts the code origin');
+  const platform = source?.platform ?? github;
+  const result = await checkPullRequest(git, JSON.parse(readFileSync(eventPath, 'utf8')), platform.readPullRequests,
     config => {
       const path = values['documents-repo'], commit = values['documents-revision'];
       assert(path && sha(commit), 'Provide --documents-repo and --documents-revision');
@@ -279,7 +283,7 @@ export async function runCheckPullRequest(values) {
       assert(documents.git(['rev-parse', documents.ref]) === commit,
         'Document revision does not match the fetched branch');
       return {...documents,commit};
-    }, integrationBranch);
+    }, integrationBranch, platform.normalizePullRequestEvent);
   process.stderr.write('Prototype source verification: not executed by archive CI; private submodule objects require authorized local publication/preflight or OpenFolio reads.\n');
   return { output: result };
 }
