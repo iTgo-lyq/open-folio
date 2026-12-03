@@ -21,13 +21,19 @@ export function samePlatformRepository(a, b) {
   return samePlatformInstance(a, b) && a.fullName === b.fullName;
 }
 
-export function codeRepositoryPlatform(repo) {
+export function originUrls(git, key) {
   try {
-    return platformRepository(repo.git(["config", "--get", "remote.origin.url"]));
+    return git(["config", "--get-all", "remote.origin." + key]).split("\n");
   } catch (error) {
     if (error.status !== 1) throw error;
-    return null;
+    return [];
   }
+}
+
+export function codeRepositoryPlatform(repo) {
+  const urls = originUrls(repo.git, "url");
+  if (urls.length > 1) throw Error("Configure one code origin URL.");
+  return platformRepository(urls[0]);
 }
 
 export function readPlatformPullRequests(repo, base) {

@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 export const id = "sample";
 
 export function parseRepository(address) {
-  const match = /^https:\/\/(sample\.test|other\.sample\.test)\/(team\/workspace\/[a-z-]+)$/.exec(address);
+  const match = /^https:\/\/(sample\.test|other\.sample\.test)\/((?:team\/workspace\/)?[a-z-]+)$/.exec(address);
   if (!match) return null;
   const [, instance, fullName] = match;
   return { instance, fullName, cloneUrl: address };
@@ -40,4 +40,9 @@ export function readPullRequests(_repo, base) {
       };
     }),
   };
+}
+
+export function repositoryIdentity() {
+  if (process.env.FIXTURE_IDENTITY_UNAVAILABLE) throw Error("Sample identity unavailable.");
+  return { repositoryId: "sample-repository", fullName: "team/workspace/my-code" };
 }

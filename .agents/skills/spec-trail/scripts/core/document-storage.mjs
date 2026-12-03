@@ -3,7 +3,7 @@ import { existsSync, lstatSync, mkdirSync, mkdtempSync, realpathSync, renameSync
 import { dirname, join } from "node:path";
 import { withStateLock } from "./lock.mjs";
 import { changeLocation } from "./routing.mjs";
-import { platformRepository, samePlatformInstance, samePlatformRepository } from "./git-platforms.mjs";
+import { codeRepositoryPlatform, originUrls, platformRepository, samePlatformInstance, samePlatformRepository } from "./git-platforms.mjs";
 import { validateChange } from "./state-schema.mjs";
 
 export const documentMount = "docs/project/specs/.changes";
@@ -34,7 +34,7 @@ export function sameDocumentSource(a, b) {
 function documentSource(git, config) {
   const documents = platformRepository(config.repository);
   if (!documents) throw Error("No registered Git platform accepts the document repository.");
-  const code = platformRepository(git(["config", "--get", "remote.origin.url"]));
+  const code = codeRepositoryPlatform({ git });
   if (!samePlatformInstance(code, documents))
     throw Error("Use code and document repositories on the same registered Git platform instance.");
   if (samePlatformRepository(code, documents))
@@ -65,9 +65,13 @@ export function openDocumentCheckout(codeRoot, root, config) {
   if (git(["rev-parse", "--show-toplevel"]) !== realpathSync(root))
     throw Error("Expected an independent checkout: " + root);
   const expected = documentSource(call, config);
-  const origin = git(["config", "--get", "remote.origin.url"]);
-  if (!samePlatformRepository(platformRepository(origin), expected))
+  const urls = originUrls(git, "url");
+  const [origin] = urls;
+  if (urls.length !== 1 || !samePlatformRepository(platformRepository(origin), expected))
     throw Error("Document checkout origin does not match workflow.json: " + root);
+  for (const url of originUrls(git, "pushurl"))
+    if (!samePlatformRepository(platformRepository(url), expected))
+      throw Error("Document checkout push URL does not match workflow.json: " + root);
   const branch = git(["symbolic-ref", "--quiet", "--short", "HEAD"]);
   if (branch !== config.branch) throw Error("Check out document branch " + config.branch + " in " + root);
   return {

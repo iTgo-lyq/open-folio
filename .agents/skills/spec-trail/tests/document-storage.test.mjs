@@ -58,11 +58,22 @@ function documentWorkflow(t, namespace, sample = false) {
     mkdirSync(dirname(file), { recursive: true });
     writeFileSync(file, typeof content === "string" ? content : JSON.stringify(content));
   };
+  const cliPath = join(directory, "bin");
+  const response = join(directory, "pulls.json");
+  const gh = join(cliPath, "gh");
+  write(directory, "bin/gh", "#!/usr/bin/env node\n" +
+    'const fs = require("node:fs");\n' +
+    'if (process.env.FIXTURE_IDENTITY_UNAVAILABLE) process.exit(1);\n' +
+    'console.log(process.argv.at(-1).includes("/pulls?") ? fs.readFileSync(process.env.FIXTURE_PULLS,"utf8") : JSON.stringify({id:123,full_name:"example/my-code"}));\n');
+  chmodSync(gh, 0o755);
+  env.PATH = cliPath + ":" + process.env.PATH;
+  env.FIXTURE_PULLS = response;
+  if (sample) writeFileSync(gh, "#!/bin/sh\nexit 99\n");
   const repo = join(directory, "code");
   const docOrigin = join(directory, "doc.git");
   const codeOrigin = join(directory, "code.git");
   const author = join(directory, "author");
-  const remote = namespace + "/my-docs";
+  const remote = sample ? "https://sample.test/my-docs" : namespace + "/my-docs";
   const codeRemote = namespace + "/my-code";
   git(directory, ["config", "--file", config, "user.name", "SpecTrail Fixture"]);
   git(directory, ["config", "--file", config, "user.email", "fixture@example.invalid"]);
@@ -86,6 +97,7 @@ function documentWorkflow(t, namespace, sample = false) {
   write(repo, ".gitignore", "/" + mount + "/\n");
   write(repo, "docs/project/workflow.json", {
     schemaVersion: 3, integrationBranch: "develop", releaseBranch: "main",
+    openfolioUrl: "https://folio.example.test/install",
     changeStorage: { repository: remote, branch: "main" },
   });
   git(repo, ["remote", "add", "origin", codeRemote]);
@@ -100,16 +112,75 @@ function documentWorkflow(t, namespace, sample = false) {
     git(repo, ["remote", "set-url", "origin", codeRemote]);
   }
   cli(repo, ["setup", "init"]);
+  const documents = join(repo, mount);
+  git(documents, ["config", "remote.origin.pushurl", codeRemote]);
+  assert.match(cli(repo, ["documents", "push"], 1), /push URL does not match/);
+  git(documents, ["config", "--unset", "remote.origin.pushurl"]);
+  if (!sample) {
+    git(documents, ["config", "remote.origin.pushurl", "git@github.com:Example/My-Docs.git"]);
+    assert.equal(JSON.parse(cli(repo, ["documents", "status"])).published, true);
+    git(documents, ["config", "--unset", "remote.origin.pushurl"]);
+  }
   git(repo, ["push", "-u", "origin", "develop"]);
   cli(repo, ["change", "create", "--change", "hello", "--title", "Hello", "--size", "small"]);
   cli(repo, ["task", "add", "--change", "hello", "--title", "Verify"]);
   const requirement = "changes/hello/requirement.md";
   write(join(repo, mount), requirement, "Published\n");
   cli(repo, ["documents", "commit", "--change", "hello", "--message", "Plan"]);
-  cli(repo, ["documents", "push"]);
+  const published = JSON.parse(cli(repo, ["documents", "push"]));
+  assert.equal(published.published, true);
+  assert.equal(published.links.length, 1);
+  const [material] = published.links;
+  assert.deepEqual([material.change, material.document], ["hello", "requirement.md"]);
+  const link = new URL(material.url);
+  assert.equal(link.pathname, "/install/");
+  assert.equal(link.searchParams.get("provider"), sample ? "sample" : "github");
+  assert.equal(link.searchParams.get("repositoryId"), sample ? "sample-repository" : "123");
+  assert.equal(link.searchParams.get("integrationBranch"), "develop");
+  assert.equal(link.searchParams.get("document"), "requirement.md");
+  assert.equal(link.searchParams.get("c"), "hello");
+  assert.equal(link.username || link.password, "");
+  assert.equal(JSON.parse(cli(repo, ["documents", "push"])).links, undefined);
+  assert.equal(JSON.parse(cli(repo, [
+    "documents", "push", "--change", "hello", "--document", "requirement.md",
+  ])).links[0].url, material.url);
+  assert.equal(JSON.parse(cli(repo, [
+    "share", "link", "--change", "hello", "--document", "requirement.md",
+  ])).url, material.url);
+  assert.equal(JSON.parse(cli(repo, [
+    "documents", "push", "--change", "hello", "--document", "missing.md",
+  ])).links, undefined);
   assert.deepEqual(JSON.parse(cli(repo, ["change", "show", "--change", "hello"])).state.tasks,
     { T1: { title: "Verify", status: "todo" } });
   assert.equal(JSON.parse(cli(repo, ["setup", "check"])).readiness, "ready");
+  write(join(repo, mount), "changes/hello/technical.md", "# Technical");
+  write(join(repo, mount), "changes/hello/plan.md", "# Plan");
+  write(join(repo, mount), "changes/hello/book.md/chapter.md", "# Chapter");
+  cli(repo, ["documents", "commit", "--change", "hello", "--message", "Details"]);
+  assert.deepEqual(
+    JSON.parse(cli(repo, ["documents", "push"])).links.map(link => link.document).sort(),
+    ["book.md/chapter.md", "plan.md", "technical.md"],
+  );
+  assert.equal(JSON.parse(cli(repo, [
+    "documents", "push", "--change", "hello", "--document", "book.md",
+  ])).links, undefined);
+  write(join(repo, mount), "changes/hello/research.md", "# Notes");
+  cli(repo, ["documents", "commit", "--change", "hello", "--message", "Research"]);
+  env.FIXTURE_IDENTITY_UNAVAILABLE = "1";
+  const noLink = JSON.parse(cli(repo, ["documents", "push"]));
+  delete env.FIXTURE_IDENTITY_UNAVAILABLE;
+  assert.equal(noLink.published, true);
+  assert.equal(noLink.links, undefined);
+  assert.equal(git(docOrigin, ["rev-parse", "main"]), noLink.head);
+  write(join(repo, mount), "changes/orphan/requirement.md", "# Orphan");
+  cli(repo, ["documents", "commit", "--change", "orphan", "--message", "Orphan"]);
+  assert.equal(JSON.parse(cli(repo, ["documents", "push"])).links, undefined);
+  rmSync(join(repo, mount, "changes/hello/research.md"));
+  cli(repo, ["documents", "commit", "--change", "hello", "--message", "Remove notes"]);
+  const removed = JSON.parse(cli(repo, ["documents", "push"]));
+  assert.equal(removed.links.length, 1);
+  assert.equal(removed.links[0].document, undefined);
+  assert.equal(new URL(removed.links[0].url).searchParams.get("ct"), "overview");
 
   const work = join(directory, "work");
   git(repo, ["worktree", "add", "-b", "change/hello", work]);
@@ -173,16 +244,6 @@ function documentWorkflow(t, namespace, sample = false) {
   const base = git(repo, ["rev-parse", "HEAD"]);
   cli(delivery, ["task", "complete", "--change", "delivery", "--task", "T1", "--verification", "Fixture"]);
 
-  const cliPath = join(directory, "bin");
-  const response = join(directory, "pulls.json");
-  const gh = join(cliPath, "gh");
-  write(directory, "bin/gh", "#!/usr/bin/env node\n" +
-    'const fs = require("node:fs");\n' +
-    'console.log(process.argv.at(-1).includes("/pulls?") ? fs.readFileSync(process.env.FIXTURE_PULLS,"utf8") : JSON.stringify({id:123,full_name:"example/my-code"}));\n');
-  chmodSync(gh, 0o755);
-  env.PATH = cliPath + ":" + process.env.PATH;
-  env.FIXTURE_PULLS = response;
-  if (sample) writeFileSync(gh, "#!/bin/sh\nexit 99\n");
   const pull = { number: 1, state: "open", body: null, merged_at: null, merge_commit_sha: null, draft: false,
     auto_merge: null, head: { ref: "change/delivery", sha: head, repo: { id: 123 } },
     base: { ref: "develop", sha: base, repo: { id: 123 } } };

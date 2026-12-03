@@ -1,6 +1,5 @@
 import "server-only";
 import type { PullRequest } from "../../lib/model.ts";
-import { createHash } from "node:crypto";
 import { inspect } from "node:util";
 import { AppError } from "../errors.ts";
 
@@ -94,7 +93,7 @@ export interface RepositoryProvider {
   ): Promise<ProviderPullRequest>;
   id: string;
   describeConnection(): ConnectionDescriptor;
-  /** Document sources can use Git aliases. Return a comparable selector for supported aliases. */
+  /** Parse addresses for this connection's instance only. Document sources can use supported Git aliases. */
   parseRepositoryUrl(
     input: string,
     options?: { gitRemote?: boolean },
@@ -146,12 +145,8 @@ export const ProviderError = (errorGlobals.folioProviderErrorClass ??=
   ProviderErrorClass);
 export type ProviderError = ProviderErrorClass;
 
-export const repositoryKey = (
-  r: Pick<RepositoryIdentity, "providerId" | "instanceId" | "repositoryId">,
-) =>
-  createHash("sha256")
-    .update(JSON.stringify([r.providerId, r.instanceId, r.repositoryId]))
-    .digest("hex");
+export { repositoryKey } from "../../../.agents/skills/spec-trail/scripts/core/repository-key.mjs";
+
 export function assertProviderContext(
   context: ProviderContext,
   id: string,

@@ -4,8 +4,8 @@ const assert = (value, message) => { if (!value) throw Error(message); };
 const sha = value => typeof value === 'string' && /^[a-f0-9]{40}(?:[a-f0-9]{24})?$/.test(value);
 const repoId = value => Number.isSafeInteger(value) && value > 0;
 
-const requestGitHub = args => execFileSync('gh', args, {
-  encoding:'utf8', stdio:['ignore','pipe','pipe'], timeout:30_000, maxBuffer:32 * 1024 * 1024,
+const requestGitHub = (args, timeout = 30_000) => execFileSync('gh', args, {
+  encoding:'utf8', stdio:['ignore','pipe','pipe'], timeout, maxBuffer:32 * 1024 * 1024,
 });
 
 function githubClient(repo, request) {
@@ -30,7 +30,7 @@ async function repositoryIdentity({ api, name }) {
 }
 
 /** Read only: gh owns the credentials. */
-export async function githubRepositoryIdentity(repo, request = requestGitHub) {
+export async function githubRepositoryIdentity(repo, request = args => requestGitHub(args, 5_000)) {
   return repositoryIdentity(githubClient(repo, request));
 }
 

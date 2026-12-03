@@ -19,7 +19,7 @@ export function validRepositoryAddress(value) {
   const match = /^(?:https:\/\/|ssh:\/\/git@)([a-z0-9.-]+(?::[0-9]+)?)\/([\w./~-]+)$/i.exec(address);
   if (!match) return false;
   const parts = match[2].replace(/\/$/, "").split("/");
-  if (parts.length < 2 || parts.some((part) => !part || part === "." || part === "..")) return false;
+  if (parts.some((part) => !part || part === "." || part === "..")) return false;
   return URL.canParse(address);
 }
 
