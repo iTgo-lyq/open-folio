@@ -6,6 +6,7 @@ import { isDeepStrictEqual } from "node:util";
 import { currentPreview, entryPath, validateManifest, validatePreviews } from "./contract.mjs";
 import { gitObject, localPackage, verifyOwnerSource, verifyPrototypeSource } from "./local-source.mjs";
 import { inPackage, moduleAddress, treeRows, withinPackage } from "./source.mjs";
+import { htmlIssues } from "./html.mjs";
 
 const assert = (value, message) => {
   if (!value) throw Error(message);
@@ -13,7 +14,7 @@ const assert = (value, message) => {
 const regularFile = (row) => ["100644", "100755"].includes(row?.[0]);
 
 /** Check previews about to be linked to the Change in `ctx` (see scripts/state). */
-export function checkPreviews({ state, config, git, root, safe, liveDir }, previews) {
+export function checkPreviews({ state, config, git, repo, documents, root, safe, liveDir }, previews) {
   if (config.prototype?.status !== "enabled") {
     assert(
       previews.every((p) => state.previews?.some((old) => isDeepStrictEqual(p, old))),
@@ -22,6 +23,17 @@ export function checkPreviews({ state, config, git, root, safe, liveDir }, previ
     return;
   }
   for (const p of previews) {
+    if (documents) {
+      const previous = state.previews?.some((old) => isDeepStrictEqual(old, p));
+      checkDocumentPreviewSource(git, p, "HEAD");
+      const artifact = p.artifact;
+      verifyPrototypeSource(repo.root, artifact.sourceCommit, p.id, artifact.source, { index: !previous });
+      if (artifact.type === "git") {
+        const path = documentPreviewPath(p, relative(root, liveDir));
+        validateDocumentHtml(readFileSync(safe(path)), p.id);
+      }
+      continue;
+    }
     if (p.artifact) {
       assert(p.artifact.source || git(["cat-file", "-t", p.artifact.sourceCommit]) === "commit", "Unknown source commit");
       verifyPrototypeSource(root, p.artifact.sourceCommit, p.id, p.artifact.source, {
@@ -41,12 +53,14 @@ export function checkPreviews({ state, config, git, root, safe, liveDir }, previ
  * Fix Git previews to the Change's own snapshot directory before archiving.
  * Previews still in a shared directory are copied; returns the files to write.
  */
-export function pinPreviews({ state, config, root, safe, liveDir }, archiveDir) {
+export function pinPreviews(ctx, archiveDir) {
+  const { state, config, documents, root, safe, liveDir } = ctx;
+  if (documents) checkPreviews(ctx, state.previews ?? []);
   const live = relative(root, liveDir),
     copies = [];
   for (const entry of state.previews ?? []) {
     if (entry.artifact?.type !== "git") continue;
-    const sourcePath = entryPath(entry, config.prototype, live);
+    const sourcePath = documents ? documentPreviewPath(entry, live) : entryPath(entry, config.prototype, live);
     assert(sourcePath && lstatSync(safe(sourcePath)).isFile(), "Archive requires a regular prototype index.html");
     let path = entry.artifact.path;
     if (!path.startsWith(live + "/previews/")) {
@@ -60,6 +74,42 @@ export function pinPreviews({ state, config, root, safe, liveDir }, archiveDir) 
     entry.artifact.path = relative(root, archiveDir) + path.slice(live.length);
   }
   return copies;
+}
+
+export function documentPreviewPath(preview, directory) {
+  const location = `${directory}/previews/${preview.id}`;
+  assert(preview.artifact?.path === location, `Prototype path is outside the Change snapshot: ${preview.id}`);
+  return location + "/index.html";
+}
+
+function validateDocumentHtml(html, id) {
+  assert(Buffer.byteLength(html) <= 10 * 1024 * 1024 && !htmlIssues(String(html)).length,
+    `Expected self-contained prototype HTML: ${id}`);
+}
+
+export function checkDocumentPreviewSource(git, preview, revision) {
+  assert(preview.artifact, `Missing fixed prototype artifact: ${preview.id}`);
+  const artifact = preview.artifact;
+  const source = artifact.source ? artifact.source.bindingCommit : artifact.sourceCommit;
+  try {
+    assert(source, "Missing source reference");
+    git(["merge-base", "--is-ancestor", source, revision]);
+  } catch {
+    throw Error(`Prototype source is outside the code delivery: ${preview.id}`);
+  }
+}
+
+export function verifyDocumentPreviews(documents, record, git) {
+  for (const preview of record.state.previews ?? []) {
+    if (git) checkDocumentPreviewSource(git, preview, record.state.closure.archive.codeCommit);
+    assert(preview.artifact, `Missing fixed prototype artifact: ${preview.id}`);
+    if (preview.artifact.type !== "git") continue;
+    const path = documentPreviewPath(preview, record.directory);
+    const row = documents.git(["ls-tree", "-l", documents.commit, "--", path]);
+    const blob = /^100(?:644|755) blob [a-f0-9]+ +([0-9]+)\t/.exec(row);
+    assert(blob && Number(blob[1]) <= 10 * 1024 * 1024, `Prototype HTML is unavailable: ${preview.id}`);
+    validateDocumentHtml(documents.git(["show", `${documents.commit}:${path}`]), preview.id);
+  }
 }
 
 /** Point Git previews of a restored archive back into the live Change directory. */

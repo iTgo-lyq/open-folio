@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { prepare, register, recover, associate } from "./publishing.mjs";
 import { uploadToOpenFolio } from "./openfolio-client.mjs";
@@ -7,9 +7,6 @@ const read = path => JSON.parse(readFileSync(path, "utf8"));
 
 export async function runPrototypePublication(command, values) {
   const root = resolve(values.repo ?? ".");
-  const workflow = resolve(root, "docs/project/workflow.json");
-  if (values.change && existsSync(workflow) && read(workflow).changeStorage)
-    throw Error("Fixed Change prototypes are not supported for independent documents.");
   switch (command) {
     case "prepare": {
       const request = prepare(root, values.directory, read(values.entries), values.repository, values.package);
@@ -47,7 +44,7 @@ export async function runPrototypePublication(command, values) {
           registered: true,
           entries,
           ...(standalone && {
-            next: "Commit the frontend catalog and its gitlink in the parent. With in-repository Changes run prototype associate --change <change-id> --entry <entry-id> there for each entry; with independent documents record the reviewed entry and URL in the Change.",
+            next: "Commit the frontend catalog and its gitlink in the parent. Run prototype associate --change <change-id> --entry <entry-id> in the parent for each review entry.",
           }),
         },
       };

@@ -115,7 +115,6 @@ export const commands = {
     example: " --file /tmp/previews.json",
     run(ctx) {
       requireStage(ctx, "requirement", "technical", "plan", "execution");
-      assert(!ctx.documents, "Fixed Change prototypes are not supported for independent documents");
       const previews = readJson(resolve(ctx.cwd, ctx.need("file")));
       assert(Array.isArray(previews), "--file must contain a preview array");
       checkPreviews(ctx, previews);

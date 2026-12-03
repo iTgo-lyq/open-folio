@@ -218,7 +218,7 @@ async function checkExternalPR({ git, pr, repositoryId, config, documents, centr
       }
       if (!introduced) return null;
     }
-    const archive = externalArchive(documents, record.id, entries);
+    const archive = externalArchive(documents, record.id, entries, git);
     const evidence = await integrationEvidence(ancestor, tip, pulls);
     assert(evidence.status === 'found', `Change ${state.id}: required code PR integration is unverified`);
     const check = await inspectExternalIntegration(async args => git(args), evidence.commit, candidate, archive.directory);
@@ -245,7 +245,7 @@ async function checkExternalPR({ git, pr, repositoryId, config, documents, centr
   if (!registrations.length && pr.base.ref !== config.integrationBranch && !parentTarget)
     return {kind:'unrelated',changes:[],source:pr.head.sha};
   assert(registrations.length === 1, 'Change PR requires one registered code source branch');
-  const record = externalArchive(documents, registrations[0].id, entries);
+  const record = externalArchive(documents, registrations[0].id, entries, git);
   assert(pr.head.sha === record.state.closure.archive.codeCommit, 'PR HEAD differs from the archived code commit');
   assert(pr.base.ref === targetOf(record.state), 'PR target differs from the configured code target');
   if (record.state.parent) assert(entries.find(row => row.id === record.state.parent)?.state?.status === 'active',
