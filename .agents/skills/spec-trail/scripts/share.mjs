@@ -1,5 +1,7 @@
 import { repository } from "./core/repository.mjs";
 import { define } from "./define.mjs";
+import { codeRepositoryPlatform } from "./core/git-platforms.mjs";
+import { repositoryKey } from "./core/repository-key.mjs";
 
 const safeUrl = (value) => {
   const url = new URL(value);
@@ -32,16 +34,7 @@ function repositoryUrl(origin) {
   return "https://github.com" + path;
 }
 
-/**
- * Build a share link from local configuration without contacting the service.
- * @param {{ repo?: string, change?: string, document?: string, preview?: string }} options
- */
-export async function getShareLink({
-  repo: cwd = ".",
-  change,
-  document,
-  preview,
-} = {}) {
+export function validateShareTarget({ change, document, preview }) {
   if (
     !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(change ?? "") ||
     change.length > 200 ||
@@ -57,14 +50,60 @@ export async function getShareLink({
       document.split("/").some((s) => !s || s === "." || s === ".."))
   )
     throw new Error("文档须为 Change 内的相对路径。");
-  const repo = repository(cwd);
-  if (repo.config.changeStorage)
-    throw Error("Open this Change from the signed-in OpenFolio workbench. Independent documents have no anonymous Change link.");
-  if (!repo.config.openfolioUrl)
-    throw new Error("尚未配置 workflow.openfolioUrl；请提供仓库材料链接。");
+}
+
+function workbenchBase(repo) {
   const link = safeUrl(repo.config.openfolioUrl);
   if (link.search || link.hash)
-    throw new Error("openfolioUrl 须为不含查询参数或片段的服务地址。");
+    throw Error("openfolioUrl 须为不含查询参数或片段的服务地址。");
+  return link;
+}
+
+export async function getWorkbenchLinks(repo, targets, documentRevision) {
+  if (!repo.config.openfolioUrl || !targets.length) return [];
+  const source = codeRepositoryPlatform(repo);
+  if (!source?.platform.repositoryIdentity) return [];
+  const { repositoryId, fullName } = await source.platform.repositoryIdentity(repo);
+  if (typeof repositoryId !== "string" || !repositoryId || typeof fullName !== "string" || !fullName)
+    return [];
+  const providerId = source.platform.id;
+  const instanceId = source.instance;
+  const key = repositoryKey({ providerId, instanceId, repositoryId });
+  const base = workbenchBase(repo);
+  base.pathname = base.pathname.replace(/\/+$/, "") + "/";
+  return targets.map(({ change, document, preview }) => {
+    const link = new URL(base);
+    link.search = new URLSearchParams({
+      repo: key,
+      provider: providerId,
+      instance: instanceId,
+      repositoryId,
+      fullName,
+      integrationBranch: repo.config.integrationBranch,
+      m: "changes",
+      c: change,
+      ...(documentRevision ? { documentRevision } : {}),
+      ct: document ? "documents" : preview ? "prototypes" : "overview",
+      ...(document ? { document } : {}),
+      ...(preview ? { preview } : {}),
+    }).toString();
+    return { change, ...(document ? { document } : {}), ...(preview ? { preview } : {}), url: link.href };
+  });
+}
+
+/** @param {{repo?: string, change?: string, document?: string, preview?: string}} options */
+export async function getShareLink({ repo: cwd = ".", change, document, preview } = {}) {
+  const target = { change, document, preview };
+  validateShareTarget(target);
+  const repo = repository(cwd);
+  if (!repo.config.openfolioUrl)
+    throw Error("尚未配置 workflow.openfolioUrl，请提供仓库材料链接。");
+  if (repo.config.changeStorage) {
+    const [link] = await getWorkbenchLinks(repo, [target]);
+    if (!link) throw Error("当前平台没有可用的 OpenFolio 仓库身份，请提供仓库材料链接。");
+    return { url: link.url };
+  }
+  const link = workbenchBase(repo);
   const remote = repositoryUrl(repo.git(["remote", "get-url", "origin"]));
   link.pathname = `${link.pathname.replace(/\/+$/, "")}/share`;
   link.search = new URLSearchParams({
@@ -80,7 +119,7 @@ export async function getShareLink({
 
 export const commands = {
   link: define(async (values) => ({ output: await getShareLink(values) }), {
-    summary: "Build an OpenFolio link to a Change overview, document or prototype from workflow.openfolioUrl (offline)",
+    summary: "Build an OpenFolio link to a Change overview, document or prototype from workflow.openfolioUrl",
     required: ["change"],
     optional: ["document", "preview", "repo"],
     help: {

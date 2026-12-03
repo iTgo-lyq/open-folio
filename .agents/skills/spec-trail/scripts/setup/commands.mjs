@@ -55,7 +55,7 @@ export const commands = {
     summary: "Require valid completed archives for a pull request (archive CI)",
     optional: ["event", "repo", "integration-branch", "documents-repo", "documents-revision"],
     help: {
-      event: { value: "file", text: "GitHub pull_request event JSON (default: GITHUB_EVENT_PATH)" },
+      event: { value: "file", text: "Code platform PR event JSON (GitHub defaults to GITHUB_EVENT_PATH)" },
       "integration-branch": { value: "branch", text: "Trusted code integration branch for independent documents" },
       "documents-repo": { value: "path", text: "Authorized independent document checkout" },
       "documents-revision": { value: "sha", text: "Exact fetched commit of the configured document branch" },

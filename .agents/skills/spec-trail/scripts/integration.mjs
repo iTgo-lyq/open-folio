@@ -5,7 +5,8 @@ import { repository, collaborationCatalog, routedRecord, deliveryTarget, records
 import { closedRecord, validBranchName } from './core/routing.mjs';
 import { validateChange } from './core/state-schema.mjs';
 import { validChangeId } from './core/integration-records.mjs';
-import { changeDelivery, githubPullRequests } from './core/github-prs.mjs';
+import { changeDelivery } from './core/delivery-evidence.mjs';
+import { readPlatformPullRequests } from './core/git-platforms.mjs';
 import { verifyArchivedPreviews } from './prototype/hooks.mjs';
 import { withStateLock } from './core/lock.mjs';
 import { documentAncestor, documentMount, fetchDocuments, openDocuments } from './core/document-storage.mjs';
@@ -107,7 +108,7 @@ function source(repo, catalog, id) {
 }
 
 /** Read-only remote checks (fetches tracking refs), without pushing or deleting. */
-export async function preflight(repo, id, readPullRequests = githubPullRequests) {
+export async function preflight(repo, id, readPullRequests = readPlatformPullRequests) {
   assert(validChangeId(id), 'Invalid Change id');
   const catalog = collaborationCatalog(repo, {refresh:true});
   const {branch,route} = sourceIdentity(catalog,id);
@@ -142,7 +143,7 @@ export async function preflight(repo, id, readPullRequests = githubPullRequests)
 }
 
 /** Verify the PR delivery and current source inclusion independently of diff availability. */
-export async function verify(repo, id, readPullRequests = githubPullRequests) {
+export async function verify(repo, id, readPullRequests = readPlatformPullRequests) {
   assert(validChangeId(id), 'Invalid Change id');
   const catalog = collaborationCatalog(repo, {refresh:true});
   const {branch} = sourceIdentity(catalog,id);

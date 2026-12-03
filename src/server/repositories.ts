@@ -29,7 +29,6 @@ import type {
   Limits,
   DocumentStorageSource,
 } from "../lib/model.ts";
-import { canonicalGitHubRepository } from "../../.agents/skills/spec-trail/scripts/core/routing.mjs";
 import { workflowCoreSchema } from "./schema.ts";
 export interface ReadContext {
   lease: WorkspaceLease;
@@ -42,6 +41,7 @@ export interface ReadContext {
     limits: Limits,
     automatic?: boolean,
     currentFirst?: boolean,
+    documentRevision?: string,
   ): ReturnType<SnapshotStore["refresh"]>;
 }
 type ReaderFactory = (directory: string, transport: GitTransport) => GitReader;
@@ -51,6 +51,8 @@ const state = globalThis as typeof globalThis & {
     {
       complete: Promise<import("../lib/model.ts").Snapshot>;
       available: Promise<import("../lib/model.ts").Snapshot>;
+      startedAt: number;
+      automatic: boolean;
     }
   >;
 };
@@ -196,19 +198,27 @@ export class Repositories {
           owner.context,
           repository,
         );
+        const documentSelector = (address: string) => {
+          try {
+            return provider.parseRepositoryUrl(address, { gitRemote: true });
+          } catch {
+            throw new AppError(
+              "DOCUMENT_SOURCE_INVALID",
+              "当前连接不支持此文档仓库地址。",
+              422,
+            );
+          }
+        };
         const readDocumentRepository = async (
           source: DocumentStorageSource,
           force = false,
         ) => {
-          const url = canonicalGitHubRepository(source.repository);
-          if (!url)
-            throw new AppError(
-              "DOCUMENT_SOURCE_INVALID",
-              "独立文档仓库地址不受支持。",
-              422,
-            );
-          const selector = provider.parseRepositoryUrl(url);
-          const urlKey = `${owner.workspaceId}/${url}`;
+          const selector = documentSelector(source.repository);
+          const urlKey = JSON.stringify([
+            owner.workspaceId,
+            "documents",
+            selector.fullName,
+          ]);
           const documentKey =
             source.repositoryKey ??
             repositoryKey(
@@ -238,7 +248,7 @@ export class Repositories {
           if (
             permitted.providerId !== repository.providerId ||
             permitted.instanceId !== repository.instanceId ||
-            canonicalGitHubRepository(permitted.webUrl) !== url
+            documentSelector(permitted.webUrl).fullName !== selector.fullName
           )
             throw new AppError(
               "DOCUMENT_SOURCE_INVALID",
@@ -411,13 +421,42 @@ export class Repositories {
               integrationBranch: child.defaultBranch ?? undefined,
             });
         },
-        refresh: async (limits, automatic = false, currentFirst = false) => {
+        refresh: async (
+          limits,
+          automatic = false,
+          currentFirst = false,
+          documentRevision,
+        ) => {
+          const requestedAt = performance.now();
           await assertTracked(lease);
           const locks = (state.folioRefreshes ??= new Map());
           const path = store.directory();
           // A credential-owned job survives an individual device logout. Each
           // waiting device must still have a valid session before delivery.
           let next = locks.get(path);
+          if (documentRevision) {
+            const covering = () =>
+              store.snapshotIncludingDocumentRevision(
+                project,
+                documentRevision,
+                lease.context.signal,
+              );
+            const cached = await covering();
+            if (cached) return cached;
+            next = locks.get(path);
+            // An older job may have read the document branch before publication.
+            // A periodic job may also return a snapshot without contacting Git.
+            while (next && (next.automatic || next.startedAt < requestedAt)) {
+              await next.complete.catch((error: unknown) => {
+                if (!(error instanceof AppError) || error.status < 500)
+                  throw error;
+              });
+              lease.context.signal.throwIfAborted();
+              const updated = await covering();
+              if (updated) return updated;
+              next = locks.get(path);
+            }
+          }
           if (!next) {
             let available!: (
               snapshot: import("../lib/model.ts").Snapshot,
@@ -502,7 +541,12 @@ export class Repositories {
               }
             })();
             complete.then(available, unavailable);
-            next = { complete, available: initial };
+            next = {
+              complete,
+              available: initial,
+              startedAt: performance.now(),
+              automatic,
+            };
             locks.set(path, next);
             void complete
               .finally(() => {

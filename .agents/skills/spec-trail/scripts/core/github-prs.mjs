@@ -1,19 +1,14 @@
 import { execFileSync } from 'node:child_process';
-import { changePullRequests, inspectExternalIntegration, integrationEvidence, sourcePullRequests } from './integration-records.mjs';
-import { deliveryTarget } from './repository.mjs';
 
 const assert = (value, message) => { if (!value) throw Error(message); };
 const sha = value => typeof value === 'string' && /^[a-f0-9]{40}(?:[a-f0-9]{24})?$/.test(value);
 const repoId = value => Number.isSafeInteger(value) && value > 0;
 
-/** Read-only GitHub adapter. gh owns authentication; no credentials are read or saved here.
- * @param {{git:(args:string[])=>string}} repo @param {string} base
- * @param {(args:string[])=>string|Promise<string>} [request]
- * @returns {Promise<{repositoryId:string,pullRequests:import('./integration-records.mjs').ChangePullRequest[]}>}
- */
-export async function githubPullRequests(repo, base, request = args => execFileSync('gh', args, {
-  encoding:'utf8', stdio:['ignore','pipe','pipe'], timeout:30_000, maxBuffer:32 * 1024 * 1024,
-})) {
+const requestGitHub = (args, timeout = 30_000) => execFileSync('gh', args, {
+  encoding:'utf8', stdio:['ignore','pipe','pipe'], timeout, maxBuffer:32 * 1024 * 1024,
+});
+
+function githubClient(repo, request) {
   const remote = repo.git(['config','--get','remote.origin.url']);
   const url = new URL(remote.replace(/^git@([^:]+):/, 'ssh://git@$1/'));
   assert(['https:','ssh:'].includes(url.protocol) && /^[a-z0-9.-]+$/i.test(url.hostname), 'PR verification requires a GitHub HTTPS or SSH origin');
@@ -25,8 +20,29 @@ export async function githubPullRequests(repo, base, request = args => execFileS
     catch { throw Error('GitHub PR records unavailable; check gh installation, authentication, pull request read permission and network'); }
     return JSON.parse(text);
   };
+  return { api, name };
+}
+
+async function repositoryIdentity({ api, name }) {
   const repository = await api(`repos/${name}`);
   assert(repoId(repository.id) && repository.full_name?.toLowerCase() === name.toLowerCase(), 'GitHub repository identity does not match origin');
+  return { repositoryId: String(repository.id), fullName: repository.full_name };
+}
+
+/** Read only: gh owns the credentials. */
+export async function githubRepositoryIdentity(repo, request = args => requestGitHub(args, 5_000)) {
+  return repositoryIdentity(githubClient(repo, request));
+}
+
+/** Return a complete, normalized collection for one base branch.
+ * @param {{git: (args: string[]) => string}} repo
+ * @param {string} base
+ * @param {(args: string[]) => string | Promise<string>} [request]
+ */
+export async function githubPullRequests(repo, base, request = requestGitHub) {
+  const client = githubClient(repo, request);
+  const { repositoryId } = await repositoryIdentity(client);
+  const { api, name } = client;
   const pullRequests = [], seen = new Set();
   let bytes = 0;
   for (let page = 1; ; page++) {
@@ -53,65 +69,5 @@ export async function githubPullRequests(repo, base, request = args => execFileS
     }
     if (rows.length < 100) break;
   }
-  return {repositoryId:String(repository.id),pullRequests};
-}
-
-async function externalDelivery(repo, catalog, state, read) {
-  const target = deliveryTarget(repo, catalog, state, { refresh: true });
-  const { repositoryId, pullRequests } = await read(repo, target.branch);
-  const related = sourcePullRequests(pullRequests, {repositoryId, integrationBranch:target.branch, branch:state.branch});
-  const candidate = state.closure?.archive?.codeCommit;
-  const matches = candidate ? related.filter((pr) => pr.head.commit === candidate) : [];
-  let integration = await integrationEvidence(async (before, after) => {
-    try { repo.git(['merge-base','--is-ancestor',before,after]); return true; }
-    catch (error) { if (error.status === 1) return false; throw error; }
-  }, target.commit, matches);
-  if (integration.status === 'found') {
-    const metadata = await inspectExternalIntegration(async args => repo.git(args), integration.commit,
-      candidate, state.closure.archive.path);
-    if (metadata.status !== 'found') integration = metadata;
-  }
-  const open = related.filter(pr => pr.state === 'open');
-  return { target, integration, open };
-}
-
-export async function changeDelivery(repo, catalog, id, branch, read = githubPullRequests) {
-  const state = catalog.entries.find(row => row.id === id)?.state;
-  if (catalog.documents) {
-    assert(state?.branch === branch, 'The document Change does not own this code branch');
-    return externalDelivery(repo, catalog, state, read);
-  }
-  const central = await read(repo,catalog.branch);
-  const direct = changePullRequests(central.pullRequests,{repositoryId:central.repositoryId,integrationBranch:catalog.branch,id,branch});
-  let target = {branch:catalog.branch, readBranch:catalog.branch, commit:catalog.commit, ref:catalog.ref};
-  let targetRequests = central.pullRequests;
-  let prs = direct;
-  if (state?.parent) {
-    const parent = catalog.entries.find(row => row.id === state.parent)?.state;
-    // Historical children may already have shipped before the parent was handed off.
-    if (!(parent?.branch === catalog.branch && direct.some(pr => pr.state === 'merged'))) {
-      target = deliveryTarget(repo,catalog,state,{refresh:true});
-      const collection = await read(repo,target.branch);
-      assert(collection.repositoryId === central.repositoryId, 'Parent PR repository does not match');
-      targetRequests = collection.pullRequests;
-      const nested = changePullRequests(targetRequests,{repositoryId:central.repositoryId,integrationBranch:target.branch,id,branch});
-      prs = [...direct.filter(pr => pr.state === 'merged'), ...nested];
-      if (direct.some(pr => pr.state === 'merged') && !nested.some(pr => pr.state === 'merged')) {
-        target = {branch:catalog.branch, readBranch:catalog.branch, commit:catalog.commit, ref:catalog.ref};
-        targetRequests = central.pullRequests;
-      }
-    }
-  }
-  const integration = await integrationEvidence(async (before,after) => {
-    try { repo.git(['merge-base','--is-ancestor',before,after]); return true; }
-    catch (error) { if (error.status === 1) return false; throw error; }
-  },target.commit,prs);
-  const open = sourcePullRequests(targetRequests,{repositoryId:central.repositoryId,integrationBranch:target.branch,branch})
-    .filter(pr => pr.state === 'open')
-    .map(pr => ({number:pr.number}));
-  return {target,integration,open};
-}
-
-export async function changeIntegration(repo, catalog, id, branch, read = githubPullRequests) {
-  return (await changeDelivery(repo,catalog,id,branch,read)).integration;
+  return { repositoryId, pullRequests };
 }

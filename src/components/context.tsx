@@ -14,7 +14,11 @@ import { SUGGESTED_INTEGRATION_BRANCH } from "@/lib/collaboration";
 import { AUTO_REFRESH_MS } from "@/lib/model";
 import { NETWORK_ERROR } from "@/lib/sync-status";
 import { documentReadingTarget } from "@/lib/change-reading";
-import { repairReadingLocation } from "@/lib/reading-location";
+import {
+  linkedChangeRefresh,
+  linkedDocumentRevision,
+  repairReadingLocation,
+} from "@/lib/reading-location";
 import type { RepositoryIdentity } from "@/server/providers/types";
 import { api, ApiError } from "./api";
 import { ReadingCache, type DocumentValue } from "./reading-cache";
@@ -110,6 +114,7 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
       if (Object.hasOwn(patch, "c") && patch.c !== params.get("c")) {
         params.delete("cf");
         params.delete("cv");
+        params.delete("documentRevision");
       }
       for (const [key, value] of Object.entries(patch))
         value ? params.set(key, value) : params.delete(key);
@@ -131,6 +136,11 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
       if (
         location.repo !== projectId ||
         (location.integrationBranch ?? integrationBranch) !== integrationBranch
+      )
+        return;
+      if (
+        linkedDocumentRevision(location) &&
+        linkedChangeRefresh(location, next)
       )
         return;
       const patch = repairReadingLocation(location, next, previous);
@@ -342,26 +352,72 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
     active.current = c;
     setLoading(true);
     const read = async () => {
+      const link = window.location.search;
+      const target = Object.fromEntries(new URLSearchParams(link));
+      let refreshed = false;
+      let revisionAvailable = false;
+      const getWorkbench = (snapshot?: string) =>
+        api<Workbench>(
+          readUrl(
+            snapshot
+              ? "workbench?" + new URLSearchParams({ snapshot })
+              : "workbench",
+          ),
+          { signal: c.signal },
+        );
+      const refresh = async (expected: string | null) => {
+        setRefreshing(true);
+        const endpoint = expected
+          ? "refresh?" + new URLSearchParams({ documentRevision: expected })
+          : "refresh";
+        const result = await api<{
+          snapshotId: string;
+          revisionAvailable: boolean;
+        }>(readUrl(endpoint), { method: "POST", signal: c.signal });
+        refreshed = true;
+        revisionAvailable = !expected || result.revisionAvailable;
+        return getWorkbench(
+          expected && revisionAvailable ? result.snapshotId : undefined,
+        );
+      };
       try {
         let next: Workbench;
         try {
-          next = await api<Workbench>(readUrl("workbench"), {
-            signal: c.signal,
-          });
+          next = await getWorkbench();
         } catch (e) {
           if (
             !(e instanceof ApiError) ||
             !["NO_SNAPSHOT", "CACHE_INVALID"].includes(e.code)
           )
             throw e;
-          setRefreshing(true);
-          await api(readUrl("refresh"), { method: "POST", signal: c.signal });
-          next = await api<Workbench>(readUrl("workbench"), {
-            signal: c.signal,
-          });
+          next = await refresh(linkedDocumentRevision(target));
+        }
+        const linked =
+          !refreshed && window.location.search === link
+            ? linkedChangeRefresh(target, next)
+            : null;
+        if (linked) {
+          if (
+            !linked.missing &&
+            !c.signal.aborted &&
+            version === generation.current
+          )
+            applyWorkbench(next);
+          next = await refresh(linked.expected);
         }
         await cache.prepare(next, readUrl, c.signal);
         if (!c.signal.aborted && version === generation.current) {
+          if (
+            refreshed &&
+            revisionAvailable &&
+            target.m === "changes" &&
+            next.documentStorage?.commit &&
+            !next.documentStorage.message &&
+            window.location.search === link
+          ) {
+            if (target.documentRevision) nav({ documentRevision: null }, true);
+            repairLocation(next, null);
+          }
           applyWorkbench(next);
           setError("", undefined, true);
         }
@@ -381,7 +437,16 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
       c.abort();
       generation.current++;
     };
-  }, [scope, ready, readUrl, reading, cache, applyWorkbench]);
+  }, [
+    scope,
+    ready,
+    readUrl,
+    reading,
+    cache,
+    applyWorkbench,
+    repairLocation,
+    nav,
+  ]);
   const hasData = !!data;
   useEffect(() => {
     if (!reading || !data || loading || refreshing) return;

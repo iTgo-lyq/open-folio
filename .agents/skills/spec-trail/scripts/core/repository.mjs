@@ -85,6 +85,7 @@ export function fetchBranch(repo, branch) {
 }
 
 export function recordsAt(repo, ref, id) {
+  const ids = id instanceof Set ? id : id ? new Set([id]) : null;
   const prefix = repo.external ? "" : "docs/project/";
   const rows = repo
     .git([
@@ -102,7 +103,7 @@ export function recordsAt(repo, ref, id) {
     if (tab < 0) return [];
     const path = row.slice(tab + 1),
       location = changeLocation(path, repo.external);
-    if (!location || (id && location.id !== id)) return [];
+    if (!location || (ids && !ids.has(location.id))) return [];
     const [mode, kind, blob] = row.slice(0, tab).split(" ");
     let state = null,
       error;

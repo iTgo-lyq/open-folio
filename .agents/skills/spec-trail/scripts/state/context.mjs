@@ -20,7 +20,7 @@ import { define } from "../define.mjs";
 import { withStateLock } from "../core/lock.mjs";
 import { advanceDocuments, documentAncestor } from "../core/document-storage.mjs";
 import { closedRecord } from "../core/routing.mjs";
-import { changeDelivery, changeIntegration } from "../core/github-prs.mjs";
+import { changeDelivery, changeIntegration } from "../core/delivery-evidence.mjs";
 import { validateChange, validateWorkflow } from "../core/state-schema.mjs";
 import { collaborationCatalog, deliveryTarget, repository, routedRecord } from "../core/repository.mjs";
 

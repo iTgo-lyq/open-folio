@@ -18,6 +18,8 @@ const resourcePaths = [
   validatorPath,
   schemaPath,
   `${skillPath}/scripts/core/routing.mjs`,
+  `${skillPath}/scripts/core/git-platforms.mjs`,
+  `${skillPath}/scripts/platforms/github.mjs`,
   `${skillPath}/scripts/prototype/hooks.mjs`,
   `${skillPath}/scripts/prototype/contract.mjs`,
   `${skillPath}/scripts/prototype/source.mjs`,

@@ -122,6 +122,12 @@ test("provider secrets cannot be serialized or inspected; URLs and registry are 
     githubRepositoryName("https://github.com/demo/work.git"),
     "demo/work",
   );
+  assert.deepEqual(
+    providers
+      .get("github")
+      .parseRepositoryUrl("git@github.com:Demo/Work.git", { gitRemote: true }),
+    { fullName: "demo/work" },
+  );
   for (const value of [
     "https://github.com@else.test/demo/work",
     "https://github.com/demo/work?q=1",

@@ -42,6 +42,28 @@ function materialAt(data: Workbench, q: Query) {
   return change && currentMaterial(changeMaterials(change, data.documents), q);
 }
 
+export function linkedDocumentRevision(q: Query) {
+  return /^[a-f0-9]{40}(?:[a-f0-9]{24})?$/.test(q.documentRevision ?? "")
+    ? q.documentRevision
+    : null;
+}
+
+export function linkedChangeRefresh(q: Query, data: Workbench) {
+  if (q.m !== "changes" || !q.c) return null;
+  const expected = linkedDocumentRevision(q);
+  const source = data.documentStorage;
+  if (!expected && (!source?.commit || source.message)) return null;
+  const material = materialAt(data, q);
+  const missing =
+    !material ||
+    (!!material.file && !material.document) ||
+    (!!q.doc && !data.documents.some((doc) => doc.id === q.doc));
+  return missing ||
+    (expected && (source?.commit !== expected || source.message))
+    ? { missing, expected }
+    : null;
+}
+
 export function repairReadingLocation(
   q: Query,
   next: Workbench,
