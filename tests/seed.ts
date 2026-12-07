@@ -284,7 +284,7 @@ export async function seed() {
         ? record.closure.archive!.path!
         : record.status === "cancelled"
           ? `docs/project/archive/${record.cancellation!.at.slice(0, 10)}-${record.id}`
-        : `docs/project/changes/${record.id}`;
+          : `docs/project/changes/${record.id}`;
     await f.put(
       `${dir}/change.json`,
       JSON.stringify(
@@ -318,7 +318,48 @@ export async function seed() {
       );
       await f.put(
         `${dir}/research.md`,
-        "# 阅读体验调查\n\n附加 Markdown 文档可以通过材料链接直接阅读。",
+        `# 阅读体验调查
+
+附加 Markdown 文档可以通过材料链接直接阅读。
+
+## 部署拓扑
+
+\`\`\`mermaid
+flowchart
+  Browser["桌面 Web / 嵌入页"] -->|"入口<br/>/api/apps"| Edge
+  Edge -->|"直通 HTTP/WS"| Local["独立服务<br/>service.runtime"]
+  Edge -->|"RPC/HTTP"| API["业务接口<br/>service.api"]
+  subgraph Runtime["独立实例"]
+    Gateway["网关<br/>鉴权 / 路由"]
+    Worker["用户进程"]
+    Gateway -->|"本机代理"| Worker
+    Worker -->|"loopback /internal/{rpc,llm,sandbox}"| Gateway
+  end
+  Runtime <-->|"跨实例单跳转发"| Peer["同服务其他实例"]
+  Gateway <-->|"RPC（服务发现 + ACL）"| API
+  Gateway -->|"流式 SSE 直连"| Model["模型服务"]
+  Gateway <-->|"数据库租约"| State["状态数据库<br/>会话 / 事件 / 租约"]
+  Worker <-->|"会话与数据"| State
+  Gateway <-->|"同步 & 预签名"| Storage["对象存储"]
+\`\`\`
+
+\`\`\`mermaid
+flowchart LR
+  Start --> Next
+  Start --o Circle
+  Start --x Cross
+  linkStyle 0 stroke:#2b6cb0,stroke-width:3px
+\`\`\`
+
+\`\`\`mermaid
+flowchart LR
+  Broken["缺失节点结束符"
+\`\`\`
+
+\`\`\`text
+flowchart LR
+  Plain --> Text
+\`\`\``,
       );
       await symlink("missing-review.md", join(f.author, dir, "review.md"));
       await f.put(
@@ -376,12 +417,19 @@ export async function seed() {
   );
   f.commit();
   await f.register(Object.fromEntries(records.map((r) => [r.id, r.branch])));
-  for (const record of records.filter(record => record.status === "cancelled")) {
+  for (const record of records.filter(
+    (record) => record.status === "cancelled",
+  )) {
     const path = `docs/project/changes/${record.id}/change.json`;
     const entry = JSON.parse(f.git(["show", `HEAD:${path}`]));
-    await f.put(path, JSON.stringify({
-      ...entry, status: "cancelled", cancellation: record.cancellation,
-    }));
+    await f.put(
+      path,
+      JSON.stringify({
+        ...entry,
+        status: "cancelled",
+        cancellation: record.cancellation,
+      }),
+    );
   }
   f.commit();
   const snapshot = await f.store.refresh(project, DEFAULT_LIMITS);
