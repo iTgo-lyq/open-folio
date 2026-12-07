@@ -29,6 +29,32 @@
     },
   };
 
+  function openFlowchartArrowheads(svg) {
+    for (const marker of svg.querySelectorAll("marker[id]")) {
+      const point = /-point(?:Start|End)(-margin)?(?:_.+)?$/.exec(marker.id);
+      if (!point) continue;
+
+      marker.setAttribute("viewBox", "0 0 11 10");
+      marker.setAttribute("markerWidth", "11");
+      marker.setAttribute("markerHeight", "10");
+      marker.setAttribute("refX", "8.5");
+      marker.setAttribute("refY", "5");
+      marker.setAttribute("orient", "auto-start-reverse");
+
+      const arrow = svg.ownerDocument.createElementNS(svg.namespaceURI, "path");
+      const stroke = marker.firstElementChild?.getAttribute("stroke");
+      if (stroke) arrow.setAttribute("stroke", stroke);
+      // The margin marker covers the 4px Mermaid reserves at a pointed end.
+      const shaft = point[1] ? " M4.5 5 H8.5" : "";
+      arrow.setAttribute("d", "M1.5 1.5 L8.5 5 L1.5 8.5" + shaft);
+      arrow.setAttribute("fill", "none");
+      arrow.setAttribute("stroke-width", "1.25");
+      arrow.setAttribute("stroke-linecap", "round");
+      arrow.setAttribute("stroke-linejoin", "round");
+      marker.replaceChildren(arrow);
+    }
+  }
+
   async function render(source, theme) {
     if (!source.trim() || source.length > maxTextSize) return null;
     const mermaid = globalThis.mermaid;
@@ -56,13 +82,22 @@
           stroke: ${palette.clusterBorder};
           filter: none;
         }
+        .flowchart-link.edge-thickness-normal {
+          stroke-width: 1.28px;
+          stroke-linecap: round;
+          stroke-linejoin: round;
+        }
       `,
     });
-    const { svg } = await mermaid.render("openfolio-diagram", source);
+    const { svg, diagramType } = await mermaid.render(
+      "openfolio-diagram",
+      source,
+    );
     const result = new DOMParser().parseFromString(svg, "image/svg+xml");
     const root = result.documentElement;
     if (root.localName !== "svg") return null;
     root.style.backgroundColor = palette.edgeLabelBackground;
+    if (diagramType.startsWith("flowchart")) openFlowchartArrowheads(root);
 
     // Mermaid sizes its inline SVG to its parent. An image needs intrinsic dimensions.
     const viewBox = root.getAttribute("viewBox")?.split(/\s+/).map(Number);

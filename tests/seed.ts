@@ -325,7 +325,7 @@ export async function seed() {
 ## 部署拓扑
 
 \`\`\`mermaid
-flowchart LR
+flowchart
   Browser["桌面 Web / 嵌入页"] -->|"入口<br/>/api/apps"| Edge
   Edge -->|"直通 HTTP/WS"| Local["独立服务<br/>service.runtime"]
   Edge -->|"RPC/HTTP"| API["业务接口<br/>service.api"]
@@ -341,6 +341,14 @@ flowchart LR
   Gateway <-->|"数据库租约"| State["状态数据库<br/>会话 / 事件 / 租约"]
   Worker <-->|"会话与数据"| State
   Gateway <-->|"同步 & 预签名"| Storage["对象存储"]
+\`\`\`
+
+\`\`\`mermaid
+flowchart LR
+  Start --> Next
+  Start --o Circle
+  Start --x Cross
+  linkStyle 0 stroke:#2b6cb0,stroke-width:3px
 \`\`\`
 
 \`\`\`mermaid
