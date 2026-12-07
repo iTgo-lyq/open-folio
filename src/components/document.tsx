@@ -30,6 +30,7 @@ import {
 import type { DocumentRef } from "@/lib/model";
 import { useWorkspace } from "./context";
 import { reportSharedResourceFailure } from "./api";
+import { MermaidDiagram } from "./mermaid-diagram";
 import styles from "./document.module.css";
 export function Empty({
   title,
@@ -190,6 +191,31 @@ export function Markdown({
         remarkPlugins={[remarkGfm, remarkHeadings]}
         skipHtml
         components={{
+          pre: ({ node, children, ...props }) => {
+            const code = node?.children[0];
+            if (
+              code?.type === "element" &&
+              code.tagName === "code" &&
+              Array.isArray(code.properties.className) &&
+              code.properties.className.includes("language-mermaid")
+            ) {
+              const source = code.children
+                .map((part) => (part.type === "text" ? part.value : ""))
+                .join("");
+              return (
+                <MermaidDiagram
+                  key={source}
+                  source={source}
+                  renderImage={(src) => (
+                    <DocumentImage src={src} alt="Mermaid 图表" />
+                  )}
+                >
+                  <pre {...props}>{children}</pre>
+                </MermaidDiagram>
+              );
+            }
+            return <pre {...props}>{children}</pre>;
+          },
           a: ({ href, children }) => {
             const link = resolveDocumentLink(document.path, href ?? "");
             const content = (
