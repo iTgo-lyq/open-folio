@@ -56,6 +56,46 @@
   border-radius: 10px;
   box-shadow: inset 0 0 0 0.5px var(--of-border-strong);
 }
+.diagram {
+  margin: 1.25em 0;
+  min-width: 0;
+  color: var(--of-text-2);
+}
+.diagramCanvas,
+.diagramLoading {
+  display: grid;
+  justify-items: center;
+  border: 1px solid var(--of-border);
+  border-radius: var(--of-radius-lg);
+  background: var(--of-bg-subtle);
+}
+.diagramCanvas {
+  padding: 12px;
+}
+.diagramCanvas button img {
+  margin: 0;
+}
+.diagramLoading {
+  padding: 24px;
+  font-size: 13px;
+}
+.diagramSource {
+  margin-top: 6px;
+  font-size: 13px;
+}
+.diagramSource summary {
+  width: fit-content;
+  cursor: pointer;
+}
+.diagramRenderer {
+  position: fixed;
+  top: 0;
+  left: -10000px;
+  width: 960px;
+  height: 1px;
+  border: 0;
+  visibility: hidden;
+}
 .imageTrigger {
   display: block;
   max-width: 100%;
