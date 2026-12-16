@@ -4,7 +4,7 @@
 
 - 本仓库维护 OpenFolio 与 SpecTrail 研发工作流工具，运行环境要求 Node.js 20+ 与 Git，依赖管理使用 `pnpm`。
 - 协作分支为 `develop`，发布分支为 `master`；隔离开发与探索使用同级 worktree 目录 `../<项目名>-worktrees/<change|spike>-<id>`。
-- 核心设计与契约文档位于 `docs/`：[architecture-v2.md](docs/architecture-v2.md)、[config-demos.md](docs/config-demos.md)、[cli-io.zh.md](docs/cli-io.zh.md)、[cli-help.zh.md](docs/cli-help.zh.md)。代码实现与设计文档须保持同步一致。
+- 核心设计与契约文档位于 `docs/project/specs/spec-trail/`：[spec.md](docs/project/specs/spec-trail/spec.md)、[config-demos.md](docs/project/specs/spec-trail/config-demos.md)、[cli-io.zh.md](docs/project/specs/spec-trail/cli-io.zh.md)、[cli-help.zh.md](docs/project/specs/spec-trail/cli-help.zh.md)。代码实现与规格文档须保持同步一致。
 
 ## 工作流
 
@@ -21,4 +21,4 @@
 
 - **平台适配可扩展**：PR 平台交互（查询 PR 状态、切换草稿/非草稿等）必须收敛在独立的平台适配层接口中，禁止将 GitHub 特定逻辑散落到主流程代码；默认提供 GitHub 适配实现（可按需调用本机平台 CLI 或 HTTP API，不强限零 HTTP 依赖），确保下游 fork 本仓库时可方便替换或扩展为 GitLab、企业内部代码平台等其他基建。
 - **产物精简自包含**：CLI 打包为未混淆的单文件 `.agents/skills/spec-trail/cli.mjs`（保持干净行级 diff 与可审计性），控制依赖规模，避免引入无必要的重型依赖。
-- **接口与文档一致**：命令默认输出紧凑纯文本并支持 `--json`，所有输出路径统一使用相对路径；命令面、结构化错误体与 `--help` 文案须与 `docs/cli-io.zh.md`、`docs/cli-help.zh.md` 及 `skill/SKILL.md` 保持一致。
+- **接口与文档一致**：命令默认输出紧凑纯文本并支持 `--json`，所有输出路径统一使用相对路径；命令面、结构化错误体与 `--help` 文案须与 `docs/project/specs/spec-trail/cli-io.zh.md`、`docs/project/specs/spec-trail/cli-help.zh.md` 及 `skill/SKILL.md` 保持一致。

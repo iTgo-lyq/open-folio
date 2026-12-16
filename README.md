@@ -6,10 +6,7 @@
 - `.agents/skills/spec-trail/`：对外分发产物目录（纯英文技能文档 + 单文件自包含 `cli.mjs`）。
 - `packages/core/`：`@open-folio/core` 核心领域模型、Schema 校验、Git/锁/同步引擎与可扩展 PR 平台适配层（`src/platform/`）。
 - `packages/cli/`：`@open-folio/cli` 全部 22 个子命令实现与参数/`--help`/格式化层。
-- `docs/architecture-v2.md`：工作流模型与文件约定。
-- `docs/config-demos.md`：4 份配置文件与状态 JSON 示例（`workflow.json`、`topic.json`、`change.json`、`spike.json`）。
-- `docs/cli-io.zh.md`：CLI 输入输出设计。
-- `docs/cli-help.zh.md`：CLI 顶层与全部子命令 `--help` 输出设计。
+- `docs/project/specs/spec-trail/spec.md`：SpecTrail 能力规格入口（工作流模型、文件约定、分发架构，并引用同目录附属契约 `config-demos.md`、`cli-io.zh.md`、`cli-help.zh.md`）。
 
 ## 工具命令
 
