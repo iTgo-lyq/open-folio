@@ -1,0 +1,67 @@
+name: SpecTrail PR
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, edited, ready_for_review]
+
+permissions:
+  contents: read
+  pull-requests: read
+
+concurrency:
+  group: spec-trail-pr-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  archive:
+    name: SpecTrail archive
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Require a source branch in this repository
+        if: github.event.pull_request.head.repo.id != github.event.repository.id
+        run: |
+          echo 'SpecTrail requires a registered branch in the code repository.' >&2
+          exit 1
+
+      - name: Check out trusted validator and workflow config
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          fetch-depth: 0
+          path: trusted
+
+      - name: Fetch base and head refs for offline diff checks
+        env:
+          BASE_BRANCH: ${{ github.base_ref }}
+          HEAD_BRANCH: ${{ github.head_ref }}
+        run: |
+          git -C trusted fetch --no-tags origin \
+            "refs/heads/${BASE_BRANCH}:refs/remotes/origin/${BASE_BRANCH}" \
+            "refs/heads/${HEAD_BRANCH}:refs/remotes/origin/${HEAD_BRANCH}"
+          git -C trusted config --unset-all http.https://github.com/.extraheader || true
+
+      - name: Check out independent document repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: iTgo-lyq/open-folio-docs
+          ref: main
+          path: trusted/.spectrail/docs
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "24"
+
+      - name: Verify SpecTrail archive gate
+        working-directory: trusted
+        env:
+          PR_URL: ${{ github.event.pull_request.html_url }}
+          HEAD_BRANCH: ${{ github.head_ref }}
+          BASE_BRANCH: ${{ github.base_ref }}
+        run: |
+          node .agents/skills/spec-trail/cli.mjs ci check-pr \
+            --pr-url "$PR_URL" \
+            --head-branch "$HEAD_BRANCH" \
+            --base-branch "$BASE_BRANCH"
