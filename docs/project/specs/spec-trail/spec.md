@@ -1,6 +1,6 @@
-# OpenFolio / SpecTrail v2 Architecture & Conventions
+# SpecTrail 工作流与 CLI 契约
 
-本文件固定 OpenFolio / SpecTrail v2已确认的工作流模型、文件约定、JSON Schema、Skill 分发管道与 CLI 命令面。v2 为全新重构，**不兼容旧版单仓模式与旧版原型托管体系**。当前阶段先打磨主流程 Skill 与 CLI 设计，专家 Skill 体系待主流程跑通后再补。
+本文件定义 SpecTrail v2 已确认的工作流模型、文件约定、JSON Schema、Skill 分发管道与 CLI 契约。附属参考文件：[config-demos.md](./config-demos.md)、[cli-io.zh.md](./cli-io.zh.md)、[cli-help.zh.md](./cli-help.zh.md)。
 
 ## 1. 工作流模型
 
@@ -21,7 +21,7 @@
    - **严禁直接合入集成分支**；结论转入 Change 正式落地时，Spike 分支代码仅供参考、严禁照搬或直接复用，须按正式工程标准重新评估实现方案。原型不再维护独立托管系统，直接**截图留档**在 `spikes/<id>/assets/`。
    - 无论定型转正还是证伪废弃，结束时一律归档至 `archive/spikes/` 并清理分支与 worktree。
 4. **`Specs`**（代码仓 `<specsPath>/<capability-path>/spec.md`，路径在 `workflow.json.specsPath` 配置）
-   - 面向 Agent 的高密度长期契约、业务口径、并发/权限不变量与真实历史坑点（静态现状）；每次同步须主动删改过期旧口径，防只增不减。
+   - 面向 Agent 的高密度长期契约、业务口径、并发/权限不变量与真实历史坑点（静态现状）；每个能力节点的入口文件名固定为 `spec.md`（禁止随意命名替代），其余中间目录仅作命名空间且不建占位文件，附属文档与配图由对应 `spec.md` 相对引用；每次同步须主动删改过期旧口径，防只增不减。
 5. **`Trail`**（独立文档仓 `.spectrail/docs/` 下每个 Topic / Change / Spike 对应的过程目录）
    - 承载某项工作的动态过程现场（状态 JSON、需求/技术/计划、调研笔记、原型截图等），与代码仓静态 `Specs` 彻底隔离；换人接手时查看对应 Trail 目录即可无缝衔接，结束后整体移入 `archive/`。
 
@@ -70,7 +70,7 @@ archive/                       # YYYY-MM-DD 统一使用北京时间（UTC+8）�
 
 ## 3. 核心 JSON Schema（`schemaVersion: 2`）
 
-完整 JSON 示例与字段说明见 [docs/config-demos.md](./config-demos.md)。关键设计原则：
+完整 JSON 示例与字段说明见 [config-demos.md](./config-demos.md)。关键设计原则：
 - `workflow.json`：`openfolioUrl` 与 `specsPath` 为必填项，独立文档仓固定检出到 `.spectrail/docs`（仅支持独立文档仓模式）。
 - `change.json` 仅保留标识、层级/依赖/关联 Spike 关系、分支、阶段、4 态 `status`（`active` / `archived` / `merged` / `cancelled`）、`pr` URL 及可选 `previousPrs`/`types`/`urgency`/`cancelReason`；不存 `archive` 嵌套对象（无需 `codeCommit`/`path`）、时间戳、`tasks`、`specs`、`review`/`acceptance`。
 - `topic.json`：`branch` 可选（默认省略，沿用 `integrationBranch`；启用 `--branch` 时为 `topic/<id>`），`prs` 仅在启用独立分支时存批次 PR URL 字符串数组，不存时间戳。
@@ -81,9 +81,9 @@ archive/                       # YYYY-MM-DD 统一使用北京时间（UTC+8）�
 - **源码权威**：仓库根 `skill/` 目录中英双语同目录维护（`*.md` 英文 + `*.zh.md` 中文），不直接对外分发。
 - **对外分发**：`pnpm build:skill` 全量同步构建到 `.agents/skills/spec-trail/`，剔除所有 `*.zh.md` 只保留纯英文对外版，并将 CLI 打包为未混淆的单文件自包含 `.agents/skills/spec-trail/cli.mjs`（保留清晰行级 diff 与可审计性）。
 
-## 5. CLI 命令面设计（设计中）
+## 5. CLI 命令面与契约
 
-详细输入输出规范见 [docs/cli-io.zh.md](./cli-io.zh.md)。调用入口：`node .agents/skills/spec-trail/cli.mjs <command> ...`。PR 平台交互统一收敛在独立的平台适配层接口（默认提供 GitHub 实现，可基于本机 CLI 或 HTTP API），避免将 GitHub 逻辑耦合到主流程，便于下游 fork 替换为 GitLab 或企业内部基建。除 `version`、`--help`、纯离线门禁与 `pre-push` 放行路径外，所有命令执行前均带本地目录锁自动快进同步远端文档仓（离线/认证失败时只读 `status` 降级、写命令退出码 1）；若远端修改了当前目标 Trail（含上游父项），`status` 高亮提醒、写命令与 `pre-push` 直接退出码 1 阻断交由 Agent 核对。
+详细输入输出规范见 [cli-io.zh.md](./cli-io.zh.md)，全部顶层与子命令 `--help` 契约见 [cli-help.zh.md](./cli-help.zh.md)。调用入口：`node .agents/skills/spec-trail/cli.mjs <command> ...`。PR 平台交互统一收敛在独立的平台适配层接口（默认提供 GitHub 实现，可基于本机 CLI 或 HTTP API），避免将 GitHub 逻辑耦合到主流程，便于下游 fork 替换为 GitLab 或企业内部基建。除 `version`、`--help`、纯离线门禁与 `pre-push` 放行路径外，所有命令执行前均带本地目录锁自动快进同步远端文档仓（离线/认证失败时只读 `status` 降级、写命令退出码 1）；若远端修改了当前目标 Trail（含上游父项），`status` 高亮提醒、写命令与 `pre-push` 直接退出码 1 阻断交由 Agent 核对。
 
 ### A. Agent 引导与查询（默认紧凑纯文本，支持 `--json`）
 
