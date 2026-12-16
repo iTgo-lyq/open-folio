@@ -8,10 +8,10 @@
 - 运行环境要求 Node.js 20+ 与 Git，依赖管理使用 `pnpm` Monorepo。
 - 本仓库研发遵循 `spec-trail` skill。
 
-## SpecTrail 维护与分发
+## Skills 维护与分发
 
-- `skill/` 为技能文档源码（中英双语 `*.md` 与 `*.zh.md` 同目录同步维护，不直接对外分发）。每次修改 `skill/` 后，须运行 `pnpm token-report`（`gpt-tokenizer` / `o200k_base`）并在交付说明中报告精确 token 变化，交付前自检删减重复、防御性及无必要的兼容表述。
-- `.agents/skills/spec-trail/` 为对外分发与公开安装目录：修改 `skill/` 或 CLI 后运行 `pnpm build:skill` 全量构建（剔除 `*.zh.md`，仅保留纯英文文档、自动生成的 `version.json` 与未混淆单文件自包含 `cli.mjs`）。
+- `skills/<name>/` 为技能文档源码（中英双语 `*.md` 与 `*.zh.md` 同目录同步维护，不直接对外分发）。每次修改 `skills/` 后，须运行 `pnpm token-report`（`gpt-tokenizer` / `o200k_base`）并在交付说明中报告精确 token 变化，交付前自检删减重复、防御性及无必要的兼容表述。
+- `.agents/skills/<name>/` 为对外分发与公开安装目录：修改 `skills/` 或 CLI 后运行 `pnpm build:skill` 全量构建（剔除 `*.zh.md`，仅保留纯英文文档；其中 `spec-trail` 另生成 `version.json` 与未混淆单文件自包含 `cli.mjs`）。
 - **版本真源与发布**：仅根 `package.json` 维护项目版本号（唯一真源）。
   - **大/中版本主动升版**：涉及**不兼容更新**时主动将主版本号（major）+1，涉及**较大功能特性**时主动将次版本号（minor）+1，并运行 `pnpm build:skill` 同步分发产物。
   - **日常补丁自动 +1 与发布**：日常修复与小改动无需手动改版本；发起 `develop -> master` 发版 PR 前执行 `pnpm release:prepare`（若根 `package.json` 未高于最新 `v*` Tag，则自动补丁号 `+1` 并重建 `.agents/skills/spec-trail/`）。合入 `master` 后由 `.github/workflows/release.yml` 自动校验、打 `v<version>` Tag 并发布 GitHub Release。
@@ -20,4 +20,4 @@
 
 - **平台适配可扩展**：PR 平台交互必须收敛在独立的平台适配层接口中，禁止将 GitHub 特定逻辑散落到主流程，确保下游 fork 可方便替换为 GitLab 或企业内部平台（默认提供 GitHub 适配实现，不强限零 HTTP 依赖）。
 - **产物精简自包含**：CLI 打包为未混淆单文件 `.agents/skills/spec-trail/cli.mjs`（保持干净行级 diff 与可审计性），控制依赖规模，避免引入无必要的重型依赖。
-- **接口与契约一致**：命令默认输出紧凑纯文本并支持 `--json`，所有输出路径统一使用相对路径，与对应 Specs 及 `skill/SKILL.md` 保持一致。
+- **接口与契约一致**：命令默认输出紧凑纯文本并支持 `--json`，所有输出路径统一使用相对路径，与对应 Specs 及 `skills/spec-trail/SKILL.md` 保持一致。

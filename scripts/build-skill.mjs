@@ -4,11 +4,9 @@ import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
-const SRC_SKILL = join(ROOT, "skill");
-const DIST_SKILL = join(ROOT, ".agents/skills/spec-trail");
-const TMP_SKILL = join(ROOT, `.agents/skills/.spec-trail.tmp-${process.pid}-${Date.now()}`);
+const SRC_SKILLS_ROOT = join(ROOT, "skills");
+const DIST_SKILLS_ROOT = join(ROOT, ".agents/skills");
 const CLI_ENTRY = join(ROOT, "packages/cli/src/index.ts");
-const CLI_OUT = join(TMP_SKILL, "cli.mjs");
 
 // Root package.json is the sole version source of truth.
 const pkg = JSON.parse(readFileSync(join(ROOT, "package.json"), "utf8"));
@@ -17,71 +15,103 @@ if (typeof pkg.version !== "string" || !/^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?$/
   process.exit(1);
 }
 
-// Build in temporary directory first so failures never wipe out the existing working distribution bundle.
-mkdirSync(TMP_SKILL, { recursive: true });
-const copiedFiles = [];
+if (!existsSync(SRC_SKILLS_ROOT)) {
+  console.error("Missing skills/ source directory.");
+  process.exit(1);
+}
 
-function copySkillFiles(srcDir, dstDir) {
+const skillNames = readdirSync(SRC_SKILLS_ROOT, { withFileTypes: true })
+  .filter((entry) => entry.isDirectory() && !entry.name.startsWith("."))
+  .map((entry) => entry.name)
+  .sort((a, b) => a.localeCompare(b));
+
+if (skillNames.length === 0) {
+  console.error("No skill directories found under skills/.");
+  process.exit(1);
+}
+
+function copySkillFiles(srcDir, dstDir, rootTmp, copiedFiles) {
   for (const entry of readdirSync(srcDir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
     const srcPath = join(srcDir, entry.name);
     const dstPath = join(dstDir, entry.name);
     if (entry.isDirectory()) {
       mkdirSync(dstPath, { recursive: true });
-      copySkillFiles(srcPath, dstPath);
+      copySkillFiles(srcPath, dstPath, rootTmp, copiedFiles);
     } else if (entry.isFile()) {
       if (entry.name.endsWith(".zh.md") || entry.name === "version.json") continue;
       copyFileSync(srcPath, dstPath);
-      copiedFiles.push(relative(TMP_SKILL, dstPath));
+      copiedFiles.push(relative(rootTmp, dstPath));
     }
   }
 }
 
-try {
-  copySkillFiles(SRC_SKILL, TMP_SKILL);
+mkdirSync(DIST_SKILLS_ROOT, { recursive: true });
 
-  // Generate distribution version.json directly from root package.json.
-  writeFileSync(join(TMP_SKILL, "version.json"), `${JSON.stringify({ version: pkg.version }, null, 2)}\n`, "utf8");
-  copiedFiles.push("version.json");
-  copiedFiles.sort();
+for (const skillName of skillNames) {
+  const srcSkill = join(SRC_SKILLS_ROOT, skillName);
+  const distSkill = join(DIST_SKILLS_ROOT, skillName);
+  const tmpSkill = join(DIST_SKILLS_ROOT, `.${skillName}.tmp-${process.pid}-${Date.now()}`);
+  const copiedFiles = [];
 
-  await build({
-    entryPoints: [CLI_ENTRY],
-    outfile: CLI_OUT,
-    bundle: true,
-    platform: "node",
-    target: "node20",
-    format: "esm",
-    charset: "utf8",
-    minify: false,
-    define: {
-      __SPECTRAIL_VERSION__: JSON.stringify(pkg.version),
-    },
-    banner: {
-      js: "#!/usr/bin/env node",
-    },
-  });
+  mkdirSync(tmpSkill, { recursive: true });
 
-  chmodSync(CLI_OUT, 0o755);
-
-  // Swap staged build into place cleanly.
-  const backupDir = `${DIST_SKILL}.old-${process.pid}-${Date.now()}`;
-  const hadOld = existsSync(DIST_SKILL);
-  if (hadOld) renameSync(DIST_SKILL, backupDir);
   try {
-    renameSync(TMP_SKILL, DIST_SKILL);
-    if (hadOld) rmSync(backupDir, { recursive: true, force: true });
-  } catch (swapErr) {
-    if (hadOld && existsSync(backupDir) && !existsSync(DIST_SKILL)) {
-      renameSync(backupDir, DIST_SKILL);
-    }
-    throw swapErr;
-  }
-} catch (err) {
-  rmSync(TMP_SKILL, { recursive: true, force: true });
-  throw err;
-}
+    copySkillFiles(srcSkill, tmpSkill, tmpSkill, copiedFiles);
 
-const cliBytes = statSync(join(DIST_SKILL, "cli.mjs")).size;
-console.log(
-  `Built .agents/skills/spec-trail (v${pkg.version}): ${copiedFiles.length} skill files [${copiedFiles.join(", ")}] + cli.mjs (${(cliBytes / 1024).toFixed(1)} KB)`,
-);
+    const hasCli = skillName === "spec-trail";
+    if (hasCli) {
+      // Generate distribution version.json directly from root package.json.
+      writeFileSync(join(tmpSkill, "version.json"), `${JSON.stringify({ version: pkg.version }, null, 2)}\n`, "utf8");
+      copiedFiles.push("version.json");
+
+      const cliOut = join(tmpSkill, "cli.mjs");
+      await build({
+        entryPoints: [CLI_ENTRY],
+        outfile: cliOut,
+        bundle: true,
+        platform: "node",
+        target: "node20",
+        format: "esm",
+        charset: "utf8",
+        minify: false,
+        define: {
+          __SPECTRAIL_VERSION__: JSON.stringify(pkg.version),
+        },
+        banner: {
+          js: "#!/usr/bin/env node",
+        },
+      });
+      chmodSync(cliOut, 0o755);
+    }
+
+    copiedFiles.sort();
+
+    // Swap staged build into place cleanly.
+    const backupDir = `${distSkill}.old-${process.pid}-${Date.now()}`;
+    const hadOld = existsSync(distSkill);
+    if (hadOld) renameSync(distSkill, backupDir);
+    try {
+      renameSync(tmpSkill, distSkill);
+      if (hadOld) rmSync(backupDir, { recursive: true, force: true });
+    } catch (swapErr) {
+      if (hadOld && existsSync(backupDir) && !existsSync(distSkill)) {
+        renameSync(backupDir, distSkill);
+      }
+      throw swapErr;
+    }
+
+    if (hasCli) {
+      const cliBytes = statSync(join(distSkill, "cli.mjs")).size;
+      console.log(
+        `Built .agents/skills/${skillName} (v${pkg.version}): ${copiedFiles.length} skill files [${copiedFiles.join(", ")}] + cli.mjs (${(cliBytes / 1024).toFixed(1)} KB)`,
+      );
+    } else {
+      console.log(
+        `Built .agents/skills/${skillName}: ${copiedFiles.length} skill files [${copiedFiles.join(", ")}]`,
+      );
+    }
+  } catch (err) {
+    rmSync(tmpSkill, { recursive: true, force: true });
+    throw err;
+  }
+}
