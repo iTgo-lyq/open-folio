@@ -1,0 +1,11 @@
+{
+  "schemaVersion": 2,
+  "integrationBranch": "develop",
+  "releaseBranch": "master",
+  "openfolioUrl": "http://127.0.0.1:11117",
+  "specsPath": "docs/project/specs",
+  "documentRepo": {
+    "repository": "https://github.com/iTgo-lyq/open-folio-docs.git",
+    "branch": "main"
+  }
+}
