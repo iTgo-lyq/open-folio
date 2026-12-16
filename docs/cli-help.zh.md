@@ -274,7 +274,7 @@ $ cli change stage --help
   cli change stage [--id <id>] --to <discuss|execute|accept> [选项]
 
 说明:
-  - discuss -> execute：校验已 handoff、且 Trail 目录下存在至少一份过程资料或外部文档留痕（不强制固定文件名；不阻塞并行开发）
+  - discuss -> execute：校验已通过 handoff 绑定独立 worktree、且 Trail 目录下存在至少一份非空过程资料或外部文档留痕（不强制固定文件名；不阻塞并行开发）
   - execute -> accept：父 Change 要求全部直接子 Change 为 merged 或 cancelled
   - accept -> execute/discuss：验收打回或修复时自然回流
   - archive -> execute/discuss：按末尾 -<id> 匹配唯一 status === "archived" 记录，要求无同名活跃项且平台 PR 未合入；先将 PR 转回草稿，再移回 changes/<id>/、恢复 active 并发布文档仓
@@ -304,7 +304,7 @@ $ cli change register-pr --help
 ```text
 $ cli change archive --help
 
-校验处于 active + accept、分支匹配且代码工作区干净并已推送远端、全部 dependsOn 均为 merged、无活跃关联 Spike、已登记 PR URL；按北京时间（UTC+8）日期移入 archive/changes/YYYY-MM-DD-<id>/（status: "archived"）、发布文档仓并将 PR 自动转为非草稿。
+校验处于 active + accept、全部直接子项均已闭环、分支匹配且代码工作区干净并已推送远端、全部 dependsOn 最新状态均为 merged、无活跃关联 Spike、已登记 PR URL；按北京时间（UTC+8）日期移入 archive/changes/YYYY-MM-DD-<id>/（status: "archived"）、发布文档仓并将 PR 自动转为非草稿。
 
 用法:
   cli change archive [--id <id>] [选项]
@@ -325,7 +325,7 @@ $ cli change cancel --help
 
 选项:
   --id <id>            Change id（在 change/<id> 工作区可省略）
-  --mode <值>          必填：delete（未合入业务仓代码且已登记 PR 已关闭时直接删除）| keep（归档留存）
+  --mode <值>          必填：delete（未合入业务仓代码且已登记 PR 含 previousPrs 均已关闭时直接删除）| keep（归档留存）
   --reason <文本>      --mode keep 时必填：取消原因（写入 cancelReason）
   --json               以 JSON 格式输出
   -h, --help           显示帮助
@@ -355,7 +355,7 @@ $ cli spike --help
 ```text
 $ cli spike start --help
 
-切出探索分支 spike/<id> 与同级 worktree（../<项目名>-worktrees/spike-<id>）：前置要求当前文档仓干净且已推送；校验不与活跃项重名且本地/远端无同名 spike/<id> 历史分支，仅写 spike.json（及同步更新关联 Change 的 spikes，不建占位正文）并自动提交推送至远端后再初始化探索工作区（远端建分支后若后续失败自动条件回滚）。
+切出探索分支 spike/<id> 与同级 worktree（../<项目名>-worktrees/spike-<id>）：前置要求当前文档仓干净且已推送；校验不与活跃项重名且本地/远端无同名 spike/<id> 历史分支；先建分支与 worktree，再写 spike.json（及同步更新关联 Change 的 spikes，不建占位正文）并自动提交推送远端，最后初始化探索工作区文档仓（任一步失败自动清理与条件回滚）。
 
 用法:
   cli spike start --id <id> --title <文本> [选项]
@@ -481,7 +481,7 @@ $ cli hook pre-push --help
 ```text
 $ cli hook pre-commit --help
 
-校验暂存区 .spectrail/workflow.json 合法性，并拦截误暂存 .spectrail/docs/（保留 GIT_INDEX_FILE）。
+校验暂存区 .spectrail/workflow.json 合法性，拦截误删 workflow.json 与误暂存 .spectrail/docs/（保留 GIT_INDEX_FILE）。
 
 用法:
   cli hook pre-commit [选项]

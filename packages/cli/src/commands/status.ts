@@ -1,0 +1,424 @@
+import { existsSync } from "node:fs";
+import { join } from "node:path";
+import {
+  DOCS_REL_DIR,
+  WORKFLOW_REL_PATH,
+  commitAndPushSingleArchiveMerge,
+  docPathToScope,
+  fetchBranch,
+  findAnyChange,
+  findAnyEntity,
+  getAheadBehind,
+  getDirtyEntries,
+  getRemoteBranchSha,
+  getRepoRoot,
+  inspectCodeRepo,
+  isArchivedRecordRelevantToFocus,
+  loadStore,
+  readWorkflowConfig,
+  resolveChangeTargetBranch,
+  revCount,
+  runGit,
+  syncDocRepo,
+  type ChangeState,
+  type CodeRepoInspection,
+  type CodeRepoState,
+  type DocScope,
+  type LoadedStore,
+  type StoredRecord,
+  type SyncDocResult,
+  type WorkflowConfig,
+} from "@open-folio/core";
+import { assertNoExtraPositionals, getBoolFlag, parseFlags } from "../args.js";
+import { inferBranchEntity, inferBranchScope, type CliRuntime, type CommandOutput } from "../context.js";
+import {
+  RECENT_LIMIT,
+  renderMissingDocOutput,
+  renderMissingWorkflowOutput,
+  renderStatusOutput,
+  type FocusRecord,
+  type PendingMergeItem,
+  type RecentMergedItem,
+} from "./status-render.js";
+
+const SETUP_GUIDE_PATH = ".agents/skills/spec-trail/references/setup.md";
+
+function buildDocPublishSuggestion(docDir: string, currentBranch: string | null, dirtyFiles: number): string {
+  if (dirtyFiles === 0) return "cli doc publish";
+  const branchScope = inferBranchScope(currentBranch);
+  if (branchScope) return 'cli doc publish -m "..."';
+  const dirty = getDirtyEntries(docDir);
+  const scopes = [
+    ...new Set(dirty.map((d) => docPathToScope(d.path)?.raw).filter((v): v is string => Boolean(v))),
+  ];
+  return scopes.length > 0
+    ? `cli doc publish --scope ${scopes.join(",")} -m "..."`
+    : 'cli doc publish --scope <范围> -m "..."';
+}
+
+function collectTargetScopes(docDir: string, branch: string | null, explicitId?: string): DocScope[] {
+  const targetScopes: DocScope[] = [];
+  const branchScope = inferBranchScope(branch);
+  if (branchScope) targetScopes.push(branchScope);
+  if (explicitId) {
+    const preStore = loadStore(docDir);
+    const found = findAnyEntity(preStore, explicitId);
+    if (found) {
+      targetScopes.push({
+        kind: found.kind,
+        target: found.dirName,
+        id: found.id,
+        explicitArchive: found.archived,
+        raw: `${found.kind}/${found.dirName}`,
+      });
+    }
+  }
+  return targetScopes;
+}
+
+async function reconcileArchivedPrs(
+  repoRoot: string,
+  docDir: string,
+  workflow: WorkflowConfig,
+  store: LoadedStore,
+  docSync: SyncDocResult,
+  runtime: CliRuntime,
+  actions: string[],
+): Promise<{ store: LoadedStore; pendingMerge: PendingMergeItem[]; autoMerged: string[] }> {
+  const pendingMerge: PendingMergeItem[] = [];
+  const autoMerged: string[] = [];
+  let docMutated = false;
+  // P1-12: Never attempt auto-merge writes when doc repo is offline or diverged.
+  const canAutoWriteMerge = docSync.state !== "unknown" && docSync.state !== "diverged";
+
+  for (const rec of store.archivedChanges.filter((c) => c.state.status === "archived")) {
+    const prUrl = rec.state.pr;
+    if (!prUrl) {
+      pendingMerge.push({ id: rec.id, dirName: rec.dirName, pr: "", prState: "UNKNOWN" });
+      continue;
+    }
+    try {
+      const prRes = await runtime.platform.getPrState(prUrl, { cwd: repoRoot });
+      if (prRes.state === "OPEN") {
+        pendingMerge.push({ id: rec.id, dirName: rec.dirName, pr: prUrl, prState: "OPEN" });
+      } else if (prRes.state === "MERGED") {
+        // P1-15: Verify PR headBranch matches change.branch when platform provides it.
+        if (prRes.headBranch && prRes.headBranch !== rec.state.branch) {
+          pendingMerge.push({ id: rec.id, dirName: rec.dirName, pr: prUrl, prState: "MISMATCH" });
+          actions.push(
+            `归档 Change \`${rec.id}\` 登记的 PR（${prUrl}）源分支为 \`${prRes.headBranch}\`，与 \`${rec.state.branch}\` 不一致，已跳过自动标记 \`merged\`，请核对 PR 链接。`,
+          );
+          continue;
+        }
+        if (!canAutoWriteMerge) {
+          pendingMerge.push({ id: rec.id, dirName: rec.dirName, pr: prUrl, prState: "MERGED_PENDING_SYNC" });
+          continue;
+        }
+        const pushOutcome = await commitAndPushSingleArchiveMerge(
+          docDir,
+          workflow.documentRepo.branch,
+          rec.relJsonPath,
+          rec.id,
+          prUrl,
+          `${rec.id}: mark merged after PR merge`,
+        );
+        if (pushOutcome.outcome === "merged") {
+          autoMerged.push(rec.id);
+          docMutated = true;
+        } else if (pushOutcome.outcome === "local_only") {
+          docMutated = true;
+          if (pushOutcome.warning) actions.push(pushOutcome.warning);
+          pendingMerge.push({ id: rec.id, dirName: rec.dirName, pr: prUrl, prState: "MERGED_LOCAL" });
+        } else if (pushOutcome.outcome !== "skipped_changed") {
+          if (pushOutcome.warning) actions.push(pushOutcome.warning);
+          pendingMerge.push({ id: rec.id, dirName: rec.dirName, pr: prUrl, prState: "MERGED_UNSYNCED" });
+        }
+      } else if (prRes.state === "CLOSED") {
+        actions.push(
+          `归档 Change \`${rec.id}\` 的 PR（${prUrl}）已关闭未合入，请重新登记 PR（\`cli change register-pr\`）、解归档（\`cli change stage\`）或取消（\`cli change cancel\`）。`,
+        );
+      }
+    } catch (err: unknown) {
+      pendingMerge.push({ id: rec.id, dirName: rec.dirName, pr: prUrl, prState: "UNKNOWN" });
+      actions.push(`无法查询归档 Change \`${rec.id}\` 的 PR 状态（${(err as Error).message}）。`);
+    }
+  }
+
+  let nextStore = store;
+  // P1-12: Refresh local docSync counters and store after any auto-merge commit so reported state stays accurate.
+  if (docMutated) {
+    nextStore = loadStore(docDir);
+    const refreshedDirty = getDirtyEntries(docDir).length;
+    const remoteRef = `refs/remotes/origin/${workflow.documentRepo.branch}`;
+    const { ahead, behind } = getAheadBehind(docDir, "HEAD", remoteRef);
+    docSync.dirtyFiles = refreshedDirty;
+    docSync.ahead = ahead;
+    docSync.behind = behind;
+    docSync.state =
+      behind > 0
+        ? "diverged"
+        : refreshedDirty > 0 && ahead > 0
+          ? "dirty+unpushed"
+          : refreshedDirty > 0
+            ? "dirty"
+            : ahead > 0
+              ? "unpushed"
+              : "synced";
+  }
+
+  return { store: nextStore, pendingMerge, autoMerged };
+}
+
+async function inspectActiveTopics(
+  repoRoot: string,
+  store: LoadedStore,
+  workflow: WorkflowConfig,
+  runtime: CliRuntime,
+  actions: string[],
+): Promise<void> {
+  // Active dedicated-branch Topic health checks (P1-12).
+  for (const topic of store.activeTopics) {
+    if (!topic.state.branch) continue;
+    try {
+      const topicRemoteSha = getRemoteBranchSha(repoRoot, topic.state.branch);
+      if (!topicRemoteSha) {
+        actions.push(
+          `活跃 Topic \`${topic.id}\` 的远端分支 \`${topic.state.branch}\` 缺失，请先从最新 \`${workflow.integrationBranch}\` 恢复后再继续开发。`,
+        );
+        continue;
+      }
+      if (topic.state.prs && topic.state.prs.length > 0) {
+        let hasMergedBatchPr = false;
+        for (const prUrl of topic.state.prs) {
+          try {
+            const st = await runtime.platform.getPrState(prUrl, { cwd: repoRoot });
+            if (st.state === "MERGED") {
+              hasMergedBatchPr = true;
+              break;
+            }
+          } catch {
+            // degrade silently
+          }
+        }
+        if (hasMergedBatchPr) {
+          runGit(repoRoot, ["fetch", "origin", topic.state.branch, workflow.integrationBranch], {
+            allowNonZero: true,
+            timeoutMs: 15_000,
+          });
+          const { behind } = getAheadBehind(
+            repoRoot,
+            `origin/${topic.state.branch}`,
+            `origin/${workflow.integrationBranch}`,
+          );
+          if (behind > 0) {
+            actions.push(
+              `Topic \`${topic.id}\` 已有已合入批次 PR 且 \`${topic.state.branch}\` 落后 \`${workflow.integrationBranch}\` ${behind} 个提交，开启下一批开发前建议先回同步 \`${workflow.integrationBranch}\`。`,
+            );
+          }
+        }
+      }
+    } catch {
+      // offline degradation
+    }
+  }
+}
+
+function resolveFocusRecord(store: LoadedStore, explicitId: string | undefined, branch: string | null): FocusRecord | undefined {
+  if (explicitId) return findAnyEntity(store, explicitId);
+  const branchEnt = inferBranchEntity(branch);
+  if (!branchEnt) return undefined;
+  if (branchEnt.kind === "change") return findAnyChange(store, branchEnt.id);
+  if (branchEnt.kind === "topic") return store.activeTopics.find((t) => t.id === branchEnt.id);
+  return store.activeSpikes.find((s) => s.id === branchEnt.id);
+}
+
+function collectRecentMerged(store: LoadedStore, focusRecord: FocusRecord | undefined): RecentMergedItem[] {
+  // P1-13: Record-level parent-chain filtering (excludes focused record itself & avoids bare-ID cross-parent leakage).
+  const focusChange = focusRecord?.kind === "change" ? (focusRecord as StoredRecord<ChangeState>) : null;
+  return store.archivedChanges
+    .filter((c) => c.state.status === "merged")
+    .filter((c) => {
+      if (focusChange && c.dirName === focusChange.dirName) return false;
+      if (!c.state.parent) return true;
+      if (!focusChange) return false;
+      return isArchivedRecordRelevantToFocus(c, focusChange, store);
+    })
+    .sort((a, b) => b.dirName.localeCompare(a.dirName))
+    .slice(0, RECENT_LIMIT)
+    .map((c) => ({
+      dir: c.dirName,
+      id: c.id,
+      title: c.state.title,
+      topic: c.state.topic ?? null,
+    }));
+}
+
+function appendCodeRepoTodos(
+  actions: string[],
+  repoInfo: { branch: string | null; state: CodeRepoState; dirtyFiles: number; ahead: number; behind: number },
+  hasDocPending = false,
+): void {
+  const b = repoInfo.branch ?? "当前";
+  const prefix = hasDocPending ? "再" : "";
+  switch (repoInfo.state) {
+    case "dirty":
+    case "dirty+unpushed":
+      actions.push(`${prefix}提交并推送 \`${b}\` 分支代码改动到远端（\`git push\`）。`);
+      break;
+    case "unpushed":
+      actions.push(`${prefix}推送 \`${b}\` 分支上 ${repoInfo.ahead} 个未推代码提交到远端（\`git push\`）。`);
+      break;
+    case "no-upstream":
+      actions.push(`${prefix}提交并推送 \`${b}\` 分支到远端（\`git push -u origin ${b}\`）。`);
+      break;
+    case "behind":
+      actions.push(`代码仓 \`${b}\` 分支落后远端 ${repoInfo.behind} 个提交，请核对后同步（不做自动 rebase）。`);
+      break;
+    case "diverged":
+      actions.push(
+        `代码仓 \`${b}\` 分支与远端分叉（领先 ${repoInfo.ahead} / 落后 ${repoInfo.behind}），请手动同步后再推送。`,
+      );
+      break;
+    case "upstream-gone":
+      actions.push(
+        `代码仓 \`${b}\` 远端跟踪分支已删除，请先核对 PR 合入与归档状态，切勿盲目重推。`,
+      );
+      break;
+    case "unknown":
+      actions.push(`代码仓 \`${b}\` 远端状态检查失败（离线或网络异常），请检查网络连接。`);
+      break;
+    case "synced":
+      break;
+  }
+}
+
+function appendSyncAndWorkflowTodos(
+  repoRoot: string,
+  docDir: string,
+  repoInfo: CodeRepoInspection,
+  docSync: SyncDocResult,
+  focusRecord: FocusRecord | undefined,
+  store: LoadedStore,
+  workflow: WorkflowConfig,
+  actions: string[],
+): void {
+  if (docSync.offlineError) {
+    actions.push(`远端文档仓同步失败（${docSync.offlineError}），当前展示本地缓存状态。`);
+  }
+  if (docSync.state === "diverged") {
+    if (docSync.dirtyFiles === 0 && docSync.ahead > 0) {
+      actions.push(
+        `文档仓本地领先 ${docSync.ahead} / 远端领先 ${docSync.behind}，可运行 \`cli doc publish\` 自动变基推送或手动在 \`${DOCS_REL_DIR}\` 处理。`,
+      );
+    } else {
+      actions.push(`文档仓 \`${DOCS_REL_DIR}\` 无法快进同步，请先在 \`${DOCS_REL_DIR}\` 处理同步与冲突。`);
+    }
+  }
+  if (docSync.remoteUpdatedTrailFiles.length > 0) {
+    actions.push(`远端修改了当前目标 Trail 文件，请先查阅核对：${docSync.remoteUpdatedTrailFiles.join("、")}。`);
+  }
+
+  // P2-1: ALWAYS emit doc publish BEFORE code push!
+  if (docSync.dirtyFiles > 0 || (docSync.ahead > 0 && docSync.state !== "diverged")) {
+    const pubCmd = buildDocPublishSuggestion(docDir, repoInfo.branch, docSync.dirtyFiles);
+    if (docSync.dirtyFiles > 0) {
+      actions.push(`先发布文档仓改动到远端（\`${pubCmd}\`）。`);
+    } else {
+      actions.push(`先推送文档仓 ${docSync.ahead} 个未推提交到远端（\`${pubCmd}\`）。`);
+    }
+  }
+
+  appendCodeRepoTodos(actions, repoInfo, docSync.dirtyFiles > 0 || docSync.ahead > 0);
+
+  // P2-2: Refresh target branch before counting comparable commits for Draft PR reminder.
+  if (focusRecord?.kind === "change") {
+    const ch = focusRecord.state as ChangeState;
+    if (ch.status === "active" && ch.stage === "execute" && !ch.pr && repoInfo.branch === ch.branch) {
+      const targetBranch = resolveChangeTargetBranch(ch, store, workflow);
+      fetchBranch(repoRoot, targetBranch);
+      const targetRef =
+        runGit(repoRoot, ["rev-parse", "--verify", "--quiet", `origin/${targetBranch}^{commit}`], {
+          allowNonZero: true,
+        }).status === 0
+          ? `origin/${targetBranch}`
+          : targetBranch;
+      const comparableCommits = revCount(repoRoot, `${targetRef}..HEAD`);
+      if (comparableCommits > 0) {
+        actions.push("创建 Draft PR 后登记链接（`cli change register-pr --url <url>`）。");
+      }
+    }
+  }
+}
+
+export async function runStatus(argv: string[], runtime: CliRuntime): Promise<CommandOutput> {
+  const parsed = parseFlags(argv, { recent: { type: "boolean" } });
+  assertNoExtraPositionals(parsed, 1);
+
+  const explicitId = parsed.positionals[0];
+  const showRecent = getBoolFlag(parsed, "recent");
+
+  const repoRoot = getRepoRoot(runtime.cwd);
+  const repoInfo = inspectCodeRepo(repoRoot, true);
+  const wfResult = readWorkflowConfig(repoRoot);
+  const actions: string[] = [];
+
+  if (!wfResult.exists || !wfResult.config) {
+    actions.push(
+      wfResult.exists
+        ? `修复 \`${WORKFLOW_REL_PATH}\` 校验错误：${wfResult.errors.join("；")}。`
+        : `创建 \`${WORKFLOW_REL_PATH}\`（参考 \`${SETUP_GUIDE_PATH}\`）。`,
+    );
+    return renderMissingWorkflowOutput(repoInfo, wfResult.exists, wfResult.errors, actions);
+  }
+
+  const workflow = wfResult.config;
+  const docDir = join(repoRoot, DOCS_REL_DIR);
+  if (!existsSync(join(docDir, ".git"))) {
+    actions.push("运行 `cli init` 初始化 `.spectrail/docs`。");
+    appendCodeRepoTodos(actions, repoInfo);
+    return renderMissingDocOutput(repoInfo, workflow, actions);
+  }
+
+  const targetScopes = collectTargetScopes(docDir, repoInfo.branch, explicitId);
+  const docSync = await syncDocRepo({
+    docDir,
+    docBranch: workflow.documentRepo.branch,
+    docRepository: workflow.documentRepo.repository,
+    targetScopes,
+    readOnly: true,
+  });
+
+  const initialStore = loadStore(docDir);
+  // P0-12: Surface corrupted / status-mismatched JSON files clearly in `actions`.
+  for (const errItem of initialStore.errors) {
+    actions.push(`文档仓状态文件异常 \`${DOCS_REL_DIR}/${errItem.path}\`：${errItem.errors.join("；")}，请先修复。`);
+  }
+
+  const { store, pendingMerge, autoMerged } = await reconcileArchivedPrs(
+    repoRoot,
+    docDir,
+    workflow,
+    initialStore,
+    docSync,
+    runtime,
+    actions,
+  );
+  await inspectActiveTopics(repoRoot, store, workflow, runtime, actions);
+
+  const focusRecord = resolveFocusRecord(store, explicitId, repoInfo.branch);
+  appendSyncAndWorkflowTodos(repoRoot, docDir, repoInfo, docSync, focusRecord, store, workflow, actions);
+  const recentMerged = showRecent ? collectRecentMerged(store, focusRecord) : undefined;
+
+  return renderStatusOutput({
+    repoInfo,
+    workflow,
+    docSync,
+    store,
+    pendingMerge,
+    autoMerged,
+    showRecent,
+    recentMerged,
+    focusRecord,
+    actions,
+  });
+}
