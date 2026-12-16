@@ -37,7 +37,7 @@ discuss (requirement / technical / plan) -> execute <-> accept -> archive
 
 1. **Discuss (`discuss`)**: No preset question cap—verify checkable facts first, then ask substantive trade-offs to refine requirements and technical design; write an implementation plan once direction is clear and approved. Continuously output a **One-Screen Decision Summary** in chat. Spawn `Spike`s here when needed.
 2. **Execute (`execute`)**: Implement in the isolated worktree (`change/<id>`) per plan keeping commits runnable; once comparable commits exist, open a Draft PR early and **immediately register its URL** in the doc repo.
-3. **Accept (`accept`)**: Run independent implementation review and verification by default, then await human acceptance (user may explicitly waive). On rejection or rework, loop back to `execute`/`discuss`, appending to the plan and updating docs as needed.
+3. **Accept (`accept`)**: Complete verification and await human acceptance (user may explicitly waive). On rejection or rework, loop back to `execute`/`discuss`, appending to the plan and updating docs as needed.
 4. **Archive (`archive`)**: After acceptance and Specs sync pass, **archive before merging the PR** (moves Trail to `archive/changes/`, publishes doc repo, and auto-marks PR Ready; `cli status` later flips status to `merged` once merged).
 
 ## Trail Material Conventions
