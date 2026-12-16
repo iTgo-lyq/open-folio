@@ -50,9 +50,10 @@ Filenames below are defaults only; **follow repo/skill conventions (e.g., Feishu
 
 ## One-Screen Decision Summary
 
-Assume the user will not read full docs—**the in-chat One-Screen Decision Summary is the primary human checkpoint** (do not repeat atop docs; omit empty items; state outcomes without code walkthroughs):
+Assume the user will not read full docs—**the in-chat One-Screen Decision Summary is the primary human checkpoint** (do not repeat atop docs; omit empty sections):
 
-- **When**: Output in chat on substantive trade-offs, core design shifts, and before entering `execute` (even with no open questions); later turns add deltas only. Keep brief and attach share/PR links when available.
+- **Style**: **Plain language first, length second.** Use short, scannable bullets (one point per bullet—no walls of prose, jargon packing, nested parentheticals, or code walkthroughs) so the user can decide at a glance, then keep it within roughly one screen.
+- **When**: Output in chat on substantive trade-offs, core design shifts, and before entering `execute` (even with no open questions); later turns add deltas only. Attach share/PR links when available.
 - **Four fixed sections**:
   - **Core Mechanism**: Reused/added mechanisms and changed boundaries;
   - **Key Trade-offs & Non-Goals**: Rejected alternatives or omitted compatibility, and why;
