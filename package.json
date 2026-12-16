@@ -7,8 +7,13 @@
   "scripts": {
     "build:skill": "node scripts/build-skill.mjs",
     "release:prepare": "node scripts/release-prepare.mjs",
-    "typecheck": "tsc -p packages/core/tsconfig.json && tsc -p packages/cli/tsconfig.json",
-    "test": "pnpm build:skill && node --test packages/core/test/*.test.mjs packages/cli/test/*.test.mjs",
+    "dev:web": "pnpm --filter @open-folio/web dev",
+    "build:web": "pnpm --filter @open-folio/web build",
+    "start:web": "pnpm --filter @open-folio/web start",
+    "ui:dev": "pnpm --filter @open-folio/ui dev",
+    "ui:build": "pnpm --filter @open-folio/ui build",
+    "typecheck": "tsc -p packages/core/tsconfig.json && tsc -p packages/cli/tsconfig.json && pnpm --filter @open-folio/ui typecheck && pnpm --filter @open-folio/web typecheck",
+    "test": "pnpm build:skill && node --test packages/core/test/*.test.mjs packages/cli/test/*.test.mjs && pnpm --filter @open-folio/web test",
     "token-report": "node scripts/token-report.mjs"
   },
   "devDependencies": {
