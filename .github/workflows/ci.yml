@@ -21,6 +21,7 @@ jobs:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          fetch-depth: 0
           persist-credentials: false
 
       - name: Set up Node.js
@@ -39,3 +40,15 @@ jobs:
 
       - name: Build skill bundle and run tests
         run: pnpm test
+
+      - name: Verify skill distribution has no drift
+        run: |
+          if [ -n "$(git status --porcelain -- .agents/skills/spec-trail)" ]; then
+            echo "::error::.agents/skills/spec-trail/ is out of date. Run 'pnpm build:skill' and commit the updated bundle."
+            git status --short -- .agents/skills/spec-trail
+            exit 1
+          fi
+
+      - name: Verify release version bumped for master PR
+        if: github.event_name == 'pull_request' && github.base_ref == 'master'
+        run: node scripts/release-prepare.mjs --check

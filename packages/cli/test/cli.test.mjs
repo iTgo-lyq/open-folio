@@ -189,9 +189,13 @@ process.exit(1);
   return { baseDir, codeRepo, codeRemote, docRemote, writeWorkflow, setPr, getPr, getGhLog, cli, cleanup };
 }
 
-test("help hides hook/ci and version matches 0.1.0", () => {
+test("help hides hook/ci and version matches root package.json", () => {
   const f = createFixture();
   try {
+    const rootPkg = JSON.parse(readFileSync(join(ROOT, "package.json"), "utf8"));
+    const distVersion = JSON.parse(readFileSync(join(ROOT, ".agents/skills/spec-trail/version.json"), "utf8"));
+    assert.equal(distVersion.version, rootPkg.version);
+
     const top = f.cli(["--help"]);
     assert.equal(top.status, 0);
     assert.ok(top.stdout.includes("status [id]"));
@@ -204,7 +208,7 @@ test("help hides hook/ci and version matches 0.1.0", () => {
 
     const ver = f.cli(["version"]);
     assert.equal(ver.status, 0);
-    assert.equal(ver.stdout.trim(), "0.1.0");
+    assert.equal(ver.stdout.trim(), rootPkg.version);
 
     // Verify ALL 29 `--help` blocks in docs/project/specs/spec-trail/cli-help.zh.md match bundled cli.mjs byte-for-byte!
     const helpDoc = readFileSync(join(ROOT, "docs/project/specs/spec-trail/cli-help.zh.md"), "utf8");
