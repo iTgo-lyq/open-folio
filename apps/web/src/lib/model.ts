@@ -122,13 +122,6 @@ export type AppConfig = {
   limits?: Partial<Limits>;
 };
 
-export type ConfigSnapshot = {
-  config: AppConfig;
-  revision: string;
-  path: string;
-  defaults: Limits;
-};
-
 export type SpecRef = {
   id: string;
   title: string;

@@ -2,8 +2,7 @@ import type { ComponentProps, HTMLAttributes, ReactNode } from "react";
 import { Tooltip } from "./components/tooltip";
 
 export type ButtonProps = ComponentProps<"button"> & {
-  /** text 为 ghost 的旧名称，保留给尚未迁移的调用方。 */
-  variant?: "default" | "primary" | "ghost" | "danger" | "text";
+  variant?: "default" | "primary" | "ghost" | "danger";
   size?: "sm" | "md" | "lg";
   loading?: boolean;
 };
@@ -24,7 +23,7 @@ export function Button({
       disabled={disabled || loading}
       aria-busy={loading || undefined}
       data-size={size}
-      className={`of-ui-button of-ui-button--${variant === "text" ? "ghost" : variant} ${className}`}
+      className={`of-ui-button of-ui-button--${variant} ${className}`}
     >
       {loading && <span className="of-ui-spinner" aria-hidden="true" />}
       {children}

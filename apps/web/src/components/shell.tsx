@@ -54,11 +54,9 @@ const NAV = [
 export function Shell({
   module,
   children,
-  banners,
 }: {
   module: Module;
   children: ReactNode;
-  banners?: ReactNode;
 }) {
   const { nav, q, projectId, data, message, notice } = useWorkspace();
   const personal = usePersonal();
@@ -198,7 +196,6 @@ export function Shell({
       <div
         className={styles.app}
         data-collapsed={collapsed || undefined}
-        data-change-reading={trailReading || undefined}
         style={{ colorScheme: "var(--of-color-scheme)" }}
       >
         <aside className={styles.side} aria-label="工作台导航">
@@ -271,10 +268,7 @@ export function Shell({
               )}
             </div>
           </header>
-          <div className={styles.body}>
-            {banners}
-            {children}
-          </div>
+          <div className={styles.body}>{children}</div>
         </main>
         <nav className={styles.mobileNav} aria-label="模块导航">
           {NAV.map((n) => navLink(n, "mobile"))}

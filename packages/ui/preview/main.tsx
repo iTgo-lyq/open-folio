@@ -259,7 +259,7 @@ function App() {
             {busy ? "保存中" : "保存更改"}
           </Button>
           <Button onClick={() => setSaved(false)}>重置反馈</Button>
-          <Button variant="text" onClick={() => setCount((c) => c + 1)}>
+          <Button variant="ghost" onClick={() => setCount((c) => c + 1)}>
             次要操作
           </Button>
           <Button disabled>暂不可用</Button>

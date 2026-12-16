@@ -82,8 +82,7 @@
 .tbRepo:focus-visible,
 .accountButton:focus-visible,
 .accountCompact:focus-visible,
-.sync:focus-visible,
-.back:focus-visible {
+.sync:focus-visible {
   outline: 2px solid var(--of-accent);
   outline-offset: 2px;
 }
@@ -413,67 +412,12 @@
 .tbAccount {
   display: none;
 }
-.back {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  height: 30px;
-  padding: 0 9px 0 6px;
-  border: 0;
-  border-radius: 8px;
-  background: none;
-  color: var(--of-text-2);
-  font-weight: 500;
-  white-space: nowrap;
-  cursor: pointer;
-}
-.back:hover {
-  background: var(--of-fill-hover);
-  color: var(--of-text);
-}
 .body {
   flex: 1;
   min-height: 0;
   display: flex;
   flex-direction: column;
   padding-top: 0;
-}
-.body > .banner:first-child {
-  margin-top: calc(var(--bar-h) + 10px);
-}
-/* 尚未迁移的页面：从顶栏下方开始，保留其原有布局容器。 */
-.legacy {
-  flex: 1;
-  min-height: 0;
-  display: flex;
-  flex-direction: column;
-  padding-top: var(--bar-h);
-}
-.banner + .legacy,
-.banner ~ .legacy {
-  padding-top: 0;
-}
-.banner {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  margin: 0 16px 10px;
-  padding: 9px 10px 9px 12px;
-  border-radius: 10px;
-  background: var(--of-bg-subtle);
-  box-shadow: inset 0 0 0 0.5px var(--of-border);
-  color: var(--of-text-2);
-  font-size: 13px;
-}
-.banner[data-tone="error"] {
-  background: var(--of-danger-soft);
-  box-shadow: none;
-  color: var(--of-text);
-}
-.banner[data-tone="warning"] {
-  background: var(--of-warning-soft);
-  box-shadow: none;
-  color: var(--of-text);
 }
 
 /* 同步状态按钮与弹层。 */
@@ -680,9 +624,6 @@
   .syncDate {
     display: none;
   }
-  .legacy {
-    padding-bottom: 84px;
-  }
   .mobileNav {
     position: fixed;
     left: 50%;
@@ -745,12 +686,6 @@
   .sync {
     gap: 5px;
     padding-inline: 5px;
-  }
-}
-
-@media (max-width: 760px) {
-  .app[data-focused-preview] .back > span {
-    display: none;
   }
 }
 

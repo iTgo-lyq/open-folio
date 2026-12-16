@@ -1,18 +1,10 @@
-import {
-  link,
-  mkdir,
-  readFile,
-  realpath,
-  rename,
-  unlink,
-  writeFile,
-} from "node:fs/promises";
-import { createHash, randomUUID } from "node:crypto";
+import { link, mkdir, readFile, unlink, writeFile } from "node:fs/promises";
+import { randomUUID } from "node:crypto";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { z } from "zod";
 import { DEFAULT_LIMITS } from "../lib/model.ts";
-import type { AppConfig, ConfigSnapshot, Limits } from "../lib/model.ts";
+import type { AppConfig, Limits } from "../lib/model.ts";
 import { AppError } from "./errors.ts";
 
 const configSchema = z
@@ -56,16 +48,8 @@ export const configPath = () =>
   );
 
 const serialize = (config: AppConfig) => `${JSON.stringify(config, null, 2)}\n`;
-const revisionOf = (body: string) =>
-  createHash("sha256").update(body).digest("hex");
 const isMissing = (e: unknown) =>
   (e as NodeJS.ErrnoException).code === "ENOENT";
-const conflict = () =>
-  new AppError(
-    "CONFIG_CONFLICT",
-    "配置已被修改或移除，请重新加载后再保存。",
-    409,
-  );
 
 async function initialize(path: string) {
   const tmp = `${path}.${randomUUID()}.tmp`;
@@ -88,12 +72,12 @@ async function initialize(path: string) {
   }
 }
 
-async function readState(path: string, create = true): Promise<ConfigSnapshot> {
+export async function readConfig(): Promise<AppConfig> {
+  const path = configPath();
   let body: string;
   try {
     body = await readFile(path, "utf8").catch(async (e: unknown) => {
       if (!isMissing(e)) throw e;
-      if (!create) throw conflict();
       await initialize(path);
       return readFile(path, "utf8");
     });
@@ -113,80 +97,7 @@ async function readState(path: string, create = true): Promise<ConfigSnapshot> {
       "配置文件不是有效 JSON，请修复文件后重新加载。",
     );
   }
-  return {
-    config: parseConfig(value),
-    revision: revisionOf(body),
-    path,
-    defaults: DEFAULT_LIMITS,
-  };
-}
-
-export const readConfigSnapshot = () => readState(configPath());
-export const readConfig = async (): Promise<AppConfig> =>
-  (await readConfigSnapshot()).config;
-
-const globals = globalThis as typeof globalThis & {
-  openfolioConfigWrites?: Map<string, Promise<void>>;
-};
-
-export async function saveConfig(
-  value: unknown,
-  revision: unknown,
-): Promise<ConfigSnapshot> {
-  if (typeof revision !== "string" || !/^[a-f0-9]{64}$/.test(revision)) {
-    throw new AppError("CONFIG_REVISION_REQUIRED", "请先加载配置，再保存修改。", 400);
-  }
-  let config: AppConfig;
-  try {
-    config = parseConfig(value);
-  } catch (e) {
-    if (e instanceof AppError) throw new AppError(e.code, e.message, 400);
-    throw e;
-  }
-  const path = configPath();
-  let target: string;
-  try {
-    target = await realpath(path);
-  } catch (e) {
-    if (isMissing(e)) throw conflict();
-    throw new AppError(
-      "CONFIG_UNWRITABLE",
-      "无法保存配置，请检查配置文件及目录的写入权限。",
-    );
-  }
-  const writes = (globals.openfolioConfigWrites ??= new Map());
-  const previous = writes.get(target) ?? Promise.resolve();
-  let release!: () => void;
-  const pending = new Promise<void>((done) => {
-    release = done;
-  });
-  writes.set(target, pending);
-  await previous;
-  const tmp = `${target}.${randomUUID()}.tmp`;
-  try {
-    const current = await readState(target, false);
-    if (current.revision !== revision) throw conflict();
-    const body = serialize(config);
-    await writeFile(tmp, body, { flag: "wx", mode: 0o600 });
-    if ((await readState(target, false)).revision !== revision) throw conflict();
-    await rename(tmp, target);
-    return {
-      config,
-      revision: revisionOf(body),
-      path,
-      defaults: DEFAULT_LIMITS,
-    };
-  } catch (e) {
-    if (e instanceof AppError) throw e;
-    throw new AppError(
-      "CONFIG_UNWRITABLE",
-      "无法保存配置，请检查配置文件及目录的写入权限。",
-    );
-  } finally {
-    await unlink(tmp).catch(() => {});
-    release();
-    if (writes.get(target) === pending) writes.delete(target);
-  }
+  return parseConfig(value);
 }
 
 export const limitsFor = (config: AppConfig): Limits => ({
