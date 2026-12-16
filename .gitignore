@@ -1,0 +1,7 @@
+node_modules/
+dist/
+.spectrail/docs/
+.DS_Store
+*.log
+.env
+.env.local

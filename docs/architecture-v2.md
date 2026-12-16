@@ -1,0 +1,100 @@
+# OpenFolio / SpecTrail v2 Architecture & Conventions
+
+本文件固定 OpenFolio / SpecTrail v2已确认的工作流模型、文件约定、JSON Schema、Skill 分发管道与 CLI 命令面。v2 为全新重构，**不兼容旧版单仓模式与旧版原型托管体系**。当前阶段先打磨主流程 Skill 与 CLI 设计，专家 Skill 体系待主流程跑通后再补。
+
+## 1. 工作流模型
+
+### 核心概念
+
+1. **`Topic`**（长周期主题聚合，软机制）
+   - 日常迭代默认不建 Topic；当近期持续围绕同一功能模块做多轮线上改进/修复时，Agent 主动询问是否新建 Topic 沉淀背景与长期目标，并将近期相关（含已归档）Change 一并关联。
+   - 必须声明明确的**归档里程碑**（`milestone`），严禁作为无限期大桶。
+   - **专属集成分支 `topic/<id>` 为可选项**：默认不建独立分支（`topic.json` 省略 `branch`，旗下 Change 直接合入 `integrationBranch` 如 `develop`）；仅在需多 Change 先汇合再分批进 `integrationBranch` 时，显式启用 `--branch` 创建 `topic/<id>` 并在活跃期保持不删（`cli status` 自动检查其 `upstream-gone` 及批次合入后的 `behind` 滞后）。
+   - 达成归档里程碑且其下无活跃或待合入 Change / Spike（若有专属分支还需批次 PR 均已合入）后，归档至 `archive/topics/`（若有专属分支再经用户确认清理）。
+2. **`Change`**（正式交付单元）
+   - **取消规模档位枚举**（无 `small/medium/large/xlarge` 机选状态分支）。讨论期由 Agent 评估影响面：若过大难以一轮闭环，主动建议拆分为**不限层级**的父子 Change（仅防成环）；父 Change 只管整体需求、架构与拆分，子 Change 各自独立完成闭环并逐层合入父分支。
+   - **统一 4 阶段**：`discuss`（产出需求、高信噪比技术方案、Plan，不预设提问上限，输出浓缩一屏决策摘要）→ `execute` ↔ `accept` → `archive`。
+   - **归档与合入分离（4 态 `status`）**：`active`（推进中）→ `archived`（已归档待合入）→ `merged`（PR 已合入交付）或 `cancelled`。验收后**先归档再合入 PR**（归档先发布文档仓再自动将 PR 转为非草稿，触发代码仓 `ready_for_review` CI）；后续由 `cli status` 检查 `archived` 项的 PR 状态，确认合入后带锁同步定向更新为 `merged` 并推送。归档后 PR Review 不改行为的小修推代码后由 PR 平台 Review 审批把关；实质改行为则通过 `change stage` 解归档回流 `execute`/`discuss`（先把 PR 转回草稿锁死合入，再移回 `changes/`）。父项进 `accept`、`dependsOn` 归档门禁均以 `merged`（平台 PR 已合入）为交付判据；`dependsOn` 不阻塞并行开发与部分验收，仅在 `archive` 时强校验，并在创建/更新时对「父等待子 + 前置依赖」统一等待图做防环校验。
+3. **`Spike`**（有界探索与原型验证）
+   - 是否切入由用户自主决定；当出现**画原型/看 UI 效果**或**验证某链路需大范围试改代码**时，Agent 主动询问是否先切出探索工作区（`spike/<id>`）。不设并发硬上限。
+   - 可独立创建、归属某个 `Topic`，或直接关联某个已有 `Change`（一个 Change 允许关联多个 Spike，双向记录在 `change.json.spikes` 与 `spike.json.change`）；也可在探索结束定型后再关联到新开 Change。
+   - **严禁直接合入集成分支**；结论转入 Change 正式落地时，Spike 分支代码仅供参考、严禁照搬或直接复用，须按正式工程标准重新评估实现方案。原型不再维护独立托管系统，直接**截图留档**在 `spikes/<id>/assets/`。
+   - 无论定型转正还是证伪废弃，结束时一律归档至 `archive/spikes/` 并清理分支与 worktree。
+4. **`Specs`**（代码仓 `<specsPath>/<capability-path>/spec.md`，路径在 `workflow.json.specsPath` 配置）
+   - 面向 Agent 的高密度长期契约、业务口径、并发/权限不变量与真实历史坑点（静态现状）；每次同步须主动删改过期旧口径，防只增不减。
+5. **`Trail`**（独立文档仓 `.spectrail/docs/` 下每个 Topic / Change / Spike 对应的过程目录）
+   - 承载某项工作的动态过程现场（状态 JSON、需求/技术/计划、调研笔记、原型截图等），与代码仓静态 `Specs` 彻底隔离；换人接手时查看对应 Trail 目录即可无缝衔接，结束后整体移入 `archive/`。
+
+### 递归分支合流与 PR 追溯
+
+```mermaid
+flowchart LR
+  S["Spike: spike/id（禁直合 · 仅迁结论）"] -. 结论引用 .-> C2
+  C3["子 Change（无限层级）"] -->|PR 归档后合入| C2["父 Change: change/id"]
+  C2 -->|PR 归档后合入| T["Topic: topic/id（可选独立分支）"]
+  C1["独立/无独立分支 Topic 的 Change"] -->|PR 归档后合入| D["integrationBranch (develop)"]
+  T -->|按批次提 PR 多次合入| D
+  D -->|发版 PR| M["releaseBranch (master)"]
+```
+
+- 目标分支唯一推导规则：`有 parent → parent.branch`；否则 `有 topic 且该 Topic 启用了独立分支（topic.branch 存在）→ topic.branch`；否则 `integrationBranch`。存在 `parent` 时 `topic` 由 `parent` 推导不可单独覆盖；改挂 `parent`/`topic` 时递归同步子树与关联活跃 Spike 的 `topic` 及新旧 `parent.children`，且仅在不会改变目标分支、或无已登记 `pr` 且无独有代码提交时允许直接改挂（自动重置空远端分支基线），否则需手动处理代码/PR 后带 `--force` 执行。
+- **已归档 Change 补关联 Topic**：`cli change update --id <id|YYYY-MM-DD-<id>> --topic <topic-id>` 支持给已归档 Change 补写/改写 `topic`（仅允许改 `topic`，其余历史字段只读；`merged`/`cancelled` 始终允许，`archived` 待合入项在不改变其递归目标分支时亦允许；同 ID 多次归档时用目录名消歧）。
+- **建分支与建工作区解耦**：`topic create --branch`（仅启用独立分支时）与 `change create` 先完成全部本地校验，再以“目标 ref 原先不存在”前提建好远端分支（主工作区保持在集成分支不切换）；若随后本地写入 JSON 失败，CLI 自动用基线 SHA 条件删除刚建的远端分支回滚（若回滚也失败则报错留待人工处理，绝不盲删不明分支）。进入开发再由 `change handoff`（前置要求当前文档仓干净且已推送）创建同级 `../<项目名>-worktrees/change-<id>` worktree 并初始化 `.spectrail/docs`（空分支自动快进对齐最新目标分支）；`spike start` 同样要求当前文档仓干净已推，写入记录后自动提交推送远端再初始化 `../<项目名>-worktrees/spike-<id>` worktree。
+- **ID 唯一性与归档路径规则**：创建时仅校验不与当前**活跃**的 Topic / Change / Spike 重名，允许复用已归档的历史 ID；`cli status <id>` 优先匹配活跃项，解归档回流仅允许在无同名活跃项且存在唯一 `status: "archived"` 记录时执行。归档目录 `YYYY-MM-DD-<id>` 统一使用 **北京时间（UTC+8）**，CLI 查找历史归档始终按末尾 `-<id>` 匹配。
+- **直接登记 PR URL + 不限合并方式**：发起 Draft PR 时即把 PR URL 登记到独立文档仓（不改变代码 SHA）；换 PR 时自动把旧链接留存在可选 `previousPrs` 中；允许普通 merge / squash / rebase，编号、状态、diff 与时间均由第三方 PR 平台提供。
+- `Topic` 下 PR 总数 = `topic.json.prs` + 其下所有 Change（含递归子项）的 `change.json.pr`。
+
+## 2. 文件与目录约定
+
+### 业务代码仓
+
+```text
+.spectrail/
+├── workflow.json              # Git 追踪：工作流配置（含必填 openfolioUrl、specsPath 与独立文档仓）
+└── docs/                      # .gitignore 忽略：独立文档仓本地检出（CLI 引导读取）
+<specsPath>/                   # 如 docs/project/specs/，Git 追踪：高密度长期契约文档
+└── <capability-path>/spec.md
+```
+
+### 独立文档仓（Trail 仓：单一长期分支，高频检查点推送）
+
+```text
+topics/<id>/                   # Topic Trail：topic.json（默认推荐 overview.md 等，优先遵守业务仓约定）
+changes/<id>/                  # Change Trail：change.json（默认推荐 requirement/technical/plan/execution/review/research.md，优先遵守业务仓约定但须留痕）
+spikes/<id>/                   # Spike Trail：spike.json（默认推荐 notes.md 与 assets/ 原型截图）
+archive/                       # YYYY-MM-DD 统一使用北京时间（UTC+8），CLI 查找始终按末尾 -<id> 匹配
+├── topics/YYYY-MM-DD-<id>/
+├── changes/YYYY-MM-DD-<id>/
+└── spikes/YYYY-MM-DD-<id>/
+```
+
+## 3. 核心 JSON Schema（`schemaVersion: 2`）
+
+完整 JSON 示例与字段说明见 [docs/config-demos.md](./config-demos.md)。关键设计原则：
+- `workflow.json`：`openfolioUrl` 与 `specsPath` 为必填项，独立文档仓固定检出到 `.spectrail/docs`（仅支持独立文档仓模式）。
+- `change.json` 仅保留标识、层级/依赖/关联 Spike 关系、分支、阶段、4 态 `status`（`active` / `archived` / `merged` / `cancelled`）、`pr` URL 及可选 `previousPrs`/`types`/`urgency`/`cancelReason`；不存 `archive` 嵌套对象（无需 `codeCommit`/`path`）、时间戳、`tasks`、`specs`、`review`/`acceptance`。
+- `topic.json`：`branch` 可选（默认省略，沿用 `integrationBranch`；启用 `--branch` 时为 `topic/<id>`），`prs` 仅在启用独立分支时存批次 PR URL 字符串数组，不存时间戳。
+- `spike.json`：仅记录标题、可选 `topic`/`change` 关联、分支、状态与顶层 `summary`（`active` 时省略，`settled` / `dropped` 时必填），不预设 `goal` / `exitCriteria` 与时间戳。
+
+## 4. Skill 维护与对外分发管道
+
+- **源码权威**：仓库根 `skill/` 目录中英双语同目录维护（`*.md` 英文 + `*.zh.md` 中文），不直接对外分发。
+- **对外分发**：`pnpm build:skill` 全量同步构建到 `.agents/skills/spec-trail/`，剔除所有 `*.zh.md` 只保留纯英文对外版；待 CLI 输入输出设计定稿后，再将 CLI 打包压缩为单文件自包含 `.agents/skills/spec-trail/cli.mjs`。
+
+## 5. CLI 命令面设计（设计中）
+
+详细输入输出规范见 [docs/cli-io.zh.md](./cli-io.zh.md)。调用入口：`node .agents/skills/spec-trail/cli.mjs <command> ...`。PR 平台交互统一收敛在独立的平台适配层接口（默认提供 GitHub 实现，可基于本机 CLI 或 HTTP API），避免将 GitHub 逻辑耦合到主流程，便于下游 fork 替换为 GitLab 或企业内部基建。除 `version`、`--help`、纯离线门禁与 `pre-push` 放行路径外，所有命令执行前均带本地目录锁自动快进同步远端文档仓（离线/认证失败时只读 `status` 降级、写命令退出码 1）；若远端修改了当前目标 Trail（含上游父项），`status` 高亮提醒、写命令与 `pre-push` 直接退出码 1 阻断交由 Agent 核对。
+
+### A. Agent 引导与查询（默认紧凑纯文本，支持 `--json`）
+
+- `status [id]`：定位 `.spectrail/docs/` 与 `workflow.json.specsPath`，检查主仓库（含 `behind`/`diverged`/`upstream-gone`/`unknown`）与文档仓同步态（不做自动 rebase）、树状活跃项、已归档待合入 Change（检测到 PR 已合入时同步定向更新为 `merged` 并推送）与聚焦 Trail 目录；仅在显式传 `--recent` 时附带近期已合入 Change（最近 20 条：仅含顶层 Change 及与当前聚焦 Change 相关的子项，末尾附归档目录提示自查）；仅在存在未同步/缺失前置时输出可执行待办（先发布文档、再推代码；`execute` 有实际代码差异后再提醒 Draft PR）。
+- `init`：校验 `workflow.json`（缺失/无效时提示接入指南），克隆或同步最新远端 `.spectrail/docs/` 并补齐 Git hooks。
+
+### B. 确定性状态、Git/PR 与门禁（默认紧凑中文纯文本，支持 `--json`）
+
+- `topic`：`create`, `update`, `register-pr`, `archive`, `cancel`
+- `change`：`create`, `update`, `handoff`, `stage`, `register-pr`, `archive`, `cancel`
+- `spike`：`start`, `update`, `archive`
+- `doc`：`publish`（带锁同步、多 `--scope` 显式校验提交并推送；遇非快进拒推时对无文件冲突的提交自动 `fetch + rebase` 最多重试 3 次，有冲突即 `rebase --abort` 中止；检测到关联未提交 scope 直接拒绝）
+- `hook`：`pre-push`（先解析 stdin 全部待推引用并剥离继承的 `GIT_*` 环境变量；`spike/*` 与纯删分支跳过文档同步直放；正式 `change/*`/`topic/*` 要求与当前工作区匹配且文档仓干净已推；直推 `integrationBranch`/`releaseBranch` 要求全部新增提交带 `[skip-spectrail]`）, `pre-commit`
+- `ci`：`check-pr`（拦截 `spike/*`；核验 Change PR 与 `archived` 状态/源分支/递归目标分支/PR URL；放行已登记活跃 `Topic` 批次 PR、发版 PR、仅修改 `<specsPath>/` 的 PR 与全部新增提交带 `[skip-spectrail]` 的免建 PR）
