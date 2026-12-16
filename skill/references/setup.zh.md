@@ -1,6 +1,6 @@
-# SpecTrail v2 接入说明
+# SpecTrail 接入说明
 
-SpecTrail v2 仅支持**独立文档仓库模式**，需 Git、Node.js 20+、代码仓与文档仓读写权限，以及本机平台 CLI（如已登录的 `gh`）读写 PR 状态。
+SpecTrail 使用**独立文档仓库**存放过程档案，需 Git、Node.js 20+、代码仓与文档仓读写权限，以及本机平台 CLI（如已登录的 `gh`）读写 PR 状态。
 
 ## 1. 准备独立文档仓与 `.spectrail/workflow.json`
 

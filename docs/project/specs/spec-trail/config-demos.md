@@ -1,4 +1,4 @@
-# SpecTrail v2 配置文件与状态 JSON 示例
+# SpecTrail 配置文件与状态 JSON 示例
 
 统一 `schemaVersion: 2`，无时间戳字段。
 

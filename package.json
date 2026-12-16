@@ -1,11 +1,12 @@
 {
   "name": "open-folio",
-  "version": "0.1.0",
+  "version": "1.0.0",
   "private": true,
   "type": "module",
   "packageManager": "pnpm@12.4.1",
   "scripts": {
     "build:skill": "node scripts/build-skill.mjs",
+    "release:prepare": "node scripts/release-prepare.mjs",
     "dev:web": "pnpm --filter @open-folio/web dev",
     "build:web": "pnpm --filter @open-folio/web build",
     "start:web": "pnpm --filter @open-folio/web start",
