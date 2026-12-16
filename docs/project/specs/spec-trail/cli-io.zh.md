@@ -1,4 +1,4 @@
-# SpecTrail v2 CLI 输入输出设计
+# SpecTrail CLI 输入输出设计
 
 文中 `cli` 均指 `node .agents/skills/spec-trail/cli.mjs`（当前处于设计阶段，尚未实现）。
 所有命令默认输出紧凑中文纯文本（加 `--json` 输出单个 JSON 对象），错误诊断输出到 stderr；所有输出路径统一使用相对路径（如 `.spectrail/docs/...`、`../project-worktrees/...`）。
@@ -338,7 +338,7 @@ $ cli init
 # 输出当前 SpecTrail 版本（支持 --json）
 $ cli version
 
-0.1.0
+1.0.0
 ```
 
 ---

@@ -1,0 +1,95 @@
+name: Release
+
+on:
+  push:
+    branches: [master]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-master
+  cancel-in-progress: false
+
+jobs:
+  release:
+    name: Publish Tag & GitHub Release
+    if: github.ref == 'refs/heads/master'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Check out master with full history and tags
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: master
+          fetch-depth: 0
+
+      - name: Set up Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "24"
+
+      - name: Enable pnpm via Corepack
+        run: corepack enable
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Typecheck
+        run: pnpm typecheck
+
+      - name: Build skill bundle and run tests
+        run: pnpm test
+
+      - name: Verify skill distribution has no drift
+        run: |
+          if [ -n "$(git status --porcelain -- .agents/skills/spec-trail)" ]; then
+            echo "::error::.agents/skills/spec-trail/ is out of date on master."
+            git status --short -- .agents/skills/spec-trail
+            exit 1
+          fi
+
+      - name: Create tag and GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          VERSION=$(node -p 'JSON.parse(require("node:fs").readFileSync("package.json", "utf8")).version')
+          TAG="v${VERSION}"
+          ARCHIVE="spec-trail-${TAG}.tar.gz"
+
+          if git rev-parse -q --verify "refs/tags/${TAG}" >/dev/null; then
+            if gh release view "${TAG}" >/dev/null 2>&1; then
+              echo "Release ${TAG} already exists; skipping." >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+          else
+            node scripts/release-prepare.mjs --check
+            git config user.name 'github-actions[bot]'
+            git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+            git tag -a "${TAG}" "${GITHUB_SHA}" -m "Release ${TAG}"
+            git push origin "refs/tags/${TAG}"
+          fi
+
+          git archive --prefix="spec-trail/" --format=tar.gz -o "${ARCHIVE}" "${GITHUB_SHA}:.agents/skills/spec-trail"
+
+          NOTES=$(printf '%s\n' \
+            '### Install SpecTrail Skill' \
+            '' \
+            '```bash' \
+            'npx skills add iTgo-lyq/open-folio --skill spec-trail --agent codex --copy -y' \
+            'npx skills add iTgo-lyq/open-folio --skill spec-trail --agent universal claude-code --copy -y' \
+            '```')
+
+          gh release create "${TAG}" "${ARCHIVE}" \
+            --verify-tag \
+            --title "${TAG}" \
+            --generate-notes \
+            --notes "${NOTES}"
+
+          {
+            echo "### Published ${TAG}"
+            echo "- Commit: \`${GITHUB_SHA}\`"
+            echo "- Skill bundle: \`.agents/skills/spec-trail/\` (asset \`${ARCHIVE}\`)"
+          } >> "$GITHUB_STEP_SUMMARY"

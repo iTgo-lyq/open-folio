@@ -2211,13 +2211,13 @@ import { chmodSync, existsSync as existsSync7, mkdirSync as mkdirSync3, readFile
 import { basename, dirname as dirname2, join as join7, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 function getCliVersion() {
-  if ("0.1.0") {
-    return "0.1.0";
+  if ("1.0.0") {
+    return "1.0.0";
   }
   const here = dirname2(fileURLToPath(import.meta.url));
   for (const candidate of [
     join7(here, "version.json"),
-    join7(here, "..", "..", "..", "..", "skill", "version.json")
+    join7(here, "..", "..", "..", "package.json")
   ]) {
     if (existsSync7(candidate)) {
       try {
@@ -2227,7 +2227,7 @@ function getCliVersion() {
       }
     }
   }
-  return "0.1.0";
+  return "0.0.0-dev";
 }
 function inferBranchEntity(branch) {
   if (!branch) return null;

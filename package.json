@@ -1,11 +1,12 @@
 {
   "name": "open-folio",
-  "version": "0.1.0",
+  "version": "1.0.0",
   "private": true,
   "type": "module",
   "packageManager": "pnpm@12.4.1",
   "scripts": {
     "build:skill": "node scripts/build-skill.mjs",
+    "release:prepare": "node scripts/release-prepare.mjs",
     "typecheck": "tsc -p packages/core/tsconfig.json && tsc -p packages/cli/tsconfig.json",
     "test": "pnpm build:skill && node --test packages/core/test/*.test.mjs packages/cli/test/*.test.mjs",
     "token-report": "node scripts/token-report.mjs"

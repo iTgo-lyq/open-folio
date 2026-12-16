@@ -11,8 +11,10 @@
 ## SpecTrail 维护与分发
 
 - `skill/` 为技能文档源码（中英双语 `*.md` 与 `*.zh.md` 同目录同步维护，不直接对外分发）。每次修改 `skill/` 后，须运行 `pnpm token-report`（`gpt-tokenizer` / `o200k_base`）并在交付说明中报告精确 token 变化，交付前自检删减重复、防御性及无必要的兼容表述。
-- `.agents/skills/spec-trail/` 为对外分发与公开安装目录：修改 `skill/` 或 CLI 后运行 `pnpm build:skill` 全量构建（剔除 `*.zh.md`，仅保留纯英文文档、元数据与未混淆单文件自包含 `cli.mjs`）。
-- **版本号统一**：根 `package.json`、`skill/version.json` 与 `.agents/skills/spec-trail/version.json` 保持同一版本号。
+- `.agents/skills/spec-trail/` 为对外分发与公开安装目录：修改 `skill/` 或 CLI 后运行 `pnpm build:skill` 全量构建（剔除 `*.zh.md`，仅保留纯英文文档、自动生成的 `version.json` 与未混淆单文件自包含 `cli.mjs`）。
+- **版本真源与发布**：仅根 `package.json` 维护项目版本号（唯一真源）。
+  - **大/中版本主动升版**：涉及**不兼容更新**时主动将主版本号（major）+1，涉及**较大功能特性**时主动将次版本号（minor）+1，并运行 `pnpm build:skill` 同步分发产物。
+  - **日常补丁自动 +1 与发布**：日常修复与小改动无需手动改版本；发起 `develop -> master` 发版 PR 前执行 `pnpm release:prepare`（若根 `package.json` 未高于最新 `v*` Tag，则自动补丁号 `+1` 并重建 `.agents/skills/spec-trail/`）。合入 `master` 后由 `.github/workflows/release.yml` 自动校验、打 `v<version>` Tag 并发布 GitHub Release。
 
 ## CLI 开发约定
 

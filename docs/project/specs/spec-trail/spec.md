@@ -1,6 +1,6 @@
 # SpecTrail 工作流与 CLI 契约
 
-本文件定义 SpecTrail v2 已确认的工作流模型、文件约定、JSON Schema、Skill 分发管道与 CLI 契约。附属参考文件：[config-demos.md](./config-demos.md)、[cli-io.zh.md](./cli-io.zh.md)、[cli-help.zh.md](./cli-help.zh.md)。
+本文件定义 SpecTrail 的工作流模型、文件约定、JSON Schema、Skill 分发管道与 CLI 契约。附属参考文件：[config-demos.md](./config-demos.md)、[cli-io.zh.md](./cli-io.zh.md)、[cli-help.zh.md](./cli-help.zh.md)。
 
 ## 1. 工作流模型
 

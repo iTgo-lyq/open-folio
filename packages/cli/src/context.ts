@@ -44,7 +44,7 @@ export function getCliVersion(): string {
   const here = dirname(fileURLToPath(import.meta.url));
   for (const candidate of [
     join(here, "version.json"),
-    join(here, "..", "..", "..", "..", "skill", "version.json"),
+    join(here, "..", "..", "..", "package.json"),
   ]) {
     if (existsSync(candidate)) {
       try {
@@ -55,7 +55,7 @@ export function getCliVersion(): string {
       }
     }
   }
-  return "0.1.0";
+  return "0.0.0-dev";
 }
 
 export function inferBranchEntity(branch: string | null): { kind: EntityKind; id: string } | null {

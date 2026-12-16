@@ -1,6 +1,6 @@
-# SpecTrail v2 Setup Guide
+# SpecTrail Setup Guide
 
-SpecTrail v2 uses **independent document repository mode only**. Requires Git, Node.js 20+, read/write access to code and doc repos, and a local platform CLI (e.g., authenticated `gh`) to read/update PR state.
+SpecTrail stores working Trails in an **independent document repository**. Requires Git, Node.js 20+, read/write access to code and doc repos, and a local platform CLI (e.g., authenticated `gh`) to read/update PR state.
 
 ## 1. Prepare Document Repo & `.spectrail/workflow.json`
 
