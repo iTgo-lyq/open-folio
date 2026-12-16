@@ -38,6 +38,9 @@ jobs:
       - name: Typecheck
         run: pnpm typecheck
 
+      - name: Build UI and Web workbench
+        run: pnpm ui:build && pnpm build:web
+
       - name: Build skill bundle and run tests
         run: pnpm test
 
