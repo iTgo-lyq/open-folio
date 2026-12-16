@@ -1,4 +1,4 @@
-import { chmodSync, copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
@@ -10,13 +10,10 @@ const TMP_SKILL = join(ROOT, `.agents/skills/.spec-trail.tmp-${process.pid}-${Da
 const CLI_ENTRY = join(ROOT, "packages/cli/src/index.ts");
 const CLI_OUT = join(TMP_SKILL, "cli.mjs");
 
-// Verify root package.json version matches skill/version.json.
+// Root package.json is the sole version source of truth.
 const pkg = JSON.parse(readFileSync(join(ROOT, "package.json"), "utf8"));
-const skillVersion = JSON.parse(readFileSync(join(SRC_SKILL, "version.json"), "utf8"));
-if (!pkg.version || pkg.version !== skillVersion.version) {
-  console.error(
-    `Version mismatch: package.json (${pkg.version}) !== skill/version.json (${skillVersion.version})`,
-  );
+if (typeof pkg.version !== "string" || !/^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?$/.test(pkg.version)) {
+  console.error(`Invalid root package.json version: ${String(pkg.version)}`);
   process.exit(1);
 }
 
@@ -32,7 +29,7 @@ function copySkillFiles(srcDir, dstDir) {
       mkdirSync(dstPath, { recursive: true });
       copySkillFiles(srcPath, dstPath);
     } else if (entry.isFile()) {
-      if (entry.name.endsWith(".zh.md")) continue;
+      if (entry.name.endsWith(".zh.md") || entry.name === "version.json") continue;
       copyFileSync(srcPath, dstPath);
       copiedFiles.push(relative(TMP_SKILL, dstPath));
     }
@@ -41,6 +38,11 @@ function copySkillFiles(srcDir, dstDir) {
 
 try {
   copySkillFiles(SRC_SKILL, TMP_SKILL);
+
+  // Generate distribution version.json directly from root package.json.
+  writeFileSync(join(TMP_SKILL, "version.json"), `${JSON.stringify({ version: pkg.version }, null, 2)}\n`, "utf8");
+  copiedFiles.push("version.json");
+  copiedFiles.sort();
 
   await build({
     entryPoints: [CLI_ENTRY],

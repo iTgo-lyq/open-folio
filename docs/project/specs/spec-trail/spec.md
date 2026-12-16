@@ -1,6 +1,6 @@
 # SpecTrail 工作流与 CLI 契约
 
-本文件定义 SpecTrail v2 已确认的工作流模型、文件约定、JSON Schema、Skill 分发管道与 CLI 契约。附属参考文件：[config-demos.md](./config-demos.md)、[cli-io.zh.md](./cli-io.zh.md)、[cli-help.zh.md](./cli-help.zh.md)。
+本文件定义 SpecTrail 的工作流模型、文件约定、JSON Schema、Skill 分发管道与 CLI 契约。附属参考文件：[config-demos.md](./config-demos.md)、[cli-io.zh.md](./cli-io.zh.md)、[cli-help.zh.md](./cli-help.zh.md)。
 
 ## 1. 工作流模型
 
@@ -12,7 +12,7 @@
    - **专属集成分支 `topic/<id>` 为可选项**：默认不建独立分支（`topic.json` 省略 `branch`，旗下 Change 直接合入 `integrationBranch` 如 `develop`）；仅在需多 Change 先汇合再分批进 `integrationBranch` 时，显式启用 `--branch` 创建 `topic/<id>` 并在活跃期保持不删（`cli status` 自动检查其 `upstream-gone` 及批次合入后的 `behind` 滞后）。
    - 达成归档里程碑且其下无活跃或待合入 Change / Spike（若有专属分支还需批次 PR 均已合入）后，归档至 `archive/topics/`（若有专属分支再经用户确认清理）。
 2. **`Change`**（正式交付单元）
-   - **取消规模档位枚举**（无 `small/medium/large/xlarge` 机选状态分支）。讨论期由 Agent 评估影响面：若过大难以一轮闭环，主动建议拆分为**不限层级**的父子 Change（仅防成环）；父 Change 只管整体需求、架构与拆分，子 Change 各自独立完成闭环并逐层合入父分支。
+   - **取消规模档位枚举**（无 `small/medium/large/xlarge` 机选状态分支）。仅当整体方向已定、细节难以一次讨论清楚且明确部分可先行推进时，才拆分为**不限层级**的父子 Change（仅防成环；细节已明时不因代码体量大而拆分）；父 Change 只管整体需求、架构与拆分，子 Change 各自独立讨论、验收并逐层合入父分支。
    - **统一 4 阶段**：`discuss`（产出需求、高信噪比技术方案、Plan，不预设提问上限，输出一屏决策摘要）→ `execute` ↔ `accept` → `archive`。
    - **归档与合入分离（4 态 `status`）**：`active`（推进中）→ `archived`（已归档待合入）→ `merged`（PR 已合入交付）或 `cancelled`。验收后**先归档再合入 PR**（归档先发布文档仓再自动将 PR 转为非草稿，触发代码仓 `ready_for_review` CI）；后续由 `cli status` 检查 `archived` 项的 PR 状态，确认合入后带锁同步定向更新为 `merged` 并推送。归档后 PR Review 不改行为的小修推代码后由 PR 平台 Review 审批把关；实质改行为则通过 `change stage` 解归档回流 `execute`/`discuss`（先把 PR 转回草稿锁死合入，再移回 `changes/`）。父项进 `accept`、`dependsOn` 归档门禁均以 `merged`（平台 PR 已合入）为交付判据；`dependsOn` 不阻塞并行开发与部分验收，仅在 `archive` 时强校验，并在创建/更新时对「父等待子 + 前置依赖」统一等待图做防环校验。
 3. **`Spike`**（有界探索与原型验证）
