@@ -1,0 +1,8 @@
+{
+  "name": "@open-folio/cli",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@open-folio/core": "workspace:*"
+  }
+}

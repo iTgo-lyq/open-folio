@@ -1,4 +1,4 @@
-# SpecTrail v2 CLI 输入输出设计
+# SpecTrail CLI 输入输出设计
 
 文中 `cli` 均指 `node .agents/skills/spec-trail/cli.mjs`（当前处于设计阶段，尚未实现）。
 所有命令默认输出紧凑中文纯文本（加 `--json` 输出单个 JSON 对象），错误诊断输出到 stderr；所有输出路径统一使用相对路径（如 `.spectrail/docs/...`、`../project-worktrees/...`）。
@@ -58,9 +58,10 @@
 #   - 不输出主仓库绝对路径，仅输出当前分支及同步状态（离线/fetch 失败降级为「远端状态未知」不阻断 status）
 #   - 每次检查 archive/changes/ 下 status === "archived" 的 Change 对应 PR 状态：
 #       * 仍 OPEN：在「已归档待合入」区块展示（无待合入项时省略该区块）
-#       * 已 MERGED：带锁同步定向将其 change.json 翻为 status: "merged" 并推送远端（该笔单文件自动提交遇并发拒推可自动 rebase 重试，不碰其他未提交改动；离线或推送失败时降级提示不阻断 status）
+#       * 已 MERGED：先核对平台返回的 PR 源分支（若有）匹配 change.branch 且文档仓在线未分叉，再带锁重读文件校验未并发变更后定向翻为 status: "merged" 并推送远端（不碰其他未提交改动，工作区脏遇竞态直接降级不跑 --autostash；推送完成后刷新本地文档仓同步态；离线或推送失败时降级提示不阻断 status）
 #       * 已 CLOSED 未合入：在「待办」中提醒重登记 PR、解归档或取消
-#   - 默认不输出「近期已合入」列表（避免反复调用刷屏）；仅在显式传 --recent 时展示「近期已合入（最近 20 条）」（按北京时间归档日期倒序取最多 20 条 status === "merged" 归档 Change，默认仅含顶层 Change（无 parent），有 parent 的子 Change 仅在与当前聚焦 Change 相关——为其后代或同属同一父 Change——时纳入），并在末尾附归档目录提示供查更早历史时自查
+#   - 若文档仓存在损坏或目录与状态不一致的 JSON 文件，在「待办」中明确提示修复（写命令与 CI 遇到此类异常直接报错阻断）
+#   - 默认不输出「近期已合入」列表（避免反复调用刷屏）；仅在显式传 --recent 时展示「近期已合入（最近 20 条）」（按北京时间归档日期倒序取最多 20 条 status === "merged" 归档 Change，排除聚焦项自身，默认仅含顶层 Change（无 parent），有 parent 的子 Change 仅在按实际父链与当前聚焦 Change 相关——为其后代或同属同一父 Change——时纳入），并在末尾附归档目录提示供查更早历史时自查
 #   - 无异常且无待推送/待补前置时，不输出「待办」行（不做流程说教）
 #   - 仅在以下情况输出一条或多条「待办」（同时有文档仓和代码仓待推时，固定先列文档仓发布、再列代码推送；主工作区输出的 doc publish 附完整 --scope）：
 #       1) .spectrail/workflow.json 缺失或校验报错
@@ -337,7 +338,7 @@ $ cli init
 # 输出当前 SpecTrail 版本（支持 --json）
 $ cli version
 
-0.1.0
+1.0.0
 ```
 
 ---
@@ -501,7 +502,7 @@ $ cli change handoff --id token-rotate
 
 ### `cli change stage`
 ```bash
-# 阶段流转：discuss -> execute（校验已 handoff、且 Trail 目录下存在至少一份过程资料或外部文档留痕；不因 dependsOn 未合入而阻塞并行开发）
+# 阶段流转：discuss -> execute（校验已通过 handoff 绑定独立 worktree、且 Trail 目录下存在至少一份非空的过程资料或外部文档留痕；不因 dependsOn 未合入而阻塞并行开发）
 $ cli change stage --id token-rotate --to execute
 
 已推进 Change `token-rotate`：`discuss` -> `execute`
@@ -540,8 +541,8 @@ $ cli change register-pr \
 
 ### `cli change archive` / `cancel`
 ```bash
-# 归档：校验 status 为 active 且 stage === "accept"、当前分支匹配且代码工作区干净并已推送远端、全部 dependsOn 的 status 均为 merged、无活跃关联 Spike、已登记 PR URL
-# 执行顺序：按北京时间（UTC+8）日期移入 .spectrail/docs/archive/changes/YYYY-MM-DD-<id>/（写入 stage: "archive"、status: "archived"）-> 发布文档仓 -> 自动将 PR 标为非草稿（触发 ready_for_review CI；失败时提示手动切换）
+# 归档：校验 status 为 active 且 stage === "accept"、全部直接子项均已闭环（merged/cancelled）、当前分支匹配且代码工作区干净并已推送远端、全部 dependsOn 最新状态均为 merged（且无同名待合入）、无活跃关联 Spike、已登记 PR URL、且无阻塞的关联未提交文档
+# 执行顺序：按北京时间（UTC+8）日期移入 .spectrail/docs/archive/changes/YYYY-MM-DD-<id>/（写入 stage: "archive"、status: "archived"）-> 发布文档仓（提交前失败自动恢复现场）-> 自动将 PR 标为非草稿（触发 ready_for_review CI；若此步失败退出码 2，--json 遵循统一错误体并列出 completedSteps，提示手动切换）
 $ cli change archive --id token-rotate
 
 已归档 Change `token-rotate`（状态：`archived`，待合入）
@@ -551,7 +552,7 @@ $ cli change archive --id token-rotate
 
 ```bash
 # 取消 Change（公共前置：无活跃或待合入子 Change、无活跃关联 Spike、未被其他活跃 Change 的 dependsOn 引用；自动从父 Change 的 children 摘除自身）：
-#   - --mode delete：仅要求未向业务仓实际合入代码（非 merged）且已登记 PR 处于已关闭状态，直接删除记录
+#   - --mode delete：仅要求未向业务仓实际合入代码（非 merged）且全部已登记 PR（含历史 previousPrs）均处于已关闭状态，直接删除记录
 #   - --mode keep：必传 --reason，按北京时间（UTC+8）日期移入 archive/changes/YYYY-MM-DD-<id>/ 留存
 # 分支清理均在取消记录发布后、经用户确认执行
 $ cli change cancel --id token-rotate --mode keep --reason '需求已被上级方案替代'
@@ -572,7 +573,7 @@ $ cli change cancel --id token-rotate --mode keep --reason '需求已被上级�
 ```bash
 # 经用户确认后启动探索（必传 --id，仅写 spike.json 并同步更新关联 Change 的 spikes，不建占位正文）：
 # 前置：当前工作区 .spectrail/docs 必须干净且已推送远端；校验不与活跃项重名且本地/远端无同名 spike/<id> 历史分支
-# 流程：写 .spectrail/docs/spikes/<id>/spike.json（及关联 change.json）并自动提交推送文档仓远端 -> 切出远端/本地 spike/<id> 与同级 worktree（../<项目名>-worktrees/spike-<id>）并初始化其 .spectrail/docs（远端建分支后若后续失败自动条件回滚）
+# 流程：先切出远端/本地 spike/<id> 与同级 worktree（../<项目名>-worktrees/spike-<id>）-> 写 .spectrail/docs/spikes/<id>/spike.json（及关联 change.json）并自动提交推送文档仓远端 -> 初始化新 worktree 的 .spectrail/docs（任一步失败自动清理与条件回滚）
 # 可选：--topic <id>、--change <id>、--base <基线分支>
 # 说明：指定 --change 时自动双向同步到该 Change 的 spikes 数组（允许多个），并自动继承该 Change 的 topic；基线分支默认依次取 change.branch -> change 目标分支 -> topic.branch -> integrationBranch
 $ cli spike start \
@@ -630,7 +631,7 @@ $ cli spike archive \
 #   - 若检测到文档仓中还有与当前 --scope 存在关联关系（parent/children/topic/change/spikes）的未提交改动，直接拒绝（退出码 1）并提示合并一次性发布
 #   - 有未提交改动时必传 -m/--message；工作区干净仅存在未推提交时可省略 -m 直接推送
 #   - 并发推送遇非快进拒推（或本地已有未推提交与远端分叉）时：自动执行 fetch + rebase origin/<branch>（最多重试 3 次），变基后重跑受影响 JSON Schema 校验再推；若出现真实文件冲突立即 git rebase --abort 恢复现场并退出码 1 列出冲突文件
-#   - --scope 取值：topic/<id> | change/<id|YYYY-MM-DD-<id>> | spike/<id>（支持逗号分隔多个；同时覆盖归档目录中的元数据改动）
+#   - --scope 取值：topic/<id> | change/<id|YYYY-MM-DD-<id>> | spike/<id>（支持逗号分隔多个；活跃项存在时 `change/<id>` 仅匹配活跃目录，不夹带同名历史归档；修改历史归档元数据请传 `change/YYYY-MM-DD-<id>`）
 
 # 在 change/token-rotate 工作区提交并推送
 $ cli doc publish -m 'token-rotate: 登记 PR'
@@ -655,6 +656,11 @@ $ cli doc publish --scope spike/ui-mock,change/token-rotate -m 'ui-mock: 启动�
 $ cli doc publish
 
 已推送文档仓 `.spectrail/docs`（`main@e8123a0`）
+
+# 无未提交改动且无未推提交（幂等无操作）
+$ cli doc publish
+
+文档仓无待发布改动（已是最新：`main@e8123a0`）
 ```
 
 ---
@@ -681,7 +687,7 @@ SpecTrail：禁止直接向集成分支 `develop` 推送未经确认的提交（
 ```
 
 ```bash
-# pre-commit：校验暂存区 .spectrail/workflow.json 合法性，并拦截误暂存 .spectrail/docs/（保留 GIT_INDEX_FILE）
+# pre-commit：校验暂存区 .spectrail/workflow.json 合法性，拦截误删 .spectrail/workflow.json 与误暂存 .spectrail/docs/（保留 GIT_INDEX_FILE）
 $ cli hook pre-commit
 
 暂存区检查通过（3 个文件）
@@ -689,8 +695,8 @@ $ cli hook pre-commit
 
 ### `cli ci check-pr`
 ```bash
-# 受信归档 CI 门禁（纯离线零网络；自动从当前 cwd 的 .spectrail/workflow.json 读取分支配置，文档仓固定读取 .spectrail/docs）
-# CI 步骤只需把代码仓受信分支检出到当前目录、把文档仓检出到 .spectrail/docs，再传入 3 个平台无关 PR 参数
+# 受信归档 CI 门禁（纯离线零网络，强制 GIT_NO_LAZY_FETCH=1；自动从当前 cwd 的 .spectrail/workflow.json 读取分支配置，固定读取 .spectrail/docs 并拦截损坏/状态失配的 JSON）
+# CI 步骤只需把代码仓受信分支检出到当前目录（确保 head/base 分支引用已检出供免建 diff 核验）、把文档仓检出到 .spectrail/docs，再传入 3 个平台无关 PR 参数
 $ cli ci check-pr \
   --pr-url "$PR_URL" \
   --head-branch "$PR_HEAD_BRANCH" \

@@ -10,9 +10,9 @@ description: Engineering workflow governing Topics (long-lived initiatives), Cha
 ### Repositories & Core Objects
 
 - **Topic**: Long-lived thematic grouping with a **mandatory archival milestone**; enable a dedicated integration branch (`topic/<id>`) only when multiple Changes must converge before batched integration.
-- **Change**: Formal delivery unit. During discussion, if scope is too large for one cycle, propose splitting into **parent/child Changes** (acyclic only; parent owns architecture & split, children run independent lifecycles and delivery).
+- **Change**: Formal delivery unit. Split into **parent/child Changes** (acyclic; parent owns architecture & split, children run independent discussion & delivery) only when overall direction is set, details cannot be settled upfront, and clear parts can proceed first—do not split solely for large scope.
 - **Spike**: User-approved exploration branch (`spike/<id>`) for UI prototypes or broad experimental edits; **never merge directly into any integration, Topic, or parent Change branch**. Explore freely per user direction and capture conclusions; **when turning findings into a Change, treat Spike code as reference only—never copy or cherry-pick it verbatim, and re-evaluate the production design**.
-- **Code-Repo Specs**: `<specsPath>/<capability-path>/spec.md` (via `specsPath` in `.spectrail/workflow.json`); holds active cross-module contracts, business rules, and real historical pitfalls; prune or rewrite stale entries on sync.
+- **Code-Repo Specs**: `<specsPath>/<capability-path>/spec.md` (via `specsPath` in `.spectrail/workflow.json`). Dirs containing `spec.md` are capability nodes (first H1 is the display name), intermediate dirs are namespaces, and supporting docs/images are linked from `spec.md`. Holds current cross-module contracts, business rules, and real pitfalls.
 - **Trail**: Process archive per Topic/Change/Spike holding working materials (requirements/tech/plan, execution notes, research, prototype screenshots, etc.) for seamless handoff.
 
 ### Workspaces & Core Rules
@@ -38,7 +38,7 @@ discuss (requirement / technical / plan) -> execute <-> accept -> archive
 1. **Discuss (`discuss`)**: No preset question cap—verify checkable facts first, then ask substantive trade-offs to refine requirements and technical design; write an implementation plan once direction is clear and approved. Continuously output a **One-Screen Decision Summary** in chat. Spawn `Spike`s here when needed.
 2. **Execute (`execute`)**: Implement in the isolated worktree (`change/<id>`) per plan keeping commits runnable; once comparable commits exist, open a Draft PR early and **immediately register its URL** in the doc repo.
 3. **Accept (`accept`)**: Run independent implementation review and verification by default, then await human acceptance (user may explicitly waive). On rejection or rework, loop back to `execute`/`discuss`, appending to the plan and updating docs as needed.
-4. **Archive (`archive`)**: After acceptance and Specs sync pass, **archive before merging the PR** (move to `archive/changes/`, publish doc repo, auto-mark PR Ready); `cli status` later flips status to `merged` once merged. Non-behavioral post-archive review tweaks only need re-verification and push; behavioral changes must unarchive back to `execute`/`discuss` (auto-returns PR to Draft).
+4. **Archive (`archive`)**: After acceptance and Specs sync pass, **archive before merging the PR** (moves Trail to `archive/changes/`, publishes doc repo, and auto-marks PR Ready; `cli status` later flips status to `merged` once merged).
 
 ## Trail Material Conventions
 
@@ -50,9 +50,10 @@ Filenames below are defaults only; **follow repo/skill conventions (e.g., Feishu
 
 ## One-Screen Decision Summary
 
-Assume the user will not read full docs—**the in-chat One-Screen Decision Summary is the primary human checkpoint** (do not repeat atop docs; omit empty items; state outcomes without code walkthroughs):
+Assume the user will not read full docs—**the in-chat One-Screen Decision Summary is the primary human checkpoint** (do not repeat atop docs; omit empty sections):
 
-- **When**: Output in chat on substantive trade-offs, core design shifts, and before entering `execute` (even with no open questions); later turns add deltas only. Keep brief and attach share/PR links when available.
+- **Style**: **Plain language first, length second.** Use short, scannable bullets (one point per bullet—no walls of prose, jargon packing, nested parentheticals, or code walkthroughs) so the user can decide at a glance, then keep it within roughly one screen.
+- **When**: Output in chat on substantive trade-offs, core design shifts, and before entering `execute` (even with no open questions); later turns add deltas only. Attach share/PR links when available.
 - **Four fixed sections**:
   - **Core Mechanism**: Reused/added mechanisms and changed boundaries;
   - **Key Trade-offs & Non-Goals**: Rejected alternatives or omitted compatibility, and why;
@@ -61,13 +62,7 @@ Assume the user will not read full docs—**the in-chat One-Screen Decision Summ
 
 ## Archiving & Specs Sync
 
-Complete code-repo Specs (`<specsPath>/`) sync before archiving a Change:
-
-- **Capability tree**: Maintain `<specsPath>/<capability-path>/spec.md` at any depth (lowercase kebab-case); **only dirs with `spec.md` are capabilities—intermediate dirs are namespaces, no placeholders**. Parents cover shared behavior/boundaries, children cover specifics; place core technical designs under the capability they constrain (dedicated path for cross-cutting designs), never split mechanically by page, layer, or source dir. Update links on move/rename.
-- **Present-tense truth**: Derive from final accepted implementation, merging added/changed/removed behaviors and durable constraints by capability; record only active cross-module contracts, business rules, persistence models, concurrency/auth/security invariants, and real pitfalls.
-- **Never write**: Code walkthroughs, local refactors, perf tuning, bug fixes merely restoring behavior, delta changelogs, review logs, task statuses, or future plans.
-- **Prune stale facts & catch conflicts**: Re-read existing Specs first, **delete or rewrite superseded semantics and merge duplicates**; cross-check API/data/shared contract docs and **halt archival** on any conflict or mismatch with implementation. Skip sync with a brief reason when no durable contract or behavior changed—never pad filler.
-- **Format & direct edits**: First H1 is the capability display name; use repo-relative links for cross-Spec refs and images. Edit Specs directly only to fix inaccurate descriptions or backfill existing behavior; behavior changes require a Change. New projects generate initial Specs when their first Change archives.
+Before archiving a Change, updating code-repo Specs (`<specsPath>/`), or handling post-archive PR rework, read [references/archiving.md](references/archiving.md).
 
 ## CLI Usage
 

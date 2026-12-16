@@ -1,0 +1,8 @@
+{
+  "name": "@open-folio/core",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  }
+}

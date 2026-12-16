@@ -1,0 +1,54 @@
+name: CI
+
+on:
+  push:
+    branches: [develop, master]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    name: Typecheck & Test
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "24"
+
+      - name: Enable pnpm via Corepack
+        run: corepack enable
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Typecheck
+        run: pnpm typecheck
+
+      - name: Build skill bundle and run tests
+        run: pnpm test
+
+      - name: Verify skill distribution has no drift
+        run: |
+          if [ -n "$(git status --porcelain -- .agents/skills/spec-trail)" ]; then
+            echo "::error::.agents/skills/spec-trail/ is out of date. Run 'pnpm build:skill' and commit the updated bundle."
+            git status --short -- .agents/skills/spec-trail
+            exit 1
+          fi
+
+      - name: Verify release version bumped for master PR
+        if: github.event_name == 'pull_request' && github.base_ref == 'master'
+        run: node scripts/release-prepare.mjs --check
