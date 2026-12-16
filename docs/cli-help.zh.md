@@ -1,0 +1,527 @@
+# SpecTrail v2 CLI 帮助输出设计（`--help`）
+
+本文件定义顶层、各命令组与全部 22 个子命令的 `--help` 输出文本，与 [cli-io.zh.md](./cli-io.zh.md) 及 [SKILL.zh.md](../skill/SKILL.zh.md) 保持逐字一致。
+
+---
+
+## 0. 顶层帮助
+
+```text
+$ cli --help
+
+用法: cli <命令> [子命令] [选项]
+
+引导与查询:
+  status [id]          定位 .spectrail/docs 与业务仓 Specs，检查同步态与活跃项
+  init                 克隆/同步最新 .spectrail/docs 与安装 hooks
+
+状态与 Git/PR:
+  topic    create | update | register-pr | archive | cancel
+  change   create | update | handoff | stage | register-pr | archive | cancel
+  spike    start | update | archive
+  doc      publish
+
+其他:
+  version              查看 SpecTrail 版本
+  --help               显示此帮助
+```
+
+---
+
+## 1. 引导与查询
+
+```text
+$ cli status --help
+
+定位 .spectrail/docs 与业务仓 Specs，自动快进同步远端文档仓、轻量 fetch 代码仓当前与目标分支（均不做自动 rebase）、核查已归档待合入 Change 的 PR 状态（已合入时自动翻为 merged 并推送），并输出活跃项树与聚焦状态。
+
+用法:
+  cli status [id] [选项]
+
+参数:
+  id                   可选：聚焦指定 Topic / Change / Spike（支持活跃与已归档项）；省略时按当前分支自动聚焦
+
+选项:
+  --recent             附带展示近期已合入 Change（最近 20 条，仅含顶层及与当前聚焦相关的子项）及归档目录提示
+  --json               以 JSON 格式输出
+  -h, --help           显示帮助
+
+示例:
+  cli status
+  cli status --recent
+  cli status token-rotate
+```
+
+```text
+$ cli init --help
+
+校验 .spectrail/workflow.json，克隆或快进同步最新远端 .spectrail/docs 并安装缺失 Git hooks。
+
+用法:
+  cli init [选项]
+
+说明:
+  仅在 .spectrail/workflow.json 缺失或校验失败时输出接入指南（退出码 1）。
+
+选项:
+  --json               以 JSON 格式输出
+  -h, --help           显示帮助
+```
+
+```text
+$ cli version --help
+
+输出当前 SpecTrail 版本。
+
+用法:
+  cli version [选项]
+
+选项:
+  --json               以 JSON 格式输出
+  -h, --help           显示帮助
+```
+
+---
+
+## 2. `topic` 命令组
+
+```text
+$ cli topic --help
+
+管理长周期 Topic（默认沿用集成分支，可选启用独立分支 topic/<id> 与批次 PR 追溯、归档里程碑）。
+
+用法:
+  cli topic <子命令> [选项]
+
+子命令:
+  create               创建 Topic（默认不建分支，可选 --branch 建远端 topic/<id>）
+  update               编辑活跃 Topic 元数据或移除误登记 PR
+  register-pr          为启用独立分支的 Topic 登记 topic/<id> -> 集成分支批次 PR URL
+  archive              达成里程碑且无活跃子项后归档 Topic
+  cancel               取消 Topic（删除记录或归档留存）
+
+说明:
+  在 topic/<id> 分支下运行时，除 create 外各子命令的 --id 均可省略。
+```
+
+```text
+$ cli topic create --help
+
+创建 Topic：校验不与活跃项重名，仅写入 .spectrail/docs/topics/<id>/topic.json（不建占位正文）；默认不建独立分支（沿用集成分支），传 --branch 时校验本地/远端无同名历史分支并从最新远端集成分支建好 topic/<id>（本地写失败自动条件回滚）。
+
+用法:
+  cli topic create --id <id> --title <文本> --milestone <文本> [选项]
+
+选项:
+  --id <id>            必填：小写 kebab-case 标识
+  --title <文本>       必填：Topic 标题
+  --milestone <文本>   必填：明确的归档里程碑
+  --branch             可选：启用专属集成分支 topic/<id>（默认不建独立分支）
+  --json               以 JSON 格式输出
+  -h, --help           显示帮助
+```
+
+```text
+$ cli topic update --help
+
+编辑活跃 Topic 元数据（按需传参，未传字段不变）。
+
+用法:
+  cli topic update [--id <id>] [选项]
+
+选项:
+  --id <id>            Topic id（在 topic/<id> 分支下可省略）
+  --title <文本>       更新标题
+  --milestone <文本>   更新归档里程碑
+  --remove-pr <url>    移除误登记的批次 PR URL
+  --json               以 JSON 格式输出
+  -h, --help           显示帮助
+```
+
+```text
+$ cli topic register-pr --help
+
+为启用独立分支（--branch）的 Topic 登记一次 topic/<id> -> 集成分支的批次 PR URL（按 URL 去重）。
+
+用法:
+  cli topic register-pr [--id <id>] --url <url> [选项]
+
+选项:
+  --id <id>            Topic id（在 topic/<id> 分支下可省略）
+  --url <url>          必填：PR 链接（http/https）
+  --json               以 JSON 格式输出
+  -h, --help           显示帮助
+```
+
+```text
+$ cli topic archive --help
+
+归档 Topic（要求其下无活跃或待合入 Change/Spike；启用独立分支时还要求批次 PR 均已合入），按北京时间（UTC+8）日期移入 archive/topics/YYYY-MM-DD-<id>/。
+
+用法:
+  cli topic archive [--id <id>] [选项]
+
+选项:
+  --id <id>            Topic id（在 topic/<id> 分支下可省略）
+  --json               以 JSON 格式输出
+  -h, --help           显示帮助
+```
+
+```text
+$ cli topic cancel --help
+
+取消 Topic（其下不得存在活跃或待合入 Change / 活跃 Spike）：删除记录或按北京时间（UTC+8）日期移入 archive/topics/ 留存。
+
+用法:
+  cli topic cancel [--id <id>] --mode <delete|keep> [选项]
+
+选项:
+  --id <id>            Topic id（在 topic/<id> 分支下可省略）
+  --mode <值>          必填：delete（未合入业务仓代码且已登记 PR 已关闭时直接删除）| keep（归档留存）
+  --reason <文本>      --mode keep 时必填：取消原因（写入 cancelReason）
+  --json               以 JSON 格式输出
+  -h, --help           显示帮助
+```
+
+---
+
+## 3. `change` 命令组
+
+```text
+$ cli change --help
+
+管理四阶段 Change（discuss -> execute <-> accept -> archive）、父子拆分与直接 PR 追溯。
+
+用法:
+  cli change <子命令> [选项]
+
+子命令:
+  create               在 discuss 阶段创建 Change 并在远端建好 change/<id> 分支
+  update               编辑活跃 Change 元数据与关联关系
+  handoff              为 change/<id> 创建/复用本地同级 worktree 并初始化文档仓
+  stage                在 discuss / execute / accept 之间推进、回流或解归档回流
+  register-pr          登记或更新 Change 的 PR URL
+  archive              校验 accept 阶段、工作区干净已推、关联 Spike 与 PR，归档发布并将 PR 转为非草稿
+  cancel               取消 Change（删除记录或归档留存）
+
+说明:
+  在 change/<id> 工作区运行时，除 create 外各子命令的 --id 均可省略。
+```
+
+```text
+$ cli change create --help
+
+在 discuss 阶段新建 Change（仅写 change.json 并同步父 children，不建占位正文）：校验不与活跃项重名、本地/远端无同名 change/<id> 历史分支及「父等待子 + dependsOn」统一等待图无环，按递归目标分支建好远端分支（不切换主工作区；本地写失败自动条件回滚删除刚建远端分支）。
+
+用法:
+  cli change create --id <id> --title <文本> [选项]
+
+选项:
+  --id <id>            必填：小写 kebab-case 标识
+  --title <文本>       必填：Change 标题
+  --topic <id>         可选：所属 Topic id（有 --parent 时自动继承）
+  --parent <id>        可选：父 Change id（不限层级，自动防成环）
+  --depends-on <ids>   可选：逗号分隔的前置依赖 Change id
+  --types <json>       可选：短标签 JSON 数组，如 '["新功能","安全"]'
+  --urgency <值>       可选：urgent | high | normal | low
+  --json               以 JSON 格式输出
+  -h, --help           显示帮助
+```
+
+```text
+$ cli change update --help
+
+编辑 Change 元数据（按需传参；传 "" 或 '[]' 清空对应可选字段）：
+  - 活跃 Change：改 --parent/--depends-on 对统一等待图防环；存在 parent 时 topic 由其推导；改挂递归同步子树/关联 Spike 与父 children
+  - 已归档 Change（--id 可传 <id> 或目录名 YYYY-MM-DD-<id>）：仅允许补关联/解除 --topic（merged/cancelled 始终允许；archived 待合入项不改变目标分支时允许）
+
+用法:
+  cli change update [--id <id>] [选项]
+
+选项:
+  --id <id>            Change id 或归档目录名（在 change/<id> 工作区可省略）
+  --title <文本>       更新标题
+  --topic <id>         更新所属 Topic id（传 "" 清空）
+  --parent <id>        更新父 Change id（传 "" 清空）
+  --depends-on <ids>   更新前置依赖 id 列表，逗号分隔（传 "" 清空）
+  --types <json>       更新短标签 JSON 数组（传 '[]' 清空）
+  --urgency <值>       更新优先级：urgent | high | normal | low
+  --force              改挂改变目标分支且已有独有提交或 PR 时，手动对齐代码与 PR 后强制更新关系
+  --json               以 JSON 格式输出
+  -h, --help           显示帮助
+```
+
+```text
+$ cli change handoff --help
+
+进入开发时为 change/<id> 创建/复用本地同级 worktree（../<项目名>-worktrees/change-<id>）并初始化其 .spectrail/docs（前置要求当前文档仓干净且已推送远端；若分支尚无独有提交则自动快进对齐最新目标分支）。
+
+用法:
+  cli change handoff [--id <id>] [选项]
+
+选项:
+  --id <id>            Change id（在 change/<id> 工作区可省略）
+  --json               以 JSON 格式输出
+  -h, --help           显示帮助
+```
+
+```text
+$ cli change stage --help
+
+在 discuss、execute、accept 之间推进或回流阶段。
+
+用法:
+  cli change stage [--id <id>] --to <discuss|execute|accept> [选项]
+
+说明:
+  - discuss -> execute：校验已 handoff、且 Trail 目录下存在至少一份过程资料或外部文档留痕（不强制固定文件名；不阻塞并行开发）
+  - execute -> accept：父 Change 要求全部直接子 Change 为 merged 或 cancelled
+  - accept -> execute/discuss：验收打回或修复时自然回流
+  - archive -> execute/discuss：按末尾 -<id> 匹配唯一 status === "archived" 记录，要求无同名活跃项且平台 PR 未合入；先将 PR 转回草稿，再移回 changes/<id>/、恢复 active 并发布文档仓
+
+选项:
+  --id <id>            Change id（在 change/<id> 工作区可省略）
+  --to <阶段>          必填：discuss | execute | accept
+  --json               以 JSON 格式输出
+  -h, --help           显示帮助
+```
+
+```text
+$ cli change register-pr --help
+
+创建 Draft PR 后立即登记 PR URL 到 change.json（同一 URL 幂等；替换为不同 URL 时自动将旧链接留存到 previousPrs）。
+
+用法:
+  cli change register-pr [--id <id>] --url <url> [选项]
+
+选项:
+  --id <id>            Change id（在 change/<id> 工作区可省略）
+  --url <url>          必填：PR 链接（http/https）
+  --json               以 JSON 格式输出
+  -h, --help           显示帮助
+```
+
+```text
+$ cli change archive --help
+
+校验处于 active + accept、分支匹配且代码工作区干净并已推送远端、全部 dependsOn 均为 merged、无活跃关联 Spike、已登记 PR URL；按北京时间（UTC+8）日期移入 archive/changes/YYYY-MM-DD-<id>/（status: "archived"）、发布文档仓并将 PR 自动转为非草稿。
+
+用法:
+  cli change archive [--id <id>] [选项]
+
+选项:
+  --id <id>            Change id（在 change/<id> 工作区可省略）
+  --json               以 JSON 格式输出
+  -h, --help           显示帮助
+```
+
+```text
+$ cli change cancel --help
+
+取消 Change（无活跃或待合入子项、无活跃关联 Spike、未被其他活跃项 dependsOn 引用；自动从父 children 摘除自身）：删除记录或按北京时间（UTC+8）日期移入 archive/changes/ 留存。
+
+用法:
+  cli change cancel [--id <id>] --mode <delete|keep> [选项]
+
+选项:
+  --id <id>            Change id（在 change/<id> 工作区可省略）
+  --mode <值>          必填：delete（未合入业务仓代码且已登记 PR 已关闭时直接删除）| keep（归档留存）
+  --reason <文本>      --mode keep 时必填：取消原因（写入 cancelReason）
+  --json               以 JSON 格式输出
+  -h, --help           显示帮助
+```
+
+---
+
+## 4. `spike` 命令组
+
+```text
+$ cli spike --help
+
+管理经用户确认的有界探索分支（spike/<id> 严禁直接合入）。
+
+用法:
+  cli spike <子命令> [选项]
+
+子命令:
+  start                切出探索分支 spike/<id> 与同级 worktree 并写入 spike.json
+  update               编辑活跃 Spike 标题或关联 Topic / Change
+  archive              记录结论并归档 Spike（settled 或 dropped）
+
+说明:
+  在 spike/<id> 工作区运行时，update 与 archive 的 --id 均可省略。
+```
+
+```text
+$ cli spike start --help
+
+切出探索分支 spike/<id> 与同级 worktree（../<项目名>-worktrees/spike-<id>）：前置要求当前文档仓干净且已推送；校验不与活跃项重名且本地/远端无同名 spike/<id> 历史分支，仅写 spike.json（及同步更新关联 Change 的 spikes，不建占位正文）并自动提交推送至远端后再初始化探索工作区（远端建分支后若后续失败自动条件回滚）。
+
+用法:
+  cli spike start --id <id> --title <文本> [选项]
+
+说明:
+  指定 --change 时自动双向同步到该 Change 的 spikes 数组并继承其 topic；
+  基线分支默认依次取 change.branch -> change 目标分支 -> topic.branch -> 集成分支。
+
+选项:
+  --id <id>            必填：小写 kebab-case 标识
+  --title <文本>       必填：探索标题
+  --topic <id>         可选：关联 Topic id
+  --change <id>        可选：关联 Change id（允许一个 Change 挂多个 Spike）
+  --base <分支名>      可选：显式指定基线分支
+  --json               以 JSON 格式输出
+  -h, --help           显示帮助
+```
+
+```text
+$ cli spike update --help
+
+编辑活跃 Spike 元数据（--topic / --change 传 "" 清空；变更 --change 自动同步新旧 Change 的 spikes）。
+
+用法:
+  cli spike update [--id <id>] [选项]
+
+选项:
+  --id <id>            Spike id（在 spike/<id> 工作区可省略）
+  --title <文本>       更新标题
+  --topic <id>         更新关联 Topic id（传 "" 清空）
+  --change <id>        更新关联 Change id（传 "" 清空）
+  --json               以 JSON 格式输出
+  -h, --help           显示帮助
+```
+
+```text
+$ cli spike archive --help
+
+记录结论并按北京时间（UTC+8）日期移入 archive/spikes/YYYY-MM-DD-<id>/，提示待清理分支与 worktree。
+
+用法:
+  cli spike archive [--id <id>] --status <settled|dropped> --summary <文本> [选项]
+
+选项:
+  --id <id>            Spike id（在 spike/<id> 工作区可省略）
+  --status <值>        必填：settled（定型）| dropped（证伪/废弃）
+  --summary <文本>     必填：结论摘要（写入顶层 summary）
+  --change <id>        可选：定型转正时关联正式 Change id（自动同步其 spikes）
+  --json               以 JSON 格式输出
+  -h, --help           显示帮助
+```
+
+---
+
+## 5. `doc` 命令组
+
+```text
+$ cli doc --help
+
+发布独立文档仓（.spectrail/docs）检查点。
+
+用法:
+  cli doc <子命令> [选项]
+
+子命令:
+  publish              自动同步远端、定向校验提交并快进推送文档仓
+```
+
+```text
+$ cli doc publish --help
+
+带本地目录锁定向暂存、校验对应 JSON Schema、提交并推送 .spectrail/docs 至远端（绝不强推）。
+
+用法:
+  cli doc publish [选项]
+
+说明:
+  - 在 change/<id>、spike/<id>、topic/<id> 工作区自动推导 --scope；在主工作区须显式传 --scope
+  - 不隐含夹带其他 scope；若检测到关联对象存在未提交改动则直接拒绝，须在 --scope 用逗号显式合并发布
+  - 并发遇非快进拒推（或本地已有分叉未推提交）时自动 fetch + rebase（最多重试 3 次）并重跑校验；有真实文件冲突则 rebase --abort 中止
+  - 有未提交改动时必传 -m/--message；工作区干净仅存在未推提交时可省略 -m 直接推送
+
+选项:
+  -m, --message <文本> 提交说明（有未提交改动时必填）
+  --scope <范围>       提交范围：topic/<id> | change/<id|YYYY-MM-DD-<id>> | spike/<id>（可逗号分隔）
+  --json               以 JSON 格式输出
+  -h, --help           显示帮助
+```
+
+---
+
+## 6. `hook` 与 `ci` 命令组（隐藏于顶层 `--help`，仅 Git hooks / CI 使用）
+
+```text
+$ cli hook --help
+
+Git hooks 校验入口（由 cli init 自动安装）。
+
+用法:
+  cli hook <子命令> [选项]
+
+子命令:
+  pre-push             校验正式分支文档仓状态、拦截跨工作区推送，并校验直推集成分支的 [skip-spectrail] 标记
+  pre-commit           校验暂存区 .spectrail/workflow.json 并拦截误暂存 .spectrail/docs/
+```
+
+```text
+$ cli hook pre-push --help
+
+先解析 stdin 全部待推引用（跨仓操作 .spectrail/docs 剥离继承的 GIT_* 环境变量）：
+  - 仅删远端分支或仅推 spike/*：跳过文档仓同步直接放行
+  - 正式 change/*/topic/*：须与当前工作区所在分支一致，同步文档仓（目标 Trail 远端有改则阻断）且 .spectrail/docs 干净已推
+  - 直推 integrationBranch/releaseBranch：要求全部新增提交信息均包含经用户确认的 [skip-spectrail] 标记
+
+用法:
+  cli hook pre-push [选项]
+
+选项:
+  --json               以 JSON 格式输出
+  -h, --help           显示帮助
+```
+
+```text
+$ cli hook pre-commit --help
+
+校验暂存区 .spectrail/workflow.json 合法性，并拦截误暂存 .spectrail/docs/（保留 GIT_INDEX_FILE）。
+
+用法:
+  cli hook pre-commit [选项]
+
+选项:
+  --json               以 JSON 格式输出
+  -h, --help           显示帮助
+```
+
+```text
+$ cli ci --help
+
+CI 门禁校验命令。
+
+用法:
+  cli ci <子命令> [选项]
+
+子命令:
+  check-pr             纯离线校验 PR 归档与分支规则
+```
+
+```text
+$ cli ci check-pr --help
+
+受信归档 CI 门禁（纯离线零网络；自动从当前 cwd 的 .spectrail/workflow.json 读取分支配置，固定读取 .spectrail/docs）。
+
+用法:
+  cli ci check-pr --pr-url <url> --head-branch <分支> --base-branch <分支> [选项]
+
+校验规则:
+  1. 拦截任何 spike/* 分支直接提 PR
+  2. 放行正式发版 PR（integrationBranch -> releaseBranch）
+  3. 放行启用独立分支的活跃 Topic 批次 PR（topic.branch -> integrationBranch 且 PR URL 已登记进 topic.json.prs）
+  4. 放行免建修正 PR（diff 全部文件仅位于 <specsPath>/ 内，或全部新增提交均包含经用户确认的 [skip-spectrail] 标记）
+  5. 其余 Change PR 须匹配唯一 status === "archived" 的 Change：PR URL、源分支（change.branch）、递归目标分支均一致且无活跃关联 Spike
+
+选项:
+  --pr-url <url>       必填：PR 链接
+  --head-branch <分支> 必填：PR 源分支名
+  --base-branch <分支> 必填：PR 目标分支名
+  --json               以 JSON 格式输出
+  -h, --help           显示帮助
+```

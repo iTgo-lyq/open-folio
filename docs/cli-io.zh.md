@@ -1,0 +1,713 @@
+# SpecTrail v2 CLI 输入输出设计
+
+文中 `cli` 均指 `node .agents/skills/spec-trail/cli.mjs`（当前处于设计阶段，尚未实现）。
+所有命令默认输出紧凑中文纯文本（加 `--json` 输出单个 JSON 对象），错误诊断输出到 stderr；所有输出路径统一使用相对路径（如 `.spectrail/docs/...`、`../project-worktrees/...`）。
+所有命令均以当前工作目录（`cwd`）所在 Git 仓库工作区为操作目标。
+退出码：`0` 成功，`1` 参数错误、前置校验失败、同步冲突或网络/权限异常，`2` 主动作完成但有清理遗留。
+顶层、各命令组与全部 22 个子命令的 `--help` 文案见 [cli-help.zh.md](./cli-help.zh.md)。
+
+```jsonc
+// 任意命令加 --json 且失败（非 0 退出码）时，stderr/stdout 统一返回稳定结构化错误体（默认纯文本输出不变）
+{
+  "ok": false,
+  "error": {
+    "code": "DOC_REMOTE_TRAIL_UPDATED", // 稳定错误码，如 INVALID_ARGS | DOC_DIRTY | DOC_CONFLICT | DOC_REMOTE_TRAIL_UPDATED | NETWORK_ERROR | AUTH_ERROR | GATE_FAILED | ROLLBACK_FAILED
+    "message": "远端文档仓已更新当前目标 Trail，请先查阅核对后再重试",
+    "retryable": false,                 // 程序/Agent 可据此判断是否适合直接重试（如临时网络抖动为 true）
+    "completedSteps": [],               // 可选：多步操作中已完成的步骤
+    "nextCommand": "cli status token-rotate" // 可选：建议执行的下一条命令
+  }
+}
+```
+
+## 全局前置：自动同步远端文档仓
+
+除 `version`、`--help`、`hook pre-commit`、`ci check-pr`（纯离线门禁）以及 `hook pre-push` 仅推 `spike/*` 或纯删除远端分支外，**所有命令执行前都会加本地目录锁（串行化同一 `.spectrail/docs` 的同步与写操作）自动 `fetch` 并尝试快进同步 `.spectrail/docs/`**。目标 Trail 检测范围包括当前工作区分支对应项、命令显式传入的 `--id`/`--scope` 及其上游父项（`parent` / `topic`）：
+
+```bash
+# 情况 A：远端无更新，或可干净快进且未触及当前目标 Trail（含上游父项）-> 静默快进后继续执行命令
+
+# 情况 B：可快进，但远端修改了当前目标 Trail（含上游父项）的文件
+# -> 只读命令（status）快进后照常输出并高亮提醒；写命令与 hook pre-push 快进后直接退出码 1 阻断，要求 Agent 查阅核对后再重跑
+提醒：远端文档仓已快进更新，以下属于当前目标项 `token-rotate`（或其上游）的 Trail 文件在远端有修改，请先查阅核对：
+  - .spectrail/docs/changes/token-rotate/requirement.md
+  - .spectrail/docs/changes/token-rotate/technical.md
+
+# 情况 C：无法快进（本地与远端分叉，或本地未提交改动与远端更新冲突）
+# -> status 不做自动 rebase，照常展示现状并列待办（工作区干净且仅领先提交时提示运行 cli doc publish 自动变基推送）；
+# -> doc publish 遇无文件重叠的非快进分叉会自动 fetch + rebase 重试（最多 3 次），有真实文件冲突则 rebase --abort 中止；
+# -> 其余写命令直接退出码 1 中止，交由 Agent 在 .spectrail/docs 解决
+提醒：文档仓 `.spectrail/docs` 无法快进同步（本地领先 1 个提交，远端领先 2 个提交；本地未提交改动与远端存在潜在冲突）：
+  - 远端涉及文件：changes/token-rotate/plan.md, changes/token-rotate/change.json
+  - 本地未提交文件：changes/token-rotate/plan.md
+请先在 `.spectrail/docs` 处理同步与冲突后再继续执行。
+
+# 情况 D：网络超时或远端认证失败
+# -> 只读 status 降级展示本地状态并附待办提示；所有写命令退出码 1 中止（--json 标明 NETWORK_ERROR / AUTH_ERROR）
+提醒：无法连接远端文档仓（fetch 超时或认证失败），当前展示本地缓存状态。
+```
+
+---
+
+## 1. 引导与查询
+
+### `cli status`
+```bash
+# 定位 .spectrail/docs 与 workflow.json.specsPath，自动同步远端文档仓、对代码仓当前分支与目标基线做轻量 fetch（不做自动 rebase）、核查已归档待合入 Change 的 PR 状态，并输出主仓库/文档仓同步态、活跃项与当前聚焦对象
+# 约定：
+#   - 不输出主仓库绝对路径，仅输出当前分支及同步状态（离线/fetch 失败降级为「远端状态未知」不阻断 status）
+#   - 每次检查 archive/changes/ 下 status === "archived" 的 Change 对应 PR 状态：
+#       * 仍 OPEN：在「已归档待合入」区块展示（无待合入项时省略该区块）
+#       * 已 MERGED：带锁同步定向将其 change.json 翻为 status: "merged" 并推送远端（该笔单文件自动提交遇并发拒推可自动 rebase 重试，不碰其他未提交改动；离线或推送失败时降级提示不阻断 status）
+#       * 已 CLOSED 未合入：在「待办」中提醒重登记 PR、解归档或取消
+#   - 默认不输出「近期已合入」列表（避免反复调用刷屏）；仅在显式传 --recent 时展示「近期已合入（最近 20 条）」（按北京时间归档日期倒序取最多 20 条 status === "merged" 归档 Change，默认仅含顶层 Change（无 parent），有 parent 的子 Change 仅在与当前聚焦 Change 相关——为其后代或同属同一父 Change——时纳入），并在末尾附归档目录提示供查更早历史时自查
+#   - 无异常且无待推送/待补前置时，不输出「待办」行（不做流程说教）
+#   - 仅在以下情况输出一条或多条「待办」（同时有文档仓和代码仓待推时，固定先列文档仓发布、再列代码推送；主工作区输出的 doc publish 附完整 --scope）：
+#       1) .spectrail/workflow.json 缺失或校验报错
+#       2) .spectrail/docs 尚未初始化（提醒 cli init）
+#       3) 远端文档仓无法快进同步（分叉/冲突）、离线失败，或本次同步拉取到当前目标 Trail 的远端修改
+#       4) 文档仓或主仓库存在未提交/未推送改动、落后/分叉（behind/diverged）或远端跟踪分支已删除（upstream-gone，提醒先核对 PR 与归档状态、勿盲目重推）
+#       5) 聚焦的 Change 处于 execute 阶段、代码分支相对目标分支已有可比较的实际提交差异、且尚未登记 PR（提醒 cli change register-pr）
+#       6) 存在已归档但 PR 已关闭未合入的 Change
+#       7) 启用独立分支的活跃 Topic 远端 topic/<id> 缺失（提醒从最新集成分支恢复），或已有已合入批次 PR 且 topic/<id> 落后于集成分支（提醒先回同步再开下一批）
+
+# 场景 1：正常开发态（聚焦 Change，主仓库与文档仓均已同步，已登记 PR -> 无待办行；默认不输出「近期已合入」）
+# 说明：
+#   - 「活跃项」按 Topic -> 父 Change -> 子 Change / Spike 树状展开，独立项放顶层；无活跃项时输出 `- 活跃项：无`
+#   - 「当前聚焦」与「Trail 目录」在绑定了 Topic 或父 Change 时附带上游归属与上游 Trail（多层父项按从近到远列出），无绑定省略
+$ cli status
+
+# SpecTrail 状态
+
+- 分支：`change/token-rotate`（已同步）
+- 文档仓：`.spectrail/docs`（已同步）
+- 业务仓 Specs：`docs/project/specs`（查看此目录了解当前业务仓现状）
+- 活跃项：
+  - Topic `auth-v2`
+    - Change `token-core`（execute）
+      - Change `token-rotate`（execute）
+        - Spike `ui-mock`
+  - Change `fix-login`（discuss）
+- 已归档待合入：
+  - Change `key-store`（PR：https://github.com/org/repo/pull/98）
+- 当前聚焦：Change `token-rotate`（阶段：`execute`，Topic：`auth-v2`，父 Change：`token-core`，目标分支：`change/token-core`，PR：https://github.com/org/repo/pull/101）
+- Trail 目录：`.spectrail/docs/changes/token-rotate`（查看此目录了解当前进展；上游 Trail：`.spectrail/docs/changes/token-core`、`.spectrail/docs/topics/auth-v2`）
+
+# 显式传 --recent 时，在「已归档待合入」之后附带「近期已合入（最近 20 条）」与归档目录提示：
+$ cli status --recent
+# ...（同上，额外输出以下区块）
+- 近期已合入（最近 20 条）：
+  - `2026-12-12-fix-auth-2`：修复 Token 刷新并发竞争（独立）
+  - `2026-12-10-fix-auth-1`：补齐登录态失效兜底跳转（独立）
+  - `2026-12-08-session-store`：抽离会话存储接口（Topic：`auth-v2`）
+  （归档目录：`.spectrail/docs/archive/changes`，更多历史详情请自查该目录）
+```
+
+```bash
+# 场景 2：存在未提交/未推送改动或未登记 PR（同时触发多条待办，先发布文档再推代码）
+# 状态括号可能值：
+#   - 已同步                                   工作区干净且已与远端同步
+#   - 未提交：N 个文件                          有未提交改动，无领先远端提交
+#   - 未推送：N 个提交                          工作区干净，有 N 个本地提交未推远端
+#   - 未提交：N 个文件，未推送：M 个提交         既有未提交改动，又有 M 个提交未推远端
+#   - 落后：N 个提交                            远端领先本地 N 个提交（behind）
+#   - 分叉：领先 M / 落后 N                     本地与远端提交历史分叉（diverged）
+#   - 远端分支已删除                            曾追踪的远端分支已不存在（upstream-gone，先核对 PR/归档勿盲目重推）
+#   - 远端状态未知                              离线或 fetch 失败时降级展示（unknown）
+#   - 未推远端分支[，未提交：N 个文件]           当前分支尚未建立远端上游（仅主仓库）
+$ cli status
+
+# SpecTrail 状态
+
+- 分支：`change/token-rotate`（未提交：2 个文件，未推送：1 个提交）
+- 文档仓：`.spectrail/docs`（未提交：1 个文件，未推送：2 个提交）
+- 业务仓 Specs：`docs/project/specs`（查看此目录了解当前业务仓现状）
+- 活跃项：
+  - Topic `auth-v2`
+    - Change `token-core`（execute）
+      - Change `token-rotate`（execute）
+        - Spike `ui-mock`
+  - Change `fix-login`（discuss）
+- 当前聚焦：Change `token-rotate`（阶段：`execute`，Topic：`auth-v2`，父 Change：`token-core`，目标分支：`change/token-core`，PR：未登记）
+- Trail 目录：`.spectrail/docs/changes/token-rotate`（查看此目录了解当前进展；上游 Trail：`.spectrail/docs/changes/token-core`、`.spectrail/docs/topics/auth-v2`）
+- 待办：先发布文档仓改动到远端（`cli doc publish -m "..."`）。
+- 待办：再提交并推送 `change/token-rotate` 分支代码改动到远端（`git push`）。
+- 待办：创建 Draft PR 后登记链接（`cli change register-pr --url <url>`）。
+
+# 若仅领先远端未推送（工作区干净），待办收敛为：
+# - 待办：先推送文档仓 2 个未推提交到远端（`cli doc publish`）。
+# - 待办：再推送 `change/token-rotate` 分支上 1 个未推代码提交到远端（`git push`）。
+# 若在主工作区（develop）存在某 Change 未提交文档，输出的发布命令附带完整 `--scope`（如 `cli doc publish --scope change/token-rotate -m "..."`）。
+# 若分支尚未建立远端上游（未推远端分支），提示使用 `git push -u origin <branch>`。
+```
+
+```bash
+# 场景 3：通过 `cli status <id>` 指定聚焦对象（支持活跃与归档对象，输出「Trail 目录」引导 Agent 查看该目录了解现状）
+# 差异仅在「当前聚焦」与「Trail 目录」两行：
+
+# 3a) 指定 Change（例如在 develop 主工作区查看某 Change 现状；已归档时指向 archive/changes/YYYY-MM-DD-<id>）
+$ cli status token-rotate
+
+# SpecTrail 状态
+
+- 分支：`develop`（已同步）
+- 文档仓：`.spectrail/docs`（已同步）
+- 业务仓 Specs：`docs/project/specs`（查看此目录了解当前业务仓现状）
+- 活跃项：
+  - Topic `auth-v2`
+    - Change `token-core`（execute）
+      - Change `token-rotate`（execute）
+        - Spike `ui-mock`
+  - Change `fix-login`（discuss）
+- 当前聚焦：Change `token-rotate`（阶段：`execute`，Topic：`auth-v2`，父 Change：`token-core`，目标分支：`change/token-core`，PR：https://github.com/org/repo/pull/101）
+- Trail 目录：`.spectrail/docs/changes/token-rotate`（查看此目录了解当前进展；上游 Trail：`.spectrail/docs/changes/token-core`、`.spectrail/docs/topics/auth-v2`）
+
+# 3b) 聚焦 Spike（当前在 spike/ui-mock 分支，或执行 `cli status ui-mock`）
+$ cli status ui-mock
+
+# SpecTrail 状态
+
+- 分支：`spike/ui-mock`（未推远端分支，未提交：3 个文件）
+- 文档仓：`.spectrail/docs`（已同步）
+- 业务仓 Specs：`docs/project/specs`（查看此目录了解当前业务仓现状）
+- 活跃项：
+  - Topic `auth-v2`
+    - Change `token-core`（execute）
+      - Change `token-rotate`（execute）
+        - Spike `ui-mock`
+  - Change `fix-login`（discuss）
+- 当前聚焦：Spike `ui-mock`（登录页新版交互原型，Topic：`auth-v2`，关联 Change：`token-rotate`）
+- Trail 目录：`.spectrail/docs/spikes/ui-mock`（查看此目录了解当前进展；上游 Trail：`.spectrail/docs/changes/token-rotate`、`.spectrail/docs/changes/token-core`、`.spectrail/docs/topics/auth-v2`）
+- 待办：提交并推送 `spike/ui-mock` 分支到远端（`git push -u origin spike/ui-mock`）。
+
+# 3c) 聚焦 Topic（当前在 topic/auth-v2 分支，或执行 `cli status auth-v2`）
+$ cli status auth-v2
+
+# SpecTrail 状态
+
+- 分支：`topic/auth-v2`（已同步）
+- 文档仓：`.spectrail/docs`（已同步）
+- 业务仓 Specs：`docs/project/specs`（查看此目录了解当前业务仓现状）
+- 活跃项：
+  - Topic `auth-v2`
+    - Change `token-core`（execute）
+      - Change `token-rotate`（execute）
+        - Spike `ui-mock`
+  - Change `fix-login`（discuss）
+- 当前聚焦：Topic `auth-v2`（里程碑："全量服务完成新 Token 切换并线上稳定运行一周"，活跃 Change：2，PR：3）
+- Trail 目录：`.spectrail/docs/topics/auth-v2`（查看此目录了解当前进展）
+
+# 3d) 未命中活跃项（例如在 develop 分支且未传 id -> 省略「当前聚焦」与「Trail 目录」两行）
+$ cli status
+
+# SpecTrail 状态
+
+- 分支：`develop`（已同步）
+- 文档仓：`.spectrail/docs`（已同步）
+- 业务仓 Specs：`docs/project/specs`（查看此目录了解当前业务仓现状）
+- 活跃项：
+  - Topic `auth-v2`
+    - Change `token-core`（execute）
+      - Change `token-rotate`（execute）
+        - Spike `ui-mock`
+  - Change `fix-login`（discuss）
+```
+
+```bash
+# 场景 4：环境未就绪（读不到文档仓，不输出「活跃项」与「当前聚焦」行）
+
+# 4a) 缺少 .spectrail/workflow.json（若文件存在但校验失败，配置文件行改为「校验失败」并列出具体错误）
+$ cli status
+
+# SpecTrail 状态
+
+- 分支：`develop`（已同步）
+- 配置文件：`.spectrail/workflow.json`（缺失）
+- 待办：创建 `.spectrail/workflow.json`（参考 `.agents/skills/spec-trail/references/setup.md`）。
+
+# 4b) workflow.json 有效，但 .spectrail/docs 尚未初始化（主仓库若有未推改动同样照常提醒）
+$ cli status
+
+# SpecTrail 状态
+
+- 分支：`develop`（未推送：1 个提交）
+- 文档仓：`.spectrail/docs`（未初始化）
+- 业务仓 Specs：`docs/project/specs`（查看此目录了解当前业务仓现状）
+- 待办：运行 `cli init` 初始化 `.spectrail/docs`。
+- 待办：推送 `develop` 分支上 1 个未推代码提交到远端（`git push`）。
+```
+
+```bash
+# 场景 5：JSON 输出（供程序/测试消费；无待办时 actions 为 []，未聚焦时 focus 为 null；recentMerged 与 archiveDir 仅传 --recent 时输出）
+# repo.state 取值：synced | dirty | unpushed | dirty+unpushed | behind | diverged | no-upstream | upstream-gone | unknown
+# doc.state  取值：synced | dirty | unpushed | dirty+unpushed | diverged | missing | unknown
+$ cli status token-rotate --recent --json
+
+{
+  "branch": "change/token-rotate",
+  "repo": {
+    "state": "synced",
+    "dirtyFiles": 0,
+    "ahead": 0,
+    "behind": 0,
+    "hasUpstream": true
+  },
+  "workflow": {
+    "path": ".spectrail/workflow.json",
+    "valid": true,
+    "specsPath": "docs/project/specs",
+    "errors": []
+  },
+  "doc": {
+    "path": ".spectrail/docs",
+    "state": "synced",
+    "dirtyFiles": 0,
+    "ahead": 0,
+    "behind": 0,
+    "remoteUpdatedTrailFiles": []
+  },
+  "active": {
+    "topics": ["auth-v2"],
+    "changes": [
+      { "id": "token-core", "stage": "execute", "topic": "auth-v2", "parent": null },
+      { "id": "token-rotate", "stage": "execute", "topic": "auth-v2", "parent": "token-core" },
+      { "id": "fix-login", "stage": "discuss", "topic": null, "parent": null }
+    ],
+    "spikes": [
+      { "id": "ui-mock", "topic": "auth-v2", "change": "token-rotate" }
+    ]
+  },
+  "pendingMerge": [
+    { "id": "key-store", "pr": "https://github.com/org/repo/pull/98", "prState": "OPEN" }
+  ],
+  "autoMerged": [],
+  "recentMerged": [
+    { "dir": "2026-12-12-fix-auth-2", "id": "fix-auth-2", "title": "修复 Token 刷新并发竞争", "topic": null },
+    { "dir": "2026-12-10-fix-auth-1", "id": "fix-auth-1", "title": "补齐登录态失效兜底跳转", "topic": null },
+    { "dir": "2026-12-08-session-store", "id": "session-store", "title": "抽离会话存储接口", "topic": "auth-v2" }
+  ],
+  "archiveDir": ".spectrail/docs/archive/changes",
+  "focus": {
+    "kind": "change",
+    "id": "token-rotate",
+    "stage": "execute",
+    "status": "active",
+    "topic": "auth-v2",
+    "parent": "token-core",
+    "targetBranch": "change/token-core",
+    "trailDir": ".spectrail/docs/changes/token-rotate",
+    "upstreamTrails": [
+      ".spectrail/docs/changes/token-core",
+      ".spectrail/docs/topics/auth-v2"
+    ],
+    "pr": "https://github.com/org/repo/pull/101"
+  },
+  "actions": []
+}
+```
+
+### `cli init` / `cli version`
+```bash
+# 幂等克隆或快进同步最新远端 .spectrail/docs 并补齐缺失 Git hooks（支持 --json）
+# 约定：
+#   - 配置文件有效时直接克隆/拉取最新文档仓，不输出接入指南
+#   - 仅在 .spectrail/workflow.json 缺失或校验失败时输出接入指南（退出码 1）
+
+# 场景 1：已配置 workflow.json（克隆或同步最新远端文档仓）
+# 文档仓状态括号可能值：已克隆 | 已更新 | 已是最新 | 本地有未提交改动（已保留现场）
+$ cli init
+
+# SpecTrail 初始化
+
+- 配置文件：`.spectrail/workflow.json`（有效）
+- 文档仓：`.spectrail/docs`（已克隆，当前：`main@a1b2c3d`）
+- 下一步：工作区已就绪，运行 `cli status` 开始。
+
+# 场景 2：缺少 .spectrail/workflow.json（或校验失败时，输出接入指南引导首次接入，退出码 1）
+$ cli init
+
+# SpecTrail 初始化
+
+- 配置文件：`.spectrail/workflow.json`（缺失）
+- 接入指南：`.agents/skills/spec-trail/references/setup.md`
+- 待办：请按接入指南创建 `.spectrail/workflow.json` 后重新运行 `cli init`。
+```
+
+```bash
+# 输出当前 SpecTrail 版本（支持 --json）
+$ cli version
+
+0.1.0
+```
+
+---
+
+## 2. `topic` 命令组
+
+> 约定：在 `topic/<id>` 分支下运行时，除 `create` 外各子命令的 `--id` 均可省略（自动取当前分支对应 Topic）；`create` 始终必传 `--id`。
+
+### `cli topic create`
+```bash
+# 创建长周期 Topic（必传 --id 与明确归档里程碑，仅写 topic.json 不建占位正文）：
+#   - 默认不建独立分支（topic.json 省略 branch，旗下 Change 直接合入 integrationBranch 如 develop）
+#   - 可选 --branch：启用专属集成分支 topic/<id>（先完成全部本地校验且本地/远端无同名历史分支，再从最新远端集成分支建好远端分支，不切换主工作区；本地写 JSON 失败自动用基线 SHA 条件回滚删除刚建远端分支）
+
+# 默认：轻量聚合型 Topic（沿用集成分支，不建独立分支）
+$ cli topic create \
+  --id login-stability \
+  --title '登录稳定性持续治理' \
+  --milestone '登录相关线上故障连续两周归零且关键路径补齐单测'
+
+已创建 Topic `login-stability`
+- 分支：无（沿用集成分支 `develop`）
+- 里程碑：登录相关线上故障连续两周归零且关键路径补齐单测
+- Trail 目录：`.spectrail/docs/topics/login-stability`
+
+# 可选：启用专属集成分支 topic/<id>
+$ cli topic create \
+  --id auth-v2 \
+  --title 'Auth v2 改造' \
+  --milestone '全量服务完成新 Token 切换并线上稳定运行一周' \
+  --branch
+
+已创建 Topic `auth-v2`
+- 分支：`topic/auth-v2`（已建远端 `origin/topic/auth-v2`）
+- 里程碑：全量服务完成新 Token 切换并线上稳定运行一周
+- Trail 目录：`.spectrail/docs/topics/auth-v2`
+```
+
+### `cli topic update`
+```bash
+# 编辑活跃 Topic 元数据（按需传参，未传字段不变；支持移除误登记 PR）
+# 可选：--title <文本>、--milestone <文本>、--remove-pr <url>
+$ cli topic update \
+  --id auth-v2 \
+  --title 'Auth v2 认证体系改造' \
+  --milestone '全量服务切新 Token 且稳定运行两周'
+
+已更新 Topic `auth-v2`
+- 标题：Auth v2 认证体系改造
+- 里程碑：全量服务切新 Token 且稳定运行两周
+- Trail 目录：`.spectrail/docs/topics/auth-v2`
+```
+
+### `cli topic register-pr`
+```bash
+# 仅对启用了 --branch（存在 topic.branch）的 Topic 有效：登记一次 topic/<id> -> integrationBranch 的批次合入 PR URL（跨多次发版可重复登记，按 URL 去重）
+$ cli topic register-pr \
+  --id auth-v2 \
+  --url https://github.com/org/repo/pull/200
+
+已登记 Topic `auth-v2` 的批次 PR
+- PR：https://github.com/org/repo/pull/200
+- 累计批次 PR：1
+```
+
+### `cli topic archive` / `cli topic cancel`
+```bash
+# 归档 Topic（要求其下无活跃或待合入 Change/Spike；若启用独立分支还要求 topic.json.prs 中无未合入批次 PR），按北京时间（UTC+8）日期移入 .spectrail/docs/archive/topics/YYYY-MM-DD-<id>/（CLI 查找归档始终按末尾 -<id> 匹配；无独立分支时省略待清理分支行）
+$ cli topic archive --id auth-v2
+
+已归档 Topic `auth-v2`
+- 归档 Trail：`.spectrail/docs/archive/topics/2026-12-20-auth-v2`
+- 累计 PR（含子 Change）：2
+- 待清理分支：`topic/auth-v2`（含远端 `origin/topic/auth-v2`，请经用户确认后清理）
+```
+
+```bash
+# 取消 Topic（公共前置：其下不得存在活跃或待合入 Change / 活跃 Spike）：
+#   - --mode delete：仅要求未向业务仓实际合入代码（无已合入子 Change/批次 PR）且已登记 PR 均已关闭，直接删除记录
+#   - --mode keep：必传 --reason，按北京时间（UTC+8）日期移入 archive/topics/YYYY-MM-DD-<id>/ 留存
+# 若启用了独立分支，分支清理均在取消记录发布后、经用户确认执行（无独立分支时省略待清理分支行）
+$ cli topic cancel --id auth-v2 --mode keep --reason '方案合并进其他专项'
+
+已取消 Topic `auth-v2`（保留归档）
+- 归档 Trail：`.spectrail/docs/archive/topics/2026-12-20-auth-v2`
+- 原因：方案合并进其他专项
+- 待清理分支：`topic/auth-v2`（含远端 `origin/topic/auth-v2`，请经用户确认后清理）
+```
+
+---
+
+## 3. `change` 命令组
+
+> 约定：在 `change/<id>` 工作区运行时，除 `create` 外各子命令的 `--id` 均可省略（自动取当前分支对应 Change）；在主工作区运行时须传 `--id`。
+
+### `cli change create`
+```bash
+# 在 discuss 阶段新建 Change（必传 --id，仅写 change.json 并同步更新父 children 索引，不建占位正文）：
+# 先完成全部本地校验（不与活跃项重名、本地/远端无同名 change/<id>、目标父/Topic 远端分支存在、「父等待子 + dependsOn」统一等待图无环），再建远端分支（不切换主工作区）；
+# 若随后本地写 JSON 失败，自动用基线 SHA 条件删除刚建的远端分支回滚（回滚失败则明确报错留待人工处理）
+# 可选：--topic <id>、--parent <id>、--depends-on <id,id>、--types '<json数组>'、--urgency urgent|high|normal|low
+$ cli change create \
+  --id token-rotate \
+  --title '实现 Refresh Token 轮换' \
+  --parent token-core \
+  --types '["新功能","安全"]' \
+  --urgency high
+
+已创建 Change `token-rotate`（阶段：`discuss`）
+- 归属：Topic `auth-v2` / 父 Change `token-core`
+- 分支：`change/token-rotate`（已建远端 `origin/change/token-rotate`，目标分支：`change/token-core`）
+- Trail 目录：`.spectrail/docs/changes/token-rotate`
+```
+
+### `cli change update`
+```bash
+# 编辑 Change 元数据（按需传参，传 "" 或 '[]' 清空对应可选字段）：
+#   - 活跃 Change：
+#       * 改 --parent / --depends-on 时对「父等待子 + dependsOn」统一等待图做防环校验，成环直接拒绝并输出闭环路径
+#       * 存在 parent 时 topic 由 parent 推导，禁止单独传冲突的 --topic
+#       * 变更 parent 或顶层 topic 时自动递归同步子树 Change 与活跃关联 Spike 的 topic，并维护新旧父项 children
+#       * 改挂导致目标分支变化时，仅在无已登记 pr 且无相对旧基线的独有代码提交时直接放行（自动对齐空远端分支基线）；否则默认拒绝，须先手动处理分支与 PR 后带 --force 执行（挂入无独立分支的 Topic 不改目标分支，直接放行）
+#   - 已归档 Change（--id 支持传 <id> 或归档目录名 YYYY-MM-DD-<id> 消歧）：
+#       * 仅允许补关联/解除 --topic（禁止修改其余历史字段）
+#       * status === "merged" / "cancelled" 始终允许；status === "archived"（待合入）仅在不改变其递归目标分支时允许（如目标 Topic 无独立分支）
+# 可选：--title <文本>、--topic <id>、--parent <id>、--depends-on <id,id>、--types '<json数组>'、--urgency urgent|high|normal|low、--force
+$ cli change update \
+  --id token-rotate \
+  --title '实现 Refresh Token 轮换与吊销' \
+  --depends-on key-store \
+  --urgency urgent
+
+已更新 Change `token-rotate`
+- 标题：实现 Refresh Token 轮换与吊销
+- 依赖：key-store
+- 优先级：urgent
+- Trail 目录：`.spectrail/docs/changes/token-rotate`
+
+# 给已归档历史 Change 补关联 Topic（传归档目录名可直接消歧）
+$ cli change update \
+  --id 2026-12-12-fix-auth-2 \
+  --topic login-stability
+
+已更新归档 Change `2026-12-12-fix-auth-2`
+- 归属：Topic `login-stability`
+- 归档 Trail：`.spectrail/docs/archive/changes/2026-12-12-fix-auth-2`
+```
+
+### `cli change handoff`
+```bash
+# 进入开发时创建/复用本地同级 worktree（../<项目名>-worktrees/change-<id>）并初始化其 .spectrail/docs
+# 前置：当前工作区 .spectrail/docs 必须干净（无未提交改动）且已全部推送远端（否则退出码 1 并给出发布命令）
+# 说明：若 change/<id> 尚无独有提交且远端目标分支已推进，自动将 change/<id> 快进对齐最新目标分支
+$ cli change handoff --id token-rotate
+
+已移交 Change `token-rotate`
+- 分支：`change/token-rotate`（目标分支：`change/token-core`）
+- 工作区：`../project-worktrees/change-token-rotate`（新建）
+- 文档仓：`../project-worktrees/change-token-rotate/.spectrail/docs`
+```
+
+### `cli change stage`
+```bash
+# 阶段流转：discuss -> execute（校验已 handoff、且 Trail 目录下存在至少一份过程资料或外部文档留痕；不因 dependsOn 未合入而阻塞并行开发）
+$ cli change stage --id token-rotate --to execute
+
+已推进 Change `token-rotate`：`discuss` -> `execute`
+```
+
+```bash
+# 进入 accept（父项要求全部直接子项 status 均为 merged 或 cancelled）
+$ cli change stage --id token-rotate --to accept
+
+已推进 Change `token-rotate`：`execute` -> `accept`
+
+# 验收打回或修复时回流 execute 或 discuss
+$ cli change stage --id token-rotate --to execute
+
+已回流 Change `token-rotate`：`accept` -> `execute`
+
+# 已归档待合入（status: "archived"，按末尾 -<id> 查找唯一记录）时解归档回流：
+# 校验无同名活跃项且平台 PR 状态未合入（非 MERGED；无法查询时阻断），先将 PR 标回草稿（锁死合入），再将目录移回 changes/<id>/、恢复 status: "active" 并发布文档仓
+$ cli change stage --id token-rotate --to execute
+
+已解归档并回流 Change `token-rotate`：`archive` -> `execute`
+- PR：已转回草稿（https://github.com/org/repo/pull/101）
+- Trail 目录：`.spectrail/docs/changes/token-rotate`
+```
+
+### `cli change register-pr`
+```bash
+# 创建 Draft PR 后立即登记 PR URL 到文档仓（同一 URL 幂等；替换为不同 URL 时自动把旧 URL 留存到 change.json.previousPrs）
+$ cli change register-pr \
+  --id token-rotate \
+  --url https://github.com/org/repo/pull/101
+
+已登记 Change `token-rotate` 的 PR
+- PR：https://github.com/org/repo/pull/101
+```
+
+### `cli change archive` / `cancel`
+```bash
+# 归档：校验 status 为 active 且 stage === "accept"、当前分支匹配且代码工作区干净并已推送远端、全部 dependsOn 的 status 均为 merged、无活跃关联 Spike、已登记 PR URL
+# 执行顺序：按北京时间（UTC+8）日期移入 .spectrail/docs/archive/changes/YYYY-MM-DD-<id>/（写入 stage: "archive"、status: "archived"）-> 发布文档仓 -> 自动将 PR 标为非草稿（触发 ready_for_review CI；失败时提示手动切换）
+$ cli change archive --id token-rotate
+
+已归档 Change `token-rotate`（状态：`archived`，待合入）
+- 归档 Trail：`.spectrail/docs/archive/changes/2026-12-15-token-rotate`
+- PR：https://github.com/org/repo/pull/101（已转为非草稿，等待评审合入）
+```
+
+```bash
+# 取消 Change（公共前置：无活跃或待合入子 Change、无活跃关联 Spike、未被其他活跃 Change 的 dependsOn 引用；自动从父 Change 的 children 摘除自身）：
+#   - --mode delete：仅要求未向业务仓实际合入代码（非 merged）且已登记 PR 处于已关闭状态，直接删除记录
+#   - --mode keep：必传 --reason，按北京时间（UTC+8）日期移入 archive/changes/YYYY-MM-DD-<id>/ 留存
+# 分支清理均在取消记录发布后、经用户确认执行
+$ cli change cancel --id token-rotate --mode keep --reason '需求已被上级方案替代'
+
+已取消 Change `token-rotate`（保留归档）
+- 归档 Trail：`.spectrail/docs/archive/changes/2026-12-15-token-rotate`
+- 原因：需求已被上级方案替代
+- 待清理分支：`change/token-rotate`（含远端 `origin/change/token-rotate`，请经用户确认后清理）
+```
+
+---
+
+## 4. `spike` 命令组
+
+> 约定：在 `spike/<id>` 工作区运行时，`update` 与 `archive` 的 `--id` 可省略（自动取当前分支对应 Spike）。
+
+### `cli spike start`
+```bash
+# 经用户确认后启动探索（必传 --id，仅写 spike.json 并同步更新关联 Change 的 spikes，不建占位正文）：
+# 前置：当前工作区 .spectrail/docs 必须干净且已推送远端；校验不与活跃项重名且本地/远端无同名 spike/<id> 历史分支
+# 流程：写 .spectrail/docs/spikes/<id>/spike.json（及关联 change.json）并自动提交推送文档仓远端 -> 切出远端/本地 spike/<id> 与同级 worktree（../<项目名>-worktrees/spike-<id>）并初始化其 .spectrail/docs（远端建分支后若后续失败自动条件回滚）
+# 可选：--topic <id>、--change <id>、--base <基线分支>
+# 说明：指定 --change 时自动双向同步到该 Change 的 spikes 数组（允许多个），并自动继承该 Change 的 topic；基线分支默认依次取 change.branch -> change 目标分支 -> topic.branch -> integrationBranch
+$ cli spike start \
+  --id ui-mock \
+  --title '登录页新版交互原型' \
+  --change token-rotate
+
+已启动探索 Spike `ui-mock`
+- 归属：Topic `auth-v2` / 关联 Change `token-rotate`
+- 分支：`spike/ui-mock`（基于 `change/token-rotate`，严禁直接合入）
+- 工作区：`../project-worktrees/spike-ui-mock`
+- Trail 目录：`.spectrail/docs/spikes/ui-mock`（已自动发布至文档仓）
+```
+
+### `cli spike update`
+```bash
+# 编辑活跃 Spike 元数据（探索改方向或补挂/换绑 Change 时随时可改；--topic / --change 传 "" 清空并同步清理旧 Change 的 spikes）
+# 可选：--title <文本>、--topic <id>、--change <id>
+$ cli spike update \
+  --id ui-mock \
+  --title '设置页双栏布局探索' \
+  --change login-ui-refresh
+
+已更新 Spike `ui-mock`
+- 标题：设置页双栏布局探索
+- 关联 Change：`login-ui-refresh`
+- Trail 目录：`.spectrail/docs/spikes/ui-mock`
+```
+
+### `cli spike archive`
+```bash
+# 无论定型（settled）还是证伪废弃（dropped）一律按北京时间（UTC+8）日期移入 .spectrail/docs/archive/spikes/YYYY-MM-DD-<id>/，并提示待清理分支与 worktree
+# 可选：--change <id>（若探索前未关联 Change，可在定型转正时顺手绑定并同步到对应 Change 的 spikes）
+$ cli spike archive \
+  --id ui-mock \
+  --status settled \
+  --summary '确认采用单栏布局，截图见 assets/' \
+  --change login-ui-refresh
+
+已归档 Spike `ui-mock`（状态：`settled`）
+- 归档 Trail：`.spectrail/docs/archive/spikes/2026-12-15-ui-mock`
+- 关联 Change：`login-ui-refresh`
+- 待清理：`spike/ui-mock`、`../project-worktrees/spike-ui-mock`（请经用户确认后清理）
+```
+
+---
+
+## 5. `doc` 命令组（独立文档仓发布）
+
+```bash
+# 带本地目录锁定向暂存、校验对应 JSON Schema、提交并推送文档仓至远端（绝不强推）：
+# 约定：
+#   - 在 change/<id>、spike/<id>、topic/<id> 工作区运行时自动推导 --scope，主工作区运行时须显式传 --scope
+#   - 不再隐含夹带其他 scope；--scope 支持逗号分隔传入多个范围
+#   - 若检测到文档仓中还有与当前 --scope 存在关联关系（parent/children/topic/change/spikes）的未提交改动，直接拒绝（退出码 1）并提示合并一次性发布
+#   - 有未提交改动时必传 -m/--message；工作区干净仅存在未推提交时可省略 -m 直接推送
+#   - 并发推送遇非快进拒推（或本地已有未推提交与远端分叉）时：自动执行 fetch + rebase origin/<branch>（最多重试 3 次），变基后重跑受影响 JSON Schema 校验再推；若出现真实文件冲突立即 git rebase --abort 恢复现场并退出码 1 列出冲突文件
+#   - --scope 取值：topic/<id> | change/<id|YYYY-MM-DD-<id>> | spike/<id>（支持逗号分隔多个；同时覆盖归档目录中的元数据改动）
+
+# 在 change/token-rotate 工作区提交并推送
+$ cli doc publish -m 'token-rotate: 登记 PR'
+
+已发布文档仓范围 `change/token-rotate`
+- 提交：`d44201f`（1 个文件）
+- 远端：已推送至 `main@d44201f`
+
+# 存在关联未提交改动时被拒绝（exit 1，stderr）：
+$ cli doc publish --scope spike/ui-mock -m 'ui-mock: 启动探索'
+SpecTrail：检测到关联范围 `change/token-rotate` 存在未提交改动，请一次性合并发布：
+  cli doc publish --scope spike/ui-mock,change/token-rotate -m 'ui-mock: 启动探索'
+
+# 显式传入多个关联范围合并发布：
+$ cli doc publish --scope spike/ui-mock,change/token-rotate -m 'ui-mock: 启动登录页布局探索'
+
+已发布文档仓范围 `spike/ui-mock, change/token-rotate`
+- 提交：`e8123a0`（2 个文件）
+- 远端：已推送至 `main@e8123a0`
+
+# 工作区干净、仅推送已有未推提交
+$ cli doc publish
+
+已推送文档仓 `.spectrail/docs`（`main@e8123a0`）
+```
+
+---
+
+## 6. `hook` 与 `ci` 命令组（隐藏于顶层 `--help`，仅 Git hooks / CI 使用）
+
+### `cli hook`
+```bash
+# pre-push：先解析 stdin 全部待推引用，再决定是否同步文档仓（跨仓调用 git 操作 .spectrail/docs 时自动剥离继承的 GIT_DIR / GIT_WORK_TREE / GIT_INDEX_FILE 等环境变量）
+# 规则：
+#   1) 仅含删除远端分支（local sha 为全 0）或仅含 spike/*：跳过文档仓同步直接放行
+#   2) 推送正式 change/* / topic/*：要求目标分支与当前工作区所在分支一致（跨工作区推别人分支直接拒绝）；同步文档仓（若远端修改了当前目标 Trail 直接退出码 1 阻断）并校验 .spectrail/docs 干净（无未提交改动）且无未推送提交
+#   3) 直推 integrationBranch / releaseBranch（如 develop）：检查本次全部新增提交（remoteSha..localSha），要求每一个新增提交信息均包含经用户明确确认的 [skip-spectrail] 标记，否则退出码 1 拒绝
+$ printf 'refs/heads/change/token-rotate a1b2... refs/heads/change/token-rotate 0000...\n' | cli hook pre-push
+
+# 通过时（exit 0）
+文档仓检查通过（`.spectrail/docs`）
+
+# 文档仓有未提交改动或未推提交时（exit 1，stderr）
+SpecTrail：推送代码前请确保文档仓 `.spectrail/docs` 干净且已全部推送远端
+
+# 直推集成分支缺少用户确认标记时（exit 1，stderr）
+SpecTrail：禁止直接向集成分支 `develop` 推送未经确认的提交（缺失 `[skip-spectrail]`：a1b2c3d）。常规改动请走 Change/Topic 与 PR；经用户确认的免建轻量修正须在每个新增提交信息中添加 `[skip-spectrail]`。
+```
+
+```bash
+# pre-commit：校验暂存区 .spectrail/workflow.json 合法性，并拦截误暂存 .spectrail/docs/（保留 GIT_INDEX_FILE）
+$ cli hook pre-commit
+
+暂存区检查通过（3 个文件）
+```
+
+### `cli ci check-pr`
+```bash
+# 受信归档 CI 门禁（纯离线零网络；自动从当前 cwd 的 .spectrail/workflow.json 读取分支配置，文档仓固定读取 .spectrail/docs）
+# CI 步骤只需把代码仓受信分支检出到当前目录、把文档仓检出到 .spectrail/docs，再传入 3 个平台无关 PR 参数
+$ cli ci check-pr \
+  --pr-url "$PR_URL" \
+  --head-branch "$PR_HEAD_BRANCH" \
+  --base-branch "$PR_BASE_BRANCH"
+
+# 1) Change PR 通过（校验：唯一 status === "archived" Change、headBranch === change.branch、baseBranch === 递归目标分支、prUrl === change.pr、无活跃关联 Spike）
+归档校验通过：Change `token-rotate`（`change/token-rotate` -> `change/token-core`，PR https://github.com/org/repo/pull/101）
+
+# 2) 启用独立分支的活跃 Topic 批次 PR（topic.branch -> integrationBranch 且 PR URL 已登记进 topic.json.prs）通过
+归档校验通过：Topic `auth-v2` 批次 PR（https://github.com/org/repo/pull/200）
+
+# 3) 正式发版 PR（integrationBranch -> releaseBranch）通过
+归档校验通过：发版 PR（https://github.com/org/repo/pull/300）
+
+# 4) 免建路径通过（PR diff 全部文件仅位于 <specsPath>/ 内，或全部新增提交均包含经用户确认的 [skip-spectrail] 标记）
+归档校验通过：免建修正 PR（https://github.com/org/repo/pull/305）
+
+# 5) Spike 分支提 PR 时直接拒止（exit 1，stderr）
+SpecTrail：探索分支 "spike/ui-mock" 严禁直接合入，请归档 Spike 后另开正式 Change
+```

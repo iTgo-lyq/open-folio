@@ -1,0 +1,13 @@
+{
+  "name": "open-folio",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "packageManager": "pnpm@12.4.1",
+  "scripts": {
+    "token-report": "node scripts/token-report.mjs"
+  },
+  "devDependencies": {
+    "gpt-tokenizer": "^4.1.2"
+  }
+}
