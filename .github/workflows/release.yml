@@ -44,9 +44,9 @@ jobs:
 
       - name: Verify skill distribution has no drift
         run: |
-          if [ -n "$(git status --porcelain -- .agents/skills/spec-trail)" ]; then
-            echo "::error::.agents/skills/spec-trail/ is out of date on master."
-            git status --short -- .agents/skills/spec-trail
+          if [ -n "$(git status --porcelain -- .agents/skills)" ]; then
+            echo "::error::.agents/skills/ is out of date on master."
+            git status --short -- .agents/skills
             exit 1
           fi
 
