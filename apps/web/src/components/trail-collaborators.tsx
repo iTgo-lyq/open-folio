@@ -11,7 +11,7 @@ import {
   PopoverTrigger,
 } from "@open-folio/ui";
 import type { TrailRecord } from "@/lib/model";
-import styles from "./change-collaborators.module.css";
+import styles from "./trail-collaborators.module.css";
 
 export function TrailCollaborators({ trail }: { trail: TrailRecord }) {
   const heading = useId();

@@ -19,23 +19,6 @@
 .path {
   flex-basis: 100%;
 }
-.error {
-  display: flex;
-  align-items: flex-start;
-  gap: 9px;
-  color: var(--of-danger);
-  background: var(--of-danger-soft);
-  border-radius: 10px;
-  padding: 12px 14px;
-  margin: 12px 0;
-  font-size: 13px;
-  line-height: 1.7;
-  overflow-wrap: anywhere;
-}
-.error > svg {
-  flex: none;
-  margin-top: 3px;
-}
 
 .externalIcon {
   display: inline;

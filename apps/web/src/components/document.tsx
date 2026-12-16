@@ -7,7 +7,6 @@ import Inline from "yet-another-react-lightbox/plugins/inline";
 import Zoom from "yet-another-react-lightbox/plugins/zoom";
 import "yet-another-react-lightbox/styles.css";
 import {
-  AlertCircle,
   ArrowUpRight,
   FileText,
   GitBranch,
@@ -45,15 +44,6 @@ export function Empty({
     <EmptyState title={title} icon={icon}>
       {children}
     </EmptyState>
-  );
-}
-
-export function ErrorNotice({ children }: { children: React.ReactNode }) {
-  return (
-    <div className={styles.error} role="alert">
-      <AlertCircle size={16} />
-      <span>{children}</span>
-    </div>
   );
 }
 
