@@ -1,0 +1,431 @@
+import {
+  DOCS_REL_DIR,
+  WORKFLOW_REL_PATH,
+  getUpstreamTrailDirs,
+  resolveChangeTargetBranch,
+  type ChangeState,
+  type CodeRepoInspection,
+  type CodeRepoState,
+  type DocRepoState,
+  type LoadedStore,
+  type SpikeState,
+  type StoredRecord,
+  type SyncDocResult,
+  type TopicState,
+  type WorkflowConfig,
+} from "@open-folio/core";
+import type { CommandOutput } from "../context.js";
+
+export const RECENT_LIMIT = 20;
+
+export type FocusRecord = StoredRecord<TopicState> | StoredRecord<ChangeState> | StoredRecord<SpikeState>;
+
+export interface PendingMergeItem {
+  id: string;
+  dirName: string;
+  pr: string;
+  prState: string;
+}
+
+export interface RecentMergedItem {
+  dir: string;
+  id: string;
+  title: string;
+  topic: string | null;
+}
+
+export interface StatusRenderInput {
+  repoInfo: CodeRepoInspection;
+  workflow: WorkflowConfig;
+  docSync: SyncDocResult;
+  store: LoadedStore;
+  pendingMerge: PendingMergeItem[];
+  autoMerged: string[];
+  showRecent: boolean;
+  recentMerged?: RecentMergedItem[];
+  focusRecord?: FocusRecord;
+  actions: string[];
+}
+
+function toRepoJson(repoInfo: CodeRepoInspection) {
+  return {
+    state: repoInfo.state,
+    dirtyFiles: repoInfo.dirtyFiles,
+    ahead: repoInfo.ahead,
+    behind: repoInfo.behind,
+    hasUpstream: repoInfo.hasUpstream,
+  };
+}
+
+export function formatCodeStateLabel(info: {
+  state: CodeRepoState;
+  dirtyFiles: number;
+  ahead: number;
+  behind: number;
+}): string {
+  switch (info.state) {
+    case "synced":
+      return "已同步";
+    case "dirty":
+      return `未提交：${info.dirtyFiles} 个文件`;
+    case "unpushed":
+      return `未推送：${info.ahead} 个提交`;
+    case "dirty+unpushed":
+      return `未提交：${info.dirtyFiles} 个文件，未推送：${info.ahead} 个提交`;
+    case "behind":
+      return `落后：${info.behind} 个提交${info.dirtyFiles > 0 ? `，未提交：${info.dirtyFiles} 个文件` : ""}`;
+    case "diverged":
+      return `分叉：领先 ${info.ahead} / 落后 ${info.behind}${info.dirtyFiles > 0 ? `，未提交：${info.dirtyFiles} 个文件` : ""}`;
+    case "no-upstream":
+      return `未推远端分支${info.dirtyFiles > 0 ? `，未提交：${info.dirtyFiles} 个文件` : ""}`;
+    case "upstream-gone":
+      return `远端分支已删除${info.dirtyFiles > 0 ? `，未提交：${info.dirtyFiles} 个文件` : ""}`;
+    case "unknown":
+      return `远端状态未知${info.dirtyFiles > 0 ? `，未提交：${info.dirtyFiles} 个文件` : ""}`;
+  }
+}
+
+export function formatDocStateLabel(info: {
+  state: DocRepoState;
+  dirtyFiles: number;
+  ahead: number;
+  behind: number;
+}): string {
+  switch (info.state) {
+    case "synced":
+      return "已同步";
+    case "dirty":
+      return `未提交：${info.dirtyFiles} 个文件`;
+    case "unpushed":
+      return `未推送：${info.ahead} 个提交`;
+    case "dirty+unpushed":
+      return `未提交：${info.dirtyFiles} 个文件，未推送：${info.ahead} 个提交`;
+    case "diverged":
+      return `无法快进（本地领先 ${info.ahead} / 远端领先 ${info.behind}${info.dirtyFiles > 0 ? `，未提交 ${info.dirtyFiles} 个文件` : ""}）`;
+    case "missing":
+      return "未初始化";
+    case "unknown":
+      return `远端状态未知${info.dirtyFiles > 0 ? `，未提交：${info.dirtyFiles} 个文件` : ""}`;
+  }
+}
+
+export function renderActiveTree(store: LoadedStore): string[] {
+  const lines: string[] = [];
+  const activeChangeIds = new Set(store.activeChanges.map((c) => c.id));
+  const activeTopicIds = new Set(store.activeTopics.map((t) => t.id));
+
+  const renderChangeSubtree = (ch: StoredRecord<ChangeState>, indent: string) => {
+    lines.push(`${indent}- Change \`${ch.id}\`（${ch.state.stage}）`);
+    const children = store.activeChanges.filter((c) => c.state.parent === ch.id);
+    for (const child of children) {
+      renderChangeSubtree(child, `${indent}  `);
+    }
+    const spikes = store.activeSpikes.filter((s) => s.state.change === ch.id);
+    for (const sp of spikes) {
+      lines.push(`${indent}  - Spike \`${sp.id}\``);
+    }
+  };
+
+  for (const topic of store.activeTopics) {
+    lines.push(`  - Topic \`${topic.id}\``);
+    const topicTopChanges = store.activeChanges.filter(
+      (c) => c.state.topic === topic.id && (!c.state.parent || !activeChangeIds.has(c.state.parent)),
+    );
+    for (const ch of topicTopChanges) {
+      renderChangeSubtree(ch, "    ");
+    }
+    const topicOnlySpikes = store.activeSpikes.filter(
+      (s) => s.state.topic === topic.id && (!s.state.change || !activeChangeIds.has(s.state.change)),
+    );
+    for (const sp of topicOnlySpikes) {
+      lines.push(`    - Spike \`${sp.id}\``);
+    }
+  }
+
+  const standaloneChanges = store.activeChanges.filter(
+    (c) => (!c.state.topic || !activeTopicIds.has(c.state.topic)) && (!c.state.parent || !activeChangeIds.has(c.state.parent)),
+  );
+  for (const ch of standaloneChanges) {
+    renderChangeSubtree(ch, "  ");
+  }
+
+  const standaloneSpikes = store.activeSpikes.filter(
+    (s) => (!s.state.topic || !activeTopicIds.has(s.state.topic)) && (!s.state.change || !activeChangeIds.has(s.state.change)),
+  );
+  for (const sp of standaloneSpikes) {
+    lines.push(`  - Spike \`${sp.id}\``);
+  }
+
+  return lines;
+}
+
+function buildFocusView(
+  focusRecord: FocusRecord,
+  store: LoadedStore,
+  workflow: WorkflowConfig,
+): { lines: string[]; json: Record<string, unknown> } {
+  const trailDir = `${DOCS_REL_DIR}/${focusRecord.relDir}`;
+  const upstreamTrails = getUpstreamTrailDirs(focusRecord, store);
+  const upstreamSuffix =
+    upstreamTrails.length > 0 ? `；上游 Trail：${upstreamTrails.map((p) => `\`${p}\``).join("、")}` : "";
+
+  if (focusRecord.kind === "change") {
+    const ch = focusRecord.state as ChangeState;
+    const targetBranch = resolveChangeTargetBranch(ch, store, workflow);
+    const parts = [`阶段：\`${ch.stage}\``];
+    if (ch.status !== "active") parts.push(`状态：\`${ch.status}\``);
+    if (ch.topic) parts.push(`Topic：\`${ch.topic}\``);
+    if (ch.parent) parts.push(`父 Change：\`${ch.parent}\``);
+    parts.push(`目标分支：\`${targetBranch}\``);
+    parts.push(`PR：${ch.pr ?? "未登记"}`);
+    return {
+      lines: [
+        `- 当前聚焦：Change \`${ch.id}\`（${parts.join("，")}）`,
+        `- Trail 目录：\`${trailDir}\`（查看此目录了解当前进展${upstreamSuffix}）`,
+      ],
+      json: {
+        kind: "change",
+        id: ch.id,
+        stage: ch.stage,
+        status: ch.status,
+        topic: ch.topic ?? null,
+        parent: ch.parent ?? null,
+        targetBranch,
+        trailDir,
+        upstreamTrails,
+        pr: ch.pr ?? null,
+      },
+    };
+  }
+
+  if (focusRecord.kind === "spike") {
+    const sp = focusRecord.state as SpikeState;
+    const parts = [sp.title];
+    if (sp.topic) parts.push(`Topic：\`${sp.topic}\``);
+    if (sp.change) parts.push(`关联 Change：\`${sp.change}\``);
+    return {
+      lines: [
+        `- 当前聚焦：Spike \`${sp.id}\`（${parts.join("，")}）`,
+        `- Trail 目录：\`${trailDir}\`（查看此目录了解当前进展${upstreamSuffix}）`,
+      ],
+      json: {
+        kind: "spike",
+        id: sp.id,
+        title: sp.title,
+        status: sp.status,
+        topic: sp.topic ?? null,
+        change: sp.change ?? null,
+        trailDir,
+        upstreamTrails,
+      },
+    };
+  }
+
+  const tp = focusRecord.state as TopicState;
+  const activeChildren = store.activeChanges.filter((c) => c.state.topic === tp.id).length;
+  const changePrs = [...store.activeChanges, ...store.archivedChanges].filter(
+    (c) => c.state.topic === tp.id && c.state.pr,
+  ).length;
+  const totalPrs = (tp.prs?.length ?? 0) + changePrs;
+  const branchDesc = tp.branch ? `分支：\`${tp.branch}\`` : `分支：无（沿用 \`${workflow.integrationBranch}\`）`;
+  return {
+    lines: [
+      `- 当前聚焦：Topic \`${tp.id}\`（里程碑："${tp.milestone}"，${branchDesc}，活跃 Change：${activeChildren}，PR：${totalPrs}）`,
+      `- Trail 目录：\`${trailDir}\`（查看此目录了解当前进展）`,
+    ],
+    json: {
+      kind: "topic",
+      id: tp.id,
+      title: tp.title,
+      milestone: tp.milestone,
+      branch: tp.branch ?? null,
+      status: tp.status,
+      activeChanges: activeChildren,
+      totalPrs,
+      trailDir,
+      upstreamTrails: [],
+    },
+  };
+}
+
+export function renderMissingWorkflowOutput(
+  repoInfo: CodeRepoInspection,
+  exists: boolean,
+  errors: string[],
+  actions: string[],
+): CommandOutput {
+  const label = exists ? "校验失败" : "缺失";
+  const lines = [
+    "# SpecTrail 状态",
+    "",
+    `- 分支：\`${repoInfo.branch ?? "(detached)"}\`（${formatCodeStateLabel(repoInfo)}）`,
+    `- 配置文件：\`${WORKFLOW_REL_PATH}\`（${label}）`,
+    ...actions.map((a) => `- 待办：${a}`),
+  ];
+  return {
+    text: lines.join("\n"),
+    json: {
+      branch: repoInfo.branch,
+      repo: toRepoJson(repoInfo),
+      workflow: {
+        path: WORKFLOW_REL_PATH,
+        valid: false,
+        specsPath: null,
+        errors,
+      },
+      doc: null,
+      active: null,
+      pendingMerge: [],
+      autoMerged: [],
+      focus: null,
+      actions,
+    },
+  };
+}
+
+export function renderMissingDocOutput(
+  repoInfo: CodeRepoInspection,
+  workflow: WorkflowConfig,
+  actions: string[],
+): CommandOutput {
+  const lines = [
+    "# SpecTrail 状态",
+    "",
+    `- 分支：\`${repoInfo.branch ?? "(detached)"}\`（${formatCodeStateLabel(repoInfo)}）`,
+    `- 文档仓：\`${DOCS_REL_DIR}\`（未初始化）`,
+    `- 业务仓 Specs：\`${workflow.specsPath}\`（查看此目录了解当前业务仓现状）`,
+    ...actions.map((a) => `- 待办：${a}`),
+  ];
+  return {
+    text: lines.join("\n"),
+    json: {
+      branch: repoInfo.branch,
+      repo: toRepoJson(repoInfo),
+      workflow: {
+        path: WORKFLOW_REL_PATH,
+        valid: true,
+        specsPath: workflow.specsPath,
+        errors: [],
+      },
+      doc: {
+        path: DOCS_REL_DIR,
+        state: "missing",
+        dirtyFiles: 0,
+        ahead: 0,
+        behind: 0,
+        remoteUpdatedTrailFiles: [],
+      },
+      active: null,
+      pendingMerge: [],
+      autoMerged: [],
+      focus: null,
+      actions,
+    },
+  };
+}
+
+export function renderStatusOutput(input: StatusRenderInput): CommandOutput {
+  const { repoInfo, workflow, docSync, store, pendingMerge, autoMerged, showRecent, recentMerged, focusRecord, actions } =
+    input;
+  const lines: string[] = [];
+
+  if (docSync.remoteUpdatedTrailFiles.length > 0) {
+    lines.push("提醒：远端文档仓已快进更新，以下目标 Trail 文件在远端有修改，请先查阅核对：");
+    for (const f of docSync.remoteUpdatedTrailFiles) lines.push(`  - ${f}`);
+    lines.push("");
+  }
+
+  lines.push("# SpecTrail 状态", "");
+  lines.push(`- 分支：\`${repoInfo.branch ?? "(detached)"}\`（${formatCodeStateLabel(repoInfo)}）`);
+  lines.push(`- 文档仓：\`${DOCS_REL_DIR}\`（${formatDocStateLabel(docSync)}）`);
+  lines.push(`- 业务仓 Specs：\`${workflow.specsPath}\`（查看此目录了解当前业务仓现状）`);
+
+  const treeLines = renderActiveTree(store);
+  if (treeLines.length === 0) {
+    lines.push("- 活跃项：无");
+  } else {
+    lines.push("- 活跃项：", ...treeLines);
+  }
+
+  if (pendingMerge.length > 0) {
+    lines.push("- 已归档待合入：");
+    for (const item of pendingMerge) {
+      const suffix = item.prState === "UNKNOWN" ? "，状态未知" : item.prState === "MISMATCH" ? "，分支不匹配" : "";
+      lines.push(`  - Change \`${item.id}\`（PR：${item.pr || "未登记"}${suffix}）`);
+    }
+  }
+
+  if (autoMerged.length > 0) {
+    lines.push(`- 已自动同步合入状态：${autoMerged.map((id) => `\`${id}\``).join("、")}`);
+  }
+
+  if (showRecent) {
+    const archiveChangesDir = `${DOCS_REL_DIR}/archive/changes`;
+    if (recentMerged && recentMerged.length > 0) {
+      lines.push(`- 近期已合入（最近 ${RECENT_LIMIT} 条）：`);
+      for (const item of recentMerged) {
+        const tag = item.topic ? `Topic：\`${item.topic}\`` : "独立";
+        lines.push(`  - \`${item.dir}\`：${item.title}（${tag}）`);
+      }
+      lines.push(`  （归档目录：\`${archiveChangesDir}\`，更多历史详情请自查该目录）`);
+    } else {
+      lines.push(`- 近期已合入：无（归档目录：\`${archiveChangesDir}\`，更多历史详情请自查该目录）`);
+    }
+  }
+
+  let focusJson: Record<string, unknown> | null = null;
+  if (focusRecord) {
+    const focusView = buildFocusView(focusRecord, store, workflow);
+    lines.push(...focusView.lines);
+    focusJson = focusView.json;
+  }
+
+  for (const act of actions) {
+    lines.push(`- 待办：${act}`);
+  }
+
+  const jsonPayload: Record<string, unknown> = {
+    branch: repoInfo.branch,
+    repo: toRepoJson(repoInfo),
+    workflow: {
+      path: WORKFLOW_REL_PATH,
+      valid: true,
+      specsPath: workflow.specsPath,
+      errors: [],
+    },
+    doc: {
+      path: DOCS_REL_DIR,
+      state: docSync.state,
+      dirtyFiles: docSync.dirtyFiles,
+      ahead: docSync.ahead,
+      behind: docSync.behind,
+      remoteUpdatedTrailFiles: docSync.remoteUpdatedTrailFiles,
+    },
+    active: {
+      topics: store.activeTopics.map((t) => t.id),
+      changes: store.activeChanges.map((c) => ({
+        id: c.id,
+        stage: c.state.stage,
+        topic: c.state.topic ?? null,
+        parent: c.state.parent ?? null,
+      })),
+      spikes: store.activeSpikes.map((s) => ({
+        id: s.id,
+        topic: s.state.topic ?? null,
+        change: s.state.change ?? null,
+      })),
+    },
+    pendingMerge: pendingMerge.map(({ id, pr, prState }) => ({ id, pr, prState })),
+    autoMerged,
+    ...(showRecent
+      ? {
+          recentMerged: recentMerged ?? [],
+          archiveDir: `${DOCS_REL_DIR}/archive/changes`,
+        }
+      : {}),
+    focus: focusJson,
+    actions,
+  };
+
+  return { text: lines.join("\n"), json: jsonPayload };
+}

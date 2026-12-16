@@ -1,0 +1,402 @@
+import { existsSync, mkdirSync } from "node:fs";
+import { dirname, relative } from "node:path";
+import {
+  DOCS_REL_DIR,
+  SpecTrailError,
+  assertActiveIdAvailable,
+  assertDirectChildrenClosed,
+  assertNoRelatedDirtyScopes,
+  assertStoreHealthy,
+  fetchBranch,
+  findActiveChange,
+  findArchivedChanges,
+  findWorktreeForBranch,
+  getDirtyEntries,
+  getLocalRefSha,
+  hasNonJsonTrailTrace,
+  isValidHttpUrl,
+  loadStore,
+  localBranchExists,
+  moveAndPublishTrail,
+  pruneEmptyKeys,
+  resolveChangeTargetBranch,
+  runGit,
+  writeJsonClean,
+  type ChangeStage,
+  type ChangeState,
+  type DocScope,
+  type LoadedStore,
+  type StoredRecord,
+} from "@open-folio/core";
+import { assertNoExtraPositionals, getStringFlag, parseFlags, requireStringFlag } from "../../args.js";
+import {
+  assertDocRepoCleanAndPushed,
+  cloneOrSyncDocRepo,
+  getWorktreePath,
+  makeActiveScope,
+  withSyncedWorkspace,
+  type CliRuntime,
+  type CommandOutput,
+  type SyncedWorkspaceContext,
+} from "../../context.js";
+import { resolveChangeId } from "./shared.js";
+
+function fastForwardEmptyBranchToTarget(
+  worktreeAbsPath: string,
+  branchName: string,
+  targetBranch: string,
+  remoteTargetSha: string | null,
+): boolean {
+  if (!remoteTargetSha || getDirtyEntries(worktreeAbsPath).length > 0) return false;
+  const headSha = getLocalRefSha(worktreeAbsPath, "HEAD");
+  if (!headSha || headSha === remoteTargetSha) return false;
+
+  const isAncestor =
+    runGit(worktreeAbsPath, ["merge-base", "--is-ancestor", headSha, remoteTargetSha], { allowNonZero: true })
+      .status === 0;
+  if (!isAncestor) return false;
+
+  const ffRes = runGit(worktreeAbsPath, ["merge", "--ff-only", remoteTargetSha], { allowNonZero: true });
+  if (ffRes.status !== 0) return false;
+
+  const pushRes = runGit(worktreeAbsPath, ["push", "--no-verify", "origin", `HEAD:refs/heads/${branchName}`], {
+    allowNonZero: true,
+  });
+  if (pushRes.status !== 0) {
+    throw new SpecTrailError({
+      code: "GIT_ERROR",
+      message: `空分支快进对齐 \`${targetBranch}\` 后推送远端 \`origin/${branchName}\` 失败：${pushRes.stderr.trim()}`,
+    });
+  }
+  return true;
+}
+
+export async function changeHandoff(argv: string[], runtime: CliRuntime): Promise<CommandOutput> {
+  const parsed = parseFlags(argv, { id: { type: "string" } });
+  assertNoExtraPositionals(parsed, 0);
+
+  const explicitId = getStringFlag(parsed, "id");
+  const targetScopes: DocScope[] = explicitId ? [makeActiveScope("change", explicitId)] : [];
+
+  return withSyncedWorkspace(runtime.cwd, { targetScopes }, async (ctx) => {
+    const id = resolveChangeId(explicitId, ctx.branch);
+
+    assertDocRepoCleanAndPushed(
+      ctx.docDir,
+      ctx.workflow.documentRepo.branch,
+      ctx.branch,
+      "移交工作区（handoff）",
+      ctx.workflow.documentRepo.repository,
+    );
+
+    const store = loadStore(ctx.docDir);
+    assertStoreHealthy(store);
+    const rec = findActiveChange(store, id);
+    if (!rec) {
+      throw new SpecTrailError({ code: "NOT_FOUND", message: `未找到活跃 Change \`${id}\`。` });
+    }
+
+    const branchName = rec.state.branch;
+    const targetBranch = resolveChangeTargetBranch(rec.state, store, ctx.workflow);
+
+    const fetchBranchRes = fetchBranch(ctx.repoRoot, branchName);
+    const fetchTargetRes = fetchBranch(ctx.repoRoot, targetBranch);
+
+    const remoteBranchSha = fetchBranchRes.status === 0 ? getLocalRefSha(ctx.repoRoot, `origin/${branchName}`) : null;
+    const remoteTargetSha = fetchTargetRes.status === 0 ? getLocalRefSha(ctx.repoRoot, `origin/${targetBranch}`) : null;
+
+    if (fetchBranchRes.status !== 0 && !localBranchExists(ctx.repoRoot, branchName)) {
+      throw new SpecTrailError({
+        code: "NOT_FOUND",
+        message: `远端与本地均未找到分支 \`${branchName}\`，请检查该 Change 分支状态。`,
+      });
+    }
+
+    const existingWt = findWorktreeForBranch(ctx.repoRoot, branchName);
+    const wt = getWorktreePath(ctx.repoRoot, "change", id);
+    let created = false;
+    let actualAbsPath = wt.absPath;
+    let actualRelPath = wt.relPath;
+
+    if (existingWt) {
+      actualAbsPath = existingWt;
+      actualRelPath = relative(ctx.repoRoot, existingWt).split("\\").join("/") || ".";
+    } else {
+      if (existsSync(wt.absPath)) {
+        throw new SpecTrailError({
+          code: "ALREADY_EXISTS",
+          message: `工作区目录 \`${wt.relPath}\` 已存在但未绑定分支 \`${branchName}\`，请先核实处理。`,
+        });
+      }
+      mkdirSync(dirname(wt.absPath), { recursive: true });
+      if (localBranchExists(ctx.repoRoot, branchName)) {
+        runGit(ctx.repoRoot, ["worktree", "add", wt.absPath, branchName]);
+      } else if (remoteBranchSha) {
+        runGit(ctx.repoRoot, ["worktree", "add", "-b", branchName, wt.absPath, `origin/${branchName}`]);
+      } else {
+        throw new SpecTrailError({ code: "NOT_FOUND", message: `无法检出分支 \`${branchName}\`。` });
+      }
+      if (remoteBranchSha) {
+        runGit(actualAbsPath, ["branch", `--set-upstream-to=origin/${branchName}`, branchName], { allowNonZero: true });
+      }
+      created = true;
+    }
+
+    // P1-4: Initialize `.spectrail/docs` in target worktree FIRST, then align empty branch and verify push!
+    cloneOrSyncDocRepo(actualAbsPath, ctx.workflow);
+
+    const fastForwardedToTarget = fastForwardEmptyBranchToTarget(
+      actualAbsPath,
+      branchName,
+      targetBranch,
+      remoteTargetSha,
+    );
+
+    const wtDocRel = actualRelPath === "." ? DOCS_REL_DIR : `${actualRelPath}/${DOCS_REL_DIR}`;
+    const lines = [
+      `已移交 Change \`${id}\``,
+      `- 分支：\`${branchName}\`（目标分支：\`${targetBranch}\`${fastForwardedToTarget ? "，已快进对齐最新目标基线" : ""}）`,
+      `- 工作区：\`${actualRelPath}\`（${created ? "新建" : "复用"}）`,
+      `- 文档仓：\`${wtDocRel}\``,
+    ];
+    return {
+      text: lines.join("\n"),
+      json: {
+        id,
+        branch: branchName,
+        targetBranch,
+        worktree: actualRelPath,
+        docDir: wtDocRel,
+        created,
+        fastForwardedToTarget,
+      },
+    };
+  });
+}
+
+async function unarchiveChange(
+  ctx: SyncedWorkspaceContext,
+  store: LoadedStore,
+  runtime: CliRuntime,
+  id: string,
+  toStage: ChangeStage,
+): Promise<CommandOutput> {
+  const archivedPending = store.archivedChanges.filter((c) => c.id === id && c.state.status === "archived");
+  if (archivedPending.length === 0) {
+    const mergedOrCancelled = findArchivedChanges(store, id);
+    if (mergedOrCancelled.length > 0) {
+      throw new SpecTrailError({
+        code: "GATE_FAILED",
+        message: `Change \`${id}\` 当前状态为 \`${mergedOrCancelled[0]!.state.status}\`，仅 \`status: "archived"\`（待合入）的归档 Change 允许解归档回流。`,
+      });
+    }
+    throw new SpecTrailError({ code: "NOT_FOUND", message: `未找到 Change \`${id}\`。` });
+  }
+  if (archivedPending.length > 1) {
+    throw new SpecTrailError({
+      code: "GATE_FAILED",
+      message: `存在多条状态为 \`archived\` 的同名 Change（${archivedPending.map((c) => c.dirName).join("、")}），无法自动解归档。`,
+    });
+  }
+  if (toStage === "accept") {
+    throw new SpecTrailError({
+      code: "INVALID_ARGS",
+      message: "解归档回流仅允许回到 `execute` 或 `discuss`。",
+    });
+  }
+
+  assertActiveIdAvailable(store, id);
+  const rec = archivedPending[0]!;
+  const prUrl = rec.state.pr;
+  if (!prUrl) {
+    throw new SpecTrailError({
+      code: "GATE_FAILED",
+      message: `归档 Change \`${id}\` 缺少已登记 PR，无法核验合入状态。`,
+    });
+  }
+
+  const unarchiveScope = makeActiveScope("change", id);
+  const toRelDir = `changes/${id}`;
+  const commitMessage = `${id}: unarchive back to ${toStage}`;
+  // P0-14: Check related dirty scopes BEFORE touching PR or moving directories!
+  assertNoRelatedDirtyScopes(ctx.docDir, [unarchiveScope], commitMessage, [rec.relDir, toRelDir]);
+
+  const prState = await runtime.platform.getPrState(prUrl, { cwd: ctx.repoRoot });
+  if (prState.state === "MERGED") {
+    throw new SpecTrailError({
+      code: "GATE_FAILED",
+      message: `Change \`${id}\` 的 PR（${prUrl}）已合入，禁止解归档；如需延续改动请另建新 Change。`,
+      nextCommand: "cli status",
+    });
+  }
+
+  // Strict order (P0-5): 1) Mark PR back to Draft -> 2) Move back to changes/<id>/ & publish doc repo.
+  if (prState.state === "OPEN") {
+    await runtime.platform.setPrDraft(prUrl, true, { cwd: ctx.repoRoot });
+  }
+
+  const restored: ChangeState = pruneEmptyKeys({
+    ...rec.state,
+    stage: toStage,
+    status: "active",
+  });
+
+  await moveAndPublishTrail({
+    docDir: ctx.docDir,
+    docBranch: ctx.workflow.documentRepo.branch,
+    docRepository: ctx.workflow.documentRepo.repository,
+    scope: unarchiveScope,
+    fromRelDir: rec.relDir,
+    toRelDir,
+    jsonFileName: "change.json",
+    originalState: { ...rec.state },
+    nextState: restored,
+    commitMessage,
+  });
+
+  const trailDir = `${DOCS_REL_DIR}/${toRelDir}`;
+  return {
+    text: [
+      `已解归档并回流 Change \`${id}\`：\`archive\` -> \`${toStage}\``,
+      `- PR：${prState.state === "OPEN" ? `已转回草稿（${prUrl}）` : `${prUrl}（当前 ${prState.state}）`}`,
+      `- Trail 目录：\`${trailDir}\``,
+    ].join("\n"),
+    json: { change: restored, from: "archive", to: toStage, unarchived: true, pr: prUrl, trailDir },
+  };
+}
+
+export async function changeStage(argv: string[], runtime: CliRuntime): Promise<CommandOutput> {
+  const parsed = parseFlags(argv, {
+    id: { type: "string" },
+    to: { type: "string" },
+  });
+  assertNoExtraPositionals(parsed, 0);
+
+  const toStage = requireStringFlag(parsed, "to", "discuss|execute|accept") as ChangeStage;
+  if (toStage !== "discuss" && toStage !== "execute" && toStage !== "accept") {
+    throw new SpecTrailError({
+      code: "INVALID_ARGS",
+      message: `--to 必须为 discuss | execute | accept，收到 "${toStage}"。`,
+    });
+  }
+
+  const explicitId = getStringFlag(parsed, "id");
+  const targetScopes: DocScope[] = explicitId ? [makeActiveScope("change", explicitId)] : [];
+
+  return withSyncedWorkspace(runtime.cwd, { targetScopes }, async (ctx) => {
+    const id = resolveChangeId(explicitId, ctx.branch);
+    const store = loadStore(ctx.docDir);
+    assertStoreHealthy(store);
+    const activeRec = findActiveChange(store, id);
+
+    if (!activeRec) {
+      return unarchiveChange(ctx, store, runtime, id, toStage);
+    }
+
+    const fromStage = activeRec.state.stage;
+    if (fromStage === toStage) {
+      return {
+        text: `Change \`${id}\` 已处于 \`${toStage}\` 阶段（无需变更）`,
+        json: { change: activeRec.state, from: fromStage, to: toStage, changed: false },
+      };
+    }
+
+    if (fromStage === "discuss" && toStage === "accept") {
+      throw new SpecTrailError({
+        code: "GATE_FAILED",
+        message: "不能从 `discuss` 跳过 `execute` 直接进入 `accept`。",
+      });
+    }
+
+    if (fromStage === "discuss" && toStage === "execute") {
+      // P1-5: Require an actual bound worktree (not merely a bare local branch) and non-empty non-JSON Trail trace.
+      const boundWt = findWorktreeForBranch(ctx.repoRoot, activeRec.state.branch);
+      if (!boundWt) {
+        throw new SpecTrailError({
+          code: "GATE_FAILED",
+          message: `进入 \`execute\` 前请先运行 \`cli change handoff --id ${id}\` 建立独立工作区。`,
+          nextCommand: `cli change handoff --id ${id}`,
+        });
+      }
+      if (!hasNonJsonTrailTrace(activeRec.absDir)) {
+        throw new SpecTrailError({
+          code: "GATE_FAILED",
+          message: `进入 \`execute\` 前，Trail 目录 \`${DOCS_REL_DIR}/${activeRec.relDir}\` 中至少需要一份非空的过程资料或外部文档链接留痕（除 change.json 外）。`,
+        });
+      }
+    }
+
+    if (toStage === "accept") {
+      assertDirectChildrenClosed(store, activeRec.state, "进入 `accept` ");
+    }
+
+    const next: ChangeState = pruneEmptyKeys({ ...activeRec.state, stage: toStage });
+    writeJsonClean(activeRec.absJsonPath, next);
+
+    const isBackward =
+      (fromStage === "accept" && (toStage === "execute" || toStage === "discuss")) ||
+      (fromStage === "execute" && toStage === "discuss");
+    const verb = isBackward ? "已回流" : "已推进";
+
+    return {
+      text: `${verb} Change \`${id}\`：\`${fromStage}\` -> \`${toStage}\``,
+      json: { change: next, from: fromStage, to: toStage, changed: true },
+    };
+  });
+}
+
+export async function changeRegisterPr(argv: string[], runtime: CliRuntime): Promise<CommandOutput> {
+  const parsed = parseFlags(argv, {
+    id: { type: "string" },
+    url: { type: "string" },
+  });
+  assertNoExtraPositionals(parsed, 0);
+
+  const url = requireStringFlag(parsed, "url", "PR 链接");
+  if (!isValidHttpUrl(url)) {
+    throw new SpecTrailError({ code: "INVALID_ARGS", message: `无效的 PR URL：${url}` });
+  }
+
+  const explicitId = getStringFlag(parsed, "id");
+  const targetScopes: DocScope[] = explicitId ? [makeActiveScope("change", explicitId)] : [];
+
+  return withSyncedWorkspace(runtime.cwd, { targetScopes }, async (ctx) => {
+    const id = resolveChangeId(explicitId, ctx.branch);
+    const store = loadStore(ctx.docDir);
+    assertStoreHealthy(store);
+    const rec: StoredRecord<ChangeState> | undefined =
+      findActiveChange(store, id) ?? store.archivedChanges.find((c) => c.id === id && c.state.status === "archived");
+
+    if (!rec) {
+      throw new SpecTrailError({ code: "NOT_FOUND", message: `未找到活跃或待合入 Change \`${id}\`。` });
+    }
+
+    if (rec.state.pr === url) {
+      return {
+        text: [`已登记 Change \`${id}\` 的 PR（无变更）`, `- PR：${url}`].join("\n"),
+        json: { change: rec.state, pr: url, replaced: null },
+      };
+    }
+
+    const replaced = rec.state.pr ?? null;
+    const previousPrs = [...(rec.state.previousPrs ?? [])];
+    if (replaced && !previousPrs.includes(replaced)) {
+      previousPrs.push(replaced);
+    }
+
+    const next: ChangeState = pruneEmptyKeys({
+      ...rec.state,
+      pr: url,
+      previousPrs: previousPrs.length > 0 ? previousPrs : undefined,
+    });
+    writeJsonClean(rec.absJsonPath, next);
+
+    const lines = [`已登记 Change \`${id}\` 的 PR`, `- PR：${url}`];
+    if (replaced) lines.push(`- 已留存旧 PR（previousPrs）：${replaced}`);
+
+    return {
+      text: lines.join("\n"),
+      json: { change: next, pr: url, replaced },
+    };
+  });
+}

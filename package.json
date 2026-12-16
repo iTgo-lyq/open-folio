@@ -5,9 +5,15 @@
   "type": "module",
   "packageManager": "pnpm@12.4.1",
   "scripts": {
+    "build:skill": "node scripts/build-skill.mjs",
+    "typecheck": "tsc -p packages/core/tsconfig.json && tsc -p packages/cli/tsconfig.json",
+    "test": "pnpm build:skill && node --test packages/core/test/*.test.mjs packages/cli/test/*.test.mjs",
     "token-report": "node scripts/token-report.mjs"
   },
   "devDependencies": {
-    "gpt-tokenizer": "^4.1.2"
+    "@types/node": "^26.6.12",
+    "esbuild": "^0.28.2",
+    "gpt-tokenizer": "^4.1.2",
+    "typescript": "^7.0.2"
   }
 }

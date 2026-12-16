@@ -21,7 +21,7 @@ SpecTrail v2 仅支持**独立文档仓库模式**，需 Git、Node.js 20+、代
 }
 ```
 
-3. 在代码仓 `.gitignore` 加入 `.spectrail/docs/`，将过程 Trail 仓与代码追踪的 `<specsPath>/`（系统 Specs）彻底分离。
+3. 在代码仓 `.gitignore` 加入 `.spectrail/docs/`，将过程 Trail 仓与代码追踪的 `<specsPath>/`（系统 Specs）彻底分离；同时在 `.gitattributes` 加入 `.agents/skills/spec-trail/cli.mjs linguist-generated=true`，使 PR 默认折叠 CLI 更新 diff。
 4. 在项目 Agent 入口（如 `AGENTS.md`）登记：项目研发遵循 `spec-trail` skill，过程 Trail 目录位于 `.spectrail/docs/`。
 
 ## 2. 初始化工作区、Hooks 与受信归档 CI

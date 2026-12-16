@@ -79,7 +79,7 @@ archive/                       # YYYY-MM-DD 统一使用北京时间（UTC+8）�
 ## 4. Skill 维护与对外分发管道
 
 - **源码权威**：仓库根 `skill/` 目录中英双语同目录维护（`*.md` 英文 + `*.zh.md` 中文），不直接对外分发。
-- **对外分发**：`pnpm build:skill` 全量同步构建到 `.agents/skills/spec-trail/`，剔除所有 `*.zh.md` 只保留纯英文对外版；待 CLI 输入输出设计定稿后，再将 CLI 打包压缩为单文件自包含 `.agents/skills/spec-trail/cli.mjs`。
+- **对外分发**：`pnpm build:skill` 全量同步构建到 `.agents/skills/spec-trail/`，剔除所有 `*.zh.md` 只保留纯英文对外版，并将 CLI 打包为未混淆的单文件自包含 `.agents/skills/spec-trail/cli.mjs`（保留清晰行级 diff 与可审计性）。
 
 ## 5. CLI 命令面设计（设计中）
 

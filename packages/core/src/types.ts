@@ -1,0 +1,130 @@
+export type Urgency = "urgent" | "high" | "normal" | "low";
+export type TopicStatus = "active" | "archived" | "cancelled";
+export type ChangeStage = "discuss" | "execute" | "accept" | "archive";
+export type ChangeStatus = "active" | "archived" | "merged" | "cancelled";
+export type SpikeStatus = "active" | "settled" | "dropped";
+
+export interface WorkflowDocumentRepo {
+  repository: string;
+  branch: string;
+}
+
+export interface WorkflowConfig {
+  schemaVersion: 2;
+  integrationBranch: string;
+  releaseBranch: string;
+  openfolioUrl: string;
+  specsPath: string;
+  documentRepo: WorkflowDocumentRepo;
+}
+
+export interface TopicState {
+  schemaVersion: 2;
+  id: string;
+  title: string;
+  branch?: string;
+  milestone: string;
+  status: TopicStatus;
+  prs?: string[];
+  cancelReason?: string;
+}
+
+export interface ChangeState {
+  schemaVersion: 2;
+  id: string;
+  title: string;
+  topic?: string;
+  parent?: string;
+  children?: string[];
+  spikes?: string[];
+  dependsOn?: string[];
+  branch: string;
+  stage: ChangeStage;
+  status: ChangeStatus;
+  pr?: string;
+  previousPrs?: string[];
+  types?: string[];
+  urgency?: Urgency;
+  cancelReason?: string;
+}
+
+export interface SpikeState {
+  schemaVersion: 2;
+  id: string;
+  title: string;
+  topic?: string;
+  change?: string;
+  branch: string;
+  status: SpikeStatus;
+  summary?: string;
+}
+
+export type EntityKind = "topic" | "change" | "spike";
+
+export interface StoredRecord<T> {
+  kind: EntityKind;
+  id: string;
+  /** Directory name: `<id>` for active, `YYYY-MM-DD-<id>` for archived. */
+  dirName: string;
+  /** Archive date (`YYYY-MM-DD`) if archived, otherwise null. */
+  archiveDate: string | null;
+  archived: boolean;
+  /** Relative path inside `.spectrail/docs` (e.g. `changes/foo` or `archive/changes/2026-12-15-foo`). */
+  relDir: string;
+  /** Relative path to state JSON inside `.spectrail/docs`. */
+  relJsonPath: string;
+  /** Absolute path to Trail directory. */
+  absDir: string;
+  /** Absolute path to state JSON file. */
+  absJsonPath: string;
+  state: T;
+}
+
+export type CodeRepoState =
+  | "synced"
+  | "dirty"
+  | "unpushed"
+  | "dirty+unpushed"
+  | "behind"
+  | "diverged"
+  | "no-upstream"
+  | "upstream-gone"
+  | "unknown";
+
+export type DocRepoState =
+  | "synced"
+  | "dirty"
+  | "unpushed"
+  | "dirty+unpushed"
+  | "diverged"
+  | "missing"
+  | "unknown";
+
+export type ErrorCode =
+  | "INVALID_ARGS"
+  | "WORKFLOW_INVALID"
+  | "DOC_MISSING"
+  | "DOC_DIRTY"
+  | "DOC_CONFLICT"
+  | "DOC_REMOTE_TRAIL_UPDATED"
+  | "NETWORK_ERROR"
+  | "AUTH_ERROR"
+  | "NOT_FOUND"
+  | "ALREADY_EXISTS"
+  | "CYCLE_DETECTED"
+  | "GATE_FAILED"
+  | "PLATFORM_ERROR"
+  | "ROLLBACK_FAILED"
+  | "LOCK_TIMEOUT"
+  | "GIT_ERROR";
+
+export interface StructuredErrorPayload {
+  ok: false;
+  error: {
+    code: ErrorCode;
+    message: string;
+    retryable: boolean;
+    completedSteps?: string[];
+    nextCommand?: string;
+  };
+}
