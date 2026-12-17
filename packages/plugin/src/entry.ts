@@ -1,11 +1,10 @@
 import { startAntigravityServer } from "./antigravity.ts";
-import { startClaudeServer } from "./claude.ts";
 import { startCodexServer } from "./codex.ts";
 
 declare const __PLUGIN_VERSION__: string | undefined;
 const PLUGIN_VERSION = typeof __PLUGIN_VERSION__ === "string" ? __PLUGIN_VERSION__ : "0.0.0";
 
-function parseHostArg(argv: string[]): "antigravity" | "codex" | "claude" {
+function parseHostArg(argv: string[]): "antigravity" | "codex" {
   let host: string | undefined;
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
@@ -16,11 +15,11 @@ function parseHostArg(argv: string[]): "antigravity" | "codex" | "claude" {
       host = arg.slice("--host=".length);
     }
   }
-  if (host === "antigravity" || host === "codex" || host === "claude") {
+  if (host === "antigravity" || host === "codex") {
     return host;
   }
   process.stderr.write(
-    `SpecTrail plugin: 缺少或非法的 --host 参数（收到：${String(host ?? "")}；可选：antigravity | codex | claude）\n`,
+    `SpecTrail plugin: 缺少或非法的 --host 参数（收到：${String(host ?? "")}；可选：antigravity | codex）\n`,
   );
   process.exit(1);
 }
@@ -28,8 +27,6 @@ function parseHostArg(argv: string[]): "antigravity" | "codex" | "claude" {
 const host = parseHostArg(process.argv.slice(2));
 if (host === "antigravity") {
   startAntigravityServer(PLUGIN_VERSION);
-} else if (host === "codex") {
-  startCodexServer(PLUGIN_VERSION);
 } else {
-  startClaudeServer(PLUGIN_VERSION);
+  startCodexServer(PLUGIN_VERSION);
 }

@@ -129,7 +129,7 @@ export function resolveRepoCliPath(workspacePath: string): { relPath: string; ab
   return null;
 }
 
-/** Git-bounded upward search for `.spectrail/workflow.json` (used by Codex & Claude hosts). */
+/** Git-bounded upward search for `.spectrail/workflow.json` (used by Codex host). */
 export function findSpecTrailWorkspaceBounded(startDir: string): string | null {
   let dir = startDir;
   while (true) {

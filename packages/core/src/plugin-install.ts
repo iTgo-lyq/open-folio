@@ -186,10 +186,7 @@ export function getHostInstallDir(host: PluginHost, homeDir = homedir()): string
   if (host === "antigravity") {
     return join(home, ".gemini", "config", "plugins", PLUGIN_NAME);
   }
-  if (host === "codex") {
-    return join(home, ".local", "share", PLUGIN_NAME, "codex");
-  }
-  return join(home, ".local", "share", PLUGIN_NAME, "claude");
+  return join(home, ".local", "share", PLUGIN_NAME, "codex");
 }
 
 export function getHostMetaPath(host: PluginHost, homeDir = homedir()): string {
@@ -259,71 +256,6 @@ function defaultRunCodexRegister(installDir: string): { ok: boolean; warning?: s
       ok: false,
       warning: `Codex 插件文件已更新到 ${installDir}，但自动执行 codex 注册失败（${reason}）；请手动运行：codex plugin marketplace add "${installDir}" && codex plugin add ${PLUGIN_NAME}@${CODEX_MARKETPLACE_NAME}`,
     };
-  }
-}
-
-function readAndValidateClaudeConfig(homeDir: string): {
-  claudeConfigPath: string;
-  data: Record<string, unknown>;
-} {
-  const claudeConfigPath = join(resolve(homeDir), ".claude.json");
-  let data: Record<string, unknown> = {};
-
-  if (existsSync(claudeConfigPath)) {
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(readFileSync(claudeConfigPath, "utf8"));
-    } catch (err) {
-      throw new SpecTrailError({
-        code: "CONFIG_ERROR",
-        message: `无法解析 ${claudeConfigPath}（已拒绝覆盖，请先修复 JSON 格式）：${(err as Error).message}`,
-      });
-    }
-    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-      throw new SpecTrailError({
-        code: "CONFIG_ERROR",
-        message: `${claudeConfigPath} 根节点不是 JSON 对象（已拒绝覆盖）。`,
-      });
-    }
-    data = { ...(parsed as Record<string, unknown>) };
-  }
-
-  const existingServers = data.mcpServers;
-  if (
-    existingServers !== undefined &&
-    (!existingServers || typeof existingServers !== "object" || Array.isArray(existingServers))
-  ) {
-    throw new SpecTrailError({
-      code: "CONFIG_ERROR",
-      message: `${claudeConfigPath} 的 mcpServers 字段不是对象（已拒绝覆盖）。`,
-    });
-  }
-  return { claudeConfigPath, data };
-}
-
-function mergeClaudeMcpConfig(homeDir: string, serverAbsPath: string): void {
-  const { claudeConfigPath, data } = readAndValidateClaudeConfig(homeDir);
-  const existingServers = data.mcpServers as Record<string, unknown> | undefined;
-
-  data.mcpServers = {
-    ...existingServers,
-    spectrail: {
-      type: "stdio",
-      command: "node",
-      args: [serverAbsPath, "--host", "claude"],
-      env: {},
-    },
-  };
-
-  mkdirSync(dirname(claudeConfigPath), { recursive: true });
-  const tmp = `${claudeConfigPath}.${process.pid}.${Date.now()}.tmp`;
-  let renamed = false;
-  try {
-    writeFileSync(tmp, `${JSON.stringify(data, null, 2)}\n`, "utf8");
-    renameSync(tmp, claudeConfigPath);
-    renamed = true;
-  } finally {
-    if (!renamed) rmSync(tmp, { force: true });
   }
 }
 
@@ -437,16 +369,10 @@ function installSingleHost(
       return { host, installDir: targetDir, warnings };
     }
 
-    // Claude Code CLI (`--host claude` MCP resources)
-    mkdirSync(join(stageDir, "dist"), { recursive: true });
-    copyFileContent(requireBundleFile(bundleDir, "server.mjs"), join(stageDir, "dist", "server.mjs"));
-    writeJsonFile(join(stageDir, "dist", "meta.json"), meta);
-    const finalServerPath = join(targetDir, "dist", "server.mjs");
-    // Pre-validate ~/.claude.json before swapping, then swap files first and atomically update ~/.claude.json.
-    readAndValidateClaudeConfig(homeDir);
-    swapIntoPlace(stageDir, targetDir);
-    mergeClaudeMcpConfig(homeDir, finalServerPath);
-    return { host, installDir: targetDir, warnings };
+    throw new SpecTrailError({
+      code: "INVALID_ARGS",
+      message: `不支持的宿主：${String(host)}`,
+    });
   } catch (err) {
     rmSync(stageDir, { recursive: true, force: true });
     throw err;
@@ -459,11 +385,6 @@ export function installBundledPluginToHosts(
   hosts: PluginHost[],
   options: PluginInstallOptions = {},
 ): HostInstallResult[] {
-  const homeDir = options.homeDir ?? homedir();
-  // Pre-validate ~/.claude.json before mutating any other host directory to avoid partial multi-host updates.
-  if (hosts.includes("claude")) {
-    readAndValidateClaudeConfig(homeDir);
-  }
   const results: HostInstallResult[] = [];
   for (const host of hosts) {
     results.push(installSingleHost(bundleDir, meta, host, options));

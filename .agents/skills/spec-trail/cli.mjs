@@ -1993,7 +1993,7 @@ async function commitAndPushSingleArchiveMerge(docDir, docBranch, relJsonPath, e
 import { existsSync as existsSync7, mkdirSync as mkdirSync3, readFileSync as readFileSync4, renameSync as renameSync2, rmSync as rmSync3, writeFileSync as writeFileSync3 } from "node:fs";
 import { homedir } from "node:os";
 import { dirname as dirname2, join as join7, posix, resolve as resolve2 } from "node:path";
-var PLUGIN_HOSTS = ["antigravity", "codex", "claude"];
+var PLUGIN_HOSTS = ["antigravity", "codex"];
 var DEFAULT_CLI_REL_PATH = ".agents/skills/spec-trail/cli.mjs";
 var UPSTREAM_ORIGIN = "upstream";
 var SEMVER_RE = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-((?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*)(?:\.(?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*))*))?(?:\+([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?$/;
@@ -2370,10 +2370,7 @@ function getHostInstallDir(host, homeDir = homedir2()) {
   if (host === "antigravity") {
     return join8(home, ".gemini", "config", "plugins", PLUGIN_NAME);
   }
-  if (host === "codex") {
-    return join8(home, ".local", "share", PLUGIN_NAME, "codex");
-  }
-  return join8(home, ".local", "share", PLUGIN_NAME, "claude");
+  return join8(home, ".local", "share", PLUGIN_NAME, "codex");
 }
 function getHostMetaPath(host, homeDir = homedir2()) {
   const dir = getHostInstallDir(host, homeDir);
@@ -2434,60 +2431,6 @@ function defaultRunCodexRegister(installDir) {
       ok: false,
       warning: `Codex 插件文件已更新到 ${installDir}，但自动执行 codex 注册失败（${reason}）；请手动运行：codex plugin marketplace add "${installDir}" && codex plugin add ${PLUGIN_NAME}@${CODEX_MARKETPLACE_NAME}`
     };
-  }
-}
-function readAndValidateClaudeConfig(homeDir) {
-  const claudeConfigPath = join8(resolve3(homeDir), ".claude.json");
-  let data = {};
-  if (existsSync8(claudeConfigPath)) {
-    let parsed;
-    try {
-      parsed = JSON.parse(readFileSync5(claudeConfigPath, "utf8"));
-    } catch (err) {
-      throw new SpecTrailError({
-        code: "CONFIG_ERROR",
-        message: `无法解析 ${claudeConfigPath}（已拒绝覆盖，请先修复 JSON 格式）：${err.message}`
-      });
-    }
-    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-      throw new SpecTrailError({
-        code: "CONFIG_ERROR",
-        message: `${claudeConfigPath} 根节点不是 JSON 对象（已拒绝覆盖）。`
-      });
-    }
-    data = { ...parsed };
-  }
-  const existingServers = data.mcpServers;
-  if (existingServers !== void 0 && (!existingServers || typeof existingServers !== "object" || Array.isArray(existingServers))) {
-    throw new SpecTrailError({
-      code: "CONFIG_ERROR",
-      message: `${claudeConfigPath} 的 mcpServers 字段不是对象（已拒绝覆盖）。`
-    });
-  }
-  return { claudeConfigPath, data };
-}
-function mergeClaudeMcpConfig(homeDir, serverAbsPath) {
-  const { claudeConfigPath, data } = readAndValidateClaudeConfig(homeDir);
-  const existingServers = data.mcpServers;
-  data.mcpServers = {
-    ...existingServers,
-    spectrail: {
-      type: "stdio",
-      command: "node",
-      args: [serverAbsPath, "--host", "claude"],
-      env: {}
-    }
-  };
-  mkdirSync4(dirname3(claudeConfigPath), { recursive: true });
-  const tmp = `${claudeConfigPath}.${process.pid}.${Date.now()}.tmp`;
-  let renamed = false;
-  try {
-    writeFileSync4(tmp, `${JSON.stringify(data, null, 2)}
-`, "utf8");
-    renameSync3(tmp, claudeConfigPath);
-    renamed = true;
-  } finally {
-    if (!renamed) rmSync4(tmp, { force: true });
   }
 }
 function installSingleHost(bundleDir, meta, host, options) {
@@ -2570,12 +2513,12 @@ function installSingleHost(bundleDir, meta, host, options) {
         mcpServers: "./.mcp.json"
       });
       const envVars = [.../* @__PURE__ */ new Set([...DEFAULT_CODEX_ENV_VARS, ...meta.extraCodexEnvVars])];
-      const finalServerPath2 = join8(targetDir, "plugins", PLUGIN_NAME, "dist", "server.mjs");
+      const finalServerPath = join8(targetDir, "plugins", PLUGIN_NAME, "dist", "server.mjs");
       writeJsonFile(join8(pluginDir, ".mcp.json"), {
         mcpServers: {
           spectrail: {
             command: "node",
-            args: [finalServerPath2, "--host", "codex"],
+            args: [finalServerPath, "--host", "codex"],
             env_vars: envVars
           }
         }
@@ -2586,24 +2529,16 @@ function installSingleHost(bundleDir, meta, host, options) {
       if (!reg.ok && reg.warning) warnings.push(reg.warning);
       return { host, installDir: targetDir, warnings };
     }
-    mkdirSync4(join8(stageDir, "dist"), { recursive: true });
-    copyFileContent(requireBundleFile(bundleDir, "server.mjs"), join8(stageDir, "dist", "server.mjs"));
-    writeJsonFile(join8(stageDir, "dist", "meta.json"), meta);
-    const finalServerPath = join8(targetDir, "dist", "server.mjs");
-    readAndValidateClaudeConfig(homeDir);
-    swapIntoPlace(stageDir, targetDir);
-    mergeClaudeMcpConfig(homeDir, finalServerPath);
-    return { host, installDir: targetDir, warnings };
+    throw new SpecTrailError({
+      code: "INVALID_ARGS",
+      message: `不支持的宿主：${String(host)}`
+    });
   } catch (err) {
     rmSync4(stageDir, { recursive: true, force: true });
     throw err;
   }
 }
 function installBundledPluginToHosts(bundleDir, meta, hosts, options = {}) {
-  const homeDir = options.homeDir ?? homedir2();
-  if (hosts.includes("claude")) {
-    readAndValidateClaudeConfig(homeDir);
-  }
   const results = [];
   for (const host of hosts) {
     results.push(installSingleHost(bundleDir, meta, host, options));
@@ -7010,7 +6945,7 @@ var HELP_TEXT = {
   --scope <范围>       提交范围：topic/<id> | change/<id|YYYY-MM-DD-<id>> | spike/<id>（可逗号分隔）
   --json               以 JSON 格式输出
   -h, --help           显示帮助`,
-  plugin: `管理本机用户级 SpecTrail 插件偏好（~/.config/spectrail/config.json）与多宿主（antigravity / codex / claude）安装更新。
+  plugin: `管理本机用户级 SpecTrail 插件偏好（~/.config/spectrail/config.json）与多宿主（antigravity / codex）安装更新。
 
 用法:
   cli plugin <子命令> [选项]
@@ -7034,7 +6969,7 @@ var HELP_TEXT = {
   cli plugin install [--hosts <宿主列表>] [选项]
 
 选项:
-  --hosts <列表>              逗号分隔宿主列表：antigravity,codex,claude（首次必填；后续可省略沿用已配置宿主）
+  --hosts <列表>              逗号分隔宿主列表：antigravity,codex（首次必填；后续可省略沿用已配置宿主）
   --preferred-origin <源>     设置偏好插件源（默认首次取当前仓库插件 origin）
   --cli-priority <路径列表>   逗号分隔的多 CLI 探测相对路径优先级（默认兜底 .agents/skills/spec-trail/cli.mjs）
   --force                     跨源覆盖安装时跳过偏好源保护（默认保留原 preferredOrigin）

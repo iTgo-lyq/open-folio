@@ -61,7 +61,7 @@ function isSafeRelativePath(value) {
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, posix, resolve } from "node:path";
-var PLUGIN_HOSTS = ["antigravity", "codex", "claude"];
+var PLUGIN_HOSTS = ["antigravity", "codex"];
 var DEFAULT_CLI_REL_PATH = ".agents/skills/spec-trail/cli.mjs";
 var SEMVER_RE = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-((?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*)(?:\.(?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*))*))?(?:\+([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?$/;
 var HOST_SET = new Set(PLUGIN_HOSTS);

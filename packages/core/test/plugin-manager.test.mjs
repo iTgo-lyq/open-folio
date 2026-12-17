@@ -72,7 +72,7 @@ test("readUserConfig fails fast on malformed or invalid user configs without ove
       cfgPath,
       JSON.stringify({
         schemaVersion: 1,
-        plugin: { enabled: true, hosts: ["claude"], preferredOrigin: "upstream", cliPriority: ["../escape/cli.mjs"] },
+        plugin: { enabled: true, hosts: ["antigravity"], preferredOrigin: "upstream", cliPriority: ["../escape/cli.mjs"] },
       }),
       "utf8",
     );
@@ -85,7 +85,7 @@ test("readUserConfig fails fast on malformed or invalid user configs without ove
         cfgPath,
         JSON.stringify({
           schemaVersion: 1,
-          plugin: { enabled: true, hosts: ["claude"], preferredOrigin: "upstream", cliPriority: [evil] },
+          plugin: { enabled: true, hosts: ["antigravity"], preferredOrigin: "upstream", cliPriority: [evil] },
         }),
         "utf8",
       );
@@ -97,7 +97,7 @@ test("readUserConfig fails fast on malformed or invalid user configs without ove
       cfgPath,
       JSON.stringify({
         schemaVersion: 1,
-        plugin: { enabled: true, hosts: ["claude"], preferredOrigin: "upstream", ignoredUpstreamVersion: "1.0.0-01" },
+        plugin: { enabled: true, hosts: ["antigravity"], preferredOrigin: "upstream", ignoredUpstreamVersion: "1.0.0-01" },
       }),
       "utf8",
     );
@@ -108,7 +108,7 @@ test("readUserConfig fails fast on malformed or invalid user configs without ove
         schemaVersion: 1,
         plugin: {
           enabled: true,
-          hosts: ["claude", "codex"],
+          hosts: ["antigravity", "codex"],
           preferredOrigin: "internal",
           cliPriority: [".agents/skills/spec-trail-internal/cli.mjs"],
         },
@@ -117,24 +117,18 @@ test("readUserConfig fails fast on malformed or invalid user configs without ove
     );
     const ok = readUserConfig(cfgPath);
     assert.equal(ok.error, null);
-    assert.deepEqual(ok.config.plugin.hosts, ["claude", "codex"]);
+    assert.deepEqual(ok.config.plugin.hosts, ["antigravity", "codex"]);
   } finally {
     rmSync(tmp, { recursive: true, force: true });
   }
 });
 
-test("three-host installer writes aligned dist/meta.json, preserves ~/.claude.json, and handles Codex warnings", async () => {
+test("multi-host installer writes aligned dist/meta.json and handles Codex warnings", async () => {
   const tmp = mkdtempSync(join(tmpdir(), "st-hosts-"));
   try {
     const homeDir = join(tmp, "home");
     const cfgPath = join(tmp, "config.json");
     mkdirSync(homeDir, { recursive: true });
-    // Pre-populate ~/.claude.json with existing unrelated settings and MCP servers.
-    writeFileSync(
-      join(homeDir, ".claude.json"),
-      JSON.stringify({ theme: "dark", mcpServers: { shadcn: { type: "stdio", command: "npx", args: ["shadcn"] } } }),
-      "utf8",
-    );
 
     const bundleDir = createFakeBundle(tmp, {
       origin: "internal",
@@ -146,7 +140,7 @@ test("three-host installer writes aligned dist/meta.json, preserves ~/.claude.js
     const codexCalls = [];
     const res = await installPluginCommandAction({
       bundleDir,
-      hosts: ["antigravity", "codex", "claude"],
+      hosts: ["antigravity", "codex"],
       configPath: cfgPath,
       homeDir,
       runCodexRegister: (dir) => {
@@ -159,8 +153,8 @@ test("three-host installer writes aligned dist/meta.json, preserves ~/.claude.js
     assert.equal(res.warnings.length, 1);
     assert.match(res.warnings[0], /codex binary missing/);
 
-    // Verify all 3 hosts have aligned dist/meta.json right beside server.mjs
-    for (const host of ["antigravity", "codex", "claude"]) {
+    // Verify both hosts have aligned dist/meta.json right beside server.mjs
+    for (const host of ["antigravity", "codex"]) {
       const meta = JSON.parse(readFileSync(getHostMetaPath(host, homeDir), "utf8"));
       assert.equal(meta.origin, "internal");
       assert.equal(meta.version, "1.2.0");
@@ -180,32 +174,6 @@ test("three-host installer writes aligned dist/meta.json, preserves ~/.claude.js
     for (const v of [...DEFAULT_CODEX_ENV_VARS, "CORP_TOKEN"]) {
       assert.ok(codexMcp.mcpServers.spectrail.env_vars.includes(v), `missing env_var ${v}`);
     }
-
-    // Verify ~/.claude.json merged cleanly without clobbering existing fields
-    const claudeCfg = JSON.parse(readFileSync(join(homeDir, ".claude.json"), "utf8"));
-    assert.equal(claudeCfg.theme, "dark");
-    assert.deepEqual(claudeCfg.mcpServers.shadcn.args, ["shadcn"]);
-    assert.equal(claudeCfg.mcpServers.spectrail.type, "stdio");
-    assert.equal(claudeCfg.mcpServers.spectrail.command, "node");
-    assert.equal(claudeCfg.mcpServers.spectrail.args[0], join(getHostInstallDir("claude", homeDir), "dist/server.mjs"));
-    assert.equal(claudeCfg.mcpServers.spectrail.args[1], "--host");
-    assert.equal(claudeCfg.mcpServers.spectrail.args[2], "claude");
-
-    // Corrupted ~/.claude.json must fail with CONFIG_ERROR BEFORE mutating any other host directory
-    rmSync(getHostInstallDir("antigravity", homeDir), { recursive: true, force: true });
-    writeFileSync(join(homeDir, ".claude.json"), "{ invalid", "utf8");
-    await assert.rejects(
-      () =>
-        installPluginCommandAction({
-          bundleDir,
-          hosts: ["antigravity", "claude"],
-          configPath: cfgPath,
-          homeDir,
-        }),
-      (err) => err.code === "CONFIG_ERROR",
-    );
-    assert.equal(readFileSync(join(homeDir, ".claude.json"), "utf8"), "{ invalid");
-    assert.equal(existsSync(getHostInstallDir("antigravity", homeDir)), false);
   } finally {
     rmSync(tmp, { recursive: true, force: true });
   }
@@ -239,10 +207,10 @@ test("reconcilePluginStatus covers full unconfigured -> install -> auto-update -
     assert.equal(rDisabled.summary.state, "disabled");
     assert.deepEqual(rDisabled.actions, []);
 
-    // 3. User installs downstream v1.0.0 (upstreamBase 1.1.0) on claude
+    // 3. User installs downstream v1.0.0 (upstreamBase 1.1.0) on antigravity
     await installPluginCommandAction({
       bundleDir: downstreamV1,
-      hosts: ["claude"],
+      hosts: ["antigravity"],
       preferredOrigin: "internal",
       configPath: cfgPath,
       homeDir,
@@ -329,7 +297,7 @@ test("reconcilePluginStatus covers full unconfigured -> install -> auto-update -
       () =>
         installPluginCommandAction({
           bundleDir: upstreamV13,
-          hosts: ["claude"],
+          hosts: ["antigravity"],
           configPath: cfgPath,
           homeDir,
         }),
@@ -340,7 +308,7 @@ test("reconcilePluginStatus covers full unconfigured -> install -> auto-update -
     const inspected = inspectPluginCommandAction({ bundleDir: null, configPath: cfgPath, homeDir });
     assert.equal(inspected.configExists, true);
     assert.equal(inspected.available, null);
-    assert.equal(inspected.hostStatus.find((h) => h.host === "claude").installedMeta.version, "1.3.0");
+    assert.equal(inspected.hostStatus.find((h) => h.host === "antigravity").installedMeta.version, "1.3.0");
   } finally {
     rmSync(tmp, { recursive: true, force: true });
   }

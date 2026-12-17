@@ -15,10 +15,8 @@ const build = fileURLToPath(new URL("../../../scripts/build-plugin.mjs", import.
 const market = join(tmp, "market");
 const codex = join(market, "plugins", "spectrail-trails");
 const antigravity = join(tmp, "antigravity");
-const claude = join(tmp, "claude");
 execFileSync(process.execPath, [build, "--codex", "--out", market]);
 execFileSync(process.execPath, [build, "--out", antigravity]);
-execFileSync(process.execPath, [build, "--claude", "--out", claude]);
 
 function write(path, value) {
   mkdirSync(dirname(path), { recursive: true });
@@ -43,7 +41,7 @@ function fixture(name) {
 }
 
 async function connect(t, cwd, plugin = codex, { env, roots, host } = {}) {
-  const resolvedHost = host ?? (plugin === antigravity ? "antigravity" : plugin === claude ? "claude" : "codex");
+  const resolvedHost = host ?? (plugin === antigravity ? "antigravity" : "codex");
   const client = new Client({ name: "test", version: "1" }, roots ? { capabilities: { roots: {} } } : {});
   if (roots) client.setRequestHandler(ListRootsRequestSchema, () => ({ roots }));
   t.after(() => client.close());
@@ -427,44 +425,6 @@ test("shared surfaces distinguish no host root from a revoked or ambiguous root"
   await assertNoProjects();
   client.setRequestHandler(ListRootsRequestSchema, () => { throw new Error("roots unavailable"); });
   await assertNoProjects();
-});
-
-test("Claude Code host exposes bounded local MCP resources for @ picker and rejects stale URIs", async (t) => {
-  const root = fixture("claude-proj");
-  const subDir = join(root, "src/feature");
-  mkdirSync(subDir, { recursive: true });
-  const client = await connect(t, subDir, claude);
-  await client.ping();
-  assert.deepEqual((await client.listResourceTemplates()).resourceTemplates, []);
-
-  const { resources } = await client.listResources();
-  assert.equal(resources.length, 5);
-  assert.deepEqual(
-    resources.map((r) => r.description.split(" (")[0]),
-    [
-      ".spectrail/docs/changes/auth",
-      ".spectrail/docs/archive/changes/2026-12-11-fix",
-      ".spectrail/docs/archive/changes/2026-12-12-fix",
-      ".spectrail/docs/topics/ui",
-      ".spectrail/docs/spikes/zoom",
-    ],
-  );
-  assert.match(resources[0].name, /^Change · auth（开发中） · claude-proj$/);
-  const { contents } = await client.readResource({ uri: resources[0].uri });
-  assert.ok(contents[0].text.includes(".spectrail/docs/changes/auth/"));
-  assert.ok(contents[0].text.includes(root));
-
-  // Deleting a trail immediately invalidates its resource URI
-  rmSync(join(root, ".spectrail/docs/spikes/zoom"), { recursive: true });
-  await assert.rejects(client.readResource({ uri: resources[4].uri }), /失效/);
-  assert.equal((await client.listResources()).resources.length, 4);
-
-  // Nested repo with its own .git boundary must not leak parent SpecTrail resources
-  const nested = join(root, "sub-repo");
-  write(join(nested, ".git"), "gitdir: elsewhere");
-  const nestedClient = await connect(t, nested, claude);
-  assert.deepEqual((await nestedClient.listResources()).resources, []);
-  await assert.rejects(nestedClient.readResource({ uri: resources[0].uri }), /失效/);
 });
 
 test("plugin respects user config cliPriority over default upstream CLI path", async (t) => {

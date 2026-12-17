@@ -142,10 +142,6 @@ export class McpStdioServer {
     descriptor: ResourceTemplateDescriptor;
     read: (uri: URL) => Promise<ResourceReadResult | null> | ResourceReadResult | null;
   }> = [];
-  private dynamicResourceProvider: {
-    list: () => Promise<ResourceDescriptor[]> | ResourceDescriptor[];
-    read: (uri: URL) => Promise<ResourceReadResult | null> | ResourceReadResult | null;
-  } | null = null;
 
   private clientCapabilities: Record<string, unknown> | undefined;
   private output: NodeJS.WritableStream = process.stdout;
@@ -176,13 +172,6 @@ export class McpStdioServer {
     read: (uri: URL) => Promise<ResourceReadResult | null> | ResourceReadResult | null,
   ): void {
     this.templates.push({ descriptor, read });
-  }
-
-  setDynamicResources(provider: {
-    list: () => Promise<ResourceDescriptor[]> | ResourceDescriptor[];
-    read: (uri: URL) => Promise<ResourceReadResult | null> | ResourceReadResult | null;
-  }): void {
-    this.dynamicResourceProvider = provider;
   }
 
   getClientCapabilities(): Record<string, unknown> | undefined {
@@ -227,10 +216,7 @@ export class McpStdioServer {
     if (this.tools.size > 0 && !caps.tools) {
       caps.tools = {};
     }
-    if (
-      (this.staticResources.size > 0 || this.templates.length > 0 || this.dynamicResourceProvider) &&
-      !caps.resources
-    ) {
+    if ((this.staticResources.size > 0 || this.templates.length > 0) && !caps.resources) {
       caps.resources = {};
     }
     return caps;
@@ -304,9 +290,6 @@ export class McpStdioServer {
         }
         case "resources/list": {
           const resources: ResourceDescriptor[] = [...this.staticResources.values()].map((r) => r.descriptor);
-          if (this.dynamicResourceProvider) {
-            resources.push(...(await this.dynamicResourceProvider.list()));
-          }
           result = { resources };
           break;
         }
@@ -333,14 +316,9 @@ export class McpStdioServer {
             throw new McpStdioError(JSONRPC_INVALID_PARAMS, `Invalid resource uri: ${uriStr}`);
           }
           let found: ResourceReadResult | null = null;
-          if (this.dynamicResourceProvider) {
-            found = await this.dynamicResourceProvider.read(parsedUrl);
-          }
-          if (!found) {
-            for (const tpl of this.templates) {
-              found = await tpl.read(parsedUrl);
-              if (found) break;
-            }
+          for (const tpl of this.templates) {
+            found = await tpl.read(parsedUrl);
+            if (found) break;
           }
           if (!found) {
             throw new McpStdioError(JSONRPC_INVALID_PARAMS, `资源不存在或已失效：${uriStr}`);
