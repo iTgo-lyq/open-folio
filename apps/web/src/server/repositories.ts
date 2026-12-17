@@ -136,15 +136,6 @@ export class Repositories {
       return {
         reader: docReader,
         repositoryKey: docKey,
-        reauthorize: async () => {
-          await this.resolveDocRepo(
-            provider,
-            owner,
-            docConfig.repository,
-            docConfig.branch,
-            { force: true, workspaceOwned: true },
-          );
-        },
       };
     };
     return reader;
