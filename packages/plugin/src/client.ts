@@ -1,12 +1,12 @@
 import {
-  App,
+  McpAppClient,
   applyDocumentTheme,
   applyHostStyleVariables,
-} from "@modelcontextprotocol/ext-apps";
+} from "./mcp-app-client.ts";
 
-declare const __CODEX__: boolean;
 declare const __PLUGIN_VERSION__: string | undefined;
 const PLUGIN_VERSION = typeof __PLUGIN_VERSION__ === "string" ? __PLUGIN_VERSION__ : "0.0.0";
+const IS_CODEX = document.documentElement.dataset.host === "codex";
 const VISIBLE_REFRESH_COOLDOWN_MS = 3_000;
 
 type SurfaceMode = "inline" | "pane";
@@ -121,16 +121,17 @@ function escapeHtml(value: string): string {
     .replaceAll("'", "&#39;");
 }
 
-const app = new App(
+const app = new McpAppClient(
   { name: "SpecTrail", version: PLUGIN_VERSION },
-  __CODEX__ ? { availableDisplayModes: ["fullscreen"] } : {},
+  IS_CODEX ? { availableDisplayModes: ["fullscreen"] } : {},
+  { autoResize: state.surface === "inline" },
 );
 
 // The host can restore an existing attachment before the first tool result,
 // or clear it from the composer without any click in the pane.
 let restoredText: string | undefined;
 function restoreModelContext(ctx: Record<string, unknown> | undefined): void {
-  if (!__CODEX__ || !ctx || !("openai/modelContext" in ctx)) return;
+  if (!IS_CODEX || !ctx || !("openai/modelContext" in ctx)) return;
   const context = ctx["openai/modelContext"] as { content?: Array<{ type: string; text?: string }> } | null;
   const text = context?.content?.find((block) => block.type === "text")?.text;
   if (!state.payload) {
@@ -156,7 +157,7 @@ function syncTrails(options: {
   force: boolean;
 }): Promise<void> {
   if (!state.caps.serverTools) return Promise.resolve();
-  if (__CODEX__ && (state.attachingKey || state.sendingKey)) return Promise.resolve();
+  if (IS_CODEX && (state.attachingKey || state.sendingKey)) return Promise.resolve();
   if (syncInFlight || state.bindingPath) return syncInFlight ?? Promise.resolve();
 
   if (options.reason === "initial") {
@@ -172,8 +173,8 @@ function syncTrails(options: {
   }
 
   const toolArgs: Record<string, unknown> = {};
-  const preview = __CODEX__ && state.payload?.workspaceState === "preview";
-  if (!__CODEX__) {
+  const preview = IS_CODEX && state.payload?.workspaceState === "preview";
+  if (!IS_CODEX) {
     const targetWorkspace = state.surface === "inline"
       ? explicitWorkspacePath ?? state.payload?.workspacePath
       : explicitWorkspacePath;
@@ -231,7 +232,7 @@ app.ontoolresult = (result) => {
       document.documentElement.dataset.surface = incoming.surface;
     }
     state.payload = incoming;
-    if (__CODEX__ && restoredText) {
+    if (IS_CODEX && restoredText) {
       state.attachedKey = incoming.items.find((item) => item.attachContextText === restoredText)?.key ?? null;
       restoredText = undefined;
     }
@@ -253,7 +254,7 @@ app.ontoolcancelled = () => {
 };
 
 app.onhostcontextchanged = (ctx) => {
-  if (__CODEX__ && "openai/modelContext" in ctx) {
+  if (IS_CODEX && "openai/modelContext" in ctx) {
     restoreModelContext(ctx);
     render();
   }
@@ -312,7 +313,7 @@ async function toggleAttachSingle(item: TrailItem): Promise<void> {
             {
               type: "text",
               text: item.attachContextText,
-              _meta: __CODEX__
+              _meta: IS_CODEX
                 ? { "openai/title": item.pillLabel }
                 : { "com.google.antigravity/ui": { label: item.pillLabel } },
             },
@@ -384,7 +385,7 @@ function renderRow(item: TrailItem): string {
   const isSending = state.sendingKey === item.key;
   const isSent = state.sentKey === item.key;
   const badge = getBadgeInfo(item);
-  const refreshing = __CODEX__ && state.payload?.workspaceState === "preview" && state.syncingRemote;
+  const refreshing = IS_CODEX && state.payload?.workspaceState === "preview" && state.syncingRemote;
 
   const subParts: string[] = [];
   if (item.branch) subParts.push(`分支 ${item.branch}`);
@@ -442,7 +443,7 @@ function renderRow(item: TrailItem): string {
 function renderRows(items: TrailItem[]): string {
   return items.map((item, index) => {
     const label = item.projectLabel;
-    const heading = __CODEX__ && label && label !== items[index - 1]?.projectLabel
+    const heading = IS_CODEX && label && label !== items[index - 1]?.projectLabel
       ? `<h2 class="project-heading">${escapeHtml(label)}</h2>`
       : "";
     return heading + renderRow(item);
@@ -465,7 +466,7 @@ function renderEmptyBody(payload: InlinePayload | null): string {
   }
 
   if (payload?.workspaceState === "unbound") {
-    if (__CODEX__) {
+    if (IS_CODEX) {
       return `<div class="setup">
         <div class="setup-title">暂无可显示的受信 SpecTrail 项目</div>
         <div class="setup-desc">请在已接入的项目中发送首条消息，再重新打开面板。</div>
@@ -533,7 +534,7 @@ function render(): void {
   const items = payload?.items ?? [];
   const syncIssue = payload?.syncIssue ?? null;
   const autoMerged = payload?.autoMerged ?? [];
-  const preview = __CODEX__ && payload?.workspaceState === "preview";
+  const preview = IS_CODEX && payload?.workspaceState === "preview";
   // Updating an attachment rebuilds the list. Keep the visible project in view.
   const scrollTop = preview ? root.querySelector(".body")?.scrollTop : 0;
 
@@ -542,13 +543,13 @@ function render(): void {
   if (preview && !payload?.workspacePath) metaParts.push("全部项目", "本地快照");
   if (payload?.workspacePath || preview) metaParts.push(`${items.length} 项`);
 
-  if (__CODEX__ && payload?.syncing && !state.caps.serverTools) metaParts.push("仅本地快照");
+  if (IS_CODEX && payload?.syncing && !state.caps.serverTools) metaParts.push("仅本地快照");
 
   const heading = state.surface === "pane" ? "SpecTrail" : "进行中的 SpecTrail";
   const showRefreshBtn = state.caps.serverTools;
-  const localOnly = preview || (__CODEX__ && payload?.workspaceState === "unbound");
+  const localOnly = preview || (IS_CODEX && payload?.workspaceState === "unbound");
   const refreshTitle = localOnly ? "刷新本地快照" : "同步远端文档仓与待合入 PR 状态";
-  const busy = state.syncingRemote || (__CODEX__ && (state.attachingKey || state.sendingKey));
+  const busy = state.syncingRemote || (IS_CODEX && (state.attachingKey || state.sendingKey));
 
   root.innerHTML = `
     <div class="card">

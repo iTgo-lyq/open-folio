@@ -4,9 +4,9 @@ import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writ
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { resolveRepoCliPath } from "./trails.ts";
 
 const __filename = fileURLToPath(import.meta.url);
-const CLI_REL_PATH = join(".agents", "skills", "spec-trail", "cli.mjs");
 const PLUGIN_DATA =
   process.env.PLUGIN_DATA ||
   join(homedir(), ".gemini", "antigravity", "plugin_data", "spectrail-trails");
@@ -87,8 +87,8 @@ function getCachePaths(workspacePath: string): { cacheFile: string; lockFile: st
 }
 
 function runPrefetchWorker(workspacePath: string): void {
-  const cliPath = join(workspacePath, CLI_REL_PATH);
-  if (!existsSync(cliPath)) return;
+  const resolvedCli = resolveRepoCliPath(workspacePath);
+  if (!resolvedCli) return;
 
   mkdirSync(PREFETCH_DIR, { recursive: true });
   const { cacheFile, lockFile } = getCachePaths(workspacePath);
@@ -96,8 +96,9 @@ function runPrefetchWorker(workspacePath: string): void {
 
   const tmpFile = `${cacheFile}.${process.pid}.${Date.now()}.tmp`;
   try {
-    const stdout = execFileSync("node", [cliPath, "status", "--json"], {
+    const stdout = execFileSync("node", [resolvedCli.absPath, "status", "--json"], {
       cwd: workspacePath,
+      env: { ...process.env, SPECTRAIL_SKIP_PLUGIN_CHECK: "1" },
       encoding: "utf8",
       timeout: 20_000,
       maxBuffer: 4 * 1024 * 1024,
@@ -108,11 +109,12 @@ function runPrefetchWorker(workspacePath: string): void {
       JSON.stringify({
         timestamp: Date.now(),
         workspacePath: resolve(workspacePath),
+        cliRelPath: resolvedCli.relPath,
         ok: true,
         stdout,
         stderr: "",
       }),
-      "utf8"
+      "utf8",
     );
     renameSync(tmpFile, cacheFile);
   } catch (err: unknown) {
@@ -127,13 +129,14 @@ function runPrefetchWorker(workspacePath: string): void {
       JSON.stringify({
         timestamp: Date.now(),
         workspacePath: resolve(workspacePath),
+        cliRelPath: resolvedCli.relPath,
         ok: false,
         stdout: typeof execErr.stdout === "string" ? execErr.stdout : "",
         stderr: typeof execErr.stderr === "string" ? execErr.stderr : "",
         message: execErr.message || "",
         killed: Boolean(execErr.killed),
       }),
-      "utf8"
+      "utf8",
     );
     renameSync(tmpFile, cacheFile);
   } finally {
