@@ -12,23 +12,27 @@ import {
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
-import type {
-  Diagnostic,
-  DocumentRef,
-  DocumentStorageSource,
-  Limits,
-  ProjectConfig,
-  PullRequestInfo,
-  Snapshot,
+import {
+  MAX_TRAIL_FILE_BYTES,
+  type Diagnostic,
+  type DocumentRef,
+  type DocumentStorageSource,
+  type Limits,
+  type ProjectConfig,
+  type PrototypesIndex,
+  type PullRequestInfo,
+  type Snapshot,
 } from "../lib/model.ts";
 import { AppError, isCallerScopedError, publicError } from "./errors.ts";
 import {
   GitReader,
   hash,
+  readBareBlob,
   scanFingerprint,
   type TrailHistoryCache,
   type TrailHistoryInfo,
 } from "./git.ts";
+import { indexPrototypes } from "./prototypes.ts";
 import { collectRegisteredPrUrls, indexSpecs, indexTrails } from "./trails.ts";
 
 const snapshotPattern = /^[a-f0-9-]{36}$/;
@@ -158,6 +162,7 @@ function withoutDocuments(
     changes: [],
     spikes: [],
     specRelatedTrails: {},
+    prototypes: undefined,
     diagnostics: [
       ...snapshot.diagnostics.filter((row) => row.code !== "DOCUMENT_STORAGE"),
       {
@@ -169,13 +174,20 @@ function withoutDocuments(
   };
 }
 
+function isBlobCachedDoc(doc: DocumentRef): boolean {
+  return (
+    doc.readable &&
+    (doc.kind === "markdown" || doc.kind === "json" || doc.kind === "image")
+  );
+}
+
 async function hasReadableBlobs(
   blobsDir: string,
   docs: readonly DocumentRef[],
 ): Promise<boolean> {
   const shas = new Set<string>();
   for (const doc of docs) {
-    if (doc.readable) shas.add(doc.blob);
+    if (isBlobCachedDoc(doc)) shas.add(doc.blob);
   }
   for (const sha of shas) {
     try {
@@ -196,7 +208,7 @@ function accountReusedBudget(
     if (++budget.count > limits.documents) {
       throw new AppError("LIMIT_EXCEEDED", "仓库文档数量超过读取上限。", 422);
     }
-    if (doc.readable && !budget.seenBlobs.has(doc.blob)) {
+    if (isBlobCachedDoc(doc) && !budget.seenBlobs.has(doc.blob)) {
       budget.totalBytes += doc.bytes;
       if (budget.totalBytes > limits.totalBytes) {
         throw new AppError("LIMIT_EXCEEDED", "仓库文档总体积超过读取上限。", 422);
@@ -447,6 +459,13 @@ export class SnapshotStore {
     if (!doc.readable) {
       throw new AppError("DOCUMENT_UNREADABLE", "该文档不可读取。", 422);
     }
+    if (doc.kind === "html" || doc.kind === "unsupported") {
+      throw new AppError(
+        "DOCUMENT_UNREADABLE",
+        "该文档不通过文本正文接口读取，请使用静态文件代理预览。",
+        400,
+      );
+    }
     const blobPath = join(this.directory(), "blobs", doc.blob);
     try {
       const body = await readFile(blobPath);
@@ -458,6 +477,42 @@ export class SnapshotStore {
         410,
       );
     }
+  }
+
+  async readTrailFile(
+    snapshotId: string,
+    fullDocPath: string,
+    signal?: AbortSignal,
+    options?: { metadataOnly?: boolean },
+  ): Promise<{ size: number; body: Buffer }> {
+    const raw = await this.loadSnapshot(snapshotId);
+    if (!raw) {
+      throw new AppError("SNAPSHOT_EXPIRED", "指定快照不存在，请刷新。", 410);
+    }
+    if (raw.documentStorage.message || !raw.documentStorage.commit) {
+      throw new AppError("NOT_FOUND", "独立文档仓库暂不可读取。", 404);
+    }
+    if (this.authorizeDocuments) {
+      try {
+        await this.authorizeDocuments(raw.documentStorage);
+      } catch (e) {
+        if (
+          e instanceof AppError &&
+          ["TOKEN_INVALID", "IDENTITY_CHANGED"].includes(e.code)
+        ) {
+          throw e;
+        }
+        throw new AppError("FORBIDDEN", "当前身份无权读取文档仓库文件。", 403);
+      }
+    }
+    return readBareBlob(
+      join(this.directory(), "docs.git"),
+      raw.documentStorage.commit,
+      fullDocPath,
+      MAX_TRAIL_FILE_BYTES,
+      signal,
+      options,
+    );
   }
 
   async refresh(
@@ -768,6 +823,7 @@ export class SnapshotStore {
 
     let nextHistoryCache: TrailHistoryCache | null = null;
     let trailHistoryMap = new Map<string, TrailHistoryInfo>();
+    let docBlobPaths: Set<string> | null = null;
 
     if (docUnchanged && previousHistory) {
       accountReusedBudget(previousDocDocs, limits, budget);
@@ -778,12 +834,13 @@ export class SnapshotStore {
         "documents",
         workflow.documentRepo.branch,
         docCommit,
-        ["topics", "changes", "spikes", "archive"],
+        ["topics", "changes", "spikes", "archive", "prototypes.json"],
         limits,
         context.signal,
         budget,
       );
       allDocuments.push(...docScan.documents);
+      docBlobPaths = docScan.allBlobPaths;
       for (const [sha, buf] of docScan.blobs) newBlobs.set(sha, buf);
       diagnostics.push(...docScan.diagnostics);
 
@@ -844,6 +901,18 @@ export class SnapshotStore {
       trailHistory: trailHistoryMap,
       pullRequests,
     });
+    const prototypes: PrototypesIndex | undefined =
+      docUnchanged && previous
+        ? previous.prototypes
+        : docBlobPaths
+          ? indexPrototypes({
+              documents: allDocuments,
+              blobs: indexingBlobs,
+              allDocBlobPaths: docBlobPaths,
+              changes: indexed.changes,
+              spikes: indexed.spikes,
+            })
+          : undefined;
 
     await context.beforePublish();
 
@@ -886,6 +955,7 @@ export class SnapshotStore {
       changes: indexed.changes,
       spikes: indexed.spikes,
       specRelatedTrails: indexed.specRelatedTrails,
+      ...(prototypes ? { prototypes } : {}),
       diagnostics,
     };
 

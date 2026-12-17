@@ -54,6 +54,8 @@ export type Heading = {
   line: number;
 };
 
+export const MAX_TRAIL_FILE_BYTES = 25 * 1024 * 1024;
+
 export type DocumentRef = {
   id: string;
   branch: string;
@@ -61,7 +63,7 @@ export type DocumentRef = {
   path: string;
   blob: string;
   bytes: number;
-  kind: "markdown" | "json" | "image" | "unsupported";
+  kind: "markdown" | "json" | "image" | "html" | "unsupported";
   title: string;
   headings: Heading[];
   readable: boolean;
@@ -76,6 +78,7 @@ export type WorkflowConfig = {
   releaseBranch: string;
   openfolioUrl: string;
   specsPath: string;
+  maxTrailSizeMb?: number;
   documentRepo: {
     repository: string;
     branch: string;
@@ -253,6 +256,55 @@ export type SpikeRecord = BaseTrailRecord & {
 
 export type TrailRecord = TopicRecord | ChangeRecord | SpikeRecord;
 
+export type PrototypeViewportKey = "pc" | "ipad" | "mobile";
+
+export type PrototypeSource =
+  | { kind: "change"; id: string }
+  | { kind: "spike"; id: string }
+  | { kind: "url" };
+
+export type IndexedPrototypeGroupNode = {
+  kind: "group";
+  id: string;
+  title: string;
+  description?: string;
+  children: IndexedPrototypeNode[];
+};
+
+export type IndexedPrototypeLeafNode = {
+  kind: "leaf";
+  id: string;
+  title: string;
+  description?: string;
+  type: "image" | "html";
+  source: PrototypeSource;
+  viewports: Partial<Record<PrototypeViewportKey, string>>;
+  trailKey?: string;
+  trailRelDir?: string;
+  trailTitle?: string;
+  trailArchived?: boolean;
+  sourceError?: string;
+  viewportErrors?: Partial<Record<PrototypeViewportKey, string>>;
+};
+
+export type IndexedPrototypeNode =
+  | IndexedPrototypeGroupNode
+  | IndexedPrototypeLeafNode;
+
+export type TrailPrototypeRef = {
+  id: string;
+  title: string;
+  type: "image" | "html";
+  viewports: PrototypeViewportKey[];
+};
+
+export type PrototypesIndex = {
+  schemaVersion: 2;
+  nodes: IndexedPrototypeNode[];
+  trailPrototypes: Record<string, TrailPrototypeRef[]>;
+  diagnostics: Diagnostic[];
+};
+
 export type Snapshot = {
   id: string;
   schemaVersion: 2;
@@ -274,6 +326,7 @@ export type Snapshot = {
   changes: ChangeRecord[];
   spikes: SpikeRecord[];
   specRelatedTrails: Record<string, string[]>;
+  prototypes?: PrototypesIndex;
   diagnostics: Diagnostic[];
 };
 
@@ -302,6 +355,69 @@ export type Workbench = {
 
 export function trailKey(kind: EntityKind, archived: boolean, dirName: string): string {
   return `${kind}:${archived ? "archive" : "active"}:${dirName}`;
+}
+
+const ARCHIVE_DIR_RE = /^(\d{4}-\d{2}-\d{2})-([a-z0-9]+(?:-[a-z0-9]+)*)$/;
+const ACTIVE_SCOPE_RE = /^(topics|changes|spikes)~([a-z0-9]+(?:-[a-z0-9]+)*)$/;
+const ARCHIVE_SCOPE_RE = /^archive~(topics|changes|spikes)~(\d{4}-\d{2}-\d{2}-[a-z0-9]+(?:-[a-z0-9]+)*)$/;
+
+const DIR_TO_KIND: Record<string, EntityKind> = {
+  topics: "topic",
+  changes: "change",
+  spikes: "spike",
+};
+
+export type ParsedTrailDocPath = {
+  kind: EntityKind;
+  archived: boolean;
+  dirName: string;
+  id: string;
+  archiveDate?: string;
+  relDir: string;
+  relPath: string;
+};
+
+export function parseTrailDocPath(docPath: string): ParsedTrailDocPath | null {
+  const parts = docPath.split("/");
+  if (parts.length >= 3 && DIR_TO_KIND[parts[0]] && parts[1]) {
+    const kind = DIR_TO_KIND[parts[0]];
+    const dirName = parts[1];
+    return {
+      kind,
+      archived: false,
+      dirName,
+      id: dirName,
+      relDir: `${parts[0]}/${dirName}`,
+      relPath: parts.slice(2).join("/"),
+    };
+  }
+  if (parts.length >= 4 && parts[0] === "archive" && DIR_TO_KIND[parts[1]] && parts[2]) {
+    const kind = DIR_TO_KIND[parts[1]];
+    const dirName = parts[2];
+    const match = ARCHIVE_DIR_RE.exec(dirName);
+    return {
+      kind,
+      archived: true,
+      dirName,
+      id: match ? match[2] : dirName,
+      archiveDate: match ? match[1] : undefined,
+      relDir: `archive/${parts[1]}/${dirName}`,
+      relPath: parts.slice(3).join("/"),
+    };
+  }
+  return null;
+}
+
+export function encodeTrailScope(trailRelDir: string): string {
+  return trailRelDir.replaceAll("/", "~");
+}
+
+export function decodeTrailScope(scope: string): string | null {
+  const active = ACTIVE_SCOPE_RE.exec(scope);
+  if (active) return `${active[1]}/${active[2]}`;
+  const archived = ARCHIVE_SCOPE_RE.exec(scope);
+  if (archived) return `archive/${archived[1]}/${archived[2]}`;
+  return null;
 }
 
 export function isTrailInProgress(trail: TrailRecord): boolean {
