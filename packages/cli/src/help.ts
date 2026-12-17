@@ -324,7 +324,7 @@ export const HELP_TEXT: Record<string, string> = {
   --json               以 JSON 格式输出
   -h, --help           显示帮助`,
 
-  plugin: `管理本机用户级 SpecTrail 插件偏好（~/.config/spectrail/config.json）与多宿主（antigravity / codex / claude）安装更新。
+  plugin: `管理本机用户级 SpecTrail 插件偏好（~/.config/spectrail/config.json）与多宿主（antigravity / codex）安装更新。
 
 用法:
   cli plugin <子命令> [选项]
@@ -350,7 +350,7 @@ export const HELP_TEXT: Record<string, string> = {
   cli plugin install [--hosts <宿主列表>] [选项]
 
 选项:
-  --hosts <列表>              逗号分隔宿主列表：antigravity,codex,claude（首次必填；后续可省略沿用已配置宿主）
+  --hosts <列表>              逗号分隔宿主列表：antigravity,codex（首次必填；后续可省略沿用已配置宿主）
   --preferred-origin <源>     设置偏好插件源（默认首次取当前仓库插件 origin）
   --cli-priority <路径列表>   逗号分隔的多 CLI 探测相对路径优先级（默认兜底 .agents/skills/spec-trail/cli.mjs）
   --force                     跨源覆盖安装时跳过偏好源保护（默认保留原 preferredOrigin）

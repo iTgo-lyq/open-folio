@@ -16,7 +16,7 @@ const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const PLUGIN_PKG_DIR = join(ROOT, "packages", "plugin");
 const args = process.argv.slice(2);
 
-const host = args.includes("--codex") ? "codex" : args.includes("--claude") ? "claude" : "antigravity";
+const host = args.includes("--codex") ? "codex" : "antigravity";
 const shouldInstall = args.includes("--install");
 let outDir = join(PLUGIN_PKG_DIR, "dist", host === "antigravity" ? PLUGIN_NAME : host);
 
@@ -134,10 +134,6 @@ function emitHostLayout(bundleDir, meta, targetHost, targetDir) {
           },
         },
       });
-    } else {
-      mkdirSync(join(staged, "dist"), { recursive: true });
-      copyFileContent(join(bundleDir, "server.mjs"), join(staged, "dist", "server.mjs"));
-      copyFileContent(join(bundleDir, "meta.json"), join(staged, "dist", "meta.json"));
     }
     swapIntoPlace(staged, targetDir);
   } catch (err) {

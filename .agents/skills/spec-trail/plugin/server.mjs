@@ -70,7 +70,6 @@ var McpStdioServer = class {
   tools = /* @__PURE__ */ new Map();
   staticResources = /* @__PURE__ */ new Map();
   templates = [];
-  dynamicResourceProvider = null;
   clientCapabilities;
   output = process.stdout;
   nextRequestId = 0;
@@ -87,9 +86,6 @@ var McpStdioServer = class {
   }
   registerResourceTemplate(descriptor, read) {
     this.templates.push({ descriptor, read });
-  }
-  setDynamicResources(provider) {
-    this.dynamicResourceProvider = provider;
   }
   getClientCapabilities() {
     return this.clientCapabilities;
@@ -130,7 +126,7 @@ var McpStdioServer = class {
     if (this.tools.size > 0 && !caps.tools) {
       caps.tools = {};
     }
-    if ((this.staticResources.size > 0 || this.templates.length > 0 || this.dynamicResourceProvider) && !caps.resources) {
+    if ((this.staticResources.size > 0 || this.templates.length > 0) && !caps.resources) {
       caps.resources = {};
     }
     return caps;
@@ -200,9 +196,6 @@ var McpStdioServer = class {
         }
         case "resources/list": {
           const resources = [...this.staticResources.values()].map((r) => r.descriptor);
-          if (this.dynamicResourceProvider) {
-            resources.push(...await this.dynamicResourceProvider.list());
-          }
           result = { resources };
           break;
         }
@@ -229,14 +222,9 @@ var McpStdioServer = class {
             throw new McpStdioError(JSONRPC_INVALID_PARAMS, `Invalid resource uri: ${uriStr}`);
           }
           let found = null;
-          if (this.dynamicResourceProvider) {
-            found = await this.dynamicResourceProvider.read(parsedUrl);
-          }
-          if (!found) {
-            for (const tpl of this.templates) {
-              found = await tpl.read(parsedUrl);
-              if (found) break;
-            }
+          for (const tpl of this.templates) {
+            found = await tpl.read(parsedUrl);
+            if (found) break;
           }
           if (!found) {
             throw new McpStdioError(JSONRPC_INVALID_PARAMS, `资源不存在或已失效：${uriStr}`);
@@ -376,7 +364,7 @@ function isSafeRelativePath(value) {
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, posix, resolve } from "node:path";
-var PLUGIN_HOSTS = ["antigravity", "codex", "claude"];
+var PLUGIN_HOSTS = ["antigravity", "codex"];
 var DEFAULT_CLI_REL_PATH = ".agents/skills/spec-trail/cli.mjs";
 var SEMVER_RE = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-((?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*)(?:\.(?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*))*))?(?:\+([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?$/;
 var HOST_SET = new Set(PLUGIN_HOSTS);
@@ -1471,7 +1459,8 @@ function startAntigravityServer(version) {
   server.connect();
 }
 
-// packages/plugin/src/claude.ts
+// packages/plugin/src/codex.ts
+import { homedir as homedir4 } from "node:os";
 import { basename as basename3 } from "node:path";
 
 // packages/plugin/src/codex-projects.ts
@@ -2281,51 +2270,7 @@ async function sharedProjects(server) {
   return { projects: [] };
 }
 
-// packages/plugin/src/claude.ts
-function startClaudeServer(version) {
-  const workspace = findSpecTrailWorkspaceBounded(process.cwd());
-  const workspaceId = workspace ? projectId(workspace) : null;
-  const server = new McpStdioServer(
-    { name: "spectrail-trails", title: "SpecTrail", version },
-    { capabilities: { resources: {} } }
-  );
-  function resourceUri(item) {
-    return `spectrail://trails/${workspaceId}/${item.group}/${item.kind}/${encodeURIComponent(basename3(item.relDir))}`;
-  }
-  function currentItems() {
-    if (!workspace || !workspaceId) return [];
-    return loadLocalSnapshotItems(workspace).sort((a, b) => mentionOrder(a) - mentionOrder(b));
-  }
-  server.setDynamicResources({
-    list: () => currentItems().map((item) => ({
-      uri: resourceUri(item),
-      name: `${item.pillLabel} · ${item.title}`,
-      description: item.branch ? `${item.relDir} (${item.branch})` : item.relDir,
-      mimeType: "text/plain"
-    })),
-    read: (uri) => {
-      if (uri.protocol !== "spectrail:" || uri.host !== "trails") return null;
-      const item = currentItems().find((candidate) => resourceUri(candidate) === uri.href);
-      if (!item) {
-        throw new McpStdioError(JSONRPC_INVALID_PARAMS, "该引用已失效或不属于当前工作区，请重新选择。");
-      }
-      return {
-        contents: [
-          {
-            uri: uri.href,
-            mimeType: "text/plain",
-            text: item.attachContextText
-          }
-        ]
-      };
-    }
-  });
-  server.connect();
-}
-
 // packages/plugin/src/codex.ts
-import { homedir as homedir4 } from "node:os";
-import { basename as basename4 } from "node:path";
 function startCodexServer(version) {
   const workspace = findSpecTrailWorkspaceBounded(process.cwd());
   const workspaceId = workspace && projectId(workspace);
@@ -2343,10 +2288,10 @@ function startCodexServer(version) {
     return workspace ? loadLocalSnapshotItems(workspace) : [];
   }
   function mentionUri(item, id = workspaceId) {
-    return `spectrail://trails/${id}/${item.group}/${item.kind}/${encodeURIComponent(basename4(item.relDir))}`;
+    return `spectrail://trails/${id}/${item.group}/${item.kind}/${encodeURIComponent(basename3(item.relDir))}`;
   }
   async function mentionProjects() {
-    if (workspace && workspaceId) return [{ id: workspaceId, path: workspace, name: basename4(workspace) }];
+    if (workspace && workspaceId) return [{ id: workspaceId, path: workspace, name: basename3(workspace) }];
     if (!shared) return [];
     return (await sharedProjects(server)).projects;
   }
@@ -2473,7 +2418,7 @@ ${item.inspectPrompt}`
         ...result,
         surface: "pane",
         workspacePath: workspace,
-        workspaceName: basename4(workspace ?? process.cwd()),
+        workspaceName: basename3(workspace ?? process.cwd()),
         workspaceState: workspace ? "ready" : "not_spectrail",
         items: result.items.map((item) => ({ ...item, key: mentionUri(item) })),
         syncing: Boolean(hasCli && !sync)
@@ -2517,11 +2462,11 @@ function parseHostArg(argv) {
       host2 = arg.slice("--host=".length);
     }
   }
-  if (host2 === "antigravity" || host2 === "codex" || host2 === "claude") {
+  if (host2 === "antigravity" || host2 === "codex") {
     return host2;
   }
   process.stderr.write(
-    `SpecTrail plugin: 缺少或非法的 --host 参数（收到：${String(host2 ?? "")}；可选：antigravity | codex | claude）
+    `SpecTrail plugin: 缺少或非法的 --host 参数（收到：${String(host2 ?? "")}；可选：antigravity | codex）
 `
   );
   process.exit(1);
@@ -2529,8 +2474,6 @@ function parseHostArg(argv) {
 var host = parseHostArg(process.argv.slice(2));
 if (host === "antigravity") {
   startAntigravityServer(PLUGIN_VERSION);
-} else if (host === "codex") {
-  startCodexServer(PLUGIN_VERSION);
 } else {
-  startClaudeServer(PLUGIN_VERSION);
+  startCodexServer(PLUGIN_VERSION);
 }

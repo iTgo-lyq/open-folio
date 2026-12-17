@@ -4,7 +4,7 @@ import { dirname, join, posix, resolve } from "node:path";
 import { SpecTrailError } from "./errors.ts";
 import { isSafeRelativePath } from "./schema.ts";
 
-export const PLUGIN_HOSTS = ["antigravity", "codex", "claude"] as const;
+export const PLUGIN_HOSTS = ["antigravity", "codex"] as const;
 export type PluginHost = (typeof PLUGIN_HOSTS)[number];
 
 export const DEFAULT_CLI_REL_PATH = ".agents/skills/spec-trail/cli.mjs";

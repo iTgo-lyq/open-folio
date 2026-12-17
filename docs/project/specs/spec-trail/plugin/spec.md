@@ -1,6 +1,6 @@
 # SpecTrail 任务选择插件
 
-Antigravity、Codex 与 Claude Code 共用零 `zod`/`ajv`/MCP SDK 运行时依赖的统一插件包（手写 JSON-RPC 2.0 stdio 服务端与 `postMessage` 客户端，仅保留轻量 `smol-toml` 解析 Codex 配置），随 `pnpm build:skill` 以未混淆单运行时产物（`server.mjs`、`ui.html`、`hook.mjs`、`meta.json` 与静态资产）打包分发至 `.agents/skills/spec-trail/plugin/`。各宿主通过 `--host antigravity|codex|claude` 启动同一 `server.mjs`，不共享会话绑定或预取文件。
+Antigravity 与 Codex 共用零 `zod`/`ajv`/MCP SDK 运行时依赖的统一插件包（手写 JSON-RPC 2.0 stdio 服务端与 `postMessage` 客户端，仅保留轻量 `smol-toml` 解析 Codex 配置），随 `pnpm build:skill` 以未混淆单运行时产物（`server.mjs`、`ui.html`、`hook.mjs`、`meta.json` 与静态资产）打包分发至 `.agents/skills/spec-trail/plugin/`。各宿主通过 `--host antigravity|codex` 启动同一 `server.mjs`，不共享会话绑定或预取文件。
 
 ## 发行元信息、多 CLI 探测与自动更新
 
@@ -26,6 +26,3 @@ Antigravity、Codex 与 Claude Code 共用零 `zod`/`ajv`/MCP SDK 运行时依�
   - 通过 `openai/mentions` 声明 `search_trails`，接收字符串 `query`，去除首尾空白后按项目目录名做不区分大小写的子串匹配。空查询或无匹配任务时返回允许范围内全部任务。`structuredContent.items` 按活跃 Change、待合入 Change、Topic、Spike 的顺序返回 MCP 资源链接。列出和读取引用只用本地快照。引用读取重新核验范围和完整 URI，拒绝过期、已撤信和超出当前范围的引用。
   - 桌面输入框和新聊天侧栏可能使用主目录共享线程。主目录没有工作区且宿主未声明 MCP roots 或返回空根时，两个入口可读取 `$CODEX_HOME/config.toml`（默认 `~/.codex/config.toml`）中显式受信且根目录有 `.spectrail/workflow.json` 的项目；唯一受信根限定单个项目，多根、无效根或查询失败时不返回候选或项目清单。
   - `open_trails_pane` 注册 `openai/ui` 的 `thread` 入口，空参打开 `ui://spectrail/pane.html`；普通项目面板空参调用 `sync_trails`，用 `openai/title` 标注附加内容并响应宿主移除通知；共享线程未指定项目时首帧按项目展开并只读本地快照。
-- **Claude Code CLI（`--host claude`）**：安装至 `~/.local/share/spectrail-trails/claude`，在全局锁内原子合并 `~/.claude.json` 的 `mcpServers.spectrail`（保留其他全部配置键；文件 JSON 损坏时拒绝覆盖报 `CONFIG_ERROR`）。
-  - 仅声明 `resources` 能力（无工具与 HTML 面板），从进程 `cwd` 向上定位 `.spectrail/workflow.json` 并止于 Git 根；未接入仓库返回空资源列表。
-  - `resources/list` 按活跃 Change、待合入 Change、Topic、Spike 顺序返回本地快照条目，支持 Claude Code 命令行通过 `@` 上下键与模糊过滤快速选中；`resources/read` 实时重新校验完整 URI 并返回精简附加文本，拒绝失效或越界引用。

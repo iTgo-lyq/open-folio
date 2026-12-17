@@ -1311,20 +1311,19 @@ test("bundled skill plugin distribution, cli plugin commands, and cli status upd
     assert.equal(emptyHosts.status, 1);
     assert.equal(JSON.parse(emptyHosts.stdout).error.code, "INVALID_ARGS");
 
-    // Install to claude + antigravity
+    // Install to antigravity
     const instRes = f.cli([
       "plugin",
       "install",
       "--hosts",
-      "claude,antigravity",
+      "antigravity",
       "--cli-priority",
       ".agents/skills/spec-trail-internal/cli.mjs,.agents/skills/spec-trail/cli.mjs",
       "--json",
     ]);
     assert.equal(instRes.status, 0, instRes.stderr || instRes.stdout);
-    const claudeCfg = JSON.parse(readFileSync(join(f.homeDir, ".claude.json"), "utf8"));
-    assert.equal(claudeCfg.mcpServers.spectrail.type, "stdio");
-    assert.deepEqual(claudeCfg.mcpServers.spectrail.args.slice(1), ["--host", "claude"]);
+    const agMcp = JSON.parse(readFileSync(join(f.homeDir, ".gemini/config/plugins/spectrail-trails/mcp_config.json"), "utf8"));
+    assert.deepEqual(agMcp.mcpServers.trails.args, ["${PLUGIN_ROOT}/dist/server.mjs", "--host", "antigravity"]);
 
     // 4. Preferred origin newer version -> cli status auto-updates!
     setRepoPluginMeta({ origin: "internal", version: "1.1.0", upstreamBaseVersion: "1.1.0" });

@@ -312,7 +312,7 @@ $ cli status token-rotate --recent --json
 
 ### `cli plugin`
 ```bash
-# 管理本机用户级插件偏好（~/.config/spectrail/config.json）与多宿主（antigravity / codex / claude）安装更新，不触发文档仓同步
+# 管理本机用户级插件偏好（~/.config/spectrail/config.json）与多宿主（antigravity / codex）安装更新，不触发文档仓同步
 cli plugin status [--json]
 cli plugin install [--hosts <a,b,c>] [--preferred-origin <origin>] [--cli-priority <p1,p2>] [--force] [--json]
 cli plugin disable [--json]
