@@ -11,8 +11,119 @@ import {
   privateHeaders,
   renewPersonalResponse,
 } from "./personal-http.ts";
-import type { Limits } from "../lib/model.ts";
+import {
+  decodeTrailScope,
+  type Limits,
+} from "../lib/model.ts";
+import { validBranchName } from "../lib/collaboration.ts";
 import { noteRepositoryActivity } from "./background-refresh.ts";
+
+const TRAIL_FILE_CTX_SCHEMA = z
+  .object({
+    c: z.string().uuid(),
+    b: z.string().refine(validBranchName).optional(),
+    r: z.string().min(1).max(128).optional(),
+    f: z.string().min(1).max(256).optional(),
+  })
+  .strict()
+  .refine((v) => (v.r === undefined) === (v.f === undefined), {
+    message: "仓库选择参数 r 与 f 必须成对出现。",
+  });
+
+const TRAIL_FILE_MIME: Record<string, string> = {
+  ".html": "text/html; charset=utf-8",
+  ".htm": "text/html; charset=utf-8",
+  ".js": "text/javascript; charset=utf-8",
+  ".mjs": "text/javascript; charset=utf-8",
+  ".cjs": "text/javascript; charset=utf-8",
+  ".css": "text/css; charset=utf-8",
+  ".json": "application/json; charset=utf-8",
+  ".map": "application/json; charset=utf-8",
+  ".svg": "image/svg+xml; charset=utf-8",
+  ".png": "image/png",
+  ".jpg": "image/jpeg",
+  ".jpeg": "image/jpeg",
+  ".gif": "image/gif",
+  ".webp": "image/webp",
+  ".avif": "image/avif",
+  ".ico": "image/x-icon",
+  ".woff": "font/woff",
+  ".woff2": "font/woff2",
+  ".ttf": "font/ttf",
+  ".otf": "font/otf",
+  ".txt": "text/plain; charset=utf-8",
+  ".md": "text/markdown; charset=utf-8",
+  ".xml": "application/xml; charset=utf-8",
+};
+
+function mimeForTrailFile(path: string): string {
+  const base = path.slice(path.lastIndexOf("/") + 1);
+  const dot = base.lastIndexOf(".");
+  if (dot <= 0) return "application/octet-stream";
+  const ext = base.slice(dot).toLowerCase();
+  return TRAIL_FILE_MIME[ext] ?? "application/octet-stream";
+}
+
+function parseTrailFileRequest(segments: string[]) {
+  if (segments.length < 5) {
+    throw new AppError("INVALID_PARAMETER", "静态文件路径参数不完整。", 400);
+  }
+  const ctxToken = segments[1];
+  const snapshotId = segments[2];
+  const trailScope = segments[3];
+  const fileSegments = segments.slice(4);
+
+  if (
+    !ctxToken ||
+    ctxToken.length > 1024 ||
+    !/^[A-Za-z0-9_-]+$/.test(ctxToken)
+  ) {
+    throw new AppError("INVALID_PARAMETER", "静态文件上下文令牌不合法。", 400);
+  }
+  let rawCtx: unknown;
+  try {
+    rawCtx = JSON.parse(Buffer.from(ctxToken, "base64url").toString("utf8"));
+  } catch {
+    throw new AppError("INVALID_PARAMETER", "静态文件上下文令牌无法解码。", 400);
+  }
+  const parsedCtx = TRAIL_FILE_CTX_SCHEMA.safeParse(rawCtx);
+  if (!parsedCtx.success) {
+    throw new AppError("INVALID_PARAMETER", "静态文件上下文参数校验失败。", 400);
+  }
+
+  if (!snapshotId || !z.string().uuid().safeParse(snapshotId).success) {
+    throw new AppError("INVALID_PARAMETER", "快照 ID 不合法。", 400);
+  }
+  const trailRelDir = decodeTrailScope(trailScope ?? "");
+  if (!trailRelDir) {
+    throw new AppError("INVALID_PARAMETER", "Trail 范围参数不合法。", 400);
+  }
+
+  for (const seg of fileSegments) {
+    if (
+      !seg ||
+      seg === "." ||
+      seg === ".." ||
+      seg.includes("/") ||
+      seg.includes("\\") ||
+      /[\u0000-\u001f\u007f]/.test(seg)
+    ) {
+      throw new AppError("INVALID_PARAMETER", "静态文件路径包含非法段。", 400);
+    }
+  }
+
+  const relFilePath = fileSegments.join("/");
+  return {
+    connectionId: parsedCtx.data.c,
+    integrationBranch: parsedCtx.data.b,
+    selector:
+      parsedCtx.data.r && parsedCtx.data.f
+        ? { repositoryId: parsedCtx.data.r, fullName: parsedCtx.data.f }
+        : undefined,
+    snapshotId,
+    fullDocPath: `${trailRelDir}/${relFilePath}`,
+  };
+}
 
 export async function repositoryResponse(
   request: Request,
@@ -25,6 +136,46 @@ export async function repositoryResponse(
     if (["POST", "PUT", "PATCH"].includes(request.method)) {
       requirePersonalOrigin(request);
     }
+
+    // Unified path-authenticated static file proxy for prototypes & Trail HTML/assets
+    if (segments[0] === "trail-files") {
+      if (!["GET", "HEAD"].includes(request.method)) {
+        throw new AppError("METHOD_NOT_ALLOWED", "当前接口仅支持读取。", 405);
+      }
+      const parsed = parseTrailFileRequest(segments);
+      const selection = await service.sessions.get(sessionCookie(request));
+      const response = await service.read(
+        sessionCookie(request),
+        parsed.connectionId,
+        key,
+        async ({ store }) => {
+          const { size, body } = await store.readTrailFile(
+            parsed.snapshotId,
+            parsed.fullDocPath,
+            request.signal,
+            { metadataOnly: request.method === "HEAD" },
+          );
+          return new Response(
+            request.method === "HEAD" ? null : new Uint8Array(body),
+            {
+              headers: {
+                ...privateHeaders,
+                "Content-Type": mimeForTrailFile(parsed.fullDocPath),
+                "Content-Length": String(size),
+                "X-Frame-Options": "SAMEORIGIN",
+                "Content-Security-Policy": "frame-ancestors 'self'",
+              },
+            },
+          );
+        },
+        parsed.selector,
+        request.signal,
+        parsed.integrationBranch,
+      );
+      await renewPersonalResponse(request, response, service.sessions, selection);
+      return response;
+    }
+
     const url = new URL(request.url);
     const q = url.searchParams;
     const connectionId = q.get("connectionId");

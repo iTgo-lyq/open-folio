@@ -25,7 +25,7 @@ const config: NextConfig = {
         ],
       },
       {
-        source: "/((?!diagram-renderer$).*)",
+        source: "/((?!diagram-renderer$|api/repositories/[^/]+/trail-files/).*)",
         headers: [{ key: "X-Frame-Options", value: "DENY" }],
       },
     ];

@@ -1,5 +1,6 @@
 import "server-only";
 import {
+  parseTrailDocPath,
   trailKey,
   type BaseTrailRecord,
   type ChangeRecord,
@@ -21,19 +22,20 @@ import {
 } from "./schema.ts";
 import type { TrailHistoryInfo } from "./git.ts";
 
-const ARCHIVE_DIR_RE = /^(\d{4}-\d{2}-\d{2})-([a-z0-9]+(?:-[a-z0-9]+)*)$/;
-
 const DOC_PRIORITY: Record<EntityKind, readonly string[]> = {
   change: [
+    "summary.md",
     "requirement.md",
     "technical.md",
     "plan.md",
+    "acceptance.md",
+    "acceptance.html",
     "execution.md",
     "review.md",
     "research.md",
   ],
   topic: ["overview.md"],
-  spike: ["notes.md"],
+  spike: ["summary.md", "notes.md"],
 };
 
 const STATE_FILE: Record<EntityKind, string> = {
@@ -42,10 +44,12 @@ const STATE_FILE: Record<EntityKind, string> = {
   spike: "spike.json",
 };
 
-const DIR_TO_KIND: Record<string, EntityKind> = {
-  topics: "topic",
-  changes: "change",
-  spikes: "spike",
+const KIND_SORT_RANK: Record<DocumentRef["kind"], number> = {
+  markdown: 0,
+  html: 1,
+  json: 2,
+  image: 3,
+  unsupported: 4,
 };
 
 function sortTrailDocuments(
@@ -60,8 +64,7 @@ function sortTrailDocuments(
     if (ia >= 0) return -1;
     if (ib >= 0) return 1;
     if (a.kind !== b.kind) {
-      if (a.kind === "markdown") return -1;
-      if (b.kind === "markdown") return 1;
+      return KIND_SORT_RANK[a.kind] - KIND_SORT_RANK[b.kind];
     }
     return a.relPath.localeCompare(b.relPath);
   });
@@ -109,45 +112,6 @@ type RawBucket = {
   relDir: string;
   docs: DocumentRef[];
 };
-
-function parseTrailBucket(docPath: string): {
-  kind: EntityKind;
-  archived: boolean;
-  dirName: string;
-  id: string;
-  archiveDate?: string;
-  relDir: string;
-  relPath: string;
-} | null {
-  const parts = docPath.split("/");
-  if (parts.length >= 3 && DIR_TO_KIND[parts[0]]) {
-    const kind = DIR_TO_KIND[parts[0]];
-    const dirName = parts[1];
-    return {
-      kind,
-      archived: false,
-      dirName,
-      id: dirName,
-      relDir: `${parts[0]}/${dirName}`,
-      relPath: parts.slice(2).join("/"),
-    };
-  }
-  if (parts.length >= 4 && parts[0] === "archive" && DIR_TO_KIND[parts[1]]) {
-    const kind = DIR_TO_KIND[parts[1]];
-    const dirName = parts[2];
-    const match = ARCHIVE_DIR_RE.exec(dirName);
-    return {
-      kind,
-      archived: true,
-      dirName,
-      id: match ? match[2] : dirName,
-      archiveDate: match ? match[1] : undefined,
-      relDir: `archive/${parts[1]}/${dirName}`,
-      relPath: parts.slice(3).join("/"),
-    };
-  }
-  return null;
-}
 
 function extractSpecLinks(
   doc: DocumentRef,
@@ -214,7 +178,7 @@ export function indexTrails(input: {
   const buckets = new Map<string, RawBucket>();
   for (const doc of documents) {
     if (doc.source !== "documents") continue;
-    const parsed = parseTrailBucket(doc.path);
+    const parsed = parseTrailDocPath(doc.path);
     if (!parsed) continue;
     const key = trailKey(parsed.kind, parsed.archived, parsed.dirName);
     let bucket = buckets.get(key);
@@ -260,6 +224,7 @@ export function indexTrails(input: {
     for (const doc of bucket.docs) {
       if (doc.path === statePath) continue;
       const relPath = doc.path.slice(bucket.relDir.length + 1);
+      const isFirstLevel = !relPath.includes("/");
       const name = relPath.slice(relPath.lastIndexOf("/") + 1);
       const entry: TrailDocumentEntry = {
         relPath,
@@ -272,7 +237,8 @@ export function indexTrails(input: {
       };
       if (doc.kind === "image" && doc.readable) {
         assets.push(entry);
-      } else if (doc.kind === "markdown" || doc.kind === "json") {
+      }
+      if (isFirstLevel) {
         trailDocs.push(entry);
         if (doc.kind === "markdown" && doc.readable) {
           const buf = blobs.get(doc.blob);
