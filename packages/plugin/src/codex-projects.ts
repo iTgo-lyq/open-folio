@@ -43,25 +43,19 @@ function trustedProjects(): Project[] {
   return projects.sort((a, b) => a.name.localeCompare(b.name) || a.path.localeCompare(b.path));
 }
 
-export async function draftProject(server: McpServer, previewId?: string) {
+export async function sharedProjects(server: McpServer): Promise<{ projects: Project[]; selected?: Project }> {
   const projects = trustedProjects();
-  if (previewId) {
-    // Revalidate on every refresh. A removed project must not select a different root.
-    return { projects, selected: projects.find((project) => project.id === previewId) };
-  }
-
-  if (server.server.getClientCapabilities()?.roots) {
-    try {
-      const { roots } = await server.server.listRoots({}, { timeout: 1500 });
-      if (!roots.length) return { projects, selected: undefined, unscoped: true };
-      if (roots.length === 1) {
-        const path = fileURLToPath(roots[0]!.uri);
-        return { projects, selected: projects.find((project) => project.path === path) };
-      }
-    } catch {
-      // A failed or unusable scope must not broaden automatic discovery.
+  if (!server.server.getClientCapabilities()?.roots) return { projects };
+  try {
+    const { roots } = await server.server.listRoots({}, { timeout: 1500 });
+    if (!roots.length) return { projects };
+    if (roots.length === 1) {
+      const path = fileURLToPath(roots[0]!.uri);
+      const selected = projects.find((project) => project.path === path);
+      if (selected) return { projects: [selected], selected };
     }
-    return { projects, selected: undefined };
+  } catch {
+    // A failed or unusable scope must not broaden automatic discovery.
   }
-  return { projects, selected: undefined, unscoped: true };
+  return { projects: [] };
 }

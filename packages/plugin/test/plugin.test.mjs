@@ -215,10 +215,8 @@ function draftHome(name) {
   return { env: { HOME, CODEX_HOME }, config, trust };
 }
 
-async function panel(client, previewId) {
-  const result = await client.callTool(previewId === undefined
-    ? { name: "open_trails_pane", arguments: {} }
-    : { name: "sync_trails", arguments: { previewId } });
+async function panel(client, name = "open_trails_pane") {
+  const result = await client.callTool({ name, arguments: {} });
   assert.ok(!result.isError);
   return result.structuredContent;
 }
@@ -233,24 +231,30 @@ test("new chat never treats home as the project or guesses the only trusted matc
   const empty = await panel(client);
   assert.equal(empty.workspaceState, "unbound");
   assert.equal(empty.workspaceName, null);
-  assert.deepEqual(empty.knownWorkspaces, []);
+  assert.deepEqual(empty.items, []);
+  assert.ok(!("knownWorkspaces" in empty));
 
   write(config, 'bad = "secret');
   assert.deepEqual(await panel(client), empty);
   trust(a, alias, join(a, ".spectrail"), join(tmp, "missing"), "relative");
   write(config, readFileSync(config, "utf8") + `[projects.${JSON.stringify(b)}]\ntrust_level = "untrusted"\n`);
-  const choices = await panel(client);
-  assert.equal(choices.workspaceState, "unbound");
-  assert.deepEqual(choices.knownWorkspaces.map((p) => p.path), [a]);
-  assert.deepEqual(choices.items, []);
+  const preview = await panel(client);
+  assert.equal(preview.workspaceState, "preview");
+  assert.equal(preview.workspacePath, null);
+  assert.equal(preview.items.length, 5);
+  assert.ok(preview.items.every((item) => item.projectLabel === "trusted-one"));
+  assert.ok(!JSON.stringify(preview).includes(b));
   const shared = await search(client, "x");
   assert.equal(shared.length, 5);
   assert.ok(shared.every((item) => item.name.startsWith("trusted-one · ")));
-  assert.ok((await client.callTool({ name: "sync_trails", arguments: { previewId: b } })).isError);
+  const previewId = new URL(shared[0].uri).pathname.split("/")[1];
+  for (const args of [{ previewId }, { workspacePath: b }]) {
+    assert.ok((await client.callTool({ name: "sync_trails", arguments: args })).isError);
+  }
 
   const fixed = await connect(t, b, codex, { env });
   assert.ok((await fixed.callTool({
-    name: "sync_trails", arguments: { previewId: choices.knownWorkspaces[0].id },
+    name: "sync_trails", arguments: { previewId },
   })).isError);
   assert.equal((await panel(fixed)).workspacePath, b);
   await assert.rejects(fixed.readResource({ uri: shared[0].uri }), /失效/);
@@ -259,7 +263,7 @@ test("new chat never treats home as the project or guesses the only trusted matc
   assert.ok((await same.readResource({ uri: shared[0].uri })).contents[0].text.includes(a));
 });
 
-test("draft selection is per pane, revalidates trust and never runs a project CLI", async (t) => {
+test("draft pane opens with all projects grouped, revalidates trust and never runs a project CLI", async (t) => {
   const { env, trust } = draftHome("shared-home");
   const a = fixture("preview-a");
   const b = fixture("preview-b");
@@ -268,35 +272,43 @@ test("draft selection is per pane, revalidates trust and never runs a project CL
   }
   trust(b, a);
   const client = await connect(t, env.HOME, codex, { env });
-  const [one, two] = (await panel(client)).knownWorkspaces;
-  const [first, second] = await Promise.all([panel(client, one.id), panel(client, two.id)]);
+  const first = await panel(client);
   assert.equal(first.workspaceState, "preview");
-  assert.equal(first.workspacePath, a);
-  assert.equal(first.previewId, one.id);
+  assert.equal(first.workspacePath, null);
+  assert.equal(first.workspaceName, null);
+  assert.ok(!("previewId" in first) && !("knownWorkspaces" in first));
   assert.equal(first.syncing, false);
-  assert.ok(first.items[0].inspectPrompt.includes(a));
-  assert.equal(second.workspacePath, b);
-  assert.notEqual(first.items[0].key, second.items[0].key);
+  assert.equal(new Set(first.items.map((item) => item.key)).size, 10);
+  assert.deepEqual(first.items.map((item) => item.projectLabel), [
+    ...Array(5).fill("preview-a"), ...Array(5).fill("preview-b"),
+  ]);
+  for (const item of first.items) {
+    const root = item.projectLabel === "preview-a" ? a : b;
+    assert.ok(item.inspectPrompt.includes(root));
+    assert.ok(item.attachContextText.includes(root));
+    assert.ok(item.pillLabel.startsWith(item.projectLabel + " · "));
+  }
   const all = await search(client, "x");
   assert.equal(all.length, 10);
   assert.ok(all[0].name.startsWith("preview-a · Change"));
   assert.ok(all[1].name.startsWith("preview-b · Change"));
-  assert.deepEqual(all.slice(0, 2).map((item) => item.uri), [first.items[0].key, second.items[0].key]);
+  assert.deepEqual(all.slice(0, 2).map((item) => item.uri), [first.items[0].key, first.items[5].key]);
   assert.deepEqual(await search(client, "z"), all);
   assert.deepEqual(await search(client), all);
   for (const [index, root] of [a, b].entries()) {
     const { contents } = await client.readResource({ uri: all[index].uri });
     assert.ok(contents[0].text.includes(root));
   }
-  assert.equal((await panel(client)).workspaceState, "unbound");
-  assert.deepEqual(await panel(client, one.id), first);
+  assert.equal((await search(client, "-b")).length, 5);
+  assert.deepEqual(await panel(client, "sync_trails"), first);
   trust(b);
-  const revoked = await panel(client, one.id);
-  assert.equal(revoked.workspaceState, "unbound");
-  assert.deepEqual(revoked.items, []);
-  assert.deepEqual(revoked.knownWorkspaces, [two]);
+  const revoked = await panel(client, "sync_trails");
+  assert.deepEqual(revoked.items, first.items.slice(5));
+  assert.ok(!JSON.stringify(revoked).includes(a));
   assert.deepEqual(await search(client), all.filter((item) => item.name.startsWith("preview-b · ")));
   await assert.rejects(client.readResource({ uri: first.items[0].key }), /失效/);
+  trust();
+  assert.equal((await panel(client, "sync_trails")).workspaceState, "unbound");
   assert.ok(!existsSync(join(a, "called")) && !existsSync(join(b, "called")));
 });
 
@@ -310,6 +322,8 @@ test("draft auto-preview needs one exact trusted local MCP root", async (t) => {
   const selected = await panel(client);
   assert.equal(selected.workspacePath, a);
   assert.equal(selected.workspaceState, "preview");
+  assert.equal(selected.items.length, 5);
+  assert.equal(selected.items[0].projectLabel, undefined);
   roots.push({ uri: pathToFileURL(b).href });
   assert.equal((await panel(client)).workspaceState, "unbound");
   roots.shift();
@@ -340,6 +354,10 @@ test("shared mentions match project names only and fall back to every available 
   assert.deepEqual(await search(client, "文档"), all.filter((item) => item.name.startsWith("folio-文档 · ")));
   assert.deepEqual(await search(client, "FoLIo"), all.filter((item) => !item.name.startsWith("other · ")));
   assert.ok((await client.readResource({ uri: open[0].uri })).contents[0].text.includes(a));
+  trust(empty);
+  const preview = await panel(client);
+  assert.equal(preview.workspaceState, "preview");
+  assert.deepEqual(preview.items, []);
 });
 
 test("shared mentions disambiguate same-name checkouts and preserve exact links", async (t) => {
@@ -353,32 +371,47 @@ test("shared mentions disambiguate same-name checkouts and preserve exact links"
   assert.equal(new Set(links.map((item) => item.uri)).size, 10);
   assert.ok(links[0].name.startsWith(a + " · "));
   assert.ok(links[1].name.startsWith(b + " · "));
+  const { items } = await panel(client);
+  assert.equal(items[0].projectLabel, a);
+  assert.equal(items[5].projectLabel, b);
+  assert.ok(items[5].pillLabel.startsWith(b + " · "));
   rmSync(join(a, links[0].description), { recursive: true });
   await assert.rejects(client.readResource({ uri: links[0].uri }), /失效/);
   assert.ok((await client.readResource({ uri: links[1].uri })).contents[0].text.includes(b));
   assert.equal((await search(client)).length, 9);
 });
 
-test("shared mentions distinguish no host root from a revoked or ambiguous root", async (t) => {
+test("shared surfaces distinguish no host root from a revoked or ambiguous root", async (t) => {
   const { env, trust } = draftHome("mention-roots");
   const a = fixture("mention-a");
   const b = fixture("mention-b");
   trust(a, b);
   const roots = [];
   const client = await connect(t, env.HOME, codex, { env, roots });
+  async function assertNoProjects() {
+    assert.deepEqual(await search(client, "mention-b"), []);
+    const result = await panel(client, "sync_trails");
+    assert.equal(result.workspaceState, "unbound");
+    assert.deepEqual(result.items, []);
+    assert.doesNotMatch(JSON.stringify(result), /mention-[ab]/);
+  }
   const links = await search(client);
   assert.equal(links.length, 10);
+  assert.equal((await panel(client)).items.length, 10);
   roots.push({ uri: pathToFileURL(a).href });
-  assert.equal((await search(client)).length, 5);
+  const scoped = await search(client, "mention-b");
+  assert.equal(scoped.length, 5);
+  assert.ok(scoped.every((item) => item.name.startsWith("mention-a · ")));
+  assert.equal((await panel(client)).workspacePath, a);
   await assert.rejects(client.readResource({ uri: links[1].uri }), /失效/);
   trust(b);
-  assert.deepEqual(await search(client), []);
+  await assertNoProjects();
   await assert.rejects(client.readResource({ uri: links[0].uri }), /失效/);
   await assert.rejects(client.readResource({ uri: links[1].uri }), /失效/);
   roots.push({ uri: pathToFileURL(b).href });
-  assert.deepEqual(await search(client), []);
+  await assertNoProjects();
   roots.splice(0, 2, { uri: "https://example.org" });
-  assert.deepEqual(await search(client), []);
+  await assertNoProjects();
   client.setRequestHandler(ListRootsRequestSchema, () => { throw new Error("roots unavailable"); });
-  assert.deepEqual(await search(client), []);
+  await assertNoProjects();
 });
