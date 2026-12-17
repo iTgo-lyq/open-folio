@@ -19,8 +19,15 @@ import {
   DialogContent,
   DialogTitle,
   DialogTrigger,
-  EmptyState,
-} from "@open-folio/ui";
+} from "@open-folio/ui/components/ui/dialog";
+import {
+  Empty as UiEmpty,
+  EmptyContent,
+  EmptyHeader,
+  EmptyMedia,
+  EmptyTitle,
+} from "@open-folio/ui/components/ui/empty";
+import { cn } from "@open-folio/ui/lib/utils";
 import {
   markdownWithoutFrontMatter,
   remarkHeadings,
@@ -29,36 +36,50 @@ import {
 import type { DocumentRef } from "@/lib/model";
 import { useWorkspace } from "./context";
 import { MermaidDiagram } from "./mermaid-diagram";
-import styles from "./document.module.css";
 
 export function Empty({
   title,
   children,
-  icon = <FileText size={27} />,
+  icon = <FileText size={27} aria-hidden="true" />,
 }: {
   title: string;
   children?: React.ReactNode;
   icon?: React.ReactNode;
 }) {
   return (
-    <EmptyState title={title} icon={icon}>
-      {children}
-    </EmptyState>
+    <UiEmpty>
+      <EmptyHeader>
+        <EmptyMedia variant="icon">{icon}</EmptyMedia>
+        <EmptyTitle>{title}</EmptyTitle>
+      </EmptyHeader>
+      {children ? (
+        <EmptyContent className="text-[13.5px] leading-relaxed text-foreground-secondary [&_p]:m-0">
+          {children}
+        </EmptyContent>
+      ) : null}
+    </UiEmpty>
   );
 }
 
 export function Source({ document }: { document: DocumentRef }) {
   return (
-    <div className={styles.source}>
-      <span>
-        <GitBranch size={13} />
+    <div className="my-3 flex flex-wrap items-center gap-2 text-[11.5px] break-words text-muted-foreground">
+      <span className="inline-flex items-center gap-1">
+        <GitBranch size={13} aria-hidden="true" />
         {document.branch}
       </span>
-      <span>
-        <Hash size={13} />
-        <code title={document.commit}>{document.commit.slice(0, 10)}</code>
+      <span className="inline-flex items-center gap-1">
+        <Hash size={13} aria-hidden="true" />
+        <code
+          title={document.commit}
+          className="font-mono text-[11px] leading-[1.6]"
+        >
+          {document.commit.slice(0, 10)}
+        </code>
       </span>
-      <code className={styles.path}>{document.path}</code>
+      <code className="basis-full font-mono text-[11px] leading-[1.6]">
+        {document.path}
+      </code>
     </div>
   );
 }
@@ -77,24 +98,38 @@ export function DocumentImage({
   className?: string;
 }) {
   const linked = useContext(InsideDocumentLink);
-  const image = <img src={src} alt={alt} loading={loading} />;
+  const image = (
+    <img
+      src={src}
+      alt={alt}
+      loading={loading}
+      className="block h-auto max-w-full"
+    />
+  );
   if (linked) return image;
 
   return (
     <Dialog>
-      <DialogTrigger asChild>
-        <button
-          type="button"
-          className={[styles.imageTrigger, className].filter(Boolean).join(" ")}
-          aria-label={alt ? `放大查看：${alt}` : "放大查看图片"}
-        >
-          {image}
-        </button>
+      <DialogTrigger
+        render={
+          <button
+            type="button"
+            className={cn(
+              "block max-w-full cursor-zoom-in rounded-lg border-0 bg-transparent p-0 focus-visible:outline-2 focus-visible:outline-offset-3 focus-visible:outline-ring",
+              className,
+            )}
+            aria-label={alt ? `放大查看：${alt}` : "放大查看图片"}
+          />
+        }
+      >
+        {image}
       </DialogTrigger>
-      <DialogContent className={styles.lightbox} aria-describedby={undefined}>
-        <DialogTitle className={styles.lightboxTitle}>
-          {alt || "图片预览"}
-        </DialogTitle>
+      <DialogContent
+        showCloseButton={false}
+        className="of-lightbox"
+        aria-describedby={undefined}
+      >
+        <DialogTitle className="sr-only">{alt || "图片预览"}</DialogTitle>
         <Lightbox
           plugins={[Inline, Zoom]}
           slides={[{ src, alt }]}
@@ -109,15 +144,18 @@ export function DocumentImage({
           }}
           toolbar={{
             buttons: [
-              <DialogClose asChild key="close">
-                <button
-                  type="button"
-                  className="yarl__button"
-                  aria-label="关闭大图"
-                  title="关闭大图"
-                >
-                  <X aria-hidden="true" />
-                </button>
+              <DialogClose
+                key="close"
+                render={
+                  <button
+                    type="button"
+                    className="yarl__button"
+                    aria-label="关闭大图"
+                    title="关闭大图"
+                  />
+                }
+              >
+                <X aria-hidden="true" />
               </DialogClose>,
             ],
           }}
@@ -130,10 +168,10 @@ export function DocumentImage({
 export function Markdown({
   body,
   document,
-  className,
+  className = "of-prose",
 }: {
   body: string;
-  className: string;
+  className?: string;
   document: DocumentRef;
 }) {
   const { data, openDocument, notice, nav, q, readUrl } = useWorkspace();
@@ -153,7 +191,10 @@ export function Markdown({
     if (document.source === "documents" && specsPrefix && rawHrefPath) {
       let cleaned = "";
       try {
-        cleaned = decodeURIComponent(rawHrefPath).replace(/^(?:\.\.\/)+|^\/+/, "");
+        cleaned = decodeURIComponent(rawHrefPath).replace(
+          /^(?:\.\.\/)+|^\/+/,
+          "",
+        );
       } catch {
         cleaned = "";
       }
@@ -163,7 +204,9 @@ export function Markdown({
         );
         if (codeTarget) {
           if (!codeTarget.readable) {
-            notice(codeTarget.diagnostics[0]?.message ?? "此文件不支持预览。");
+            notice(
+              codeTarget.diagnostics[0]?.message ?? "此文件不支持预览。",
+            );
           } else {
             openDocument(codeTarget.id, rawHash);
           }
@@ -251,7 +294,11 @@ export function Markdown({
             return link.kind === "external" ? (
               <a href={link.url} target="_blank" rel="noopener noreferrer">
                 {content}
-                <ArrowUpRight size={11} className={styles.externalIcon} />
+                <ArrowUpRight
+                  size={11}
+                  className="ml-[3px] inline align-middle"
+                  aria-hidden="true"
+                />
               </a>
             ) : (
               <a
@@ -290,13 +337,13 @@ export function Markdown({
                 src={readUrl(`assets/${ref.id}?snapshot=${data!.id}`)}
               />
             ) : (
-              <span className={styles.imageUnavailable}>
+              <span className="inline-block rounded-lg bg-surface-subtle px-3 py-2.5 text-xs text-muted-foreground">
                 图片未预览：{alt || "仅支持同一提交内的仓库图片"}
               </span>
             );
           },
           table: ({ children, ...props }) => (
-            <div className={styles.table}>
+            <div className="my-4 overflow-x-auto rounded-[10px] shadow-[inset_0_0_0_0.5px_var(--input)]">
               <table {...props}>{children}</table>
             </div>
           ),
