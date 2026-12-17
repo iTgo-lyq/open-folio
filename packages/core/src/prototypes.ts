@@ -259,10 +259,14 @@ export function resolvePrototypeTrailDir(
 export function validatePrototypesFiles(
   docDir: string,
   config: PrototypesConfig,
-  options?: { virtualMoves?: ReadonlyMap<string, string> },
+  options?: {
+    virtualMoves?: ReadonlyMap<string, string>;
+    filterLeaf?: (leaf: PrototypeLeafNode) => boolean;
+  },
 ): string[] {
   const errors: string[] = [];
   const moves = options?.virtualMoves;
+  const filterLeaf = options?.filterLeaf;
 
   const mapPhysicalRelDir = (logicalRelDir: string): string => {
     if (!moves) return logicalRelDir;
@@ -274,6 +278,7 @@ export function validatePrototypesFiles(
 
   walkPrototypeLeaves(config.nodes, (leaf) => {
     if (leaf.source.kind === "url") return;
+    if (filterLeaf && !filterLeaf(leaf)) return;
     const resolved = resolvePrototypeTrailDir(docDir, leaf.source, options);
     if (!resolved.relDir) {
       errors.push(`原型 "${leaf.id}"：${resolved.error ?? "来源 Trail 不存在"}`);

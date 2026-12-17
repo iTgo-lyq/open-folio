@@ -477,7 +477,7 @@ async function spikeArchive(argv: string[], runtime: CliRuntime): Promise<Comman
     if (cleanedNext.change) lines.push(`- 关联 Change：\`${cleanedNext.change}\``);
     if (protoPlan.changed) {
       lines.push(
-        `- 已同步更新 \`${PROTOTYPES_FILENAME}\` 中 ${protoPlan.count} 处引用为 \`${archiveDirName}\`（发布时请一并包含 \`--scope spike/${archiveDirName},prototypes\`）`,
+        `- 已同步更新 \`${PROTOTYPES_FILENAME}\` 中 ${protoPlan.count} 处引用为 \`${archiveDirName}\`（发布时请一并包含 \`--scope spike/${id},prototypes\`）`,
       );
     }
     lines.push(`- 待清理：\`${cleanedNext.branch}\`、\`${wt.relPath}\`（请经用户确认后清理）`);

@@ -315,8 +315,9 @@ export async function changeCancel(argv: string[], runtime: CliRuntime): Promise
       `- 原因：${reason}`,
     ];
     if (protoPlan.changed) {
+      const publishTarget = rec.archived ? archiveDirName : id;
       lines.push(
-        `- 已同步更新 \`${PROTOTYPES_FILENAME}\` 中 ${protoPlan.count} 处引用为 \`${archiveDirName}\`（发布时请一并包含 \`--scope change/${archiveDirName},prototypes\`）`,
+        `- 已同步更新 \`${PROTOTYPES_FILENAME}\` 中 ${protoPlan.count} 处引用为 \`${archiveDirName}\`（发布时请一并包含 \`--scope change/${publishTarget},prototypes\`）`,
       );
     }
     lines.push(

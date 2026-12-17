@@ -39,6 +39,8 @@ import { DocumentImage, Empty } from "./document";
 import { OverflowTooltip } from "./overflow-tooltip";
 import { Reader } from "./reader";
 
+const EMPTY_NODES: readonly IndexedPrototypeNode[] = [];
+
 const VIEWPORT_ORDER: readonly PrototypeViewportKey[] = [
   "pc",
   "ipad",
@@ -129,6 +131,11 @@ function PrototypeTreeRow({
   const hasChildren = isGroup && node.children.length > 0;
   const leafCount = isGroup ? countLeaves(node) : 0;
 
+  const hrefParams = new URLSearchParams(q);
+  hrefParams.set("m", "prototypes");
+  hrefParams.set("p", node.id);
+  hrefParams.delete("vp");
+
   return (
     <div
       data-selected={isSelected || undefined}
@@ -160,7 +167,7 @@ function PrototypeTreeRow({
         textRef={textRef}
         render={
           <a
-            href={`?${new URLSearchParams({ ...q, m: "prototypes", p: node.id, vp: "" })}`}
+            href={`?${hrefParams.toString()}`}
             data-nav-item=""
             aria-current={isSelected ? "page" : undefined}
             onClick={(event) => {
@@ -256,6 +263,8 @@ function ScaledIframeThumbnail({
   return (
     <div
       ref={containerRef}
+      inert
+      aria-hidden="true"
       className="relative h-full w-full overflow-hidden bg-background"
     >
       {!loaded && (
@@ -380,11 +389,9 @@ function PrototypeGroupView({
               const previewVp = vps[0] ?? "pc";
               const resolved = resolveViewportUrl(leaf, previewVp, trailFileUrl);
               return (
-                <button
+                <article
                   key={leaf.id}
-                  type="button"
-                  onClick={() => onSelect(leaf.id)}
-                  className="group flex flex-col overflow-hidden rounded-xl bg-card text-left shadow-[inset_0_0_0_0.5px_var(--border)] transition-[box-shadow,transform] duration-140 hover:shadow-pop focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+                  className="group relative flex flex-col overflow-hidden rounded-xl bg-card text-left shadow-[inset_0_0_0_0.5px_var(--border)] transition-[box-shadow,transform] duration-140 focus-within:outline-2 focus-within:outline-offset-2 focus-within:outline-ring hover:shadow-pop"
                 >
                   <div className="relative aspect-[16/10] w-full overflow-hidden border-b-[0.5px] border-border bg-surface-subtle">
                     {resolved.url ? (
@@ -413,9 +420,13 @@ function PrototypeGroupView({
                   </div>
                   <div className="flex flex-col gap-1.5 p-3">
                     <div className="flex items-center justify-between gap-2">
-                      <span className="min-w-0 truncate font-medium text-foreground group-hover:text-primary">
+                      <button
+                        type="button"
+                        onClick={() => onSelect(leaf.id)}
+                        className="min-w-0 truncate border-0 bg-transparent p-0 text-left font-medium text-foreground outline-none after:absolute after:inset-0 group-hover:text-primary"
+                      >
                         {leaf.title}
-                      </span>
+                      </button>
                       <Badge variant="secondary" className="shrink-0">
                         {leaf.type === "html" ? "HTML" : "图片"}
                       </Badge>
@@ -441,7 +452,7 @@ function PrototypeGroupView({
                       )}
                     </div>
                   </div>
-                </button>
+                </article>
               );
             })}
           </div>
@@ -620,17 +631,14 @@ export default function Prototypes() {
   const [closed, setClosed] = useState<string[]>([]);
 
   const protoIndex = data?.prototypes;
-  const rootNodes = protoIndex?.nodes ?? [];
-  const selected = useMemo(() => {
-    if (q.p) {
-      const hit = findNodeById(rootNodes, q.p);
-      if (hit) return hit;
-    }
-    return rootNodes[0];
-  }, [rootNodes, q.p]);
+  const rootNodes = protoIndex?.nodes ?? EMPTY_NODES;
+  const selected = useMemo(
+    () => (q.p ? findNodeById(rootNodes, q.p) : rootNodes[0]),
+    [rootNodes, q.p],
+  );
 
   useEffect(() => {
-    if (selected && q.p !== selected.id) {
+    if (!q.p && selected) {
       nav({ p: selected.id }, true);
     }
   }, [selected?.id, q.p, nav]);
@@ -758,11 +766,11 @@ export default function Prototypes() {
       paneLabel="原型目录"
       paneTitle="原型"
       current={{
-        icon: <Layers size={14} />,
-        title: selected?.title ?? "原型",
+        icon: <Layers size={14} aria-hidden="true" />,
+        title: selected?.title ?? (q.p ? `未找到：${q.p}` : "原型"),
       }}
       pane={pane}
-      pageKey={`${data.projectId}.prototypes.${selected?.id ?? "root"}`}
+      pageKey={`${data.projectId}.prototypes.${selected?.id ?? q.p ?? "root"}`}
       onAnchor={() => {}}
       ready={true}
       layout="canvas"
@@ -783,7 +791,21 @@ export default function Prototypes() {
       )}
 
       {!selected ? (
-        <Empty title="prototypes.json 中暂无原型节点" />
+        q.p ? (
+          <Empty title="未找到对应的原型">
+            <p>
+              原型节点 <code>{q.p}</code> 可能已重命名或从 <code>prototypes.json</code> 中移除。
+            </p>
+            <Button
+              variant="outline"
+              onClick={() => nav({ p: null, vp: null })}
+            >
+              返回原型目录
+            </Button>
+          </Empty>
+        ) : (
+          <Empty title="prototypes.json 中暂无原型节点" />
+        )
       ) : selected.kind === "group" ? (
         <PrototypeGroupView
           group={selected}

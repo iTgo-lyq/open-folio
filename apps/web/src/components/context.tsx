@@ -572,7 +572,7 @@ export function useDocument(docId: string | undefined) {
         }
       });
     return () => c.abort();
-  }, [docId, data, doc, cache, readUrl]);
+  }, [docId, data, doc, isTextDocument, cache, readUrl]);
 
   return {
     value: state.value,

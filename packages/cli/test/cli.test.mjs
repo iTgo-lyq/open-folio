@@ -1429,14 +1429,15 @@ test("prototypes.json publish, size gate, archive/unarchive/spike rewrite, and c
     const okPub = f.cli(["doc", "publish", "--scope", "change/proto-flow,prototypes", "-m", "add proto", "--json"], { cwd: wtDir });
     assert.equal(okPub.status, 0, okPub.stderr || okPub.stdout);
 
-    // 2. Unrelated WIP edit in prototypes.json must NOT block publishing another independent change
+    // 2. Unrelated WIP edit in prototypes.json & unrelated WIP prototype deletion must NOT block another independent change
     assert.equal(f.cli(["change", "create", "--id", "other-ch", "--title", "Other Change", "--json"]).status, 0);
     writeFileSync(join(f.codeRepo, ".spectrail/docs/changes/other-ch/requirement.md"), "# Other\n", "utf8");
     writeFileSync(join(f.codeRepo, ".spectrail/docs/prototypes.json"), "{ invalid wip json", "utf8");
+    rmSync(join(f.codeRepo, ".spectrail/docs/changes/proto-flow/proto/index.html"));
     const otherPub = f.cli(["doc", "publish", "--scope", "change/other-ch", "-m", "other change doc", "--json"]);
     assert.equal(otherPub.status, 0, otherPub.stderr || otherPub.stdout);
-    // Restore clean prototypes.json in primary repo
-    git(join(f.codeRepo, ".spectrail/docs"), ["checkout", "--", "prototypes.json"]);
+    // Restore clean prototypes.json and proto-flow file in primary repo
+    git(join(f.codeRepo, ".spectrail/docs"), ["checkout", "--", "prototypes.json", "changes/proto-flow/proto/index.html"]);
 
     // 3. Trail size limit in workflow.json blocks oversized Trail publish
     const wfPath = join(wtDir, ".spectrail/workflow.json");
@@ -1501,18 +1502,19 @@ test("prototypes.json publish, size gate, archive/unarchive/spike rewrite, and c
       0,
     );
 
-    const spArch = f.cli(["spike", "archive", "--status", "settled", "--summary", "done", "--json"], { cwd: spWt });
-    assert.equal(spArch.status, 0, spArch.stderr || spArch.stdout);
-    assert.equal(JSON.parse(spArch.stdout).prototypesRewritten, 1);
+    const spArchText = f.cli(["spike", "archive", "--status", "settled", "--summary", "done"], { cwd: spWt });
+    assert.equal(spArchText.status, 0, spArchText.stderr || spArchText.stdout);
+    assert.ok(spArchText.stdout.includes("--scope spike/ui-exp,prototypes"), spArchText.stdout);
     // Publishing spike alone without prototypes must be blocked by diff-based relation edge
     const halfPub = f.cli(["doc", "publish", "--scope", "spike/ui-exp", "-m", "half", "--json"], { cwd: spWt });
     assert.equal(halfPub.status, 1);
     assert.ok(JSON.parse(halfPub.stdout).error.message.includes("prototypes"));
-    // Publishing both together succeeds
+    // Publishing both together with the printed scope succeeds and leaves zero dirty files
     const bothPub = f.cli(["doc", "publish", "--scope", "spike/ui-exp,prototypes", "-m", "archive spike + proto", "--json"], {
       cwd: spWt,
     });
     assert.equal(bothPub.status, 0, bothPub.stderr || bothPub.stdout);
+    assert.equal(git(spDoc, ["status", "--porcelain"]), "");
   } finally {
     f.cleanup();
   }
