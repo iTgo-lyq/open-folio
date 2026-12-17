@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { homedir } from "node:os";
 import { existsSync, readFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { McpServer, ResourceTemplate } from "@modelcontextprotocol/sdk/server/mcp.js";
@@ -6,6 +6,7 @@ import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 import { ErrorCode, McpError } from "@modelcontextprotocol/sdk/types.js";
 import { registerAppResource, registerAppTool, RESOURCE_MIME_TYPE } from "@modelcontextprotocol/ext-apps/server";
 import { z } from "zod/v4";
+import { draftProject, projectId } from "./codex-projects.js";
 import { CLI_REL_PATH, loadLocalSnapshotItems, runCliStatus, type TrailItem } from "./trails.js";
 
 declare const __PLUGIN_VERSION__: string;
@@ -22,7 +23,7 @@ function findWorkspace(dir: string): string | null {
 }
 
 const workspace = findWorkspace(process.cwd());
-const workspaceId = workspace && createHash("sha256").update(workspace).digest("hex").slice(0, 16);
+const workspaceId = workspace && projectId(workspace);
 const searchTool = "search_trails";
 const server = new McpServer(
   { name: "spectrail-trails", title: "SpecTrail", version: __PLUGIN_VERSION__ },
@@ -37,8 +38,8 @@ function snapshot() {
   return workspace ? loadLocalSnapshotItems(workspace) : [];
 }
 
-function mentionUri(item: TrailItem) {
-  return `spectrail://trails/${workspaceId}/${item.group}/${item.kind}/${encodeURIComponent(basename(item.relDir))}`;
+function mentionUri(item: TrailItem, id = workspaceId) {
+  return `spectrail://trails/${id}/${item.group}/${item.kind}/${encodeURIComponent(basename(item.relDir))}`;
 }
 
 server.registerTool(
@@ -83,7 +84,33 @@ registerAppResource(server, "SpecTrail", paneUri, { _meta: { ui: { prefersBorder
   }],
 }));
 
-async function paneResult(sync: boolean) {
+async function paneResult(sync: boolean, previewId?: string) {
+  if (!workspace && process.cwd() === homedir()) {
+    const { projects, selected } = await draftProject(server, previewId);
+    const items = selected ? loadLocalSnapshotItems(selected.path).map((item) => ({
+      ...item,
+      key: mentionUri(item, selected.id),
+      inspectPrompt: `请先确认当前工作区是 ${selected.path}，若不一致请停止并提醒我。\n${item.inspectPrompt}`,
+    })) : [];
+    return {
+      content: [],
+      structuredContent: {
+        surface: "pane",
+        workspacePath: selected?.path ?? null,
+        workspaceName: selected?.name ?? null,
+        workspaceState: selected ? "preview" : "unbound",
+        previewId: selected ? previewId : undefined,
+        knownWorkspaces: selected ? [] : projects,
+        items,
+        syncIssue: null,
+        autoMerged: [],
+        syncing: false,
+      },
+    };
+  }
+
+  if (previewId) throw new Error("项目会话不支持切换预览，请重新打开面板。");
+
   const hasCli = workspace && existsSync(join(workspace, CLI_REL_PATH));
   const result = workspace && hasCli && sync
     ? await runCliStatus(workspace)
@@ -123,10 +150,10 @@ registerAppTool(server, "open_trails_pane", {
 
 registerAppTool(server, "sync_trails", {
   title: "同步 SpecTrail",
-  description: "运行当前工作区的 status --json，同步文档仓与 PR，可能写回已合入标记。",
-  inputSchema: z.strictObject({}),
+  description: "在项目线程同步文档仓和 PR，可能写回已合入标记。新聊天草稿只读取本地快照。",
+  inputSchema: z.strictObject({ previewId: z.string().regex(/^[a-f0-9]{16}$/).optional() }),
   annotations: { readOnlyHint: false, destructiveHint: false },
   _meta: { ui: { visibility: ["app"] } },
-}, () => paneResult(true));
+}, ({ previewId }: { previewId?: string }) => paneResult(true, previewId));
 
 await server.connect(new StdioServerTransport());
