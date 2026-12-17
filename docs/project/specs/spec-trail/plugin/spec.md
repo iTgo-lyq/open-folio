@@ -11,6 +11,6 @@ Antigravity 与 Codex 共用本地快照、条目信息、CLI 同步和面板交
 ## 宿主边界
 
 - Antigravity 提供 `show_active_trails` 内联卡片及 `aux_pane` 入口。Hook 记录会话工作区并预取，支持手动绑定。
-- Codex 在 SSH 开发机使用线程 cwd 启动 stdio。就近识别 `.spectrail/workflow.json`，止于 Git 根，不从插件位置推断仓库或接受工具覆盖路径。未接入的项目搜索为空，面板显示未接入提示。
-- Codex 通过 `openai/mentions` 声明 `search_trails`，接收可为空的 query，返回 `structuredContent.items` 中的 MCP 资源链接。搜索和读取引用只用本地快照。引用包含工作区摘要及任务目录身份，按当前快照完整匹配后返回精简文本。过期或跨工作树引用拒绝读取。
+- Codex 在 SSH 开发机使用线程 cwd 启动 stdio。就近识别 `.spectrail/workflow.json`，止于 Git 根，不从插件位置推断仓库或接受工具覆盖路径。未接入的项目候选列表为空，面板显示未接入提示。
+- Codex 通过 `openai/mentions` 声明 `search_trails`，接收字符串 `query`，忽略输入内容，始终在 `structuredContent.items` 中按活跃 Change、待合入 Change、Topic、Spike 的顺序返回完整的 MCP 资源链接列表。列出和读取引用只用本地快照。Tab 行为和发起请求的时机由宿主控制。引用包含工作区摘要及任务目录身份，按当前快照完整匹配后返回精简文本。过期或跨工作树引用拒绝读取。
 - Codex 的 `open_trails_pane` 注册 `openai/ui` 的 `thread` 入口，空参打开 `ui://spectrail/pane.html`。面板空参调用 `sync_trails`，用 `openai/title` 标注附加内容并响应宿主移除通知。无内联卡片、斜杠命令或绑定 Hook。

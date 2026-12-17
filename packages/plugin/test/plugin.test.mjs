@@ -70,22 +70,26 @@ test("Codex marketplace launches the correct bundle without pinning the thread c
   assert.equal(existsSync(join(codex, "hooks.json")), false);
 });
 
-test("Codex mentions are local, searchable and resolvable, including reused archive IDs", async (t) => {
+test("Codex mentions list every local trail for any input, including reused archive IDs", async (t) => {
   const root = fixture("登录改造");
   write(join(root, ".spectrail/docs/spikes/old/spike.json"), { id: "old", status: "settled" });
   write(join(root, ".agents/skills/spec-trail/cli.mjs"), 'import fs from "node:fs"; fs.writeFileSync("called", "")');
   const client = await connect(t, join(root, ".agents/skills"));
   assert.equal(client.getServerCapabilities().extensions["openai/mentions"].searchTool, "search_trails");
   const links = await search(client);
-  assert.equal(links.length, 5);
-  assert.equal(new Set(links.map((item) => item.uri)).size, 5);
+  assert.deepEqual(links.map((item) => item.description), [
+    ".spectrail/docs/changes/auth",
+    ".spectrail/docs/archive/changes/2026-12-11-fix",
+    ".spectrail/docs/archive/changes/2026-12-12-fix",
+    ".spectrail/docs/topics/ui",
+    ".spectrail/docs/spikes/zoom",
+  ]);
+  assert.equal(new Set(links.map((item) => item.uri)).size, links.length);
   assert.ok(links.every((item) => item.type === "resource_link"));
-  assert.deepEqual(await search(client, " AUTH 登录 "), [links[0]]);
-  assert.equal((await search(client, "topic 界面")).length, 1);
-  assert.equal((await search(client, "SPIKE")).length, 1);
-  assert.deepEqual(await search(client, "none"), []);
-  const pending = await search(client, "待合入");
-  assert.equal(pending.length, 2);
+  for (const query of [" ", ".", "z", "随便", " AUTH 登录 ", "待合入", "no-match"]) {
+    assert.deepEqual(await search(client, query), links);
+  }
+  const pending = links.filter((item) => item.description.startsWith(".spectrail/docs/archive/changes/"));
   for (const item of pending) {
     const { contents } = await client.readResource({ uri: item.uri });
     assert.ok(contents[0].text.includes(item.description));
@@ -93,7 +97,7 @@ test("Codex mentions are local, searchable and resolvable, including reused arch
   }
   rmSync(join(root, pending[0].description), { recursive: true });
   await assert.rejects(client.readResource({ uri: pending[0].uri }), /失效/);
-  assert.equal((await search(client, "待合入")).length, 1);
+  assert.deepEqual(await search(client, "."), links.filter((item) => item.uri !== pending[0].uri));
   assert.equal(existsSync(join(root, "called")), false);
 });
 
