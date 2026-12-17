@@ -19,8 +19,8 @@ import {
   validatePrototypesConfig,
   validatePrototypesFiles,
 } from "./prototypes.ts";
-import { validateChange, validateSpike, validateTopic } from "./schema.ts";
-import { assertNoRelatedDirtyScopes, scopeMatchesPath, type DocScope } from "./scope.ts";
+import { parseArchiveDirName, validateChange, validateSpike, validateTopic } from "./schema.ts";
+import { assertNoRelatedDirtyScopes, docPathToScope, scopeMatchesPath, type DocScope } from "./scope.ts";
 import { DOCS_REL_DIR, moveDir, writeJsonClean } from "./store.ts";
 import { assertDocCheckoutHealthy } from "./sync.ts";
 import type { ChangeState, PrototypesConfig } from "./types.ts";
@@ -114,11 +114,26 @@ function validateDocJsonFile(docDir: string, relPath: string): string[] {
 
 function validateHeadPrototypesForTrailChanges(docDir: string, paths: readonly string[]): string[] {
   if (paths.includes(PROTOTYPES_FILENAME)) return [];
-  if (!paths.some(isPrototypeTargetArea)) return [];
+  const touchedEntities = new Set<string>();
+  for (const relPath of paths) {
+    if (!isPrototypeTargetArea(relPath)) continue;
+    const sc = docPathToScope(relPath);
+    if (sc && (sc.kind === "change" || sc.kind === "spike")) {
+      touchedEntities.add(`${sc.kind}/${sc.id}`);
+    }
+  }
+  if (touchedEntities.size === 0) return [];
   const head = readHeadPrototypesConfig(docDir);
   if (head.error) return [head.error];
   if (!head.config) return [];
-  return validatePrototypesFiles(docDir, head.config).map((e) => `${PROTOTYPES_FILENAME}: ${e}`);
+  return validatePrototypesFiles(docDir, head.config, {
+    filterLeaf: (leaf) => {
+      if (leaf.source.kind === "url") return false;
+      const parsed = parseArchiveDirName(leaf.source.id);
+      const canonicalId = parsed ? parsed.id : leaf.source.id;
+      return touchedEntities.has(`${leaf.source.kind}/${canonicalId}`);
+    },
+  }).map((e) => `${PROTOTYPES_FILENAME}: ${e}`);
 }
 
 function assertTrailSizesWithinLimit(

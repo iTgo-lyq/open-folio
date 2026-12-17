@@ -90,8 +90,7 @@ export function Reader({
   anchor,
   onAnchor,
   ready = true,
-  wide = false,
-  layout,
+  layout = "prose",
   readingControls = true,
   children,
 }: {
@@ -104,7 +103,6 @@ export function Reader({
   anchor?: string;
   onAnchor: (id: string) => void;
   ready?: boolean;
-  wide?: boolean;
   layout?: "prose" | "wide" | "canvas";
   readingControls?: boolean;
   children: ReactNode;
@@ -250,7 +248,7 @@ export function Reader({
     </nav>
   );
 
-  const resolvedLayout = layout ?? (wide ? "wide" : "prose");
+  const resolvedLayout = layout;
   const hidePane = hidden || (readingControls && preferences.focus);
   const hideToc =
     !headings.length ||
@@ -271,7 +269,7 @@ export function Reader({
     paneExpanded.current = true;
     setSwitcherOpen(false);
     setHidden(false);
-    if (preferences.focus) update({ focus: false });
+    if (readingControls && preferences.focus) update({ focus: false });
   };
 
   const closePaneForLink = (event: React.MouseEvent) => {
@@ -378,7 +376,7 @@ export function Reader({
       )}
 
       <ToolbarSlot side="right">
-        {headings.length > 0 && (!fullToc || preferences.focus || wide) && (
+        {headings.length > 0 && (!fullToc || hideToc) && (
           <Tooltip>
             <TooltipTrigger
               render={

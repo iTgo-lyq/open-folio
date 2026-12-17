@@ -514,6 +514,7 @@ function resolvePrototypeTrailDir(docDir, source, options) {
 function validatePrototypesFiles(docDir, config, options) {
   const errors = [];
   const moves = options?.virtualMoves;
+  const filterLeaf = options?.filterLeaf;
   const mapPhysicalRelDir = (logicalRelDir) => {
     if (!moves) return logicalRelDir;
     for (const [from, to] of moves) {
@@ -523,6 +524,7 @@ function validatePrototypesFiles(docDir, config, options) {
   };
   walkPrototypeLeaves(config.nodes, (leaf) => {
     if (leaf.source.kind === "url") return;
+    if (filterLeaf && !filterLeaf(leaf)) return;
     const resolved = resolvePrototypeTrailDir(docDir, leaf.source, options);
     if (!resolved.relDir) {
       errors.push(`原型 "${leaf.id}"：${resolved.error ?? "来源 Trail 不存在"}`);
@@ -2216,11 +2218,26 @@ function validateDocJsonFile(docDir, relPath) {
 }
 function validateHeadPrototypesForTrailChanges(docDir, paths) {
   if (paths.includes(PROTOTYPES_FILENAME)) return [];
-  if (!paths.some(isPrototypeTargetArea)) return [];
+  const touchedEntities = /* @__PURE__ */ new Set();
+  for (const relPath of paths) {
+    if (!isPrototypeTargetArea(relPath)) continue;
+    const sc = docPathToScope(relPath);
+    if (sc && (sc.kind === "change" || sc.kind === "spike")) {
+      touchedEntities.add(`${sc.kind}/${sc.id}`);
+    }
+  }
+  if (touchedEntities.size === 0) return [];
   const head = readHeadPrototypesConfig(docDir);
   if (head.error) return [head.error];
   if (!head.config) return [];
-  return validatePrototypesFiles(docDir, head.config).map((e) => `${PROTOTYPES_FILENAME}: ${e}`);
+  return validatePrototypesFiles(docDir, head.config, {
+    filterLeaf: (leaf) => {
+      if (leaf.source.kind === "url") return false;
+      const parsed = parseArchiveDirName(leaf.source.id);
+      const canonicalId = parsed ? parsed.id : leaf.source.id;
+      return touchedEntities.has(`${leaf.source.kind}/${canonicalId}`);
+    }
+  }).map((e) => `${PROTOTYPES_FILENAME}: ${e}`);
 }
 function assertTrailSizesWithinLimit(docDir, paths, maxTrailSizeMb = DEFAULT_MAX_TRAIL_SIZE_MB) {
   const trailDirs = /* @__PURE__ */ new Set();
@@ -4388,8 +4405,9 @@ async function changeCancel(argv, runtime) {
       `- 原因：${reason}`
     ];
     if (protoPlan.changed) {
+      const publishTarget = rec.archived ? archiveDirName : id;
       lines.push(
-        `- 已同步更新 \`${PROTOTYPES_FILENAME}\` 中 ${protoPlan.count} 处引用为 \`${archiveDirName}\`（发布时请一并包含 \`--scope change/${archiveDirName},prototypes\`）`
+        `- 已同步更新 \`${PROTOTYPES_FILENAME}\` 中 ${protoPlan.count} 处引用为 \`${archiveDirName}\`（发布时请一并包含 \`--scope change/${publishTarget},prototypes\`）`
       );
     }
     lines.push(
@@ -6185,7 +6203,7 @@ async function spikeArchive(argv, runtime) {
     if (cleanedNext.change) lines.push(`- 关联 Change：\`${cleanedNext.change}\``);
     if (protoPlan.changed) {
       lines.push(
-        `- 已同步更新 \`${PROTOTYPES_FILENAME}\` 中 ${protoPlan.count} 处引用为 \`${archiveDirName}\`（发布时请一并包含 \`--scope spike/${archiveDirName},prototypes\`）`
+        `- 已同步更新 \`${PROTOTYPES_FILENAME}\` 中 ${protoPlan.count} 处引用为 \`${archiveDirName}\`（发布时请一并包含 \`--scope spike/${id},prototypes\`）`
       );
     }
     lines.push(`- 待清理：\`${cleanedNext.branch}\`、\`${wt.relPath}\`（请经用户确认后清理）`);
