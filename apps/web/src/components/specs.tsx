@@ -1,5 +1,5 @@
 "use client";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { ChevronDown, ChevronRight, FileText, Folder } from "lucide-react";
 import { Badge } from "@open-folio/ui/components/ui/badge";
 import { Button } from "@open-folio/ui/components/ui/button";
@@ -12,9 +12,10 @@ import {
   type TrailRecord,
 } from "@/lib/model";
 import { usePersonal } from "./personal-context";
-import { useWorkspace, useDocument } from "./context";
+import { useWorkspace, useDocument, type Query } from "./context";
 import { Empty } from "./document";
 import { NamedAvatar } from "./named-avatar";
+import { OverflowTooltip } from "./overflow-tooltip";
 import { Reader } from "./reader";
 import { ReadingDocument } from "./reading-document";
 
@@ -41,6 +42,116 @@ function treeOf(specs: SpecRef[]) {
   };
   sort(root);
   return root;
+}
+
+function SpecTreeRow({
+  node,
+  depth,
+  isSelected,
+  isClosed,
+  q,
+  onSelect,
+  onToggle,
+}: {
+  node: Tree;
+  depth: number;
+  isSelected: boolean;
+  isClosed: boolean;
+  q: Query;
+  onSelect: (path: string) => void;
+  onToggle: (path: string) => void;
+}) {
+  const textRef = useRef<HTMLSpanElement>(null);
+  const label = node.spec ? node.spec.title : node.name;
+
+  return (
+    <div
+      data-selected={isSelected || undefined}
+      style={{ paddingLeft: depth * 14 }}
+      className={cn(
+        "my-px flex min-w-0 items-center rounded-[7px] transition-colors duration-120 hover:bg-accent",
+        isSelected && "bg-fill-selected",
+      )}
+    >
+      {node.children.length ? (
+        <button
+          type="button"
+          aria-label={`${isClosed ? "展开" : "收起"} ${node.name}`}
+          aria-expanded={!isClosed}
+          onClick={() => onToggle(node.path)}
+          className="grid h-8 w-[22px] shrink-0 place-items-center rounded-[5px] border-0 bg-transparent p-0 text-foreground-secondary focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring"
+        >
+          {isClosed ? (
+            <ChevronRight className="size-[13px]" strokeWidth={1.5} />
+          ) : (
+            <ChevronDown className="size-[13px]" strokeWidth={1.5} />
+          )}
+        </button>
+      ) : (
+        <span className="w-[22px] shrink-0" />
+      )}
+      {node.spec ? (
+        <OverflowTooltip
+          label={label}
+          textRef={textRef}
+          render={
+            <a
+              href={`?${new URLSearchParams({ ...q, m: "specs", s: node.path, anchor: "", raw: "" })}`}
+              aria-current={isSelected ? "page" : undefined}
+              onClick={(event) => {
+                if (
+                  event.metaKey ||
+                  event.ctrlKey ||
+                  event.shiftKey ||
+                  event.altKey
+                ) {
+                  return;
+                }
+                event.preventDefault();
+                onSelect(node.path);
+              }}
+              className={cn(
+                "flex h-8 min-w-0 flex-1 items-center gap-2 rounded-[7px] pr-2 pl-0 text-left text-[13px] text-foreground-secondary no-underline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring",
+                isSelected && "font-medium text-foreground",
+              )}
+            >
+              <FileText
+                className={cn(
+                  "size-3.5 shrink-0",
+                  isSelected ? "text-primary" : "text-muted-foreground",
+                )}
+                aria-hidden="true"
+              />
+              <span ref={textRef} className="min-w-0 flex-1 truncate">
+                {label}
+              </span>
+            </a>
+          }
+        />
+      ) : (
+        <OverflowTooltip
+          label={label}
+          textRef={textRef}
+          render={
+            <button
+              type="button"
+              onClick={() => onToggle(node.path)}
+              aria-expanded={!isClosed}
+              className="flex h-8 min-w-0 flex-1 items-center gap-2 rounded-[7px] border-0 bg-transparent pr-2 pl-0 text-left text-[13px] text-foreground-secondary focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring"
+            >
+              <Folder
+                className="size-3.5 shrink-0 text-muted-foreground"
+                aria-hidden="true"
+              />
+              <span ref={textRef} className="min-w-0 flex-1 truncate">
+                {label}
+              </span>
+            </button>
+          }
+        />
+      )}
+    </div>
+  );
 }
 
 export default function Specs() {
@@ -97,79 +208,19 @@ export default function Specs() {
   function nodes(items: Tree[], depth = 0): React.ReactNode {
     return items.map((node) => {
       const isSelected = selected?.id === node.path;
+      const isClosed = closed.includes(node.path);
       return (
         <li key={node.path}>
-          <div
-            data-selected={isSelected || undefined}
-            style={{ paddingLeft: depth * 14 }}
-            className={cn(
-              "my-px flex min-w-0 items-center rounded-[7px] transition-colors duration-120 hover:bg-accent",
-              isSelected && "bg-fill-selected",
-            )}
-          >
-            {node.children.length ? (
-              <button
-                type="button"
-                aria-label={`${closed.includes(node.path) ? "展开" : "收起"} ${node.name}`}
-                aria-expanded={!closed.includes(node.path)}
-                onClick={() => toggle(node.path)}
-                className="grid h-[34px] w-[22px] shrink-0 place-items-center rounded-[5px] border-0 bg-transparent p-0 text-foreground-secondary focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring"
-              >
-                {closed.includes(node.path) ? (
-                  <ChevronRight className="size-[13px]" strokeWidth={1.5} />
-                ) : (
-                  <ChevronDown className="size-[13px]" strokeWidth={1.5} />
-                )}
-              </button>
-            ) : (
-              <span className="w-[22px] shrink-0" />
-            )}
-            {node.spec ? (
-              <a
-                href={`?${new URLSearchParams({ ...q, m: "specs", s: node.path, anchor: "", raw: "" })}`}
-                aria-current={isSelected ? "page" : undefined}
-                onClick={(event) => {
-                  if (
-                    event.metaKey ||
-                    event.ctrlKey ||
-                    event.shiftKey ||
-                    event.altKey
-                  ) {
-                    return;
-                  }
-                  event.preventDefault();
-                  nav({ s: node.path, anchor: null, raw: null });
-                }}
-                className={cn(
-                  "flex min-h-[34px] min-w-0 flex-1 items-center gap-2 rounded-[7px] py-[7px] pr-1.5 pl-0 text-left text-[13px] leading-normal break-words text-foreground-secondary no-underline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring",
-                  isSelected && "font-medium text-foreground",
-                )}
-              >
-                <FileText
-                  className={cn(
-                    "size-3.5 shrink-0",
-                    isSelected ? "text-primary" : "text-muted-foreground",
-                  )}
-                  aria-hidden="true"
-                />
-                <span>{node.spec.title}</span>
-              </a>
-            ) : (
-              <button
-                type="button"
-                onClick={() => toggle(node.path)}
-                aria-expanded={!closed.includes(node.path)}
-                className="flex min-h-[34px] min-w-0 flex-1 items-center gap-2 rounded-[7px] border-0 bg-transparent py-[7px] pr-1.5 pl-0 text-left text-[13px] leading-normal break-words text-foreground-secondary focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring"
-              >
-                <Folder
-                  className="size-3.5 shrink-0 text-muted-foreground"
-                  aria-hidden="true"
-                />
-                <span>{node.name}</span>
-              </button>
-            )}
-          </div>
-          {node.children.length > 0 && !closed.includes(node.path) && (
+          <SpecTreeRow
+            node={node}
+            depth={depth}
+            isSelected={isSelected}
+            isClosed={isClosed}
+            q={q}
+            onSelect={(path) => nav({ s: path, anchor: null, raw: null })}
+            onToggle={toggle}
+          />
+          {node.children.length > 0 && !isClosed && (
             <ul className="m-0 list-none p-0">
               {nodes(node.children, depth + 1)}
             </ul>

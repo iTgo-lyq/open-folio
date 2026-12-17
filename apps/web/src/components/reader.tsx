@@ -33,11 +33,52 @@ import {
 import { cn } from "@open-folio/ui/lib/utils";
 import type { Heading } from "@/lib/model";
 import { useSavedScroll } from "./context";
+import { OverflowTooltip } from "./overflow-tooltip";
 import { ToolbarSlot } from "./toolbar-slot";
 import { useMediaQuery } from "./use-media";
 
 type Preferences = { size: "normal" | "large"; focus: boolean };
 const preferenceKey = "openfolio.reading";
+
+function TocLink({
+  heading,
+  isCurrent,
+  onSelect,
+}: {
+  heading: Heading;
+  isCurrent: boolean;
+  onSelect: (id: string) => void;
+}) {
+  const textRef = useRef<HTMLSpanElement>(null);
+  return (
+    <OverflowTooltip
+      label={heading.text}
+      textRef={textRef}
+      side="left"
+      render={
+        <a
+          href={`#${encodeURIComponent(heading.id)}`}
+          aria-current={isCurrent ? "location" : undefined}
+          style={{ paddingLeft: 10 + Math.max(0, heading.depth - 2) * 12 }}
+          onClick={(event) => {
+            event.preventDefault();
+            onSelect(heading.id);
+          }}
+          className={cn(
+            "flex min-w-0 items-center border-l-[1.5px] py-1 pr-2.5 text-[12.5px] leading-normal no-underline transition-colors hover:text-foreground",
+            isCurrent
+              ? "border-primary text-foreground"
+              : "border-border text-foreground-secondary",
+          )}
+        >
+          <span ref={textRef} className="min-w-0 flex-1 truncate">
+            {heading.text}
+          </span>
+        </a>
+      }
+    />
+  );
+}
 
 export function Reader({
   pane,
@@ -194,29 +235,14 @@ export function Reader({
 
   const toc = (
     <nav aria-label="本页目录" className="flex flex-col">
-      {headings.map((h) => {
-        const isCurrent = active === h.id;
-        return (
-          <a
-            key={h.id}
-            href={`#${encodeURIComponent(h.id)}`}
-            aria-current={isCurrent ? "location" : undefined}
-            style={{ paddingLeft: 10 + Math.max(0, h.depth - 2) * 12 }}
-            onClick={(event) => {
-              event.preventDefault();
-              selectHeading(h.id);
-            }}
-            className={cn(
-              "block border-l-[1.5px] py-1 pr-2.5 text-[12.5px] leading-normal break-words no-underline transition-colors hover:text-foreground",
-              isCurrent
-                ? "border-primary text-foreground"
-                : "border-border text-foreground-secondary",
-            )}
-          >
-            {h.text}
-          </a>
-        );
-      })}
+      {headings.map((h) => (
+        <TocLink
+          key={h.id}
+          heading={h}
+          isCurrent={active === h.id}
+          onSelect={selectHeading}
+        />
+      ))}
     </nav>
   );
 
