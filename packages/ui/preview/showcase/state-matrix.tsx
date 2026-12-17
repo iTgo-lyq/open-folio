@@ -1,0 +1,70 @@
+import * as React from "react";
+import { cn } from "@open-folio/ui/lib/utils";
+
+const defaultStates = [
+  "default",
+  "hover",
+  "focus",
+  "active",
+  "disabled",
+] as const;
+
+export function StateMatrix<Row extends string>({
+  rows,
+  states = defaultStates,
+  render,
+  className,
+}: {
+  rows: readonly Row[];
+  states?: readonly string[];
+  render: (row: Row, state: string) => React.ReactNode;
+  className?: string;
+}) {
+  return (
+    <div className={cn("w-full overflow-x-auto", className)}>
+      <table className="w-full border-separate border-spacing-x-2 border-spacing-y-2.5">
+        <thead>
+          <tr>
+            <th className="w-24" />
+            {states.map((state) => (
+              <th
+                key={state}
+                scope="col"
+                className="text-left font-mono text-xs font-normal text-muted-foreground"
+              >
+                {state}
+              </th>
+            ))}
+          </tr>
+        </thead>
+        <tbody>
+          {rows.map((row) => (
+            <tr key={row}>
+              <th
+                scope="row"
+                className="pr-3 text-left font-mono text-xs font-normal text-muted-foreground"
+              >
+                {row}
+              </th>
+              {states.map((state) => (
+                <td key={state} className="align-middle">
+                  {render(row, state)}
+                </td>
+              ))}
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+export function previewState(state: string) {
+  if (state === "disabled") {
+    return { disabled: true };
+  }
+  if (["hover", "focus", "active"].includes(state)) {
+    return { "data-preview": state };
+  }
+  return {};
+}

@@ -1,38 +1,45 @@
 "use client";
 import { useEffect, useRef, useState } from "react";
-import { ArrowRight, X } from "lucide-react";
+import { ArrowRight } from "lucide-react";
+import { Alert, AlertDescription } from "@open-folio/ui/components/ui/alert";
+import { Button } from "@open-folio/ui/components/ui/button";
 import {
-  Button,
   Dialog,
   DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
   DialogTitle,
+} from "@open-folio/ui/components/ui/dialog";
+import {
   Field,
   FieldDescription,
   FieldGroup,
   FieldLabel,
-  IconButton,
-  Input,
-} from "@open-folio/ui";
+} from "@open-folio/ui/components/ui/field";
+import { Input } from "@open-folio/ui/components/ui/input";
+import { Spinner } from "@open-folio/ui/components/ui/spinner";
 import { SUGGESTED_INTEGRATION_BRANCH } from "@/lib/collaboration";
 import type { ConnectionSummary } from "@/server/personal-sessions";
 import type { DiscoveredRepository } from "@/server/discovery";
 import { api, ApiError } from "./api";
 import { usePersonal } from "./personal-context";
 import { useWorkspace } from "./context";
-import styles from "./personal.module.css";
 
 export function PersonalDialog({
   title,
+  description,
   children,
   onClose,
   focusTarget,
 }: {
   title: string;
+  description?: string;
   children: React.ReactNode;
   onClose: () => void;
   focusTarget?: HTMLElement | null;
 }) {
-  const trigger = useRef(
+  const trigger = useRef<HTMLElement | null>(
     focusTarget ??
       (typeof document !== "undefined"
         ? (document.activeElement as HTMLElement)
@@ -46,18 +53,13 @@ export function PersonalDialog({
       }}
     >
       <DialogContent
-        aria-describedby={undefined}
-        onCloseAutoFocus={(event) => {
-          event.preventDefault();
-          trigger.current?.focus();
-        }}
+        finalFocus={trigger}
+        aria-describedby={description ? undefined : undefined}
       >
-        <div className={styles.dialogHeading}>
+        <DialogHeader>
           <DialogTitle>{title}</DialogTitle>
-          <IconButton aria-label="关闭" onClick={onClose}>
-            <X />
-          </IconButton>
-        </div>
+          {description && <DialogDescription>{description}</DialogDescription>}
+        </DialogHeader>
         {children}
       </DialogContent>
     </Dialog>
@@ -116,11 +118,14 @@ export function ConnectDialog({ onClose }: { onClose: () => void }) {
 
   const provider = p.session?.providers.find((v) => v.id === "github");
   return (
-    <PersonalDialog title="添加 Token" onClose={onClose}>
-      <p className={styles.muted}>Token 随账号保存；此浏览器将使用新绑定。</p>
-      <form onSubmit={submit}>
+    <PersonalDialog
+      title="添加 Token"
+      description="Token 随账号保存；此浏览器将使用新绑定。"
+      onClose={onClose}
+    >
+      <form onSubmit={submit} className="flex flex-col gap-4">
         <FieldGroup>
-          <Field>
+          <Field data-disabled={busy || undefined}>
             <FieldLabel htmlFor="binding-name">名称（可选）</FieldLabel>
             <Input
               id="binding-name"
@@ -137,7 +142,10 @@ export function ConnectDialog({ onClose }: { onClose: () => void }) {
               留空时使用平台账号名。
             </FieldDescription>
           </Field>
-          <Field data-invalid={!!error}>
+          <Field
+            data-invalid={!!error || undefined}
+            data-disabled={busy || undefined}
+          >
             <FieldLabel htmlFor="github-token">GitHub Token</FieldLabel>
             <Input
               id="github-token"
@@ -157,9 +165,11 @@ export function ConnectDialog({ onClose }: { onClose: () => void }) {
             </FieldDescription>
           </Field>
         </FieldGroup>
-        <div className={styles.scope}>
-          <strong>建议使用 Fine-grained token</strong>
-          <p>
+        <div className="flex flex-col gap-1 rounded-[10px] bg-surface-subtle p-3 text-[12.5px] leading-[1.7] text-foreground-secondary">
+          <strong className="font-semibold text-foreground">
+            建议使用 Fine-grained token
+          </strong>
+          <p className="m-0">
             选择需要读取的代码仓与文档仓，授予 Contents 与 Pull requests:
             Read-only；Metadata 保持 Read-only。组织仓库可能需要管理员批准。
           </p>
@@ -170,26 +180,25 @@ export function ConnectDialog({ onClose }: { onClose: () => void }) {
             }
             target="_blank"
             rel="noreferrer"
+            className="text-primary-text underline underline-offset-3 hover:text-primary"
           >
             去 GitHub 生成 token ↗
           </a>
         </div>
         {error && (
-          <p className={styles.error} role="alert">
-            {error}
-          </p>
+          <Alert variant="destructive">
+            <AlertDescription>{error}</AlertDescription>
+          </Alert>
         )}
-        <div className={styles.dialogActions}>
-          <Button onClick={onClose}>取消</Button>
-          <Button
-            type="submit"
-            variant="primary"
-            loading={busy}
-            disabled={!token.trim()}
-          >
+        <DialogFooter>
+          <Button type="button" variant="outline" onClick={onClose}>
+            取消
+          </Button>
+          <Button type="submit" disabled={busy || !token.trim()}>
+            {busy && <Spinner data-icon="inline-start" />}
             验证并添加
           </Button>
-        </div>
+        </DialogFooter>
       </form>
     </PersonalDialog>
   );
@@ -215,11 +224,13 @@ export function RepositoryCheck({
   useEffect(() => () => controller.current?.abort(), []);
 
   return (
-    <PersonalDialog title="添加仓库" onClose={onClose}>
-      <p className={styles.muted}>
-        使用当前连接检查仓库权限、SpecTrail v2 配置（.spectrail/workflow.json）及阅读来源。
-      </p>
+    <PersonalDialog
+      title="添加仓库"
+      description="使用当前连接检查仓库权限、SpecTrail v2 配置（.spectrail/workflow.json）及阅读来源。"
+      onClose={onClose}
+    >
       <form
+        className="flex flex-col gap-4"
         onSubmit={async (e) => {
           e.preventDefault();
           if (!p.connection || busy) return;
@@ -249,7 +260,10 @@ export function RepositoryCheck({
         }}
       >
         <FieldGroup>
-          <Field>
+          <Field
+            data-invalid={!!error || undefined}
+            data-disabled={busy || undefined}
+          >
             <FieldLabel htmlFor="repository-url">
               GitHub HTTPS 仓库地址
             </FieldLabel>
@@ -259,6 +273,7 @@ export function RepositoryCheck({
               disabled={busy}
               type="url"
               required
+              aria-invalid={!!error}
               value={url}
               onChange={(e) => {
                 setUrl(e.target.value);
@@ -267,12 +282,16 @@ export function RepositoryCheck({
               placeholder="https://github.com/owner/repository"
             />
           </Field>
-          <Field>
+          <Field
+            data-invalid={!!error || undefined}
+            data-disabled={busy || undefined}
+          >
             <FieldLabel htmlFor="integration-branch">集成分支</FieldLabel>
             <Input
               id="integration-branch"
               disabled={busy}
               required
+              aria-invalid={!!error}
               value={integrationBranch}
               onChange={(e) => {
                 setIntegrationBranch(e.target.value);
@@ -285,8 +304,11 @@ export function RepositoryCheck({
           </Field>
         </FieldGroup>
         {result && (
-          <div className={styles.checkResult} role="status">
-            <strong>
+          <div
+            role="status"
+            className="flex flex-col items-start gap-2 rounded-[10px] bg-surface-subtle p-3 break-words"
+          >
+            <strong className="font-semibold text-foreground">
               {
                 {
                   ready: "已接入 SpecTrail v2，可以阅读",
@@ -296,9 +318,14 @@ export function RepositoryCheck({
                 }[result.state]
               }
             </strong>
-            <p>{result.message ?? result.repository.fullName}</p>
+            <p className="m-0 text-foreground-secondary">
+              {result.message ?? result.repository.fullName}
+            </p>
             {["ready", "attention"].includes(result.state) && (
               <Button
+                type="button"
+                variant="outline"
+                size="sm"
                 onClick={() => {
                   selectRepository(
                     result.key,
@@ -309,22 +336,25 @@ export function RepositoryCheck({
                 }}
               >
                 打开仓库
-                <ArrowRight size={14} />
+                <ArrowRight data-icon="inline-end" aria-hidden="true" />
               </Button>
             )}
           </div>
         )}
         {error && (
-          <p className={styles.error} role="alert">
-            {error}
-          </p>
+          <Alert variant="destructive">
+            <AlertDescription>{error}</AlertDescription>
+          </Alert>
         )}
-        <div className={styles.dialogActions}>
-          <Button onClick={onClose}>关闭</Button>
-          <Button type="submit" variant="primary" loading={busy}>
+        <DialogFooter>
+          <Button type="button" variant="outline" onClick={onClose}>
+            关闭
+          </Button>
+          <Button type="submit" disabled={busy}>
+            {busy && <Spinner data-icon="inline-start" />}
             检查仓库
           </Button>
-        </div>
+        </DialogFooter>
       </form>
     </PersonalDialog>
   );

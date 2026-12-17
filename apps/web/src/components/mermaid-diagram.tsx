@@ -2,7 +2,6 @@
 import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import type { Theme } from "@/lib/theme";
 import { useTheme } from "./theme";
-import styles from "./document.module.css";
 
 type Props = {
   source: string;
@@ -53,7 +52,7 @@ function MermaidPreview({
 
   if (image === null) {
     return (
-      <div className={styles.diagram}>
+      <div className="my-5 min-w-0 text-foreground-secondary">
         <small>Mermaid 图表渲染失败，已显示源码。</small>
         {children}
       </div>
@@ -61,23 +60,28 @@ function MermaidPreview({
   }
 
   return (
-    <div className={styles.diagram}>
+    <div className="my-5 min-w-0 text-foreground-secondary">
       {image ? (
         <>
-          <div className={styles.diagramCanvas}>{renderImage(image)}</div>
-          <details className={styles.diagramSource}>
-            <summary>查看图表源码</summary>
+          <div className="grid justify-items-center rounded-xl border border-border bg-surface-subtle p-3 [&_button_img]:m-0">
+            {renderImage(image)}
+          </div>
+          <details className="mt-1.5 text-[13px]">
+            <summary className="w-fit cursor-pointer">查看图表源码</summary>
             {children}
           </details>
         </>
       ) : (
         <>
-          <span className={styles.diagramLoading} role="status">
+          <span
+            role="status"
+            className="grid justify-items-center rounded-xl border border-border bg-surface-subtle p-6 text-[13px]"
+          >
             正在渲染 Mermaid 图表…
           </span>
           <iframe
             ref={frame}
-            className={styles.diagramRenderer}
+            className="invisible fixed top-0 -left-[10000px] h-px w-[960px] border-0"
             src="/diagram-renderer"
             sandbox="allow-scripts"
             title="Mermaid 渲染器"

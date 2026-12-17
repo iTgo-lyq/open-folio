@@ -1,19 +1,21 @@
 "use client";
 import { useEffect, useRef } from "react";
-import { FileText, X } from "lucide-react";
+import { FileText } from "lucide-react";
+import { Button } from "@open-folio/ui/components/ui/button";
 import {
-  Button,
-  IconButton,
   Sheet,
-  SheetBody,
   SheetContent,
   SheetHeader,
   SheetTitle,
-} from "@open-folio/ui";
+} from "@open-folio/ui/components/ui/sheet";
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipTrigger,
+} from "@open-folio/ui/components/ui/tooltip";
 import type { DocumentRef } from "@/lib/model";
 import { DocumentImage, Empty, Markdown, Source } from "./document";
 import { useWorkspace, useDocument } from "./context";
-import styles from "./reader.module.css";
 
 export function ReadingDocument({
   value,
@@ -32,7 +34,9 @@ export function ReadingDocument({
     return (
       <Empty title="暂时无法读取文档">
         <p>{error}</p>
-        <Button onClick={() => void refresh()}>读取最新版本</Button>
+        <Button variant="outline" onClick={() => void refresh()}>
+          读取最新版本
+        </Button>
       </Empty>
     );
   }
@@ -42,26 +46,51 @@ export function ReadingDocument({
   const doc = value.document;
   return (
     <>
-      <div className={styles.docMeta} role="group" aria-label="文档来源">
-        <code title={doc.path}>{doc.path}</code>
-        <span aria-hidden="true">·</span>
-        <code title={doc.commit}>{doc.commit.slice(0, 7)}</code>
-        <IconButton
-          ref={trigger}
-          aria-label="查看原文"
-          tooltip
-          onClick={() => nav({ raw: "1" })}
+      <div
+        role="group"
+        aria-label="文档来源"
+        className="mb-4.5 flex flex-nowrap items-center gap-2 text-xs text-muted-foreground max-[760px]:mb-4"
+      >
+        <code
+          title={doc.path}
+          className="min-w-0 flex-initial truncate font-mono text-[11px]"
         >
-          <FileText />
-        </IconButton>
+          {doc.path}
+        </code>
+        <span aria-hidden="true">·</span>
+        <code
+          title={doc.commit}
+          className="shrink-0 font-mono text-[11px]"
+        >
+          {doc.commit.slice(0, 7)}
+        </code>
+        <Tooltip>
+          <TooltipTrigger
+            render={
+              <Button
+                ref={trigger}
+                variant="ghost"
+                size="icon"
+                aria-label="查看原文"
+                className="ml-auto shrink-0"
+                onClick={() => nav({ raw: "1" })}
+              />
+            }
+          >
+            <FileText aria-hidden="true" />
+          </TooltipTrigger>
+          <TooltipContent>查看原文</TooltipContent>
+        </Tooltip>
       </div>
       {doc.kind === "json" ? (
         <>
-          <h1>{doc.title}</h1>
-          <pre className={styles.raw}>{value.body}</pre>
+          <h1 className="type-doc-h1 mb-4.5 text-foreground">{doc.title}</h1>
+          <pre className="m-0 overflow-auto p-4 font-mono text-[12.5px] leading-[1.75] whitespace-pre text-foreground">
+            {value.body}
+          </pre>
         </>
       ) : (
-        <Markdown body={value.body} document={doc} className={styles.prose} />
+        <Markdown body={value.body} document={doc} className="of-prose" />
       )}
       {after}
       <Sheet
@@ -71,32 +100,33 @@ export function ReadingDocument({
         }}
       >
         <SheetContent
-          className={styles.documentSheet}
           aria-describedby={undefined}
-          onCloseAutoFocus={(event) => {
-            event.preventDefault();
-            trigger.current?.focus();
-          }}
+          finalFocus={trigger}
+          className="w-[min(960px,calc(100vw-48px))] max-[760px]:top-6 max-[760px]:max-h-none max-[760px]:w-screen"
         >
-          <SheetHeader className={styles.documentHeader}>
+          <SheetHeader className="pt-4 pr-12 pb-3 pl-7 max-[760px]:pt-3.5 max-[760px]:pl-5">
             <SheetTitle>原文</SheetTitle>
-            <IconButton
-              aria-label="关闭原文"
-              onClick={() => nav({ raw: null })}
-            >
-              <X />
-            </IconButton>
           </SheetHeader>
-          <SheetBody className={styles.documentBody}>
-            <div className={styles.docMeta}>
-              <code>{doc.path}</code>
+          <div className="min-h-0 flex-1 overflow-auto px-7 pt-2 pb-7 max-[760px]:px-4 max-[760px]:pt-1.5 max-[760px]:pb-6">
+            <div className="mb-4 flex flex-nowrap items-center gap-2 text-xs text-muted-foreground">
+              <code className="min-w-0 flex-initial truncate font-mono text-[11px]">
+                {doc.path}
+              </code>
               <span aria-hidden="true">·</span>
-              <code title={doc.commit}>{doc.commit.slice(0, 7)}</code>
+              <code
+                title={doc.commit}
+                className="shrink-0 font-mono text-[11px]"
+              >
+                {doc.commit.slice(0, 7)}
+              </code>
             </div>
-            <pre className={styles.raw} tabIndex={0}>
+            <pre
+              tabIndex={0}
+              className="m-0 overflow-auto p-0 font-mono text-[13px] leading-[1.75] break-words whitespace-pre-wrap text-foreground"
+            >
               {value.body}
             </pre>
-          </SheetBody>
+          </div>
         </SheetContent>
       </Sheet>
     </>
@@ -122,6 +152,7 @@ export function DocumentSheet() {
     });
     return () => cancelAnimationFrame(frame);
   }, [q.da, value]);
+
   return (
     <Sheet
       open={!!q.doc}
@@ -130,30 +161,25 @@ export function DocumentSheet() {
       }}
     >
       <SheetContent
-        className={styles.documentSheet}
         aria-describedby={undefined}
-        onOpenAutoFocus={() => {
+        className="w-[min(960px,calc(100vw-48px))] max-[760px]:top-6 max-[760px]:max-h-none max-[760px]:w-screen"
+        initialFocus={() => {
           focus.current = window.document.activeElement as HTMLElement;
+          return true;
         }}
-        onCloseAutoFocus={(event) => {
-          event.preventDefault();
-          if (focus.current?.isConnected) focus.current.focus();
-        }}
+        finalFocus={() => (focus.current?.isConnected ? focus.current : false)}
       >
-        <SheetHeader className={styles.documentHeader}>
+        <SheetHeader className="pt-4 pr-12 pb-3 pl-7 max-[760px]:pt-3.5 max-[760px]:pl-5">
           <SheetTitle>{doc?.title ?? "文档"}</SheetTitle>
-          <IconButton
-            aria-label="关闭文档"
-            onClick={() => nav({ doc: null, da: null, raw: null })}
-          >
-            <X />
-          </IconButton>
         </SheetHeader>
-        <SheetBody ref={bodyRef} className={styles.documentBody}>
+        <div
+          ref={bodyRef}
+          className="min-h-0 flex-1 overflow-auto px-7 pt-2 pb-7 max-[760px]:px-4 max-[760px]:pt-1.5 max-[760px]:pb-6"
+        >
           {doc?.kind === "image" ? (
             <>
               <DocumentImage
-                className={styles.image}
+                className="mx-auto mb-5"
                 src={readUrl(`assets/${doc.id}?snapshot=${data!.id}`)}
                 alt={doc.title}
               />
@@ -169,19 +195,22 @@ export function DocumentSheet() {
             <>
               <Source document={value.document} />
               {q.raw || value.document.kind === "json" ? (
-                <pre className={styles.raw} tabIndex={0}>
+                <pre
+                  tabIndex={0}
+                  className="m-0 overflow-auto p-0 font-mono text-[13px] leading-[1.75] break-words whitespace-pre-wrap text-foreground"
+                >
                   {value.body}
                 </pre>
               ) : (
                 <Markdown
                   body={value.body}
                   document={value.document}
-                  className={styles.prose}
+                  className="of-prose"
                 />
               )}
             </>
           )}
-        </SheetBody>
+        </div>
       </SheetContent>
     </Sheet>
   );

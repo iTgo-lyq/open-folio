@@ -11,20 +11,35 @@ import {
   Unlink,
 } from "lucide-react";
 import {
-  Avatar,
-  Badge,
-  Button,
-  Field,
-  FieldLabel,
-  IconButton,
-  Input,
-  Menu,
-  MenuContent,
-  MenuItem,
-  MenuSeparator,
-  MenuTrigger,
-  Skeleton,
-} from "@open-folio/ui";
+  Alert,
+  AlertAction,
+  AlertDescription,
+} from "@open-folio/ui/components/ui/alert";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@open-folio/ui/components/ui/alert-dialog";
+import { Badge } from "@open-folio/ui/components/ui/badge";
+import { Button } from "@open-folio/ui/components/ui/button";
+import { DialogFooter } from "@open-folio/ui/components/ui/dialog";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuGroup,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@open-folio/ui/components/ui/dropdown-menu";
+import { Field, FieldLabel } from "@open-folio/ui/components/ui/field";
+import { Input } from "@open-folio/ui/components/ui/input";
+import { Skeleton } from "@open-folio/ui/components/ui/skeleton";
+import { Spinner } from "@open-folio/ui/components/ui/spinner";
 import type {
   ConnectionSummary,
   DeviceSummary,
@@ -33,9 +48,8 @@ import type {
 import { api, ApiError } from "./api";
 import { usePersonal } from "./personal-context";
 import { useWorkspace } from "./context";
+import { NamedAvatar } from "./named-avatar";
 import { ConnectDialog, PersonalDialog } from "./personal-forms";
-import page from "./personal.module.css";
-import styles from "./account-settings.module.css";
 
 export function AccountSettings() {
   const p = usePersonal();
@@ -64,7 +78,22 @@ function SettingsBody() {
 
   const controller = useRef<AbortController | null>(null);
   const copyTrigger = useRef<HTMLElement | null>(null);
+  const openingDialog = useRef(false);
   const menuTriggers = useRef(new Map<string, HTMLButtonElement>());
+
+  const closeEditing = () => {
+    setEditing(null);
+    copyTrigger.current = null;
+    setError("");
+  };
+  const closeRemoving = () => {
+    setRemoving(null);
+    setError("");
+  };
+  const closeConfirming = () => {
+    setConfirming(null);
+    setError("");
+  };
 
   useEffect(() => {
     const c = new AbortController();
@@ -198,59 +227,99 @@ function SettingsBody() {
   const dialogError = (editing || removing || confirming) && error;
 
   return (
-    <div className={page.page}>
-      <div className={`${page.inner} ${styles.inner}`}>
-        <header className={page.heading}>
-          <h1>账号与 Token</h1>
+    <div className="min-h-0 flex-1 overflow-auto overscroll-contain pt-[var(--bar-h)] text-foreground">
+      <div className="mx-auto max-w-[680px] px-10 pt-4.5 pb-24 max-[760px]:px-5 max-[760px]:pt-4 max-[760px]:pb-[calc(96px+env(safe-area-inset-bottom))] max-[360px]:px-4">
+        <header className="mt-2.5 mb-5.5 flex items-end gap-4">
+          <h1 className="type-page-title m-0 text-foreground">账号与 Token</h1>
         </header>
+
         {p.connectionError && (
-          <p role="alert" className={page.error}>
-            {p.connectionError}
+          <Alert variant="destructive" className="mb-4">
+            <AlertDescription>{p.connectionError}</AlertDescription>
+          </Alert>
+        )}
+        {p.restoringConnection && (
+          <p role="status" className="mb-3 text-[13px] text-foreground-secondary">
+            正在恢复已有 Token…
           </p>
         )}
-        {p.restoringConnection && <p role="status">正在恢复已有 Token…</p>}
         {error && !dialogError && (
-          <p role="alert" className={page.error}>
-            {error}
-          </p>
+          <Alert variant="destructive" className="mb-4">
+            <AlertDescription>{error}</AlertDescription>
+          </Alert>
         )}
-        <section className={styles.accountCard} aria-label="账号">
-          <Avatar name={p.session?.account?.username ?? "?"} size="xl" />
-          <span className={styles.stack}>
-            <strong>{p.session?.account?.username}</strong>
-            <small>OpenFolio 账号</small>
+
+        <section
+          aria-label="账号"
+          className="flex items-center gap-3.5 rounded-2xl bg-surface-subtle px-4.5 py-4 shadow-[inset_0_0_0_0.5px_var(--border)] max-[760px]:flex-wrap max-[760px]:p-4"
+        >
+          <NamedAvatar name={p.session?.account?.username ?? "?"} size="xl" />
+          <span className="flex min-w-0 flex-1 flex-col gap-0.5 break-words max-[760px]:basis-[calc(100%-60px)]">
+            <strong className="text-base font-semibold">
+              {p.session?.account?.username}
+            </strong>
+            <small className="text-[12.5px] text-muted-foreground">
+              OpenFolio 账号
+            </small>
           </span>
           <Button
             size="sm"
+            variant="outline"
             disabled={!!busy}
+            className="shrink-0 max-[760px]:ml-auto"
             onClick={() => setConfirming("logout")}
           >
             退出登录
           </Button>
         </section>
-        <section className={styles.section} aria-labelledby="tokens-title">
-          <div className={styles.heading}>
+
+        <section className="mt-8.5" aria-labelledby="tokens-title">
+          <div className="mb-2.5 flex items-end gap-4 max-[760px]:flex-wrap max-[760px]:gap-2.5">
             <div>
-              <h2 id="tokens-title">Token</h2>
-              <p>
+              <h2
+                id="tokens-title"
+                className="m-0 text-[15px] font-semibold text-foreground"
+              >
+                Token
+              </h2>
+              <p className="mt-1 mb-0 text-[13px] text-foreground-secondary">
                 随账号保存。在任何浏览器登录后都可以直接选用，不需要再次输入。
               </p>
             </div>
-            <Button size="sm" onClick={() => setAdding(true)} disabled={!!busy}>
-              <Plus />
+            <Button
+              size="sm"
+              variant="outline"
+              className="ml-auto shrink-0 max-[760px]:ml-0"
+              onClick={() => setAdding(true)}
+              disabled={!!busy}
+            >
+              <Plus data-icon="inline-start" aria-hidden="true" />
               添加 Token
             </Button>
           </div>
+
           {invalidToken && (
-            <div className={page.banner} role="alert">
-              <span>{readingError || "当前 Token 已失效，请重新绑定。"}</span>
-              <Button size="sm" onClick={() => setAdding(true)}>
-                重新绑定
-              </Button>
-            </div>
+            <Alert variant="destructive" className="mb-4">
+              <AlertDescription>
+                {readingError || "当前 Token 已失效，请重新绑定。"}
+              </AlertDescription>
+              <AlertAction>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={() => setAdding(true)}
+                >
+                  重新绑定
+                </Button>
+              </AlertAction>
+            </Alert>
           )}
+
           {p.session?.connections.length ? (
-            <ul className={styles.list} aria-label="已绑定 Token">
+            <ul
+              aria-label="已绑定 Token"
+              className="m-0 list-none divide-y divide-border rounded-2xl p-0 shadow-[inset_0_0_0_0.5px_var(--input)]"
+            >
               {p.session.connections.map((connection) => {
                 const current = connection.id === p.connection?.id;
                 const focusMenu = () => {
@@ -259,20 +328,23 @@ function SettingsBody() {
                 };
                 return (
                   <li
-                    className={styles.row}
                     key={connection.id}
                     aria-label={connection.label}
+                    className="flex items-center gap-3 py-3 pr-3 pl-4 max-[760px]:gap-2 max-[760px]:p-3"
                   >
-                    <KeyRound className={styles.rowIcon} aria-hidden="true" />
-                    <span className={styles.stack}>
-                      <span className={styles.rowName}>
+                    <KeyRound
+                      className="size-4.5 shrink-0 text-muted-foreground max-[760px]:hidden"
+                      aria-hidden="true"
+                    />
+                    <span className="flex min-w-0 flex-1 flex-col gap-0.5 break-words">
+                      <span className="flex flex-wrap items-center gap-2 font-medium">
                         {connection.label}
-                        {current && <Badge tone="accent">当前使用</Badge>}
+                        {current && <Badge variant="accent">当前使用</Badge>}
                         {current && invalidToken && (
-                          <Badge tone="danger">已失效</Badge>
+                          <Badge variant="destructive">已失效</Badge>
                         )}
                       </span>
-                      <small>
+                      <small className="text-[12.5px] text-muted-foreground">
                         {connection.identity.instanceId} · @
                         {connection.identity.login}
                       </small>
@@ -280,119 +352,159 @@ function SettingsBody() {
                     {!current && (
                       <Button
                         size="sm"
+                        variant="outline"
+                        className="shrink-0"
                         disabled={!!busy}
-                        loading={busy === connection.id}
                         aria-label={`使用${connection.label}`}
                         onClick={() => void switchTo(connection.id)}
                       >
+                        {busy === connection.id && (
+                          <Spinner data-icon="inline-start" />
+                        )}
                         使用
                       </Button>
                     )}
-                    <Menu>
-                      <MenuTrigger asChild>
-                        <IconButton
-                          ref={(el) => {
-                            if (el) menuTriggers.current.set(connection.id, el);
-                            else menuTriggers.current.delete(connection.id);
-                          }}
-                          aria-label={`${connection.label} 的更多操作`}
-                          disabled={!!busy}
-                        >
-                          <MoreHorizontal />
-                        </IconButton>
-                      </MenuTrigger>
-                      <MenuContent
+                    <DropdownMenu>
+                      <DropdownMenuTrigger
+                        render={
+                          <Button
+                            ref={(el) => {
+                              if (el)
+                                menuTriggers.current.set(connection.id, el);
+                              else menuTriggers.current.delete(connection.id);
+                            }}
+                            variant="ghost"
+                            size="icon"
+                            aria-label={`${connection.label} 的更多操作`}
+                            disabled={!!busy}
+                          />
+                        }
+                      >
+                        <MoreHorizontal aria-hidden="true" />
+                      </DropdownMenuTrigger>
+                      <DropdownMenuContent
                         aria-label="Token 操作"
                         align="end"
-                        onCloseAutoFocus={(event) => {
-                          if (editing || removing) event.preventDefault();
+                        finalFocus={() => {
+                          if (openingDialog.current) {
+                            openingDialog.current = false;
+                            return false;
+                          }
+                          return true;
                         }}
                       >
-                        <MenuItem
-                          onSelect={() => {
-                            focusMenu();
-                            setEditing(connection);
-                            setLabel(connection.label);
-                            setError("");
-                          }}
-                        >
-                          <Pencil />
-                          重命名
-                        </MenuItem>
-                        <MenuItem
-                          disabled={!current}
-                          onSelect={() => {
-                            focusMenu();
-                            void copy();
-                          }}
-                        >
-                          <Copy />
-                          <span>
-                            复制 Token
-                            {!current && (
-                              <small className={styles.menuHint}>
-                                先设为当前使用
-                              </small>
-                            )}
-                          </span>
-                        </MenuItem>
-                        <MenuSeparator />
-                        <MenuItem
-                          tone="danger"
-                          onSelect={() => {
-                            focusMenu();
-                            setRemoving(connection);
-                            setError("");
-                          }}
-                        >
-                          <Unlink />
-                          解绑
-                        </MenuItem>
-                      </MenuContent>
-                    </Menu>
+                        <DropdownMenuGroup>
+                          <DropdownMenuItem
+                            onClick={() => {
+                              focusMenu();
+                              openingDialog.current = true;
+                              setEditing(connection);
+                              setLabel(connection.label);
+                              setError("");
+                            }}
+                          >
+                            <Pencil aria-hidden="true" />
+                            重命名
+                          </DropdownMenuItem>
+                          <DropdownMenuItem
+                            disabled={!current}
+                            onClick={() => {
+                              focusMenu();
+                              void copy();
+                            }}
+                          >
+                            <Copy aria-hidden="true" />
+                            <span>
+                              复制 Token
+                              {!current && (
+                                <small className="block text-xs text-muted-foreground">
+                                  先设为当前使用
+                                </small>
+                              )}
+                            </span>
+                          </DropdownMenuItem>
+                        </DropdownMenuGroup>
+                        <DropdownMenuSeparator />
+                        <DropdownMenuGroup>
+                          <DropdownMenuItem
+                            variant="destructive"
+                            onClick={() => {
+                              focusMenu();
+                              openingDialog.current = true;
+                              setRemoving(connection);
+                              setError("");
+                            }}
+                          >
+                            <Unlink aria-hidden="true" />
+                            解绑
+                          </DropdownMenuItem>
+                        </DropdownMenuGroup>
+                      </DropdownMenuContent>
+                    </DropdownMenu>
                   </li>
                 );
               })}
             </ul>
           ) : (
-            <div className={styles.empty}>
-              <KeyRound />
-              <span className={styles.stack}>
-                <strong>还没有绑定 Token</strong>
-                <small>添加一个 GitHub Token 后才能发现和阅读仓库。</small>
+            <div className="flex items-center gap-3 rounded-2xl p-4 shadow-[inset_0_0_0_0.5px_var(--input)] max-[760px]:flex-wrap">
+              <KeyRound
+                className="size-5 shrink-0 text-muted-foreground"
+                aria-hidden="true"
+              />
+              <span className="flex min-w-0 flex-1 flex-col gap-0.5 break-words">
+                <strong className="text-[13.5px] font-semibold">
+                  还没有绑定 Token
+                </strong>
+                <small className="text-[12.5px] text-muted-foreground">
+                  添加一个 GitHub Token 后才能发现和阅读仓库。
+                </small>
               </span>
-              <Button
-                size="sm"
-                variant="primary"
-                onClick={() => setAdding(true)}
-              >
+              <Button size="sm" onClick={() => setAdding(true)}>
                 添加 Token
               </Button>
             </div>
           )}
         </section>
-        <section className={styles.section} aria-labelledby="devices-title">
-          <div className={styles.heading}>
+
+        <section className="mt-8.5" aria-labelledby="devices-title">
+          <div className="mb-2.5 flex items-end gap-4">
             <div>
-              <h2 id="devices-title">登录设备</h2>
-              <p>退出设备只结束登录，账号的 Token 会保留。</p>
+              <h2
+                id="devices-title"
+                className="m-0 text-[15px] font-semibold text-foreground"
+              >
+                登录设备
+              </h2>
+              <p className="mt-1 mb-0 text-[13px] text-foreground-secondary">
+                退出设备只结束登录，账号的 Token 会保留。
+              </p>
             </div>
           </div>
+
           {deviceLoading ? (
             <div role="status" aria-label="正在读取登录设备">
-              <Skeleton style={{ height: 70 }} />
+              <Skeleton className="h-[70px] w-full rounded-2xl" />
             </div>
           ) : devices.length ? (
-            <ul className={styles.list} aria-label="登录设备">
+            <ul
+              aria-label="登录设备"
+              className="m-0 list-none divide-y divide-border rounded-2xl p-0 shadow-[inset_0_0_0_0.5px_var(--input)]"
+            >
               {devices.map((device) => (
-                <li className={styles.row} key={device.id}>
-                  <Monitor className={styles.rowIcon} aria-hidden="true" />
-                  <span className={styles.stack}>
-                    <span className={styles.rowName}>
+                <li
+                  key={device.id}
+                  className="flex items-center gap-3 py-3 pr-3 pl-4 max-[760px]:gap-2 max-[760px]:p-3"
+                >
+                  <Monitor
+                    className="size-4.5 shrink-0 text-muted-foreground max-[760px]:hidden"
+                    aria-hidden="true"
+                  />
+                  <span className="flex min-w-0 flex-1 flex-col gap-0.5 break-words">
+                    <span className="flex flex-wrap items-center gap-2 font-medium">
                       {device.label}
-                      {device.current && <Badge>此设备</Badge>}
+                      {device.current && <Badge variant="secondary">此设备</Badge>}
                     </span>
-                    <small>
+                    <small className="text-[12.5px] text-muted-foreground">
                       最近使用：{new Date(device.lastSeenAt).toLocaleString()} ·{" "}
                       {new Date(device.createdAt).toLocaleDateString()} 登录
                     </small>
@@ -400,6 +512,8 @@ function SettingsBody() {
                   {!device.current && (
                     <Button
                       size="sm"
+                      variant="outline"
+                      className="shrink-0"
                       disabled={!!busy}
                       aria-label={`退出设备 ${device.id.slice(0, 8)}`}
                       onClick={() => {
@@ -415,6 +529,7 @@ function SettingsBody() {
             </ul>
           ) : (
             <Button
+              variant="outline"
               onClick={() => {
                 setError("");
                 setDeviceRetry((v) => v + 1);
@@ -423,14 +538,18 @@ function SettingsBody() {
               重新读取登录设备
             </Button>
           )}
-          <div className={styles.danger}>
-            <span className={styles.stack}>
-              <strong>退出全部设备</strong>
-              <small>包括这台设备。之后需要重新输入账号和密码。</small>
+
+          <div className="mt-3.5 flex items-center gap-3.5 rounded-2xl px-4 py-3.5 shadow-[inset_0_0_0_0.5px_var(--input)] max-[760px]:flex-col max-[760px]:items-start">
+            <span className="flex min-w-0 flex-1 flex-col gap-0.5 break-words">
+              <strong className="text-[13.5px] font-medium">退出全部设备</strong>
+              <small className="text-[12.5px] text-foreground-secondary">
+                包括这台设备。之后需要重新输入账号和密码。
+              </small>
             </span>
             <Button
               size="sm"
-              variant="danger"
+              variant="destructive"
+              className="shrink-0"
               disabled={!!busy}
               onClick={() => {
                 setError("");
@@ -442,18 +561,17 @@ function SettingsBody() {
           </div>
         </section>
       </div>
+
       {adding && <ConnectDialog onClose={() => setAdding(false)} />}
+
       {editing && (
         <PersonalDialog
           title="重命名 Token"
           focusTarget={copyTrigger.current}
-          onClose={() => {
-            setEditing(null);
-            copyTrigger.current = null;
-            setError("");
-          }}
+          onClose={closeEditing}
         >
           <form
+            className="flex flex-col gap-4"
             onSubmit={(event) => {
               event.preventDefault();
               void run("rename", async (signal) => {
@@ -473,7 +591,10 @@ function SettingsBody() {
               });
             }}
           >
-            <Field>
+            <Field
+              data-invalid={!!error || undefined}
+              data-disabled={!!busy || undefined}
+            >
               <FieldLabel htmlFor="binding-label">名称</FieldLabel>
               <Input
                 id="binding-label"
@@ -482,79 +603,94 @@ function SettingsBody() {
                 required
                 value={label}
                 disabled={!!busy}
+                aria-invalid={!!error}
                 onChange={(event) => setLabel(event.target.value)}
               />
             </Field>
             {error && (
-              <p className={page.error} role="alert">
-                {error}
-              </p>
+              <Alert variant="destructive">
+                <AlertDescription>{error}</AlertDescription>
+              </Alert>
             )}
-            <div className={page.dialogActions}>
-              <Button onClick={() => setEditing(null)}>取消</Button>
+            <DialogFooter>
               <Button
-                type="submit"
-                variant="primary"
-                loading={busy === "rename"}
+                type="button"
+                variant="outline"
+                onClick={closeEditing}
               >
+                取消
+              </Button>
+              <Button type="submit" disabled={busy === "rename"}>
+                {busy === "rename" && <Spinner data-icon="inline-start" />}
                 保存
               </Button>
-            </div>
+            </DialogFooter>
           </form>
         </PersonalDialog>
       )}
-      {removing && (
-        <PersonalDialog
-          title="解绑 Token？"
-          focusTarget={copyTrigger.current}
-          onClose={() => {
-            setRemoving(null);
+
+      <AlertDialog
+        open={!!removing}
+        onOpenChange={(open) => {
+          if (!open) closeRemoving();
+        }}
+      >
+        <AlertDialogContent
+          finalFocus={() => {
+            const target = copyTrigger.current;
             copyTrigger.current = null;
-            setError("");
+            return target ?? true;
           }}
         >
-          <p className={page.muted}>
-            “{removing.label}”将从账号移除，所有设备停止使用此
-            Token。之后可以重新添加。
-          </p>
+          <AlertDialogHeader>
+            <AlertDialogTitle>解绑 Token？</AlertDialogTitle>
+            <AlertDialogDescription>
+              “{removing?.label ?? ""}”将从账号移除，所有设备停止使用此
+              Token。之后可以重新添加。
+            </AlertDialogDescription>
+          </AlertDialogHeader>
           {error && (
-            <p className={page.error} role="alert">
-              {error}
-            </p>
+            <Alert variant="destructive">
+              <AlertDescription>{error}</AlertDescription>
+            </Alert>
           )}
-          <div className={page.dialogActions}>
-            <Button onClick={() => setRemoving(null)}>取消</Button>
-            <Button
-              variant="danger"
-              loading={busy === "unbind"}
-              onClick={() =>
+          <AlertDialogFooter>
+            <AlertDialogCancel>取消</AlertDialogCancel>
+            <AlertDialogAction
+              variant="destructive"
+              disabled={busy === "unbind"}
+              onClick={() => {
+                if (!removing) return;
+                const targetId = removing.id;
                 void run("unbind", async (signal) => {
                   const result = await api<{ session: SessionSummary }>(
-                    `/api/connections/${removing.id}`,
+                    `/api/connections/${targetId}`,
                     { method: "DELETE", signal },
                   );
                   if (signal.aborted) return;
                   setRemoving(null);
                   await refresh(result.session);
                   notice("已解绑");
-                })
-              }
+                });
+              }}
             >
+              {busy === "unbind" && <Spinner data-icon="inline-start" />}
               确认解绑
-            </Button>
-          </div>
-        </PersonalDialog>
-      )}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+
       {manual && (
         <PersonalDialog
           title="手动复制 Token"
+          description="剪贴板不可用，请选中并复制。"
           focusTarget={copyTrigger.current}
           onClose={() => {
             setManual("");
             copyTrigger.current = null;
           }}
         >
-          <p className={page.muted}>剪贴板不可用，请选中并复制。</p>
           <Field>
             <FieldLabel htmlFor="manual-token">当前 Token</FieldLabel>
             <Input
@@ -567,8 +703,10 @@ function SettingsBody() {
               onFocus={(event) => event.target.select()}
             />
           </Field>
-          <div className={page.dialogActions}>
+          <DialogFooter>
             <Button
+              type="button"
+              variant="outline"
               onClick={() => {
                 setManual("");
                 copyTrigger.current = null;
@@ -576,47 +714,54 @@ function SettingsBody() {
             >
               完成
             </Button>
-          </div>
+          </DialogFooter>
         </PersonalDialog>
       )}
-      {confirming && (
-        <PersonalDialog
-          title={confirmTitle}
-          onClose={() => {
-            setConfirming(null);
-            setError("");
-          }}
-        >
-          <p className={page.muted}>
-            {typeof confirming === "object"
-              ? `${confirming.label} 需要重新登录。`
-              : confirming === "all"
-                ? "包括这台设备，其他浏览器也需要重新登录。"
-                : "账号的 Token 与其他设备不受影响。"}
-            账号绑定的 Token 会保留。
-          </p>
+
+      <AlertDialog
+        open={!!confirming}
+        onOpenChange={(open) => {
+          if (!open) closeConfirming();
+        }}
+      >
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>{confirmTitle}</AlertDialogTitle>
+            <AlertDialogDescription>
+              {typeof confirming === "object" && confirming !== null
+                ? `${confirming.label} 需要重新登录。`
+                : confirming === "all"
+                  ? "包括这台设备，其他浏览器也需要重新登录。"
+                  : "账号的 Token 与其他设备不受影响。"}
+              账号绑定的 Token 会保留。
+            </AlertDialogDescription>
+          </AlertDialogHeader>
           {error && (
-            <p className={page.error} role="alert">
-              {error}
-            </p>
+            <Alert variant="destructive">
+              <AlertDescription>{error}</AlertDescription>
+            </Alert>
           )}
-          <div className={page.dialogActions}>
-            <Button onClick={() => setConfirming(null)}>取消</Button>
-            <Button
-              variant="danger"
-              loading={!!busy}
+          <AlertDialogFooter>
+            <AlertDialogCancel>取消</AlertDialogCancel>
+            <AlertDialogAction
+              variant="destructive"
+              disabled={!!busy}
               onClick={() => void confirmAction()}
             >
-              <LogOut />
+              {busy ? (
+                <Spinner data-icon="inline-start" />
+              ) : (
+                <LogOut data-icon="inline-start" aria-hidden="true" />
+              )}
               {confirming === "all"
                 ? "全部退出"
                 : confirming === "logout"
                   ? "退出登录"
                   : "退出"}
-            </Button>
-          </div>
-        </PersonalDialog>
-      )}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </div>
   );
 }

@@ -1,5 +1,4 @@
 import type { Metadata } from "next";
-import "@open-folio/ui/styles.css";
 import "./globals.css";
 import { themeScript } from "@/lib/theme";
 
