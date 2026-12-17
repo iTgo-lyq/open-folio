@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import test from "node:test";
@@ -28,6 +28,8 @@ function git(cwd, args, extraEnv = {}) {
 /** Creates an isolated sandbox with bare code remote, bare doc remote, primary clone on develop, and fake `gh` shim. */
 function createFixture() {
   const baseDir = mkdtempSync(join(tmpdir(), "spectrail-e2e-"));
+  const homeDir = join(baseDir, "home");
+  const userConfigPath = join(baseDir, "user-config.json");
   const binDir = join(baseDir, "bin");
   const prStateFile = join(baseDir, "gh-prs.json");
   const prLogFile = join(baseDir, "gh-log.jsonl");
@@ -35,6 +37,7 @@ function createFixture() {
   const docRemote = join(baseDir, "doc-remote.git");
   const codeRepo = join(baseDir, "my-app");
 
+  mkdirSync(homeDir, { recursive: true });
   mkdirSync(binDir, { recursive: true });
   writeFileSync(prStateFile, JSON.stringify({}), "utf8");
   writeFileSync(prLogFile, "", "utf8");
@@ -157,6 +160,8 @@ process.exit(1);
     const cwd = opts.cwd ?? codeRepo;
     const env = {
       ...process.env,
+      HOME: homeDir,
+      SPECTRAIL_CONFIG: userConfigPath,
       PATH: `${binDir}:${process.env.PATH ?? ""}`,
       FAKE_GH_STATE: prStateFile,
       FAKE_GH_LOG: prLogFile,
@@ -186,7 +191,7 @@ process.exit(1);
 
   const cleanup = () => rmSync(baseDir, { recursive: true, force: true });
 
-  return { baseDir, codeRepo, codeRemote, docRemote, writeWorkflow, setPr, getPr, getGhLog, cli, cleanup };
+  return { baseDir, homeDir, userConfigPath, codeRepo, codeRemote, docRemote, writeWorkflow, setPr, getPr, getGhLog, cli, cleanup };
 }
 
 test("help hides hook/ci and version matches root package.json", () => {
@@ -210,10 +215,10 @@ test("help hides hook/ci and version matches root package.json", () => {
     assert.equal(ver.status, 0);
     assert.equal(ver.stdout.trim(), rootPkg.version);
 
-    // Verify ALL 29 `--help` blocks in docs/project/specs/spec-trail/cli-help.zh.md match bundled cli.mjs byte-for-byte!
+    // Verify ALL 34 `--help` blocks in docs/project/specs/spec-trail/cli-help.zh.md match bundled cli.mjs byte-for-byte!
     const helpDoc = readFileSync(join(ROOT, "docs/project/specs/spec-trail/cli-help.zh.md"), "utf8");
     const blocks = [...helpDoc.matchAll(/```text\n\$ cli ([^\n]+)\n\n([\s\S]*?)\n```/g)];
-    assert.equal(blocks.length, 29);
+    assert.equal(blocks.length, 34);
     for (const [, cmd, expected] of blocks) {
       const res = f.cli(cmd.split(/\s+/));
       assert.equal(res.status, 0, `cli ${cmd} failed`);
@@ -1226,6 +1231,134 @@ test("cli status cleanupWorktrees covers cancelled Change, archived Spike, and g
     );
     assert.equal(sMergedLocal.cleanupWorktrees.some((item) => item.id === "reuse-id"), false);
     git(docDir, ["remote", "set-url", "--push", "origin", savedDocUrl]);
+  } finally {
+    f.cleanup();
+  }
+});
+
+test("bundled skill plugin distribution, cli plugin commands, and cli status update/ignore state machine", async () => {
+  const { resolveDistributionMeta } = await import("../../../scripts/lib/build-plugin-bundle.mjs");
+  // Downstream fork MUST explicitly declare upstreamBaseVersion
+  assert.throws(
+    () => resolveDistributionMeta({ version: "1.2.0", spectrail: { origin: "internal" } }),
+    /upstreamBaseVersion/,
+  );
+  const dsMeta = resolveDistributionMeta({
+    version: "1.2.0",
+    spectrail: { origin: "internal", upstreamBaseVersion: "1.1.0" },
+  });
+  assert.equal(dsMeta.origin, "internal");
+  assert.equal(dsMeta.upstreamBaseVersion, "1.1.0");
+
+  // Verify `.agents/skills/spec-trail/plugin/` built cleanly with zero zod/ajv and compact unminified size
+  const builtPluginDir = join(ROOT, ".agents/skills/spec-trail/plugin");
+  assert.equal(existsSync(join(builtPluginDir, "meta.json")), true);
+  const serverCode = readFileSync(join(builtPluginDir, "server.mjs"), "utf8");
+  const uiCode = readFileSync(join(builtPluginDir, "ui.html"), "utf8");
+  assert.equal(serverCode.includes("zod"), false);
+  assert.equal(uiCode.includes("zod"), false);
+  const totalBytes =
+    statSync(join(builtPluginDir, "server.mjs")).size +
+    statSync(join(builtPluginDir, "ui.html")).size +
+    statSync(join(builtPluginDir, "hook.mjs")).size;
+  assert.ok(totalBytes < 200 * 1024, `expected unified plugin < 200KB, got ${(totalBytes / 1024).toFixed(1)}KB`);
+
+  const f = createFixture();
+  try {
+    // Copy real built plugin bundle into fixture repo BEFORE workflow/init to verify all 3 status return paths!
+    const repoPluginDir = join(f.codeRepo, ".agents/skills/spec-trail/plugin");
+    cpSync(builtPluginDir, repoPluginDir, { recursive: true });
+    const setRepoPluginMeta = (overrides) => {
+      const base = JSON.parse(readFileSync(join(repoPluginDir, "meta.json"), "utf8"));
+      writeFileSync(join(repoPluginDir, "meta.json"), JSON.stringify({ ...base, ...overrides }, null, 2) + "\n", "utf8");
+    };
+    setRepoPluginMeta({ origin: "internal", version: "1.0.0", upstreamBaseVersion: "1.1.0" });
+
+    // Early return path 1: missing workflow.json still runs local plugin check
+    const sMissingWf = JSON.parse(f.cli(["status", "--json"]).stdout);
+    assert.equal(sMissingWf.workflow.valid, false);
+    assert.equal(sMissingWf.plugin.state, "unconfigured");
+
+    // Early return path 2: missing .spectrail/docs still runs local plugin check
+    f.writeWorkflow();
+    const sMissingDoc = JSON.parse(f.cli(["status", "--json"]).stdout);
+    assert.equal(sMissingDoc.doc.state, "missing");
+    assert.equal(sMissingDoc.plugin.state, "unconfigured");
+
+    assert.equal(f.cli(["init"]).status, 0);
+
+    // 1. First cli status -> unconfigured prompt (no auto-probing, does not touch user config)
+    const s0 = JSON.parse(f.cli(["status", "--json"]).stdout);
+    assert.equal(s0.plugin.state, "unconfigured");
+    assert.equal(existsSync(f.userConfigPath), false);
+    assert.ok(s0.actions.some((a) => a.includes("不会自动探测宿主")));
+
+    // SPECTRAIL_SKIP_PLUGIN_CHECK=1 completely bypasses plugin check
+    const sSkip = JSON.parse(f.cli(["status", "--json"], { env: { SPECTRAIL_SKIP_PLUGIN_CHECK: "1" } }).stdout);
+    assert.equal(sSkip.plugin, null);
+
+    // 2. cli plugin disable -> silent on subsequent cli status
+    const disableRes = f.cli(["plugin", "disable", "--json"]);
+    assert.equal(disableRes.status, 0);
+    const sDisabled = JSON.parse(f.cli(["status", "--json"]).stdout);
+    assert.equal(sDisabled.plugin.state, "disabled");
+
+    // 3. cli plugin install requires explicit --hosts on first install and rejects empty --hosts ""
+    const noHosts = f.cli(["plugin", "install", "--json"]);
+    assert.equal(noHosts.status, 1);
+    assert.equal(JSON.parse(noHosts.stdout).error.code, "INVALID_ARGS");
+    const emptyHosts = f.cli(["plugin", "install", "--hosts", "", "--json"]);
+    assert.equal(emptyHosts.status, 1);
+    assert.equal(JSON.parse(emptyHosts.stdout).error.code, "INVALID_ARGS");
+
+    // Install to antigravity
+    const instRes = f.cli([
+      "plugin",
+      "install",
+      "--hosts",
+      "antigravity",
+      "--cli-priority",
+      ".agents/skills/spec-trail-internal/cli.mjs,.agents/skills/spec-trail/cli.mjs",
+      "--json",
+    ]);
+    assert.equal(instRes.status, 0, instRes.stderr || instRes.stdout);
+    const agMcp = JSON.parse(readFileSync(join(f.homeDir, ".gemini/config/plugins/spectrail-trails/mcp_config.json"), "utf8"));
+    assert.deepEqual(agMcp.mcpServers.trails.args, ["${PLUGIN_ROOT}/dist/server.mjs", "--host", "antigravity"]);
+
+    // 4. Preferred origin newer version -> cli status auto-updates!
+    setRepoPluginMeta({ origin: "internal", version: "1.1.0", upstreamBaseVersion: "1.1.0" });
+    const sAuto = JSON.parse(f.cli(["status", "--json"]).stdout);
+    assert.equal(sAuto.plugin.state, "auto-updated");
+    assert.equal(sAuto.plugin.installed.version, "1.1.0");
+
+    // 5. Upstream repo ahead of installed upstreamBaseVersion -> reminder
+    setRepoPluginMeta({ origin: "upstream", version: "1.2.0", upstreamBaseVersion: "1.2.0" });
+    const sAhead = JSON.parse(f.cli(["status", "--json"]).stdout);
+    assert.equal(sAhead.plugin.state, "upstream-ahead");
+    assert.ok(sAhead.actions.some((a) => a.includes("ignore-upstream 1.2.0")));
+
+    // 6. cli plugin ignore-upstream 1.2.0 -> silent; newer 1.3.0 -> reminds again
+    assert.equal(f.cli(["plugin", "ignore-upstream", "1.2.0", "--json"]).status, 0);
+    const sIgnored = JSON.parse(f.cli(["status", "--json"]).stdout);
+    assert.equal(sIgnored.plugin.state, "upstream-ignored");
+
+    setRepoPluginMeta({ origin: "upstream", version: "1.3.0", upstreamBaseVersion: "1.3.0" });
+    const sAhead13 = JSON.parse(f.cli(["status", "--json"]).stdout);
+    assert.equal(sAhead13.plugin.state, "upstream-ahead");
+
+    // 7. Preferred origin auto-updates to 1.2.0 -> clears ignoredUpstreamVersion
+    setRepoPluginMeta({ origin: "internal", version: "1.2.0", upstreamBaseVersion: "1.2.0" });
+    const sCleared = JSON.parse(f.cli(["status", "--json"]).stdout);
+    assert.equal(sCleared.plugin.state, "auto-updated");
+    const stPlugin = JSON.parse(f.cli(["plugin", "status", "--json"]).stdout);
+    assert.equal(stPlugin.config.ignoredUpstreamVersion, undefined);
+    assert.equal(stPlugin.config.installed.version, "1.2.0");
+
+    // 8. Corrupted user config reports config-error in cli status without overwriting
+    writeFileSync(f.userConfigPath, "{ corrupted", "utf8");
+    const sCorrupt = JSON.parse(f.cli(["status", "--json"]).stdout);
+    assert.equal(sCorrupt.plugin.state, "config-error");
+    assert.equal(readFileSync(f.userConfigPath, "utf8"), "{ corrupted");
   } finally {
     f.cleanup();
   }

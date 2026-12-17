@@ -116,6 +116,7 @@ export type ErrorCode =
   | "PLATFORM_ERROR"
   | "ROLLBACK_FAILED"
   | "LOCK_TIMEOUT"
+  | "CONFIG_ERROR"
   | "GIT_ERROR";
 
 export interface StructuredErrorPayload {

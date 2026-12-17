@@ -7,6 +7,8 @@ export * from "./store.ts";
 export * from "./scope.ts";
 export * from "./sync.ts";
 export * from "./publish.ts";
+export * from "./user-config.ts";
+export * from "./plugin-install.ts";
 export * from "./platform/types.ts";
 export * from "./platform/github.ts";
 export * from "./platform/registry.ts";

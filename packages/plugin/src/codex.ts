@@ -1,194 +1,213 @@
 import { homedir } from "node:os";
-import { existsSync, readFileSync } from "node:fs";
-import { basename, dirname, join } from "node:path";
-import { McpServer, ResourceTemplate } from "@modelcontextprotocol/sdk/server/mcp.js";
-import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
-import { ErrorCode, McpError } from "@modelcontextprotocol/sdk/types.js";
-import { registerAppResource, registerAppTool, RESOURCE_MIME_TYPE } from "@modelcontextprotocol/ext-apps/server";
-import { z } from "zod/v4";
-import { projectId, sharedProjects, type Project } from "./codex-projects.js";
-import { CLI_REL_PATH, loadLocalSnapshotItems, runCliStatus, type TrailItem } from "./trails.js";
+import { basename } from "node:path";
+import { projectId, sharedProjects, type Project } from "./codex-projects.ts";
+import { JSONRPC_INVALID_PARAMS, McpStdioError, McpStdioServer, RESOURCE_MIME_TYPE } from "./mcp-stdio.ts";
+import {
+  findSpecTrailWorkspaceBounded,
+  getPrimaryCliRelPath,
+  loadBundledUiHtml,
+  loadLocalSnapshotItems,
+  mentionOrder,
+  resolveRepoCliPath,
+  runCliStatus,
+  type TrailItem,
+} from "./trails.ts";
 
-declare const __PLUGIN_VERSION__: string;
+export function startCodexServer(version: string): void {
+  const workspace = findSpecTrailWorkspaceBounded(process.cwd());
+  const workspaceId = workspace && projectId(workspace);
+  const shared = !workspace && process.cwd() === homedir();
+  const searchTool = "search_trails";
 
-// Codex launches stdio in the thread's cwd. Never resolve a repository relative
-// to this bundle or accept a path from a search query or a resource URI.
-function findWorkspace(dir: string): string | null {
-  while (true) {
-    if (existsSync(join(dir, ".spectrail", "workflow.json"))) return dir;
-    const parent = dirname(dir);
-    if (parent === dir || existsSync(join(dir, ".git"))) return null;
-    dir = parent;
-  }
-}
-
-const workspace = findWorkspace(process.cwd());
-const workspaceId = workspace && projectId(workspace);
-const shared = !workspace && process.cwd() === homedir();
-const searchTool = "search_trails";
-const server = new McpServer(
-  { name: "spectrail-trails", title: "SpecTrail", version: __PLUGIN_VERSION__ },
-  {
-    capabilities: {
-      extensions: { "openai/mentions": { searchTool, searchHint: "项目名，未匹配时列出全部任务" } },
+  const server = new McpStdioServer(
+    { name: "spectrail-trails", title: "SpecTrail", version },
+    {
+      capabilities: {
+        extensions: { "openai/mentions": { searchTool, searchHint: "项目名，未匹配时列出全部任务" } },
+      },
     },
-  },
-);
+  );
 
-function snapshot() {
-  return workspace ? loadLocalSnapshotItems(workspace) : [];
-}
+  function snapshot() {
+    return workspace ? loadLocalSnapshotItems(workspace) : [];
+  }
 
-function mentionUri(item: TrailItem, id = workspaceId) {
-  return `spectrail://trails/${id}/${item.group}/${item.kind}/${encodeURIComponent(basename(item.relDir))}`;
-}
+  function mentionUri(item: TrailItem, id = workspaceId) {
+    return `spectrail://trails/${id}/${item.group}/${item.kind}/${encodeURIComponent(basename(item.relDir))}`;
+  }
 
-// Desktop can route mentions through its shared HOME thread even inside an
-// existing project chat. Both surfaces must respect the same host scope.
-async function mentionProjects() {
-  if (workspace && workspaceId) return [{ id: workspaceId, path: workspace, name: basename(workspace) }];
-  if (!shared) return [];
-  return (await sharedProjects(server)).projects;
-}
+  async function mentionProjects() {
+    if (workspace && workspaceId) return [{ id: workspaceId, path: workspace, name: basename(workspace) }];
+    if (!shared) return [];
+    return (await sharedProjects(server)).projects;
+  }
 
-function projectEntries(projects: Project[]) {
-  return projects.flatMap((project) => {
-    const duplicate = projects.some((p) => p.name === project.name && p.id !== project.id);
-    const label = duplicate ? project.path : project.name;
-    return loadLocalSnapshotItems(project.path).map((item) => ({ project, label, item }));
-  });
-}
+  function projectEntries(projects: Project[]) {
+    return projects.flatMap((project) => {
+      const duplicate = projects.some((p) => p.name === project.name && p.id !== project.id);
+      const label = duplicate ? project.path : project.name;
+      return loadLocalSnapshotItems(project.path).map((item) => ({ project, label, item }));
+    });
+  }
 
-function searchEntries(projects: Project[], query: string) {
-  const needle = query.trim().toLowerCase();
-  if (!needle || projects.length < 2) return projectEntries(projects);
+  function searchEntries(projects: Project[], query: string) {
+    const needle = query.trim().toLowerCase();
+    if (!needle || projects.length < 2) return projectEntries(projects);
 
-  // Read matching projects first. A project with no local tasks should not
-  // leave the composer empty when the other projects have candidates.
-  const matches = (project: Project) => project.name.toLowerCase().includes(needle);
-  const entries = projectEntries(projects.filter(matches));
-  return entries.length ? entries : projectEntries(projects.filter((project) => !matches(project)));
-}
+    const matches = (project: Project) => project.name.toLowerCase().includes(needle);
+    const entries = projectEntries(projects.filter(matches));
+    return entries.length ? entries : projectEntries(projects.filter((project) => !matches(project)));
+  }
 
-function mentionOrder(item: TrailItem) {
-  if (item.kind === "change") return item.group === "active" ? 0 : 1;
-  return item.kind === "topic" ? 2 : 3;
-}
-
-server.registerTool(
-  searchTool,
-  {
+  server.registerTool({
+    name: searchTool,
     title: "SpecTrail",
     description: "按项目名查找进行中和待合入的任务。没有匹配时列出全部可用任务。",
-    inputSchema: z.strictObject({ query: z.string() }),
+    inputSchema: {
+      type: "object",
+      properties: {
+        query: { type: "string" },
+      },
+      required: ["query"],
+      additionalProperties: false,
+    },
     annotations: { readOnlyHint: true, openWorldHint: false },
     _meta: { ui: { visibility: ["app"] } },
-  },
-  async ({ query }: { query: string }) => {
-    const entries = searchEntries(await mentionProjects(), query);
-    entries.sort((a, b) => mentionOrder(a.item) - mentionOrder(b.item));
-    const items = entries.map(({ project, label, item }) => ({
-      type: "resource_link" as const,
-      uri: mentionUri(item, project.id),
-      name: `${shared ? label + " · " : ""}${item.pillLabel} · ${item.title}`,
-      description: item.relDir,
+    handler: async (args) => {
+      const query = String(args.query);
+      const entries = searchEntries(await mentionProjects(), query);
+      entries.sort((a, b) => mentionOrder(a.item) - mentionOrder(b.item));
+      const items = entries.map(({ project, label, item }) => ({
+        type: "resource_link" as const,
+        uri: mentionUri(item, project.id),
+        name: `${shared ? label + " · " : ""}${item.pillLabel} · ${item.title}`,
+        description: item.relDir,
+        mimeType: "text/plain",
+      }));
+      return { content: [], structuredContent: { items } };
+    },
+  });
+
+  server.registerResourceTemplate(
+    {
+      uriTemplate: "spectrail://trails/{workspace}/{group}/{kind}/{directory}",
+      name: "SpecTrail 引用",
       mimeType: "text/plain",
-    }));
-    return { content: [], structuredContent: { items } };
-  },
-);
+    },
+    async (uri) => {
+      if (uri.protocol !== "spectrail:" || uri.host !== "trails") return null;
+      const parts = uri.pathname.split("/").filter(Boolean);
+      const wsId = parts[0];
+      if (!wsId) {
+        throw new McpStdioError(JSONRPC_INVALID_PARAMS, "该引用已失效或不属于当前工作区，请重新选择。");
+      }
+      const project = (await mentionProjects()).find((p) => p.id === wsId);
+      const item = project && loadLocalSnapshotItems(project.path)
+        .find((candidate) => mentionUri(candidate, project.id) === uri.href);
+      if (!item) {
+        throw new McpStdioError(JSONRPC_INVALID_PARAMS, "该引用已失效或不属于当前工作区，请重新选择。");
+      }
+      return { contents: [{ uri: uri.href, mimeType: "text/plain", text: item.attachContextText }] };
+    },
+  );
 
-server.registerResource(
-  "SpecTrail 引用",
-  new ResourceTemplate("spectrail://trails/{workspace}/{group}/{kind}/{directory}", { list: undefined }),
-  { mimeType: "text/plain" },
-  async (uri, variables) => {
-    // Resolve only the requested project, rechecking trust for shared links.
-    const project = (await mentionProjects()).find((p) => p.id === variables.workspace);
-    const item = project && loadLocalSnapshotItems(project.path)
-      .find((candidate) => mentionUri(candidate, project.id) === uri.href);
-    if (!item) throw new McpError(ErrorCode.InvalidParams, "该引用已失效或不属于当前工作区，请重新选择。");
-    return { contents: [{ uri: uri.href, mimeType: "text/plain", text: item.attachContextText }] };
-  },
-);
+  const paneUri = "ui://spectrail/pane.html";
+  server.registerResource(
+    {
+      uri: paneUri,
+      name: "SpecTrail",
+      mimeType: RESOURCE_MIME_TYPE,
+      _meta: { ui: { prefersBorder: false } },
+    },
+    () => ({
+      contents: [
+        {
+          uri: paneUri,
+          mimeType: RESOURCE_MIME_TYPE,
+          text: loadBundledUiHtml("codex", "pane"),
+        },
+      ],
+    }),
+  );
 
-const paneUri = "ui://spectrail/pane.html";
-registerAppResource(server, "SpecTrail", paneUri, { _meta: { ui: { prefersBorder: false } } }, () => ({
-  contents: [{
-    uri: paneUri,
-    mimeType: RESOURCE_MIME_TYPE,
-    text: readFileSync(new URL("./pane.html", import.meta.url), "utf8"),
-  }],
-}));
+  async function paneResult(sync: boolean) {
+    if (shared) {
+      const { projects, selected } = await sharedProjects(server);
+      const items = projectEntries(projects).map(({ project, label, item }) => ({
+        ...item,
+        key: mentionUri(item, project.id),
+        projectLabel: selected ? undefined : label,
+        pillLabel: `${label} · ${item.pillLabel}`,
+        inspectPrompt: `请先确认当前工作区是 ${project.path}，若不一致请停止并提醒我。\n${item.inspectPrompt}`,
+      }));
+      return {
+        content: [],
+        structuredContent: {
+          surface: "pane",
+          workspacePath: selected?.path ?? null,
+          workspaceName: selected?.name ?? null,
+          workspaceState: projects.length ? "preview" : "unbound",
+          items,
+          syncIssue: null,
+          autoMerged: [],
+          syncing: false,
+        },
+      };
+    }
 
-async function paneResult(sync: boolean) {
-  if (shared) {
-    const { projects, selected } = await sharedProjects(server);
-    const items = projectEntries(projects).map(({ project, label, item }) => ({
-      ...item,
-      key: mentionUri(item, project.id),
-      projectLabel: selected ? undefined : label,
-      pillLabel: `${label} · ${item.pillLabel}`,
-      inspectPrompt: `请先确认当前工作区是 ${project.path}，若不一致请停止并提醒我。\n${item.inspectPrompt}`,
-    }));
+    const resolvedCli = workspace ? resolveRepoCliPath(workspace) : null;
+    const hasCli = Boolean(resolvedCli);
+    const result =
+      workspace && hasCli && sync
+        ? await runCliStatus(workspace)
+        : {
+            items: snapshot(),
+            autoMerged: [],
+            syncIssue:
+              workspace && !hasCli
+                ? {
+                    severity: "error",
+                    title: "未找到 SpecTrail CLI，仅展示本地快照",
+                    detail: `缺少 ${getPrimaryCliRelPath()}，请确认当前仓库已接入 SpecTrail。`,
+                  }
+                : null,
+          };
     return {
       content: [],
       structuredContent: {
+        ...result,
         surface: "pane",
-        workspacePath: selected?.path ?? null,
-        workspaceName: selected?.name ?? null,
-        workspaceState: projects.length ? "preview" : "unbound",
-        items,
-        syncIssue: null,
-        autoMerged: [],
-        syncing: false,
+        workspacePath: workspace,
+        workspaceName: basename(workspace ?? process.cwd()),
+        workspaceState: workspace ? "ready" : "not_spectrail",
+        items: result.items.map((item) => ({ ...item, key: mentionUri(item) })),
+        syncing: Boolean(hasCli && !sync),
       },
     };
   }
 
-  const hasCli = workspace && existsSync(join(workspace, CLI_REL_PATH));
-  const result = workspace && hasCli && sync
-    ? await runCliStatus(workspace)
-    : {
-        items: snapshot(),
-        autoMerged: [],
-        syncIssue: workspace && !hasCli ? {
-          severity: "error",
-          title: "未找到 SpecTrail CLI，仅展示本地快照",
-          detail: `缺少 ${CLI_REL_PATH}，请确认当前仓库已接入 SpecTrail。`,
-        } : null,
-      };
-  return {
-    content: [],
-    structuredContent: {
-      ...result,
-      surface: "pane",
-      workspacePath: workspace,
-      workspaceName: basename(workspace ?? process.cwd()),
-      workspaceState: workspace ? "ready" : "not_spectrail",
-      items: result.items.map((item) => ({ ...item, key: mentionUri(item) })),
-      syncing: Boolean(hasCli && !sync),
+  server.registerTool({
+    name: "open_trails_pane",
+    title: "SpecTrail",
+    description: "在当前对话的侧面板查看进行中和待合入的任务。",
+    inputSchema: { type: "object", properties: {}, additionalProperties: false },
+    annotations: { readOnlyHint: true, openWorldHint: false },
+    _meta: {
+      ui: { resourceUri: paneUri, visibility: ["app"] },
+      "openai/ui": { entrypoints: [{ type: "thread" }] },
     },
-  };
+    handler: () => paneResult(false),
+  });
+
+  server.registerTool({
+    name: "sync_trails",
+    title: "同步 SpecTrail",
+    description: "在项目线程同步文档仓和 PR，可能写回已合入标记。新聊天草稿只读取本地快照。",
+    inputSchema: { type: "object", properties: {}, additionalProperties: false },
+    annotations: { readOnlyHint: false, destructiveHint: false },
+    _meta: { ui: { visibility: ["app"] } },
+    handler: () => paneResult(true),
+  });
+
+  server.connect();
 }
-
-registerAppTool(server, "open_trails_pane", {
-  title: "SpecTrail",
-  description: "在当前对话的侧面板查看进行中和待合入的任务。",
-  inputSchema: z.strictObject({}),
-  annotations: { readOnlyHint: true, openWorldHint: false },
-  _meta: {
-    ui: { resourceUri: paneUri, visibility: ["app"] },
-    "openai/ui": { entrypoints: [{ type: "thread" }] },
-  },
-}, () => paneResult(false));
-
-registerAppTool(server, "sync_trails", {
-  title: "同步 SpecTrail",
-  description: "在项目线程同步文档仓和 PR，可能写回已合入标记。新聊天草稿只读取本地快照。",
-  inputSchema: z.strictObject({}),
-  annotations: { readOnlyHint: false, destructiveHint: false },
-  _meta: { ui: { visibility: ["app"] } },
-}, () => paneResult(true));
-
-await server.connect(new StdioServerTransport());

@@ -9,6 +9,7 @@ import { runCi } from "./commands/ci.js";
 import { runDoc } from "./commands/doc.js";
 import { runHook } from "./commands/hook.js";
 import { runInit } from "./commands/init.js";
+import { runPlugin } from "./commands/plugin.js";
 import { runSpike } from "./commands/spike.js";
 import { runStatus } from "./commands/status.js";
 import { runTopic } from "./commands/topic.js";
@@ -16,7 +17,7 @@ import { runVersion } from "./commands/version.js";
 import type { CliRuntime, CommandOutput } from "./context.js";
 import { HELP_TEXT, TOP_HELP } from "./help.js";
 
-const GROUP_COMMANDS = new Set(["topic", "change", "spike", "doc", "hook", "ci"]);
+const GROUP_COMMANDS = new Set(["topic", "change", "spike", "doc", "plugin", "hook", "ci"]);
 
 export interface RunCliOptions {
   cwd?: string;
@@ -108,6 +109,9 @@ export async function runCli(argv: string[], options: RunCliOptions = {}): Promi
         break;
       case "doc":
         output = await runDoc(argv[1], argv.slice(2), runtime);
+        break;
+      case "plugin":
+        output = await runPlugin(argv[1], argv.slice(2), runtime);
         break;
       case "hook":
         output = await runHook(argv[1], argv.slice(2), runtime);

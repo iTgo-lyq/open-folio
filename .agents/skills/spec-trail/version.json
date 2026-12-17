@@ -1,3 +1,5 @@
 {
-  "version": "1.1.0"
+  "version": "1.2.0",
+  "origin": "upstream",
+  "upstreamBaseVersion": "1.2.0"
 }
