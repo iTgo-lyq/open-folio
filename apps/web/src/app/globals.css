@@ -1,5 +1,3 @@
-@import "@open-folio/ui/globals.css";
-/* Temporary during T2-T3 migration until Specs & Trails drop legacy .of-ui-* / --of-* */
 @import "@open-folio/ui/styles.css";
 
 @source "../";

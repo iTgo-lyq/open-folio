@@ -1,6 +1,13 @@
 "use client";
-import { createContext, useContext, useRef } from "react";
-import ReactMarkdown from "react-markdown";
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useMemo,
+  useRef,
+  type ComponentPropsWithoutRef,
+} from "react";
+import ReactMarkdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import Lightbox from "yet-another-react-lightbox";
 import Inline from "yet-another-react-lightbox/plugins/inline";
@@ -33,7 +40,7 @@ import {
   remarkHeadings,
   resolveDocumentLink,
 } from "@/lib/markdown";
-import type { DocumentRef } from "@/lib/model";
+import type { DocumentRef, Snapshot } from "@/lib/model";
 import { useWorkspace } from "./context";
 import { MermaidDiagram } from "./mermaid-diagram";
 
@@ -53,9 +60,7 @@ export function Empty({
         <EmptyTitle>{title}</EmptyTitle>
       </EmptyHeader>
       {children ? (
-        <EmptyContent className="text-[13.5px] leading-relaxed text-foreground-secondary [&_p]:m-0">
-          {children}
-        </EmptyContent>
+        <EmptyContent className="flex-col gap-3">{children}</EmptyContent>
       ) : null}
     </UiEmpty>
   );
@@ -165,6 +170,140 @@ export function DocumentImage({
   );
 }
 
+type MarkdownContextValue = {
+  document: DocumentRef;
+  allowedPrefix: string | undefined;
+  data: Snapshot | null;
+  readUrl: (path: string) => string;
+  follow: (href: string) => void;
+};
+
+const MarkdownRenderContext = createContext<MarkdownContextValue | null>(null);
+
+function MarkdownPre({
+  node,
+  children,
+  ...props
+}: ComponentPropsWithoutRef<"pre"> & {
+  node?: { children?: Array<{ type?: string; tagName?: string; properties?: { className?: unknown }; children?: Array<{ type?: string; value?: string }> }> };
+}) {
+  const code = node?.children?.[0];
+  if (
+    code?.type === "element" &&
+    code.tagName === "code" &&
+    Array.isArray(code.properties?.className) &&
+    code.properties.className.includes("language-mermaid")
+  ) {
+    const source = (code.children ?? [])
+      .map((part) => (part.type === "text" ? (part.value ?? "") : ""))
+      .join("");
+    return (
+      <MermaidDiagram
+        key={source}
+        source={source}
+        renderImage={(src) => <DocumentImage src={src} alt="Mermaid 图表" />}
+      >
+        <pre {...props}>{children}</pre>
+      </MermaidDiagram>
+    );
+  }
+  return <pre {...props}>{children}</pre>;
+}
+
+function MarkdownAnchor({
+  href,
+  children,
+}: ComponentPropsWithoutRef<"a">) {
+  const ctx = useContext(MarkdownRenderContext);
+  if (!ctx) return <a href={href}>{children}</a>;
+  const link = resolveDocumentLink(
+    ctx.document.path,
+    href ?? "",
+    ctx.allowedPrefix,
+  );
+  const content = (
+    <InsideDocumentLink.Provider value={true}>
+      {children}
+    </InsideDocumentLink.Provider>
+  );
+  return link.kind === "external" ? (
+    <a href={link.url} target="_blank" rel="noopener noreferrer">
+      {content}
+      <ArrowUpRight
+        size={11}
+        className="ml-[3px] inline align-middle"
+        aria-hidden="true"
+      />
+    </a>
+  ) : (
+    <a
+      href={href || "#"}
+      onClick={(e) => {
+        e.preventDefault();
+        ctx.follow(href ?? "");
+      }}
+    >
+      {content}
+    </a>
+  );
+}
+
+function MarkdownImage({ src, alt }: ComponentPropsWithoutRef<"img">) {
+  const ctx = useContext(MarkdownRenderContext);
+  if (!ctx) return null;
+  const link = resolveDocumentLink(
+    ctx.document.path,
+    typeof src === "string" ? src : "",
+    ctx.allowedPrefix,
+  );
+  const ref =
+    link.kind === "internal"
+      ? ctx.data?.documents.find(
+          (d) =>
+            d.path === link.path &&
+            d.source === ctx.document.source &&
+            d.branch === ctx.document.branch &&
+            d.commit === ctx.document.commit &&
+            d.kind === "image" &&
+            d.readable,
+        )
+      : undefined;
+  return ref && ctx.data ? (
+    <DocumentImage
+      alt={alt ?? ""}
+      loading="lazy"
+      src={ctx.readUrl(`assets/${ref.id}?snapshot=${ctx.data.id}`)}
+    />
+  ) : (
+    <span className="inline-block rounded-lg bg-surface-subtle px-3 py-2.5 text-xs text-muted-foreground">
+      图片未预览：{alt || "仅支持同一提交内的仓库图片"}
+    </span>
+  );
+}
+
+function MarkdownTable({
+  children,
+  ...props
+}: ComponentPropsWithoutRef<"table">) {
+  return (
+    <div className="my-4 overflow-x-auto rounded-[10px] shadow-[inset_0_0_0_0.5px_var(--input)]">
+      <table {...props}>{children}</table>
+    </div>
+  );
+}
+
+function MarkdownInput(props: ComponentPropsWithoutRef<"input">) {
+  return <input {...props} disabled />;
+}
+
+const MARKDOWN_COMPONENTS: Components = {
+  pre: MarkdownPre as Components["pre"],
+  a: MarkdownAnchor,
+  img: MarkdownImage,
+  table: MarkdownTable,
+  input: MarkdownInput,
+};
+
 export function Markdown({
   body,
   document,
@@ -180,178 +319,93 @@ export function Markdown({
   const allowedPrefix =
     document.source === "code" ? data?.specsPath : undefined;
 
-  const follow = (href: string) => {
-    const specsPrefix = data ? `${data.specsPath}/` : "";
-    const hashAt = href.indexOf("#");
-    const rawHrefPath = hashAt < 0 ? href : href.slice(0, hashAt);
-    const rawHash =
-      hashAt < 0 ? "" : decodeURIComponent(href.slice(hashAt + 1));
+  const follow = useCallback(
+    (href: string) => {
+      const specsPrefix = data ? `${data.specsPath}/` : "";
+      const hashAt = href.indexOf("#");
+      const rawHrefPath = hashAt < 0 ? href : href.slice(0, hashAt);
+      const rawHash =
+        hashAt < 0 ? "" : decodeURIComponent(href.slice(hashAt + 1));
 
-    // Support direct or ../ relative links from Trail docs pointing into code-repo specsPath
-    if (document.source === "documents" && specsPrefix && rawHrefPath) {
-      let cleaned = "";
-      try {
-        cleaned = decodeURIComponent(rawHrefPath).replace(
-          /^(?:\.\.\/)+|^\/+/,
-          "",
-        );
-      } catch {
-        cleaned = "";
-      }
-      if (cleaned.startsWith(specsPrefix)) {
-        const codeTarget = data?.documents.find(
-          (d) => d.source === "code" && d.path === cleaned,
-        );
-        if (codeTarget) {
-          if (!codeTarget.readable) {
-            notice(
-              codeTarget.diagnostics[0]?.message ?? "此文件不支持预览。",
-            );
-          } else {
-            openDocument(codeTarget.id, rawHash);
+      if (document.source === "documents" && specsPrefix && rawHrefPath) {
+        let cleaned = "";
+        try {
+          cleaned = decodeURIComponent(rawHrefPath).replace(
+            /^(?:\.\.\/)+|^\/+/,
+            "",
+          );
+        } catch {
+          cleaned = "";
+        }
+        if (cleaned.startsWith(specsPrefix)) {
+          const codeTarget = data?.documents.find(
+            (d) => d.source === "code" && d.path === cleaned,
+          );
+          if (codeTarget) {
+            if (!codeTarget.readable) {
+              notice(
+                codeTarget.diagnostics[0]?.message ?? "此文件不支持预览。",
+              );
+            } else {
+              openDocument(codeTarget.id, rawHash);
+            }
+            return;
           }
-          return;
         }
       }
-    }
 
-    const link = resolveDocumentLink(document.path, href, allowedPrefix);
-    if (link.kind !== "internal") {
-      notice("此链接不在可读取的工程文档范围内。");
-      return;
-    }
-    const target = data?.documents.find((d) => {
-      if (d.path !== link.path) return false;
-      if (specsPrefix && link.path.startsWith(specsPrefix)) {
-        return d.source === "code";
+      const link = resolveDocumentLink(document.path, href, allowedPrefix);
+      if (link.kind !== "internal") {
+        notice("此链接不在可读取的工程文档范围内。");
+        return;
       }
-      return (
-        d.source === document.source &&
-        d.branch === document.branch &&
-        d.commit === document.commit
-      );
-    });
-    if (!target) {
-      notice(`当前提交中找不到 ${link.path}`);
-      return;
-    }
-    if (target.id === document.id) {
-      const el = link.hash
-        ? prose.current?.querySelector(`#${CSS.escape(link.hash)}`)
-        : prose.current;
-      if (el) el.scrollIntoView({ block: "start" });
-      else if (link.hash) notice("当前文档中未找到该章节。");
-      nav(q.doc ? { da: link.hash || null } : { anchor: link.hash || null });
-    } else if (!target.readable) {
-      notice(target.diagnostics[0]?.message ?? "此文件不支持预览。");
-    } else {
-      openDocument(target.id, link.hash);
-    }
-  };
+      const target = data?.documents.find((d) => {
+        if (d.path !== link.path) return false;
+        if (specsPrefix && link.path.startsWith(specsPrefix)) {
+          return d.source === "code";
+        }
+        return (
+          d.source === document.source &&
+          d.branch === document.branch &&
+          d.commit === document.commit
+        );
+      });
+      if (!target) {
+        notice(`当前提交中找不到 ${link.path}`);
+        return;
+      }
+      if (target.id === document.id) {
+        const el = link.hash
+          ? prose.current?.querySelector(`#${CSS.escape(link.hash)}`)
+          : prose.current;
+        if (el) el.scrollIntoView({ block: "start" });
+        else if (link.hash) notice("当前文档中未找到该章节。");
+        nav(q.doc ? { da: link.hash || null } : { anchor: link.hash || null });
+      } else if (!target.readable) {
+        notice(target.diagnostics[0]?.message ?? "此文件不支持预览。");
+      } else {
+        openDocument(target.id, link.hash);
+      }
+    },
+    [data, document, allowedPrefix, openDocument, notice, nav, q.doc],
+  );
+
+  const contextValue = useMemo<MarkdownContextValue>(
+    () => ({ document, allowedPrefix, data, readUrl, follow }),
+    [document, allowedPrefix, data, readUrl, follow],
+  );
 
   return (
-    <div className={className} ref={prose}>
-      <ReactMarkdown
-        remarkPlugins={[remarkGfm, remarkHeadings]}
-        skipHtml
-        components={{
-          pre: ({ node, children, ...props }) => {
-            const code = node?.children[0];
-            if (
-              code?.type === "element" &&
-              code.tagName === "code" &&
-              Array.isArray(code.properties.className) &&
-              code.properties.className.includes("language-mermaid")
-            ) {
-              const source = code.children
-                .map((part) => (part.type === "text" ? part.value : ""))
-                .join("");
-              return (
-                <MermaidDiagram
-                  key={source}
-                  source={source}
-                  renderImage={(src) => (
-                    <DocumentImage src={src} alt="Mermaid 图表" />
-                  )}
-                >
-                  <pre {...props}>{children}</pre>
-                </MermaidDiagram>
-              );
-            }
-            return <pre {...props}>{children}</pre>;
-          },
-          a: ({ href, children }) => {
-            const link = resolveDocumentLink(
-              document.path,
-              href ?? "",
-              allowedPrefix,
-            );
-            const content = (
-              <InsideDocumentLink.Provider value={true}>
-                {children}
-              </InsideDocumentLink.Provider>
-            );
-            return link.kind === "external" ? (
-              <a href={link.url} target="_blank" rel="noopener noreferrer">
-                {content}
-                <ArrowUpRight
-                  size={11}
-                  className="ml-[3px] inline align-middle"
-                  aria-hidden="true"
-                />
-              </a>
-            ) : (
-              <a
-                href={href || "#"}
-                onClick={(e) => {
-                  e.preventDefault();
-                  follow(href ?? "");
-                }}
-              >
-                {content}
-              </a>
-            );
-          },
-          img: ({ src, alt }) => {
-            const link = resolveDocumentLink(
-              document.path,
-              typeof src === "string" ? src : "",
-              allowedPrefix,
-            );
-            const ref =
-              link.kind === "internal"
-                ? data?.documents.find(
-                    (d) =>
-                      d.path === link.path &&
-                      d.source === document.source &&
-                      d.branch === document.branch &&
-                      d.commit === document.commit &&
-                      d.kind === "image" &&
-                      d.readable,
-                  )
-                : undefined;
-            return ref ? (
-              <DocumentImage
-                alt={alt ?? ""}
-                loading="lazy"
-                src={readUrl(`assets/${ref.id}?snapshot=${data!.id}`)}
-              />
-            ) : (
-              <span className="inline-block rounded-lg bg-surface-subtle px-3 py-2.5 text-xs text-muted-foreground">
-                图片未预览：{alt || "仅支持同一提交内的仓库图片"}
-              </span>
-            );
-          },
-          table: ({ children, ...props }) => (
-            <div className="my-4 overflow-x-auto rounded-[10px] shadow-[inset_0_0_0_0.5px_var(--input)]">
-              <table {...props}>{children}</table>
-            </div>
-          ),
-          input: (props) => <input {...props} disabled />,
-        }}
-      >
-        {markdownWithoutFrontMatter(body)}
-      </ReactMarkdown>
-    </div>
+    <MarkdownRenderContext.Provider value={contextValue}>
+      <div className={className} ref={prose}>
+        <ReactMarkdown
+          remarkPlugins={[remarkGfm, remarkHeadings]}
+          skipHtml
+          components={MARKDOWN_COMPONENTS}
+        >
+          {markdownWithoutFrontMatter(body)}
+        </ReactMarkdown>
+      </div>
+    </MarkdownRenderContext.Provider>
   );
 }

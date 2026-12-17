@@ -2,7 +2,7 @@
 
 import { useMemo } from "react"
 import { cva, type VariantProps } from "class-variance-authority"
-import { cn } from "cn"
+import { cn } from "@open-folio/ui/lib/utils"
 
 import { Label } from "@open-folio/ui/components/ui/label"
 import { Separator } from "@open-folio/ui/components/ui/separator"

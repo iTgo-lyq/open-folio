@@ -1,7 +1,7 @@
 "use client";
 
 import { Tooltip as TooltipPrimitive } from "@base-ui/react/tooltip";
-import { cn } from "cn";
+import { cn } from "@open-folio/ui/lib/utils";
 
 function TooltipProvider({
   delay = 250,

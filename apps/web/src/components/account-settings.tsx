@@ -78,7 +78,22 @@ function SettingsBody() {
 
   const controller = useRef<AbortController | null>(null);
   const copyTrigger = useRef<HTMLElement | null>(null);
+  const openingDialog = useRef(false);
   const menuTriggers = useRef(new Map<string, HTMLButtonElement>());
+
+  const closeEditing = () => {
+    setEditing(null);
+    copyTrigger.current = null;
+    setError("");
+  };
+  const closeRemoving = () => {
+    setRemoving(null);
+    setError("");
+  };
+  const closeConfirming = () => {
+    setConfirming(null);
+    setError("");
+  };
 
   useEffect(() => {
     const c = new AbortController();
@@ -267,7 +282,7 @@ function SettingsBody() {
               >
                 Token
               </h2>
-              <p className="mt-1 mb-0 text-[13px] text-muted-foreground">
+              <p className="mt-1 mb-0 text-[13px] text-foreground-secondary">
                 随账号保存。在任何浏览器登录后都可以直接选用，不需要再次输入。
               </p>
             </div>
@@ -367,11 +382,22 @@ function SettingsBody() {
                       >
                         <MoreHorizontal aria-hidden="true" />
                       </DropdownMenuTrigger>
-                      <DropdownMenuContent aria-label="Token 操作" align="end">
+                      <DropdownMenuContent
+                        aria-label="Token 操作"
+                        align="end"
+                        finalFocus={() => {
+                          if (openingDialog.current) {
+                            openingDialog.current = false;
+                            return false;
+                          }
+                          return true;
+                        }}
+                      >
                         <DropdownMenuGroup>
                           <DropdownMenuItem
                             onClick={() => {
                               focusMenu();
+                              openingDialog.current = true;
                               setEditing(connection);
                               setLabel(connection.label);
                               setError("");
@@ -404,6 +430,7 @@ function SettingsBody() {
                             variant="destructive"
                             onClick={() => {
                               focusMenu();
+                              openingDialog.current = true;
                               setRemoving(connection);
                               setError("");
                             }}
@@ -448,7 +475,7 @@ function SettingsBody() {
               >
                 登录设备
               </h2>
-              <p className="mt-1 mb-0 text-[13px] text-muted-foreground">
+              <p className="mt-1 mb-0 text-[13px] text-foreground-secondary">
                 退出设备只结束登录，账号的 Token 会保留。
               </p>
             </div>
@@ -541,11 +568,7 @@ function SettingsBody() {
         <PersonalDialog
           title="重命名 Token"
           focusTarget={copyTrigger.current}
-          onClose={() => {
-            setEditing(null);
-            copyTrigger.current = null;
-            setError("");
-          }}
+          onClose={closeEditing}
         >
           <form
             className="flex flex-col gap-4"
@@ -568,7 +591,10 @@ function SettingsBody() {
               });
             }}
           >
-            <Field>
+            <Field
+              data-invalid={!!error || undefined}
+              data-disabled={!!busy || undefined}
+            >
               <FieldLabel htmlFor="binding-label">名称</FieldLabel>
               <Input
                 id="binding-label"
@@ -577,6 +603,7 @@ function SettingsBody() {
                 required
                 value={label}
                 disabled={!!busy}
+                aria-invalid={!!error}
                 onChange={(event) => setLabel(event.target.value)}
               />
             </Field>
@@ -589,7 +616,7 @@ function SettingsBody() {
               <Button
                 type="button"
                 variant="outline"
-                onClick={() => setEditing(null)}
+                onClick={closeEditing}
               >
                 取消
               </Button>
@@ -602,57 +629,57 @@ function SettingsBody() {
         </PersonalDialog>
       )}
 
-      {removing && (
-        <AlertDialog
-          open
-          onOpenChange={(open) => {
-            if (!open) {
-              setRemoving(null);
-              copyTrigger.current = null;
-              setError("");
-            }
+      <AlertDialog
+        open={!!removing}
+        onOpenChange={(open) => {
+          if (!open) closeRemoving();
+        }}
+      >
+        <AlertDialogContent
+          finalFocus={() => {
+            const target = copyTrigger.current;
+            copyTrigger.current = null;
+            return target ?? true;
           }}
         >
-          <AlertDialogContent finalFocus={copyTrigger}>
-            <AlertDialogHeader>
-              <AlertDialogTitle>解绑 Token？</AlertDialogTitle>
-              <AlertDialogDescription>
-                “{removing.label}”将从账号移除，所有设备停止使用此
-                Token。之后可以重新添加。
-              </AlertDialogDescription>
-            </AlertDialogHeader>
-            {error && (
-              <Alert variant="destructive">
-                <AlertDescription>{error}</AlertDescription>
-              </Alert>
-            )}
-            <AlertDialogFooter>
-              <AlertDialogCancel onClick={() => setRemoving(null)}>
-                取消
-              </AlertDialogCancel>
-              <AlertDialogAction
-                variant="destructive"
-                disabled={busy === "unbind"}
-                onClick={() =>
-                  void run("unbind", async (signal) => {
-                    const result = await api<{ session: SessionSummary }>(
-                      `/api/connections/${removing.id}`,
-                      { method: "DELETE", signal },
-                    );
-                    if (signal.aborted) return;
-                    setRemoving(null);
-                    await refresh(result.session);
-                    notice("已解绑");
-                  })
-                }
-              >
-                {busy === "unbind" && <Spinner data-icon="inline-start" />}
-                确认解绑
-              </AlertDialogAction>
-            </AlertDialogFooter>
-          </AlertDialogContent>
-        </AlertDialog>
-      )}
+          <AlertDialogHeader>
+            <AlertDialogTitle>解绑 Token？</AlertDialogTitle>
+            <AlertDialogDescription>
+              “{removing?.label ?? ""}”将从账号移除，所有设备停止使用此
+              Token。之后可以重新添加。
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          {error && (
+            <Alert variant="destructive">
+              <AlertDescription>{error}</AlertDescription>
+            </Alert>
+          )}
+          <AlertDialogFooter>
+            <AlertDialogCancel>取消</AlertDialogCancel>
+            <AlertDialogAction
+              variant="destructive"
+              disabled={busy === "unbind"}
+              onClick={() => {
+                if (!removing) return;
+                const targetId = removing.id;
+                void run("unbind", async (signal) => {
+                  const result = await api<{ session: SessionSummary }>(
+                    `/api/connections/${targetId}`,
+                    { method: "DELETE", signal },
+                  );
+                  if (signal.aborted) return;
+                  setRemoving(null);
+                  await refresh(result.session);
+                  notice("已解绑");
+                });
+              }}
+            >
+              {busy === "unbind" && <Spinner data-icon="inline-start" />}
+              确认解绑
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
 
       {manual && (
         <PersonalDialog
@@ -691,57 +718,50 @@ function SettingsBody() {
         </PersonalDialog>
       )}
 
-      {confirming && (
-        <AlertDialog
-          open
-          onOpenChange={(open) => {
-            if (!open) {
-              setConfirming(null);
-              setError("");
-            }
-          }}
-        >
-          <AlertDialogContent>
-            <AlertDialogHeader>
-              <AlertDialogTitle>{confirmTitle}</AlertDialogTitle>
-              <AlertDialogDescription>
-                {typeof confirming === "object"
-                  ? `${confirming.label} 需要重新登录。`
-                  : confirming === "all"
-                    ? "包括这台设备，其他浏览器也需要重新登录。"
-                    : "账号的 Token 与其他设备不受影响。"}
-                账号绑定的 Token 会保留。
-              </AlertDialogDescription>
-            </AlertDialogHeader>
-            {error && (
-              <Alert variant="destructive">
-                <AlertDescription>{error}</AlertDescription>
-              </Alert>
-            )}
-            <AlertDialogFooter>
-              <AlertDialogCancel onClick={() => setConfirming(null)}>
-                取消
-              </AlertDialogCancel>
-              <AlertDialogAction
-                variant="destructive"
-                disabled={!!busy}
-                onClick={() => void confirmAction()}
-              >
-                {busy ? (
-                  <Spinner data-icon="inline-start" />
-                ) : (
-                  <LogOut data-icon="inline-start" aria-hidden="true" />
-                )}
-                {confirming === "all"
-                  ? "全部退出"
-                  : confirming === "logout"
-                    ? "退出登录"
-                    : "退出"}
-              </AlertDialogAction>
-            </AlertDialogFooter>
-          </AlertDialogContent>
-        </AlertDialog>
-      )}
+      <AlertDialog
+        open={!!confirming}
+        onOpenChange={(open) => {
+          if (!open) closeConfirming();
+        }}
+      >
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>{confirmTitle}</AlertDialogTitle>
+            <AlertDialogDescription>
+              {typeof confirming === "object" && confirming !== null
+                ? `${confirming.label} 需要重新登录。`
+                : confirming === "all"
+                  ? "包括这台设备，其他浏览器也需要重新登录。"
+                  : "账号的 Token 与其他设备不受影响。"}
+              账号绑定的 Token 会保留。
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          {error && (
+            <Alert variant="destructive">
+              <AlertDescription>{error}</AlertDescription>
+            </Alert>
+          )}
+          <AlertDialogFooter>
+            <AlertDialogCancel>取消</AlertDialogCancel>
+            <AlertDialogAction
+              variant="destructive"
+              disabled={!!busy}
+              onClick={() => void confirmAction()}
+            >
+              {busy ? (
+                <Spinner data-icon="inline-start" />
+              ) : (
+                <LogOut data-icon="inline-start" aria-hidden="true" />
+              )}
+              {confirming === "all"
+                ? "全部退出"
+                : confirming === "logout"
+                  ? "退出登录"
+                  : "退出"}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </div>
   );
 }

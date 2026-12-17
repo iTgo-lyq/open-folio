@@ -125,7 +125,7 @@ export function ConnectDialog({ onClose }: { onClose: () => void }) {
     >
       <form onSubmit={submit} className="flex flex-col gap-4">
         <FieldGroup>
-          <Field>
+          <Field data-disabled={busy || undefined}>
             <FieldLabel htmlFor="binding-name">名称（可选）</FieldLabel>
             <Input
               id="binding-name"
@@ -142,7 +142,10 @@ export function ConnectDialog({ onClose }: { onClose: () => void }) {
               留空时使用平台账号名。
             </FieldDescription>
           </Field>
-          <Field data-invalid={!!error || undefined}>
+          <Field
+            data-invalid={!!error || undefined}
+            data-disabled={busy || undefined}
+          >
             <FieldLabel htmlFor="github-token">GitHub Token</FieldLabel>
             <Input
               id="github-token"
@@ -257,7 +260,10 @@ export function RepositoryCheck({
         }}
       >
         <FieldGroup>
-          <Field>
+          <Field
+            data-invalid={!!error || undefined}
+            data-disabled={busy || undefined}
+          >
             <FieldLabel htmlFor="repository-url">
               GitHub HTTPS 仓库地址
             </FieldLabel>
@@ -267,6 +273,7 @@ export function RepositoryCheck({
               disabled={busy}
               type="url"
               required
+              aria-invalid={!!error}
               value={url}
               onChange={(e) => {
                 setUrl(e.target.value);
@@ -275,12 +282,16 @@ export function RepositoryCheck({
               placeholder="https://github.com/owner/repository"
             />
           </Field>
-          <Field>
+          <Field
+            data-invalid={!!error || undefined}
+            data-disabled={busy || undefined}
+          >
             <FieldLabel htmlFor="integration-branch">集成分支</FieldLabel>
             <Input
               id="integration-branch"
               disabled={busy}
               required
+              aria-invalid={!!error}
               value={integrationBranch}
               onChange={(e) => {
                 setIntegrationBranch(e.target.value);

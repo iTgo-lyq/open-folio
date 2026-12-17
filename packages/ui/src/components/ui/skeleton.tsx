@@ -1,4 +1,4 @@
-import { cn } from "cn"
+import { cn } from "@open-folio/ui/lib/utils"
 
 function Skeleton({ className, ...props }: React.ComponentProps<"div">) {
   return (

@@ -404,7 +404,7 @@ export function PersonalHome() {
                 <summary className="cursor-pointer text-[13px] font-semibold text-foreground">
                   已停止追踪（{Object.keys(untracked).length}）
                 </summary>
-                <p className="mt-2 mb-3 text-[13px] text-muted-foreground">
+                <p className="mt-2 mb-3 text-[13px] text-foreground-secondary">
                   此选择仅影响当前 Token
                   工作台。恢复追踪后会重新检查仓库，已归档的仓库仍会隐藏。
                 </p>

@@ -1,5 +1,5 @@
 import type { SVGProps } from "react";
-import { cn } from "cn";
+import { cn } from "@open-folio/ui/lib/utils";
 
 export type BrandMarkProps = Omit<SVGProps<SVGSVGElement>, "children"> & {
   size?: number;

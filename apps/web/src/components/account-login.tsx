@@ -75,7 +75,7 @@ export function AccountLogin() {
     >
       <section
         aria-labelledby="auth-title"
-        className="w-[min(380px,100%)] rounded-[18px] bg-background px-7.5 pt-7.5 pb-6 shadow-surface max-[360px]:p-6"
+        className="w-[min(380px,100%)] rounded-3xl bg-background px-7.5 pt-7.5 pb-6 shadow-surface max-[360px]:p-6"
       >
         <BrandMark size={34} label="OpenFolio" />
         <h1
@@ -91,7 +91,10 @@ export function AccountLogin() {
         </p>
         <form onSubmit={submit} className="flex flex-col gap-4">
           <FieldGroup>
-            <Field data-invalid={!!error || undefined}>
+            <Field
+              data-invalid={!!error || undefined}
+              data-disabled={busy || undefined}
+            >
               <FieldLabel htmlFor="account-username">账号</FieldLabel>
               <Input
                 id="account-username"
@@ -107,7 +110,10 @@ export function AccountLogin() {
                 onChange={(e) => setUsername(e.target.value)}
               />
             </Field>
-            <Field data-invalid={!!error || undefined}>
+            <Field
+              data-invalid={!!error || undefined}
+              data-disabled={busy || undefined}
+            >
               <FieldLabel htmlFor="account-password">密码</FieldLabel>
               <Input
                 id="account-password"
@@ -135,7 +141,10 @@ export function AccountLogin() {
               )}
             </Field>
             {registering && (
-              <Field>
+              <Field
+                data-invalid={!!error || undefined}
+                data-disabled={busy || undefined}
+              >
                 <FieldLabel htmlFor="account-confirm">确认密码</FieldLabel>
                 <Input
                   id="account-confirm"
@@ -146,6 +155,8 @@ export function AccountLogin() {
                   required
                   maxLength={256}
                   disabled={busy}
+                  aria-invalid={!!error}
+                  aria-describedby={error ? "account-error" : undefined}
                   onChange={(e) => setConfirm(e.target.value)}
                 />
               </Field>
@@ -156,7 +167,7 @@ export function AccountLogin() {
               <AlertDescription>{displayError}</AlertDescription>
             </Alert>
           )}
-          <Button type="submit" disabled={busy} className="mt-1 w-full">
+          <Button type="submit" size="lg" disabled={busy} className="mt-1 w-full">
             {busy && <Spinner data-icon="inline-start" />}
             {registering ? "注册并登录" : "登录"}
           </Button>
@@ -168,7 +179,7 @@ export function AccountLogin() {
             variant="link"
             size="sm"
             disabled={busy}
-            className="ml-1 h-auto p-0 text-[13px] font-medium underline underline-offset-3"
+            className="ml-1 h-auto px-0"
             onClick={() => {
               setMode(registering ? "login" : "register");
               setPassword("");
