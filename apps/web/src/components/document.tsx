@@ -131,7 +131,7 @@ export function DocumentImage({
       </DialogTrigger>
       <DialogContent
         showCloseButton={false}
-        className="of-lightbox"
+        className="of-lightbox inset-0 top-0 left-0 h-dvh max-h-none w-screen max-w-none translate-x-0 translate-y-0 gap-0 overflow-hidden rounded-none bg-transparent p-0 shadow-none data-closed:zoom-out-100 data-open:zoom-in-100"
         aria-describedby={undefined}
       >
         <DialogTitle className="sr-only">{alt || "图片预览"}</DialogTitle>
@@ -160,7 +160,7 @@ export function DocumentImage({
                   />
                 }
               >
-                <X aria-hidden="true" />
+                <X className="size-5" aria-hidden="true" />
               </DialogClose>,
             ],
           }}
