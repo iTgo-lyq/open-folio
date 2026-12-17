@@ -71,6 +71,7 @@
 #       5) 聚焦的 Change 处于 execute 阶段、代码分支相对目标分支已有可比较的实际提交差异、且尚未登记 PR（提醒 cli change register-pr）
 #       6) 存在已归档但 PR 已关闭未合入的 Change
 #       7) 启用独立分支的活跃 Topic 远端 topic/<id> 缺失（提醒从最新集成分支恢复），或已有已合入批次 PR 且 topic/<id> 落后于集成分支（提醒先回同步再开下一批）
+#       8) 本地仍挂着已终结项（`merged`/`cancelled` Change 或已归档 `settled`/`dropped` Spike）的非主 worktree，且不存在同名活跃项/活跃目录、同名待合入 `archived` / `pendingMerge` 项或同名损坏 JSON（`store.errors`），提醒经用户确认后清理（当前正处于该 worktree 内运行时标记 `current: true`、`worktree: "."` 并提醒先解绑/切回主工作区）
 
 # 场景 1：正常开发态（聚焦 Change，主仓库与文档仓均已同步，已登记 PR -> 无待办行；默认不输出「近期已合入」）
 # 说明：
@@ -282,6 +283,7 @@ $ cli status token-rotate --recent --json
     { "id": "key-store", "pr": "https://github.com/org/repo/pull/98", "prState": "OPEN" }
   ],
   "autoMerged": [],
+  "cleanupWorktrees": [],
   "recentMerged": [
     { "dir": "2026-12-12-fix-auth-2", "id": "fix-auth-2", "title": "修复 Token 刷新并发竞争", "topic": null },
     { "dir": "2026-12-10-fix-auth-1", "id": "fix-auth-1", "title": "补齐登录态失效兜底跳转", "topic": null },

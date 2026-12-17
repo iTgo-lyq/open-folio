@@ -33,7 +33,7 @@ $ cli --help
 ```text
 $ cli status --help
 
-定位 .spectrail/docs 与业务仓 Specs，自动快进同步远端文档仓、轻量 fetch 代码仓当前与目标分支（均不做自动 rebase）、核查已归档待合入 Change 的 PR 状态（已合入时自动翻为 merged 并推送），并输出活跃项树与聚焦状态。
+定位 .spectrail/docs 与业务仓 Specs，自动快进同步远端文档仓、轻量 fetch 代码仓当前与目标分支（均不做自动 rebase）、核查已归档待合入 Change 的 PR 状态（已合入时自动翻为 merged 并推送）、扫描已终结的本地残留 worktree 并输出活跃项树与聚焦状态。
 
 用法:
   cli status [id] [选项]

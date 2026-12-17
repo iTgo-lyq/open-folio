@@ -34,6 +34,15 @@ export interface RecentMergedItem {
   topic: string | null;
 }
 
+export interface CleanupWorktreeItem {
+  kind: "change" | "spike";
+  id: string;
+  status: "merged" | "cancelled" | "settled" | "dropped";
+  branch: string;
+  worktree: string;
+  current: boolean;
+}
+
 export interface StatusRenderInput {
   repoInfo: CodeRepoInspection;
   workflow: WorkflowConfig;
@@ -41,6 +50,7 @@ export interface StatusRenderInput {
   store: LoadedStore;
   pendingMerge: PendingMergeItem[];
   autoMerged: string[];
+  cleanupWorktrees: CleanupWorktreeItem[];
   showRecent: boolean;
   recentMerged?: RecentMergedItem[];
   focusRecord?: FocusRecord;
@@ -277,6 +287,7 @@ export function renderMissingWorkflowOutput(
       active: null,
       pendingMerge: [],
       autoMerged: [],
+      cleanupWorktrees: [],
       focus: null,
       actions,
     },
@@ -318,6 +329,7 @@ export function renderMissingDocOutput(
       active: null,
       pendingMerge: [],
       autoMerged: [],
+      cleanupWorktrees: [],
       focus: null,
       actions,
     },
@@ -325,8 +337,19 @@ export function renderMissingDocOutput(
 }
 
 export function renderStatusOutput(input: StatusRenderInput): CommandOutput {
-  const { repoInfo, workflow, docSync, store, pendingMerge, autoMerged, showRecent, recentMerged, focusRecord, actions } =
-    input;
+  const {
+    repoInfo,
+    workflow,
+    docSync,
+    store,
+    pendingMerge,
+    autoMerged,
+    cleanupWorktrees,
+    showRecent,
+    recentMerged,
+    focusRecord,
+    actions,
+  } = input;
   const lines: string[] = [];
 
   if (docSync.remoteUpdatedTrailFiles.length > 0) {
@@ -417,6 +440,7 @@ export function renderStatusOutput(input: StatusRenderInput): CommandOutput {
     },
     pendingMerge: pendingMerge.map(({ id, pr, prState }) => ({ id, pr, prState })),
     autoMerged,
+    cleanupWorktrees,
     ...(showRecent
       ? {
           recentMerged: recentMerged ?? [],
