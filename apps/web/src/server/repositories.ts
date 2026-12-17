@@ -9,7 +9,6 @@ import type {
   Limits,
   ProjectConfig,
   PullRequestInfo,
-  Snapshot,
 } from "../lib/model.ts";
 import { dataDirectory } from "./config.ts";
 import { discovery, type Discovery } from "./discovery.ts";
@@ -19,13 +18,14 @@ import {
   type WorkspaceLease,
 } from "./personal-sessions.ts";
 import { GitReader, hash } from "./git.ts";
-import { SnapshotStore } from "./store.ts";
+import { SnapshotStore, type RefreshOutcome } from "./store.ts";
 import { AppError } from "./errors.ts";
 import { repositoryPermissions } from "./repository-permissions.ts";
 import {
   repositoryKey,
   type GitTransport,
   type RepositoryIdentity,
+  type RepositoryProvider,
   type RepositorySelector,
 } from "./providers/types.ts";
 
@@ -35,14 +35,13 @@ export interface ReadContext {
   project: ProjectConfig;
   store: SnapshotStore;
   assertRead(force?: boolean): Promise<void>;
-  refresh(limits: Limits, automatic?: boolean): Promise<Snapshot>;
+  refresh(limits: Limits, automatic?: boolean): Promise<RefreshOutcome>;
 }
 
 type ReaderFactory = (directory: string, transport: GitTransport) => GitReader;
 
 const globals = globalThis as typeof globalThis & {
-  folioRepositoriesV2?: Map<string, Repositories>;
-  folioStoresV2?: Map<string, SnapshotStore>;
+  folioRepositoriesV3?: Map<string, Repositories>;
 };
 
 export class Repositories {
@@ -76,6 +75,79 @@ export class Repositories {
       cacheIdentity,
       authorizeDocuments,
     );
+  }
+
+  private async resolveDocRepo(
+    provider: RepositoryProvider,
+    lease: WorkspaceLease,
+    docRepoUrl: string,
+    docBranch: string,
+    options: { force?: boolean; workspaceOwned?: boolean } = {},
+  ): Promise<{ identity: RepositoryIdentity; docKey: string }> {
+    const permissions = repositoryPermissions(this.sessions);
+    const parsed = provider.parseRepositoryUrl(docRepoUrl, {
+      gitRemote: true,
+    });
+    const cacheKey = `${lease.workspaceId}:${parsed.fullName.toLowerCase()}`;
+    let docIdentity = this.docRepoCache.get(cacheKey);
+    if (!docIdentity) {
+      docIdentity = await provider.resolveRepository(lease.context, parsed);
+      this.docRepoCache.set(cacheKey, docIdentity);
+    }
+    const docKey = repositoryKey(docIdentity);
+    const verified = await permissions.checkWorkspace(
+      lease,
+      docKey,
+      docIdentity,
+      {
+        force: options.force,
+        workspaceOwned: options.workspaceOwned,
+        integrationBranch: docBranch,
+      },
+    );
+    this.docRepoCache.set(cacheKey, verified);
+    return { identity: verified, docKey };
+  }
+
+  private createRepositoryReader(
+    directory: string,
+    sourceKey: string,
+    provider: RepositoryProvider,
+    owner: WorkspaceLease,
+    codeTransport: GitTransport,
+  ): GitReader {
+    const reader = this.readerFactory(directory, codeTransport);
+    reader.signal = owner.context.signal;
+    reader.openDocuments = async (docConfig, signal) => {
+      const { identity: docIdentity, docKey } = await this.resolveDocRepo(
+        provider,
+        owner,
+        docConfig.repository,
+        docConfig.branch,
+        { workspaceOwned: true },
+      );
+      const docTransport = await provider.gitTransport(
+        owner.context,
+        docIdentity,
+      );
+      const docDir = join(this.root, sourceKey, "docs.git");
+      const docReader = this.readerFactory(docDir, docTransport);
+      docReader.signal = signal;
+      return {
+        reader: docReader,
+        repositoryKey: docKey,
+        reauthorize: async () => {
+          await this.resolveDocRepo(
+            provider,
+            owner,
+            docConfig.repository,
+            docConfig.branch,
+            { force: true, workspaceOwned: true },
+          );
+        },
+      };
+    };
+    return reader;
   }
 
   async read<T>(
@@ -181,33 +253,7 @@ export class Repositories {
       await lease.assertCurrent();
     };
 
-    const resolveDocRepo = async (
-      docRepoUrl: string,
-      docBranch: string,
-      force = false,
-    ): Promise<{ identity: RepositoryIdentity; docKey: string }> => {
-      const parsed = provider.parseRepositoryUrl(docRepoUrl, {
-        gitRemote: true,
-      });
-      const cacheKey = `${lease.workspaceId}:${parsed.fullName.toLowerCase()}`;
-      let docIdentity = this.docRepoCache.get(cacheKey);
-      if (!docIdentity) {
-        docIdentity = await provider.resolveRepository(lease.context, parsed);
-        this.docRepoCache.set(cacheKey, docIdentity);
-      }
-      const docKey = repositoryKey(docIdentity);
-      const verified = await permissions.checkWorkspace(
-        lease,
-        docKey,
-        docIdentity,
-        { force, integrationBranch: docBranch },
-      );
-      this.docRepoCache.set(cacheKey, verified);
-      return { identity: verified, docKey };
-    };
-
     const sourceKey = hash(JSON.stringify([key, integrationBranch]));
-    const cacheIdentity = join(lease.workspaceId, sourceKey);
 
     const project: ProjectConfig = {
       id: key,
@@ -216,50 +262,29 @@ export class Repositories {
       integrationBranch,
     };
 
-    const codeTransport = await provider.gitTransport(lease.context, repository);
-
-    const makeReader = (directory: string): GitReader => {
-      const reader = this.readerFactory(directory, codeTransport);
-      reader.signal = lease.context.signal;
-      reader.openDocuments = async (docConfig, signal) => {
-        const { identity: docIdentity, docKey } = await resolveDocRepo(
-          docConfig.repository,
-          docConfig.branch,
-        );
-        const docTransport = await provider.gitTransport(
-          lease.context,
-          docIdentity,
-        );
-        const docDir = join(
-          this.root,
-          lease.workspaceId,
-          sourceKey,
-          "docs.git",
-        );
-        const docReader = this.readerFactory(docDir, docTransport);
-        docReader.signal = signal;
-        return {
-          reader: docReader,
-          repositoryKey: docKey,
-          reauthorize: async () => {
-            await resolveDocRepo(docConfig.repository, docConfig.branch, true);
-          },
-        };
-      };
-      return reader;
-    };
-
     const authorizeDocuments = async (source: DocumentStorageSource) => {
-      await resolveDocRepo(source.repository, source.branch);
+      await this.resolveDocRepo(
+        provider,
+        lease,
+        source.repository,
+        source.branch,
+      );
     };
 
+    // Read-only store for hot /workbench & /documents reads: no eager gitTransport construction.
     const store = this.createStore(
-      cacheIdentity,
-      (directory) => makeReader(directory),
+      sourceKey,
+      () => {
+        throw new AppError(
+          "INTERNAL_ERROR",
+          "请通过刷新入口执行仓库抓取。",
+          500,
+        );
+      },
       authorizeDocuments,
     );
 
-    const refresh = async (limits: Limits): Promise<Snapshot> => {
+    const refresh = async (limits: Limits): Promise<RefreshOutcome> => {
       await assertRead();
       const prefs = await this.sessions.repositoryPreferences(lease);
       if (prefs.untrackedRepositories?.[key]) {
@@ -277,47 +302,15 @@ export class Repositories {
           repository,
         );
         const ownerStore = this.createStore(
-          cacheIdentity,
-          (directory) => {
-            const reader = this.readerFactory(directory, ownerTransport);
-            reader.signal = owner.context.signal;
-            reader.openDocuments = async (docConfig, signal) => {
-              const parsed = provider.parseRepositoryUrl(docConfig.repository, {
-                gitRemote: true,
-              });
-              const cacheKey = `${owner.workspaceId}:${parsed.fullName.toLowerCase()}`;
-              let docIdentity = this.docRepoCache.get(cacheKey);
-              if (!docIdentity) {
-                docIdentity = await provider.resolveRepository(
-                  owner.context,
-                  parsed,
-                );
-                this.docRepoCache.set(cacheKey, docIdentity);
-              }
-              const docKey = repositoryKey(docIdentity);
-              const verified = await permissions.checkWorkspace(
-                owner,
-                docKey,
-                docIdentity,
-                { integrationBranch: docConfig.branch, workspaceOwned: true },
-              );
-              this.docRepoCache.set(cacheKey, verified);
-              const docTransport = await provider.gitTransport(
-                owner.context,
-                verified,
-              );
-              const docDir = join(
-                this.root,
-                owner.workspaceId,
-                sourceKey,
-                "docs.git",
-              );
-              const docReader = this.readerFactory(docDir, docTransport);
-              docReader.signal = signal;
-              return { reader: docReader, repositoryKey: docKey };
-            };
-            return reader;
-          },
+          sourceKey,
+          (directory) =>
+            this.createRepositoryReader(
+              directory,
+              sourceKey,
+              provider,
+              owner,
+              ownerTransport,
+            ),
           authorizeDocuments,
         );
         const outcome = await ownerStore.refresh(project, limits, {
@@ -343,7 +336,7 @@ export class Repositories {
             : undefined,
         });
         await lease.assertCurrent();
-        return outcome.snapshot;
+        return outcome;
       } finally {
         owner.release();
       }
@@ -361,8 +354,8 @@ export class Repositories {
 }
 
 export function repositories() {
-  const root = join(dataDirectory(), "repositories-v2");
-  const all = (globals.folioRepositoriesV2 ??= new Map());
+  const root = join(dataDirectory(), "repositories-v3");
+  const all = (globals.folioRepositoriesV3 ??= new Map());
   let service = all.get(root);
   if (!service) {
     service = new Repositories(root, personalSessions(), discovery());
