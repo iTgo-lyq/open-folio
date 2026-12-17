@@ -7,10 +7,7 @@
     "jsx": "react-jsx",
     "strict": true,
     "noEmit": true,
-    "skipLibCheck": true,
-    "paths": {
-      "@ui/*": ["./src/*"]
-    }
+    "skipLibCheck": true
   },
   "include": ["src", "preview", "vite.config.ts"]
 }
