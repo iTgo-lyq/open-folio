@@ -10,7 +10,7 @@ export function projectId(path: string) {
   return createHash("sha256").update(path).digest("hex").slice(0, 16);
 }
 
-interface Project {
+export interface Project {
   id: string;
   name: string;
   path: string;
