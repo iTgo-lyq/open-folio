@@ -1,6 +1,6 @@
 import * as React from "react";
 import { cva, type VariantProps } from "class-variance-authority";
-import { cn } from "cn";
+import { cn } from "@open-folio/ui/lib/utils";
 
 const alertVariants = cva(
   "group/alert relative grid w-full items-start gap-1 rounded-xl px-3.5 py-2.5 text-left text-[13.5px] leading-relaxed has-data-[slot=alert-action]:pr-20 has-[>svg]:grid-cols-[auto_1fr] has-[>svg]:gap-x-2.5 *:[svg]:row-span-2 *:[svg]:mt-0.5 *:[svg]:text-current *:[svg:not([class*='size-'])]:size-4",

@@ -17,7 +17,15 @@ import {
   Link2,
   TriangleAlert,
 } from "lucide-react";
-import { Badge, Button, type BadgeTone } from "@open-folio/ui";
+import {
+  Alert,
+  AlertDescription,
+  AlertTitle,
+} from "@open-folio/ui/components/ui/alert";
+import { Badge } from "@open-folio/ui/components/ui/badge";
+import { Button } from "@open-folio/ui/components/ui/button";
+import { cn } from "@open-folio/ui/lib/utils";
+import type { ComponentProps } from "react";
 import {
   CHANGE_STAGES,
   KIND_LABELS,
@@ -38,36 +46,37 @@ import { Reader } from "./reader";
 import { ReadingDocument } from "./reading-document";
 import { ToolbarSlot } from "./toolbar-slot";
 import { TrailCollaborators } from "./trail-collaborators";
-import styles from "./trails.module.css";
 
-function statusTone(trail: TrailRecord): BadgeTone {
+type BadgeVariant = NonNullable<ComponentProps<typeof Badge>["variant"]>;
+
+function statusVariant(trail: TrailRecord): BadgeVariant {
   if (trail.kind === "change") {
     const s = trail.state?.status;
     if (s === "merged") return "success";
     if (s === "archived") return "warning";
-    if (s === "cancelled") return "danger";
+    if (s === "cancelled") return "destructive";
     if (s === "active") return "accent";
-    return "danger";
+    return "destructive";
   }
   if (trail.kind === "topic") {
     const s = trail.state?.status;
     if (s === "archived") return "success";
-    if (s === "cancelled") return "danger";
+    if (s === "cancelled") return "destructive";
     if (s === "active") return "accent";
-    return "danger";
+    return "destructive";
   }
   const s = trail.state?.status;
   if (s === "settled") return "success";
-  if (s === "dropped") return "neutral";
+  if (s === "dropped") return "secondary";
   if (s === "active") return "warning";
-  return "danger";
+  return "destructive";
 }
 
-function prTone(state: PullRequestInfo["state"]): BadgeTone {
+function prVariant(state: PullRequestInfo["state"]): BadgeVariant {
   if (state === "merged") return "success";
   if (state === "open") return "accent";
-  if (state === "closed") return "danger";
-  return "neutral";
+  if (state === "closed") return "destructive";
+  return "secondary";
 }
 
 function PullRequestCard({
@@ -80,61 +89,76 @@ function PullRequestCard({
   onOpenEmbed?: () => void;
 }) {
   return (
-    <div className={styles.prCard}>
-      <div className={styles.prCardHead}>
-        <div className={styles.prCardTitle}>
-          <GitPullRequest size={16} aria-hidden="true" />
-          {label && <Badge>{label}</Badge>}
-          <Badge tone={prTone(pr.state)}>{prStateLabel(pr.state)}</Badge>
-          <strong>
+    <div className="flex flex-col gap-2.5 rounded-xl bg-surface-subtle p-4 shadow-[inset_0_0_0_0.5px_var(--border)]">
+      <div className="flex flex-wrap items-center justify-between gap-2.5">
+        <div className="flex min-w-0 flex-wrap items-center gap-2">
+          <GitPullRequest
+            size={16}
+            className="shrink-0 text-muted-foreground"
+            aria-hidden="true"
+          />
+          {label && <Badge variant="secondary">{label}</Badge>}
+          <Badge variant={prVariant(pr.state)}>{prStateLabel(pr.state)}</Badge>
+          <strong className="text-sm font-semibold text-foreground">
             {pr.number ? `#${pr.number} ` : ""}
             {pr.title || pr.url}
           </strong>
         </div>
-        <div className={styles.prActions}>
+        <div className="flex flex-wrap items-center gap-2">
           {pr.embedUrl && onOpenEmbed && (
-            <Button size="sm" variant="primary" onClick={onOpenEmbed}>
+            <Button size="sm" onClick={onOpenEmbed}>
               内嵌查看 Diff
             </Button>
           )}
-          <a
-            className={styles.prExternalLink}
-            href={pr.url}
-            target="_blank"
-            rel="noopener noreferrer"
+          <Button
+            size="sm"
+            variant="outline"
+            nativeButton={false}
+            render={
+              <a href={pr.url} target="_blank" rel="noopener noreferrer" />
+            }
           >
             查看 PR
-            <ArrowUpRight size={13} aria-hidden="true" />
-          </a>
-          <a
-            className={styles.prExternalLink}
-            href={pr.diffUrl}
-            target="_blank"
-            rel="noopener noreferrer"
+            <ArrowUpRight data-icon="inline-end" aria-hidden="true" />
+          </Button>
+          <Button
+            size="sm"
+            variant="outline"
+            nativeButton={false}
+            render={
+              <a href={pr.diffUrl} target="_blank" rel="noopener noreferrer" />
+            }
           >
             Files Diff
-            <ExternalLink size={13} aria-hidden="true" />
-          </a>
+            <ExternalLink data-icon="inline-end" aria-hidden="true" />
+          </Button>
         </div>
       </div>
-      <div className={styles.prCardMeta}>
+      <div className="flex flex-wrap items-center gap-2.5 text-xs text-muted-foreground">
         {pr.baseBranch && pr.headBranch && (
           <span>
-            <code>{pr.headBranch}</code> → <code>{pr.baseBranch}</code>
+            <code className="rounded-sm bg-muted px-1.5 py-0.5 text-foreground-secondary">
+              {pr.headBranch}
+            </code>{" "}
+            →{" "}
+            <code className="rounded-sm bg-muted px-1.5 py-0.5 text-foreground-secondary">
+              {pr.baseBranch}
+            </code>
           </span>
         )}
         {pr.changedFiles !== undefined && (
           <span>{pr.changedFiles} 个文件</span>
         )}
         {pr.additions !== undefined && (
-          <span className={styles.statAdd}>+{pr.additions}</span>
+          <span className="font-mono text-success">+{pr.additions}</span>
         )}
         {pr.deletions !== undefined && (
-          <span className={styles.statDel}>-{pr.deletions}</span>
+          <span className="font-mono text-destructive">-{pr.deletions}</span>
         )}
         {pr.mergedAt && (
           <span>
-            合入于 {new Date(pr.mergedAt).toLocaleString("zh-CN", { hour12: false })}
+            合入于{" "}
+            {new Date(pr.mergedAt).toLocaleString("zh-CN", { hour12: false })}
           </span>
         )}
         {pr.error && <span>（{pr.error}）</span>}
@@ -202,18 +226,31 @@ export function TrailDetail({ trailRef }: { trailRef: string }) {
   };
 
   const backToList = () =>
-    nav({ trail: null, tdoc: null, anchor: null, raw: null, doc: null, da: null });
+    nav({
+      trail: null,
+      tdoc: null,
+      anchor: null,
+      raw: null,
+      doc: null,
+      da: null,
+    });
 
   if (!data) {
-    return <Empty title="正在读取 Trail 详情…" />;
+    return (
+      <div className="min-h-0 flex-1 overflow-auto pt-[var(--bar-h)]">
+        <Empty title="正在读取 Trail 详情…" />
+      </div>
+    );
   }
 
   if (!trail) {
     return (
-      <div className={styles.page}>
+      <div className="min-h-0 flex-1 overflow-auto pt-[var(--bar-h)]">
         <Empty title="未找到对应的 Trail">
           <p>该条目可能已被删除或目录名已变更：{trailRef}</p>
-          <Button onClick={backToList}>返回 Trails 列表</Button>
+          <Button variant="outline" onClick={backToList}>
+            返回 Trails 列表
+          </Button>
         </Empty>
       </div>
     );
@@ -236,19 +273,27 @@ export function TrailDetail({ trailRef }: { trailRef: string }) {
       ? (docObj?.headings.filter((h) => h.depth > 1) ?? [])
       : [];
 
+  const paneButtonClass = (active: boolean) =>
+    cn(
+      "flex w-full items-center gap-2 rounded-lg border-0 bg-transparent px-2.5 py-[7px] text-left text-[13px] transition-colors duration-100 hover:bg-accent hover:text-foreground",
+      active
+        ? "bg-fill-selected font-medium text-foreground [&>svg]:text-primary"
+        : "text-foreground-secondary [&>svg]:text-muted-foreground",
+    );
+
   const pane = (
     <nav aria-label="Trail 材料目录">
-      <ul className={styles.paneList}>
+      <ul className="m-0 flex list-none flex-col gap-0.5 px-1 pt-1.5 pb-4">
         <li>
           <button
             type="button"
             data-nav-item=""
-            className={styles.paneItem}
+            className={paneButtonClass(activeDocKey === "__overview__")}
             aria-current={activeDocKey === "__overview__" ? "page" : undefined}
             onClick={() => nav({ tdoc: null, anchor: null, raw: null })}
           >
             <Info size={15} aria-hidden="true" />
-            <span>概览</span>
+            <span className="truncate">概览</span>
           </button>
         </li>
         {embeddablePrs.map((pr, idx) => (
@@ -256,7 +301,7 @@ export function TrailDetail({ trailRef }: { trailRef: string }) {
             <button
               type="button"
               data-nav-item=""
-              className={styles.paneItem}
+              className={paneButtonClass(activeDocKey === `__pr_embed__:${idx}`)}
               aria-current={
                 activeDocKey === `__pr_embed__:${idx}` ? "page" : undefined
               }
@@ -265,7 +310,7 @@ export function TrailDetail({ trailRef }: { trailRef: string }) {
               }
             >
               <GitPullRequest size={15} aria-hidden="true" />
-              <span>
+              <span className="truncate">
                 {embeddablePrs.length > 1
                   ? `PR 变更 ${pr.number ? `#${pr.number}` : `#${idx + 1}`}`
                   : "PR 变更"}
@@ -274,54 +319,70 @@ export function TrailDetail({ trailRef }: { trailRef: string }) {
           </li>
         ))}
         {trail.documents.length > 0 && (
-          <li className={styles.paneSectionLabel}>文档</li>
+          <li className="px-2.5 pt-3 pb-1 text-xs font-medium text-muted-foreground">
+            文档
+          </li>
         )}
         {trail.documents.map((doc) => (
           <li key={doc.relPath}>
             <button
               type="button"
               data-nav-item=""
-              className={styles.paneItem}
+              className={paneButtonClass(activeDocKey === doc.relPath)}
               aria-current={activeDocKey === doc.relPath ? "page" : undefined}
-              onClick={() => nav({ tdoc: doc.relPath, anchor: null, raw: null })}
+              onClick={() =>
+                nav({ tdoc: doc.relPath, anchor: null, raw: null })
+              }
             >
               <FileText size={15} aria-hidden="true" />
-              <span title={doc.relPath}>{doc.relPath}</span>
+              <span className="truncate" title={doc.relPath}>
+                {doc.relPath}
+              </span>
             </button>
           </li>
         ))}
         {trail.assets.length > 0 && (
           <>
-            <li className={styles.paneSectionLabel}>资源</li>
+            <li className="px-2.5 pt-3 pb-1 text-xs font-medium text-muted-foreground">
+              资源
+            </li>
             <li>
               <button
                 type="button"
                 data-nav-item=""
-                className={styles.paneItem}
-                aria-current={activeDocKey === "__assets__" ? "page" : undefined}
+                className={paneButtonClass(activeDocKey === "__assets__")}
+                aria-current={
+                  activeDocKey === "__assets__" ? "page" : undefined
+                }
                 onClick={() =>
                   nav({ tdoc: "__assets__", anchor: null, raw: null })
                 }
               >
                 <Images size={15} aria-hidden="true" />
-                <span>截图与资源 ({trail.assets.length})</span>
+                <span className="truncate">
+                  截图与资源 ({trail.assets.length})
+                </span>
               </button>
             </li>
           </>
         )}
         {trail.stateDocumentId && (
           <>
-            <li className={styles.paneSectionLabel}>元数据</li>
+            <li className="px-2.5 pt-3 pb-1 text-xs font-medium text-muted-foreground">
+              元数据
+            </li>
             <li>
               <button
                 type="button"
                 data-nav-item=""
-                className={styles.paneItem}
+                className={paneButtonClass(activeDocKey === "__state__")}
                 aria-current={activeDocKey === "__state__" ? "page" : undefined}
-                onClick={() => nav({ tdoc: "__state__", anchor: null, raw: null })}
+                onClick={() =>
+                  nav({ tdoc: "__state__", anchor: null, raw: null })
+                }
               >
                 <FileCode2 size={15} aria-hidden="true" />
-                <span>
+                <span className="truncate">
                   {trail.kind === "topic"
                     ? "topic.json"
                     : trail.kind === "spike"
@@ -350,18 +411,25 @@ export function TrailDetail({ trailRef }: { trailRef: string }) {
   return (
     <>
       <ToolbarSlot side="left">
-        <button
-          type="button"
-          className={styles.backBtn}
+        <Button
+          variant="ghost"
+          size="sm"
           onClick={backToList}
           aria-label="返回 Trails 列表"
         >
-          <ChevronLeft size={16} aria-hidden="true" />
+          <ChevronLeft data-icon="inline-start" aria-hidden="true" />
           <span>Trails</span>
-        </button>
-        <span className={styles.detailCrumb}>
-          <KindIcon size={15} aria-hidden="true" />
-          <span className={styles.detailCrumbTitle} title={trail.title}>
+        </Button>
+        <span className="inline-flex min-w-0 items-center gap-1.5">
+          <KindIcon
+            size={15}
+            className="shrink-0 text-muted-foreground"
+            aria-hidden="true"
+          />
+          <span
+            className="max-w-[340px] truncate font-medium text-foreground max-[760px]:max-w-[160px]"
+            title={trail.title}
+          >
             {trail.title}
           </span>
         </span>
@@ -388,27 +456,44 @@ export function TrailDetail({ trailRef }: { trailRef: string }) {
             trail={trail}
             onOpenTrail={openTrail}
             onOpenEmbed={openEmbedAt}
-            onOpenAssets={() => nav({ tdoc: "__assets__", anchor: null, raw: null })}
+            onOpenAssets={() =>
+              nav({ tdoc: "__assets__", anchor: null, raw: null })
+            }
           />
         ) : activeDocKey === "__assets__" ? (
-          <div className={styles.overview}>
-            <div className={styles.overviewHead}>
-              <h1>截图与资源 ({trail.assets.length})</h1>
-              <div className={styles.overviewMeta}>
-                <span>来自 <code>{trail.relDir}</code></span>
+          <div className="flex flex-col gap-5">
+            <div className="flex flex-col gap-2 border-b-[0.5px] border-border pb-4">
+              <h1 className="type-doc-h1 m-0 text-foreground">
+                截图与资源 ({trail.assets.length})
+              </h1>
+              <div className="flex flex-wrap items-center gap-2 text-[12.5px] text-muted-foreground">
+                <span>
+                  来自{" "}
+                  <code className="rounded-sm bg-muted px-1.5 py-0.5 text-xs text-foreground-secondary">
+                    {trail.relDir}
+                  </code>
+                </span>
               </div>
             </div>
-            <div className={styles.gallery}>
+            <div className="grid grid-cols-[repeat(auto-fill,minmax(220px,1fr))] gap-3.5">
               {trail.assets.map((asset) => (
-                <figure key={asset.documentId} className={styles.assetCard}>
-                  <div className={styles.assetThumb}>
+                <figure
+                  key={asset.documentId}
+                  className="m-0 flex flex-col overflow-hidden rounded-xl bg-surface-subtle shadow-[inset_0_0_0_0.5px_var(--border)]"
+                >
+                  <div className="grid aspect-4/3 place-items-center overflow-hidden bg-window p-2 [&_img]:max-h-full [&_img]:object-contain">
                     <DocumentImage
-                      src={readUrl(`assets/${asset.documentId}?snapshot=${data.id}`)}
+                      src={readUrl(
+                        `assets/${asset.documentId}?snapshot=${data.id}`,
+                      )}
                       alt={asset.relPath}
                       loading="lazy"
                     />
                   </div>
-                  <figcaption className={styles.assetCaption} title={asset.relPath}>
+                  <figcaption
+                    className="truncate border-t-[0.5px] border-border px-2.5 py-2 font-mono text-[11.5px] text-foreground-secondary"
+                    title={asset.relPath}
+                  >
                     {asset.relPath}
                   </figcaption>
                 </figure>
@@ -416,23 +501,29 @@ export function TrailDetail({ trailRef }: { trailRef: string }) {
             </div>
           </div>
         ) : activeEmbedPr && safeEmbedUrl(activeEmbedPr.embedUrl) ? (
-          <div className={styles.prIframeWrap}>
-            <div className={styles.prCardHead}>
-              <strong>
+          <div className="flex flex-col gap-3">
+            <div className="flex flex-wrap items-center justify-between gap-2.5">
+              <strong className="text-sm font-semibold text-foreground">
                 PR #{activeEmbedPr.number ?? ""} {activeEmbedPr.title ?? ""}
               </strong>
-              <a
-                className={styles.prExternalLink}
-                href={activeEmbedPr.diffUrl}
-                target="_blank"
-                rel="noopener noreferrer"
+              <Button
+                size="sm"
+                variant="outline"
+                nativeButton={false}
+                render={
+                  <a
+                    href={activeEmbedPr.diffUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                  />
+                }
               >
                 在新标签页打开
-                <ExternalLink size={13} />
-              </a>
+                <ExternalLink data-icon="inline-end" aria-hidden="true" />
+              </Button>
             </div>
             <iframe
-              className={styles.prIframe}
+              className="h-[calc(100dvh-190px)] min-h-[480px] w-full rounded-xl border border-border bg-background"
               src={safeEmbedUrl(activeEmbedPr.embedUrl)}
               sandbox="allow-scripts allow-same-origin allow-forms allow-popups"
               title={`PR ${activeEmbedPr.number ?? ""} Diff`}
@@ -462,21 +553,23 @@ function TrailOverview({
   if (!data) return null;
 
   return (
-    <div className={styles.overview}>
-      <header className={styles.overviewHead}>
-        <div className={styles.overviewBadges}>
-          <Badge>{KIND_LABELS[trail.kind]}</Badge>
-          <Badge tone={statusTone(trail)}>{trailStatusLabel(trail)}</Badge>
+    <div className="flex flex-col gap-6">
+      <header className="flex flex-col gap-2.5 border-b-[0.5px] border-border pb-4.5">
+        <div className="flex flex-wrap items-center gap-1.5">
+          <Badge variant="secondary">{KIND_LABELS[trail.kind]}</Badge>
+          <Badge variant={statusVariant(trail)}>
+            {trailStatusLabel(trail)}
+          </Badge>
           {trail.kind === "change" &&
             trail.state?.urgency &&
             trail.state.urgency !== "normal" && (
               <Badge
-                tone={
+                variant={
                   trail.state.urgency === "urgent"
-                    ? "danger"
+                    ? "destructive"
                     : trail.state.urgency === "high"
                       ? "warning"
-                      : "neutral"
+                      : "secondary"
                 }
               >
                 {URGENCY_LABELS[trail.state.urgency]}
@@ -484,30 +577,38 @@ function TrailOverview({
             )}
           {trail.kind === "change" &&
             (trail.state?.types ?? []).map((t) => (
-              <span key={t} className={styles.tag}>
+              <Badge key={t} variant="secondary">
                 {t}
-              </span>
+              </Badge>
             ))}
         </div>
-        <h1>{trail.title}</h1>
-        <div className={styles.overviewMeta}>
-          <code>{trail.id}</code>
+        <h1 className="type-doc-h1 m-0 text-foreground">{trail.title}</h1>
+        <div className="flex flex-wrap items-center gap-3 text-[12.5px] text-muted-foreground">
+          <code className="rounded-sm bg-muted px-1.5 py-0.5 text-xs text-foreground-secondary">
+            {trail.id}
+          </code>
           {trail.kind === "change" && trail.state?.branch && (
-            <span>
-              <GitBranch size={13} aria-hidden="true" />{" "}
-              <code>{trail.state.branch}</code>
+            <span className="inline-flex items-center gap-1">
+              <GitBranch size={13} aria-hidden="true" />
+              <code className="rounded-sm bg-muted px-1.5 py-0.5 text-xs text-foreground-secondary">
+                {trail.state.branch}
+              </code>
             </span>
           )}
           {trail.kind === "topic" && trail.state?.branch && (
-            <span>
-              <GitBranch size={13} aria-hidden="true" />{" "}
-              <code>{trail.state.branch}</code>
+            <span className="inline-flex items-center gap-1">
+              <GitBranch size={13} aria-hidden="true" />
+              <code className="rounded-sm bg-muted px-1.5 py-0.5 text-xs text-foreground-secondary">
+                {trail.state.branch}
+              </code>
             </span>
           )}
           {trail.kind === "spike" && trail.state?.branch && (
-            <span>
-              <GitBranch size={13} aria-hidden="true" />{" "}
-              <code>{trail.state.branch}</code>
+            <span className="inline-flex items-center gap-1">
+              <GitBranch size={13} aria-hidden="true" />
+              <code className="rounded-sm bg-muted px-1.5 py-0.5 text-xs text-foreground-secondary">
+                {trail.state.branch}
+              </code>
             </span>
           )}
           {trail.archiveDate && <span>归档于 {trail.archiveDate}</span>}
@@ -521,15 +622,15 @@ function TrailOverview({
       </header>
 
       {trail.diagnostics.length > 0 && (
-        <div className={styles.diagBox} role="status">
-          <strong>
-            <TriangleAlert size={14} aria-hidden="true" /> 来源诊断（
-            {trail.diagnostics.length}）
-          </strong>
-          {trail.diagnostics.map((d, idx) => (
-            <span key={idx}>• {d.message}</span>
-          ))}
-        </div>
+        <Alert variant="warning" role="status">
+          <TriangleAlert aria-hidden="true" />
+          <AlertTitle>来源诊断（{trail.diagnostics.length}）</AlertTitle>
+          <AlertDescription className="flex flex-col gap-0.5">
+            {trail.diagnostics.map((d, idx) => (
+              <span key={idx}>• {d.message}</span>
+            ))}
+          </AlertDescription>
+        </Alert>
       )}
 
       {trail.kind === "change" && (
@@ -561,6 +662,24 @@ function TrailOverview({
   );
 }
 
+function RelationRowButton({
+  onClick,
+  children,
+}: {
+  onClick: () => void;
+  children: React.ReactNode;
+}) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      className="-mx-2.5 flex w-[calc(100%+1.25rem)] items-center justify-between gap-2.5 rounded-[9px] border-0 bg-transparent px-2.5 py-2 text-left text-[13.5px] text-foreground transition-colors duration-120 hover:bg-accent"
+    >
+      {children}
+    </button>
+  );
+}
+
 function ChangeOverviewBody({
   change,
   onOpenTrail,
@@ -586,7 +705,6 @@ function ChangeOverviewBody({
   const childRecords = (state.children ?? []).map((cid) =>
     resolveLatestById(data.changes, cid),
   );
-  // Matches packages/core resolveDependencyStatus: active/pending takes precedence over historical merged.
   const depRecords = (state.dependsOn ?? []).map((did) => ({
     id: did,
     record: resolveLatestById(data.changes, did),
@@ -598,30 +716,46 @@ function ChangeOverviewBody({
   return (
     <>
       {(state.status === "active" || state.status === "archived") && (
-        <div className={styles.stepper} aria-label="Change 阶段进度">
-          {CHANGE_STAGES.map((stage, i) => (
-            <div
-              key={stage}
-              className={styles.step}
-              data-past={i < stageIdx || undefined}
-              data-current={i === stageIdx || undefined}
-            >
-              {i < stageIdx ? (
-                <CheckCircle2 size={15} aria-hidden="true" />
-              ) : (
-                <Circle size={15} aria-hidden="true" />
-              )}
-              <span>{STAGE_LABELS[stage]}</span>
-            </div>
-          ))}
+        <div
+          aria-label="Change 阶段进度"
+          className="grid grid-cols-4 gap-2 max-[640px]:grid-cols-2"
+        >
+          {CHANGE_STAGES.map((stage, i) => {
+            const past = i < stageIdx;
+            const current = i === stageIdx;
+            return (
+              <div
+                key={stage}
+                data-past={past || undefined}
+                data-current={current || undefined}
+                className={cn(
+                  "flex items-center gap-2 rounded-lg px-3 py-2.5 text-[12.5px]",
+                  current
+                    ? "bg-primary-soft font-semibold text-primary-text shadow-[inset_0_0_0_0.5px_var(--primary-line)]"
+                    : past
+                      ? "bg-surface-subtle text-foreground-secondary shadow-[inset_0_0_0_0.5px_var(--border)]"
+                      : "bg-surface-subtle/60 text-muted-foreground shadow-[inset_0_0_0_0.5px_var(--border)]",
+                )}
+              >
+                {past ? (
+                  <CheckCircle2 size={15} aria-hidden="true" />
+                ) : (
+                  <Circle size={15} aria-hidden="true" />
+                )}
+                <span>{STAGE_LABELS[stage]}</span>
+              </div>
+            );
+          })}
         </div>
       )}
 
       {state.status === "cancelled" && state.cancelReason && (
-        <div className={styles.infoCard}>
-          <h2>取消原因</h2>
-          <p>{state.cancelReason}</p>
-        </div>
+        <section className="flex flex-col gap-1.5 rounded-xl bg-surface-subtle p-4 shadow-[inset_0_0_0_0.5px_var(--border)]">
+          <h2 className="type-card-title m-0 text-foreground">取消原因</h2>
+          <p className="m-0 leading-relaxed text-foreground-secondary">
+            {state.cancelReason}
+          </p>
+        </section>
       )}
 
       {change.pr && (
@@ -637,27 +771,31 @@ function ChangeOverviewBody({
       )}
 
       {change.previousPrs.length > 0 && (
-        <div className={styles.infoCard}>
-          <h2>历史 PR ({change.previousPrs.length})</h2>
-          <ul className={styles.relationList}>
+        <section className="flex flex-col gap-2 border-t-[0.5px] border-border pt-5">
+          <h2 className="type-card-title m-0 text-foreground">
+            历史 PR ({change.previousPrs.length})
+          </h2>
+          <ul className="m-0 flex list-none flex-col p-0">
             {change.previousPrs.map((pr) => (
               <li key={pr.url}>
                 <a
-                  className={styles.relationItem}
                   href={pr.url}
                   target="_blank"
                   rel="noopener noreferrer"
+                  className="-mx-2.5 flex items-center justify-between gap-2.5 rounded-[9px] px-2.5 py-2 text-[13.5px] text-foreground no-underline transition-colors hover:bg-accent"
                 >
-                  <span>
+                  <span className="truncate">
                     {pr.number ? `#${pr.number} ` : ""}
                     {pr.title || pr.url}
                   </span>
-                  <Badge tone={prTone(pr.state)}>{prStateLabel(pr.state)}</Badge>
+                  <Badge variant={prVariant(pr.state)}>
+                    {prStateLabel(pr.state)}
+                  </Badge>
                 </a>
               </li>
             ))}
           </ul>
-        </div>
+        </section>
       )}
 
       {(topicRecord ||
@@ -665,129 +803,131 @@ function ChangeOverviewBody({
         childRecords.some(Boolean) ||
         depRecords.length > 0 ||
         spikeRecords.length > 0) && (
-        <div className={styles.relationsGrid}>
+        <div className="flex flex-col gap-6 border-t-[0.5px] border-border pt-5">
           {(topicRecord || parentRecord) && (
-            <div className={styles.infoCard}>
-              <h2>
-                <Link2 size={15} aria-hidden="true" /> 归属与层级
+            <section className="flex flex-col gap-1.5">
+              <h2 className="type-card-title m-0 flex items-center gap-1.5 text-foreground">
+                <Link2
+                  size={15}
+                  className="text-muted-foreground"
+                  aria-hidden="true"
+                />
+                归属与层级
               </h2>
-              <ul className={styles.relationList}>
+              <ul className="m-0 flex list-none flex-col p-0">
                 {topicRecord && (
                   <li>
-                    <button
-                      type="button"
-                      className={styles.relationItem}
-                      style={{ width: "100%" }}
+                    <RelationRowButton
                       onClick={() => onOpenTrail(topicRecord.key)}
                     >
-                      <span>Topic：{topicRecord.title}</span>
-                      <Badge tone={statusTone(topicRecord)}>
+                      <span className="truncate">
+                        Topic：{topicRecord.title}
+                      </span>
+                      <Badge variant={statusVariant(topicRecord)}>
                         {trailStatusLabel(topicRecord)}
                       </Badge>
-                    </button>
+                    </RelationRowButton>
                   </li>
                 )}
                 {parentRecord && (
                   <li>
-                    <button
-                      type="button"
-                      className={styles.relationItem}
-                      style={{ width: "100%" }}
+                    <RelationRowButton
                       onClick={() => onOpenTrail(parentRecord.key)}
                     >
-                      <span>父 Change：{parentRecord.title}</span>
-                      <Badge tone={statusTone(parentRecord)}>
+                      <span className="truncate">
+                        父 Change：{parentRecord.title}
+                      </span>
+                      <Badge variant={statusVariant(parentRecord)}>
                         {trailStatusLabel(parentRecord)}
                       </Badge>
-                    </button>
+                    </RelationRowButton>
                   </li>
                 )}
               </ul>
-            </div>
+            </section>
           )}
 
           {childRecords.some(Boolean) && (
-            <div className={styles.infoCard}>
-              <h2>子 Change ({childRecords.filter(Boolean).length})</h2>
-              <ul className={styles.relationList}>
-                {childRecords.filter((c): c is ChangeRecord => !!c).map((child) => (
-                  <li key={child.key}>
-                    <button
-                      type="button"
-                      className={styles.relationItem}
-                      style={{ width: "100%" }}
-                      onClick={() => onOpenTrail(child.key)}
-                    >
-                      <span>{child.title}</span>
-                      <Badge tone={statusTone(child)}>
-                        {trailStatusLabel(child)}
-                      </Badge>
-                    </button>
-                  </li>
-                ))}
+            <section className="flex flex-col gap-1.5">
+              <h2 className="type-card-title m-0 text-foreground">
+                子 Change ({childRecords.filter(Boolean).length})
+              </h2>
+              <ul className="m-0 flex list-none flex-col p-0">
+                {childRecords
+                  .filter((c): c is ChangeRecord => !!c)
+                  .map((child) => (
+                    <li key={child.key}>
+                      <RelationRowButton onClick={() => onOpenTrail(child.key)}>
+                        <span className="truncate">{child.title}</span>
+                        <Badge variant={statusVariant(child)}>
+                          {trailStatusLabel(child)}
+                        </Badge>
+                      </RelationRowButton>
+                    </li>
+                  ))}
               </ul>
-            </div>
+            </section>
           )}
 
           {depRecords.length > 0 && (
-            <div className={styles.infoCard}>
-              <h2>前置依赖 ({depRecords.length})</h2>
-              <ul className={styles.relationList}>
+            <section className="flex flex-col gap-1.5">
+              <h2 className="type-card-title m-0 text-foreground">
+                前置依赖 ({depRecords.length})
+              </h2>
+              <ul className="m-0 flex list-none flex-col p-0">
                 {depRecords.map(({ id, record }) => (
                   <li key={id}>
                     {record ? (
-                      <button
-                        type="button"
-                        className={styles.relationItem}
-                        style={{ width: "100%" }}
+                      <RelationRowButton
                         onClick={() => onOpenTrail(record.key)}
                       >
-                        <span>{record.title}</span>
-                        <Badge tone={statusTone(record)}>
+                        <span className="truncate">{record.title}</span>
+                        <Badge variant={statusVariant(record)}>
                           {trailStatusLabel(record)}
                         </Badge>
-                      </button>
+                      </RelationRowButton>
                     ) : (
-                      <span className={styles.relationItem}>
+                      <span className="flex items-center justify-between gap-2.5 py-2 text-[13.5px] text-foreground-secondary">
                         <span>{id}</span>
-                        <Badge tone="warning">未找到</Badge>
+                        <Badge variant="warning">未找到</Badge>
                       </span>
                     )}
                   </li>
                 ))}
               </ul>
-            </div>
+            </section>
           )}
 
           {spikeRecords.length > 0 && (
-            <div className={styles.infoCard}>
-              <h2>
-                <FlaskConical size={15} aria-hidden="true" /> 关联 Spike (
-                {spikeRecords.length})
+            <section className="flex flex-col gap-1.5">
+              <h2 className="type-card-title m-0 flex items-center gap-1.5 text-foreground">
+                <FlaskConical
+                  size={15}
+                  className="text-warning"
+                  aria-hidden="true"
+                />
+                关联 Spike ({spikeRecords.length})
               </h2>
-              <ul className={styles.relationList}>
+              <ul className="m-0 flex list-none flex-col p-0">
                 {spikeRecords.map((spike) => (
                   <li key={spike.key}>
-                    <button
-                      type="button"
-                      className={styles.relationItem}
-                      style={{ width: "100%" }}
-                      onClick={() => onOpenTrail(spike.key)}
-                    >
-                      <span>
+                    <RelationRowButton onClick={() => onOpenTrail(spike.key)}>
+                      <span className="truncate">
                         {spike.title}
                         {spike.assets.length > 0 && (
-                          <small> · {spike.assets.length} 张截图</small>
+                          <small className="ml-1 text-xs text-muted-foreground">
+                            · {spike.assets.length} 张截图
+                          </small>
                         )}
                       </span>
-                      <Badge tone={statusTone(spike)}>
+                      <Badge variant={statusVariant(spike)}>
                         {trailStatusLabel(spike)}
                       </Badge>
-                    </button>
+                    </RelationRowButton>
                   </li>
                 ))}
               </ul>
-            </div>
+            </section>
           )}
         </div>
       )}
@@ -813,90 +953,104 @@ function TopicOverviewBody({
 
   return (
     <>
-      <div className={styles.infoCard}>
-        <h2>归档里程碑</h2>
-        <p>{state.milestone}</p>
-      </div>
+      <section className="flex flex-col gap-1.5 rounded-xl bg-surface-subtle p-4 shadow-[inset_0_0_0_0.5px_var(--border)]">
+        <h2 className="type-card-title m-0 text-foreground">归档里程碑</h2>
+        <p className="m-0 leading-relaxed text-foreground-secondary">
+          {state.milestone}
+        </p>
+      </section>
 
       {state.status === "cancelled" && state.cancelReason && (
-        <div className={styles.infoCard}>
-          <h2>取消原因</h2>
-          <p>{state.cancelReason}</p>
-        </div>
+        <section className="flex flex-col gap-1.5 rounded-xl bg-surface-subtle p-4 shadow-[inset_0_0_0_0.5px_var(--border)]">
+          <h2 className="type-card-title m-0 text-foreground">取消原因</h2>
+          <p className="m-0 leading-relaxed text-foreground-secondary">
+            {state.cancelReason}
+          </p>
+        </section>
       )}
 
       {topic.prs.length > 0 && (
-        <div className={styles.sectionList}>
+        <div className="flex flex-col gap-3">
           {topic.prs.map((pr, i) => (
             <PullRequestCard
               key={pr.url}
               pr={pr}
               label={`批次 PR #${i + 1}`}
               onOpenEmbed={
-                safeEmbedUrl(pr.embedUrl) ? () => onOpenEmbed(pr.url) : undefined
+                safeEmbedUrl(pr.embedUrl)
+                  ? () => onOpenEmbed(pr.url)
+                  : undefined
               }
             />
           ))}
         </div>
       )}
 
-      <div className={styles.relationsGrid}>
-        <div className={styles.infoCard}>
-          <h2>
-            <GitPullRequest size={15} aria-hidden="true" /> 关联 Change (
-            {topicChanges.length})
+      <div className="flex flex-col gap-6 border-t-[0.5px] border-border pt-5">
+        <section className="flex flex-col gap-1.5">
+          <h2 className="type-card-title m-0 flex items-center gap-1.5 text-foreground">
+            <GitPullRequest
+              size={15}
+              className="text-muted-foreground"
+              aria-hidden="true"
+            />
+            关联 Change ({topicChanges.length})
           </h2>
           {topicChanges.length ? (
-            <ul className={styles.relationList}>
+            <ul className="m-0 flex list-none flex-col p-0">
               {topicChanges.map((c) => (
                 <li key={c.key}>
-                  <button
-                    type="button"
-                    className={styles.relationItem}
-                    style={{ width: "100%" }}
-                    onClick={() => onOpenTrail(c.key)}
-                  >
-                    <span>{c.title}</span>
-                    <Badge tone={statusTone(c)}>{trailStatusLabel(c)}</Badge>
-                  </button>
+                  <RelationRowButton onClick={() => onOpenTrail(c.key)}>
+                    <span className="truncate">{c.title}</span>
+                    <Badge variant={statusVariant(c)}>
+                      {trailStatusLabel(c)}
+                    </Badge>
+                  </RelationRowButton>
                 </li>
               ))}
             </ul>
           ) : (
-            <p>暂无关联 Change。</p>
+            <p className="m-0 text-[13px] text-muted-foreground">
+              暂无关联 Change。
+            </p>
           )}
-        </div>
+        </section>
 
-        <div className={styles.infoCard}>
-          <h2>
-            <FlaskConical size={15} aria-hidden="true" /> 关联 Spike (
-            {topicSpikes.length})
+        <section className="flex flex-col gap-1.5">
+          <h2 className="type-card-title m-0 flex items-center gap-1.5 text-foreground">
+            <FlaskConical
+              size={15}
+              className="text-warning"
+              aria-hidden="true"
+            />
+            关联 Spike ({topicSpikes.length})
           </h2>
           {topicSpikes.length ? (
-            <ul className={styles.relationList}>
+            <ul className="m-0 flex list-none flex-col p-0">
               {topicSpikes.map((s) => (
                 <li key={s.key}>
-                  <button
-                    type="button"
-                    className={styles.relationItem}
-                    style={{ width: "100%" }}
-                    onClick={() => onOpenTrail(s.key)}
-                  >
-                    <span>
+                  <RelationRowButton onClick={() => onOpenTrail(s.key)}>
+                    <span className="truncate">
                       {s.title}
                       {s.assets.length > 0 && (
-                        <small> · {s.assets.length} 张截图</small>
+                        <small className="ml-1 text-xs text-muted-foreground">
+                          · {s.assets.length} 张截图
+                        </small>
                       )}
                     </span>
-                    <Badge tone={statusTone(s)}>{trailStatusLabel(s)}</Badge>
-                  </button>
+                    <Badge variant={statusVariant(s)}>
+                      {trailStatusLabel(s)}
+                    </Badge>
+                  </RelationRowButton>
                 </li>
               ))}
             </ul>
           ) : (
-            <p>暂无关联 Spike。</p>
+            <p className="m-0 text-[13px] text-muted-foreground">
+              暂无关联 Spike。
+            </p>
           )}
-        </div>
+        </section>
       </div>
     </>
   );
@@ -928,60 +1082,63 @@ function SpikeOverviewBody({
 
   return (
     <>
-      <div className={styles.infoCard}>
-        <h2>{state.summary ? "探索结论" : "探索状态"}</h2>
-        <p>
+      <section className="flex flex-col gap-1.5 rounded-xl bg-surface-subtle p-4 shadow-[inset_0_0_0_0.5px_var(--border)]">
+        <h2 className="type-card-title m-0 text-foreground">
+          {state.summary ? "探索结论" : "探索状态"}
+        </h2>
+        <p className="m-0 leading-relaxed text-foreground-secondary">
           {state.summary ??
             "当前为探索分支（严禁直接合入集成分支）；定型后结论可沉淀至正式 Change 重新设计实现。"}
         </p>
-      </div>
+      </section>
 
       {(topicRecord || changeRecord) && (
-        <div className={styles.infoCard}>
-          <h2>
-            <Link2 size={15} aria-hidden="true" /> 关联上下文
+        <section className="flex flex-col gap-1.5 border-t-[0.5px] border-border pt-5">
+          <h2 className="type-card-title m-0 flex items-center gap-1.5 text-foreground">
+            <Link2
+              size={15}
+              className="text-muted-foreground"
+              aria-hidden="true"
+            />
+            关联上下文
           </h2>
-          <ul className={styles.relationList}>
+          <ul className="m-0 flex list-none flex-col p-0">
             {topicRecord && (
               <li>
-                <button
-                  type="button"
-                  className={styles.relationItem}
-                  style={{ width: "100%" }}
-                  onClick={() => onOpenTrail(topicRecord.key)}
-                >
-                  <span>Topic：{topicRecord.title}</span>
-                  <Badge tone={statusTone(topicRecord)}>
+                <RelationRowButton onClick={() => onOpenTrail(topicRecord.key)}>
+                  <span className="truncate">Topic：{topicRecord.title}</span>
+                  <Badge variant={statusVariant(topicRecord)}>
                     {trailStatusLabel(topicRecord)}
                   </Badge>
-                </button>
+                </RelationRowButton>
               </li>
             )}
             {changeRecord && (
               <li>
-                <button
-                  type="button"
-                  className={styles.relationItem}
-                  style={{ width: "100%" }}
+                <RelationRowButton
                   onClick={() => onOpenTrail(changeRecord.key)}
                 >
-                  <span>Change：{changeRecord.title}</span>
-                  <Badge tone={statusTone(changeRecord)}>
+                  <span className="truncate">Change：{changeRecord.title}</span>
+                  <Badge variant={statusVariant(changeRecord)}>
                     {trailStatusLabel(changeRecord)}
                   </Badge>
-                </button>
+                </RelationRowButton>
               </li>
             )}
           </ul>
-        </div>
+        </section>
       )}
 
       {spike.assets.length > 0 && (
-        <div className={styles.infoCard}>
-          <div className={styles.prCardHead}>
-            <h2>
-              <Images size={15} aria-hidden="true" /> 原型与探索截图 (
-              {spike.assets.length})
+        <section className="flex flex-col gap-3 border-t-[0.5px] border-border pt-5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h2 className="type-card-title m-0 flex items-center gap-1.5 text-foreground">
+              <Images
+                size={15}
+                className="text-muted-foreground"
+                aria-hidden="true"
+              />
+              原型与探索截图 ({spike.assets.length})
             </h2>
             {spike.assets.length > 4 && (
               <Button size="sm" variant="ghost" onClick={onOpenAssets}>
@@ -989,23 +1146,31 @@ function SpikeOverviewBody({
               </Button>
             )}
           </div>
-          <div className={styles.gallery}>
+          <div className="grid grid-cols-[repeat(auto-fill,minmax(220px,1fr))] gap-3.5">
             {spike.assets.slice(0, 6).map((asset) => (
-              <figure key={asset.documentId} className={styles.assetCard}>
-                <div className={styles.assetThumb}>
+              <figure
+                key={asset.documentId}
+                className="m-0 flex flex-col overflow-hidden rounded-xl bg-surface-subtle shadow-[inset_0_0_0_0.5px_var(--border)]"
+              >
+                <div className="grid aspect-4/3 place-items-center overflow-hidden bg-window p-2 [&_img]:max-h-full [&_img]:object-contain">
                   <DocumentImage
-                    src={readUrl(`assets/${asset.documentId}?snapshot=${snapshotId}`)}
+                    src={readUrl(
+                      `assets/${asset.documentId}?snapshot=${snapshotId}`,
+                    )}
                     alt={asset.relPath}
                     loading="lazy"
                   />
                 </div>
-                <figcaption className={styles.assetCaption} title={asset.relPath}>
+                <figcaption
+                  className="truncate border-t-[0.5px] border-border px-2.5 py-2 font-mono text-[11.5px] text-foreground-secondary"
+                  title={asset.relPath}
+                >
                   {asset.relPath}
                 </figcaption>
               </figure>
             ))}
           </div>
-        </div>
+        </section>
       )}
     </>
   );

@@ -1,41 +1,44 @@
 # @open-folio/ui
 
-OpenFolio 的基础 React 组件；开发约定直接维护在根 [AGENTS.md](../../AGENTS.md)。
+OpenFolio 共享设计系统与标准 UI 组件库，基于 **Tailwind CSS v4**、**shadcn `base-nova`（`@base-ui/react`）** 与 **Lucide** 图标构建，视觉真源维护在仓库根目录 [DESIGN.md](../../DESIGN.md)。
 
-```tsx
-import { Button, IconButton, Badge, EmptyState } from "@open-folio/ui";
-import "@open-folio/ui/styles.css";
+## 使用方式
 
-<Button variant="primary" loading={saving} onClick={save}>保存</Button>
-<IconButton aria-label="关闭" onClick={close}>×</IconButton>
-<Badge tone="success">已完成</Badge>
-<EmptyState title="还没有内容" action={<Button>刷新</Button>}>选择项目后查看。</EmptyState>
+消费方在全局样式入口引入主题样式并声明 Tailwind 扫描范围：
+
+```css
+@import "@open-folio/ui/styles.css";
+@source "../";
 ```
 
-Button 支持 default/primary/ghost/danger、loading 和原生 button 属性；IconButton 必须提供 aria-label。Badge 的 tone 为 neutral/info/accent/success/warning/danger，业务状态到颜色的映射由应用负责。EmptyState 接收 title、icon、action 和 children。
-
-包直接导出 TypeScript 源码，由消费方编译。React 使用 peer dependency；公共样式只在消费方入口导入一次，可覆盖 `--of-*` token。`pnpm --filter @open-folio/ui typecheck` 检查包类型。
-
-表单使用 `FieldGroup`、`Field`、`FieldLabel`、`FieldDescription` 组合 `Input` 或 `Textarea`。控件保留原生属性，标签通过 `htmlFor` 关联 `id`，说明通过 `aria-describedby` 关联；校验状态同时使用 Field 的 `data-invalid` 和控件的 `aria-invalid`。字段值与校验逻辑由调用方维护。
-
-## 独立预览
-
-根目录运行 `pnpm ui:dev`，在 http://127.0.0.1:10683 查看组件导航和交互。`pnpm ui:build` 生成包内 dist，无需配置或启动 OpenFolio 服务，dist 不入 Git。
-
-日常修改共享实现后更新相应示例，运行 `pnpm typecheck`、`pnpm ui:build`、`pnpm build:web` 与 `pnpm test`，再查看主应用和预览的适用状态。示例只提供参数、局部状态与 mock；公共入口不导出示例。
-
-## Card、Tabs 与组合示例
-
-新增 Card/Header/Title/Description/Action/Content/Footer、Tabs/List/Trigger/Content，以及 TabbedCard；均从包入口导入。Tabs 保留 Radix 的受控 value、defaultValue、onValueChange、orientation 和键盘操作；TabsList 支持 default/line。TabbedCard 接收带唯一 value 的 items（label、content、可选 disabled）和必填的选项组 label，也支持受控 value。
+组件按 shadcn Monorepo 子路径导入（或从 `@open-folio/ui` 根入口导入）：
 
 ```tsx
-<TabbedCard
-  label="示例视图"
-  items={[
-    { value: "preview", label: "预览", content: <Example /> },
-    { value: "code", label: "代码", content: <pre>用法</pre> },
-  ]}
-/>
+import { Button } from "@open-folio/ui/components/ui/button";
+import { Badge } from "@open-folio/ui/components/ui/badge";
+import { Spinner } from "@open-folio/ui/components/ui/spinner";
+
+<Button disabled={saving} onClick={save}>
+  {saving && <Spinner data-icon="inline-start" />}
+  保存
+</Button>
+<Badge variant="success">已合入</Badge>
 ```
 
-新增组件先运行 `npx shadcn@latest info -c packages/ui --json`，再通过 CLI dry-run/view 检查来源与差异；生成代码须适配本包 token、公共接口和相对导入，不直接覆盖已有实现。包有意使用普通 CSS，组件安装后的 Tailwind 类需要转换后才可供两个消费方共用。
+- 明暗主题通过 `<html class="dark">` 驱动，语义 Token 与排版阶梯（`type-doc-h1`、`type-page-title`、`type-section`、`type-card-title`、`type-prose`、`type-body`、`type-caption`、`type-mono`）统一定义在 `src/styles/globals.css`。
+- Base UI 组合约定：自定义触发器使用 `render` 属性（非原生按钮补充 `nativeButton={false}`）；`ToggleGroup` 使用数组值 `value={[...]}`；加载态使用 `Spinner` + `disabled`。
+
+## 新增组件
+
+```bash
+pnpm dlx shadcn@latest info -c packages/ui --json
+pnpm dlx shadcn@latest add <component> -c packages/ui
+```
+
+安装后按 `DESIGN.md` 核对圆角、发丝线、毛玻璃与语义 Token，并同步更新 `src/index.ts` 与 `preview/` Showcase。
+
+## Design System Showcase 与校验
+
+- `pnpm ui:dev`：在 `http://127.0.0.1:10683` 启动设计系统展示台（Foundations、实时 WCAG 对比度、全量组件状态矩阵、Do & Don't 与工作台配方）。
+- `pnpm ui:build`：执行 `tsc --noEmit && vite build` 校验类型与预览产物（`dist/` 不入 Git）。
+- `node .agents/skills/shadcn/scripts/showcase-coverage.mjs packages/ui/src/components/ui packages/ui/preview`：校验 Showcase 覆盖全部已安装组件。

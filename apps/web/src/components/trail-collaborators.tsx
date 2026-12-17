@@ -1,17 +1,16 @@
 "use client";
 import { useId } from "react";
 import { X } from "lucide-react";
+import { AvatarGroup } from "@open-folio/ui/components/ui/avatar";
+import { Button } from "@open-folio/ui/components/ui/button";
 import {
-  Avatar,
-  Button,
-  IconButton,
   Popover,
   PopoverClose,
   PopoverContent,
   PopoverTrigger,
-} from "@open-folio/ui";
+} from "@open-folio/ui/components/ui/popover";
 import type { TrailRecord } from "@/lib/model";
-import styles from "./trail-collaborators.module.css";
+import { NamedAvatar } from "./named-avatar";
 
 export function TrailCollaborators({ trail }: { trail: TrailRecord }) {
   const heading = useId();
@@ -20,56 +19,83 @@ export function TrailCollaborators({ trail }: { trail: TrailRecord }) {
     : trail.creator
       ? [trail.creator]
       : [];
-  if (!members.length) return <span className={styles.unknown}>—</span>;
+  if (!members.length) {
+    return <span className="text-muted-foreground">—</span>;
+  }
 
   return (
     <Popover>
-      <PopoverTrigger asChild>
-        <Button
-          variant="ghost"
-          size="sm"
-          className={styles.trigger}
-          aria-label={`查看 ${members.length} 位协作者：${trail.title}`}
-          onClick={(e) => e.stopPropagation()}
-        >
-          <span className={styles.avatars}>
-            {members.slice(0, 3).map((member, i) => (
-              <Avatar key={i} name={member.name} />
-            ))}
+      <PopoverTrigger
+        render={
+          <Button
+            variant="ghost"
+            size="sm"
+            className="h-auto min-h-8 max-w-full gap-1.5 px-1.5 py-0.5"
+            aria-label={`查看 ${members.length} 位协作者：${trail.title}`}
+            onClick={(e) => e.stopPropagation()}
+          />
+        }
+      >
+        <AvatarGroup className="shrink-0">
+          {members.slice(0, 3).map((member, i) => (
+            <NamedAvatar key={i} name={member.name} size="xs" />
+          ))}
+        </AvatarGroup>
+        {members.length > 3 ? (
+          <span className="min-w-[22px] text-[11px] font-semibold">
+            +{members.length - 3}
           </span>
-          {members.length > 3 ? (
-            <span className={styles.more}>+{members.length - 3}</span>
-          ) : members.length === 1 ? (
-            <span className={styles.name}>{members[0].name}</span>
-          ) : null}
-        </Button>
+        ) : members.length === 1 ? (
+          <span className="truncate text-xs leading-normal">
+            {members[0].name}
+          </span>
+        ) : null}
       </PopoverTrigger>
       <PopoverContent
         align="end"
-        className={styles.popover}
+        className="w-[312px] max-w-[calc(100vw-40px)] gap-0 p-3"
         aria-labelledby={heading}
         onClick={(e) => e.stopPropagation()}
       >
-        <div className={styles.heading}>
-          <strong id={heading}>
-            协作者 <span>{members.length}</span>
+        <div className="flex items-center justify-between gap-3">
+          <strong id={heading} className="text-[13.5px] font-semibold">
+            协作者{" "}
+            <span className="text-xs font-normal text-muted-foreground">
+              {members.length}
+            </span>
           </strong>
-          <PopoverClose asChild>
-            <IconButton aria-label="关闭协作者">
-              <X />
-            </IconButton>
+          <PopoverClose
+            render={
+              <Button variant="ghost" size="icon-sm" aria-label="关闭协作者" />
+            }
+          >
+            <X aria-hidden="true" />
           </PopoverClose>
         </div>
-        <p className={styles.note}>创建者排第一，其余为参与推进的成员</p>
-        <ul className={styles.members} aria-label="完整协作者名单">
+        <p className="mt-1 mb-3 text-xs text-muted-foreground">
+          创建者排第一，其余为参与推进的成员
+        </p>
+        <ul
+          aria-label="完整协作者名单"
+          className="m-0 max-h-[min(296px,calc(var(--available-height,400px)-100px))] list-none overflow-y-auto overscroll-contain p-0"
+        >
           {members.map((member, i) => (
-            <li key={i}>
-              <Avatar name={member.name} />
-              <span className={styles.identity}>
-                <strong>{member.name}</strong>
-                {member.login && <small>@{member.login}</small>}
+            <li
+              key={i}
+              className="flex items-center gap-2.5 border-t-[0.5px] border-border px-0.5 py-2.5"
+            >
+              <NamedAvatar name={member.name} size="sm" />
+              <span className="min-w-0 flex-1 break-words">
+                <strong className="block text-[13px] font-medium">
+                  {member.name}
+                </strong>
+                {member.login && (
+                  <small className="block text-[11px] text-muted-foreground">
+                    @{member.login}
+                  </small>
+                )}
               </span>
-              <span className={styles.role}>
+              <span className="text-[11px] whitespace-nowrap text-foreground-secondary">
                 {i === 0 && trail.creator ? "创建者" : "参与推进"}
               </span>
             </li>

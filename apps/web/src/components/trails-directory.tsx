@@ -17,23 +17,28 @@ import {
   User,
   X,
 } from "lucide-react";
+import { Alert, AlertDescription } from "@open-folio/ui/components/ui/alert";
+import { Badge } from "@open-folio/ui/components/ui/badge";
+import { Button } from "@open-folio/ui/components/ui/button";
 import {
-  Badge,
-  Button,
-  Menu,
-  MenuCheckboxItem,
-  MenuContent,
-  MenuLabel,
-  MenuRadioGroup,
-  MenuRadioItem,
-  MenuSeparator,
-  MenuTrigger,
-  SegmentedControl,
-  Tabs,
-  TabsList,
-  TabsTrigger,
-  type BadgeTone,
-} from "@open-folio/ui";
+  DropdownMenu,
+  DropdownMenuCheckboxItem,
+  DropdownMenuContent,
+  DropdownMenuGroup,
+  DropdownMenuLabel,
+  DropdownMenuRadioGroup,
+  DropdownMenuRadioItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@open-folio/ui/components/ui/dropdown-menu";
+import { Tabs, TabsList, TabsTrigger } from "@open-folio/ui/components/ui/tabs";
+import { Toggle } from "@open-folio/ui/components/ui/toggle";
+import {
+  ToggleGroup,
+  ToggleGroupItem,
+} from "@open-folio/ui/components/ui/toggle-group";
+import { cn } from "@open-folio/ui/lib/utils";
+import type { ComponentProps } from "react";
 import {
   CHANGE_STAGES,
   KIND_LABELS,
@@ -66,84 +71,110 @@ import { useWorkspace } from "./context";
 import { Empty } from "./document";
 import { TrailCollaborators } from "./trail-collaborators";
 import { useMediaQuery } from "./use-media";
-import styles from "./trails.module.css";
 
-function urgencyTone(u: Urgency): BadgeTone {
-  if (u === "urgent") return "danger";
+type BadgeVariant = NonNullable<ComponentProps<typeof Badge>["variant"]>;
+
+function urgencyVariant(u: Urgency): BadgeVariant {
+  if (u === "urgent") return "destructive";
   if (u === "high") return "warning";
-  return "neutral";
+  return "secondary";
 }
 
-function statusTone(trail: TrailRecord): BadgeTone {
+function statusVariant(trail: TrailRecord): BadgeVariant {
   if (trail.kind === "change") {
     const s = trail.state?.status;
     if (s === "merged") return "success";
     if (s === "archived") return "warning";
-    if (s === "cancelled") return "danger";
+    if (s === "cancelled") return "destructive";
     if (s === "active") return "accent";
-    return "danger";
+    return "destructive";
   }
   if (trail.kind === "topic") {
     const s = trail.state?.status;
     if (s === "archived") return "success";
-    if (s === "cancelled") return "danger";
+    if (s === "cancelled") return "destructive";
     if (s === "active") return "accent";
-    return "danger";
+    return "destructive";
   }
   const s = trail.state?.status;
   if (s === "settled") return "success";
-  if (s === "dropped") return "neutral";
+  if (s === "dropped") return "secondary";
   if (s === "active") return "warning";
-  return "danger";
+  return "destructive";
 }
 
 function PrPill({ pr }: { pr: PullRequestInfo }) {
+  const variant: BadgeVariant =
+    pr.state === "merged"
+      ? "success"
+      : pr.state === "open"
+        ? "accent"
+        : pr.state === "closed"
+          ? "destructive"
+          : "secondary";
+
   return (
-    <a
-      className={styles.prPill}
-      data-state={pr.state}
-      href={pr.url}
-      target="_blank"
-      rel="noopener noreferrer"
-      title={pr.title || pr.url}
-      onClick={(e) => e.stopPropagation()}
+    <Badge
+      variant={variant}
+      className="font-mono"
+      render={
+        <a
+          href={pr.url}
+          target="_blank"
+          rel="noopener noreferrer"
+          title={pr.title || pr.url}
+          onClick={(e) => e.stopPropagation()}
+        />
+      }
     >
-      <GitPullRequest size={12} aria-hidden="true" />
+      <GitPullRequest aria-hidden="true" />
       <span>{pr.number ? `#${pr.number}` : "PR"}</span>
       <span>{prStateLabel(pr.state)}</span>
-      <ArrowUpRight size={11} aria-hidden="true" />
-    </a>
+      <ArrowUpRight aria-hidden="true" />
+    </Badge>
   );
 }
 
 function StageDots({ change }: { change: ChangeRecord }) {
   const state = change.state;
-  if (!state) return <Badge tone="danger">状态异常</Badge>;
+  if (!state) return <Badge variant="destructive">状态异常</Badge>;
   if (state.status === "archived") {
     return (
-      <span className={styles.stageDots}>
-        <span className={styles.dots} aria-hidden="true">
+      <span className="inline-flex items-center gap-1.5 text-xs whitespace-nowrap text-foreground-secondary">
+        <span className="inline-flex items-center gap-[3px]" aria-hidden="true">
           {CHANGE_STAGES.map((st, idx) => (
             <i
               key={st}
-              data-past={idx < 3 || undefined}
-              data-current={idx === 3 || undefined}
+              className={cn(
+                "block size-1.5 rounded-full",
+                idx === 3
+                  ? "scale-[1.18] bg-primary"
+                  : idx < 3
+                    ? "bg-primary opacity-45"
+                    : "bg-input",
+              )}
             />
           ))}
         </span>
-        <Badge tone="warning">待合入</Badge>
+        <Badge variant="warning">待合入</Badge>
       </span>
     );
   }
   const currentIdx = CHANGE_STAGES.indexOf(state.stage);
   return (
-    <span className={styles.stageDots}>
-      <span className={styles.dots} aria-hidden="true">
+    <span className="inline-flex items-center gap-1.5 text-xs whitespace-nowrap text-foreground-secondary">
+      <span className="inline-flex items-center gap-[3px]" aria-hidden="true">
         {CHANGE_STAGES.map((st, idx) => (
           <i
             key={st}
-            data-past={idx < currentIdx || undefined}
-            data-current={idx === currentIdx || undefined}
+            className={cn(
+              "block size-1.5 rounded-full",
+              idx === currentIdx
+                ? "scale-[1.18] bg-primary"
+                : idx < currentIdx
+                  ? "bg-primary opacity-45"
+                  : "bg-input",
+            )}
           />
         ))}
       </span>
@@ -190,66 +221,79 @@ function ChangeRow({
   return (
     <>
       <div
-        className={styles.row}
-        style={depth > 0 ? { paddingLeft: 16 + depth * 22 } : undefined}
+        style={depth > 0 ? { paddingLeft: 10 + depth * 22 } : undefined}
+        className="-mx-2.5 flex flex-wrap items-center gap-3 rounded-[10px] border-b-[0.5px] border-border px-2.5 py-2.5 transition-colors duration-120 last:border-b-0 hover:bg-accent"
       >
-        <div className={styles.rowMain}>
-          <div className={styles.rowTitleLine}>
+        <div className="flex min-w-0 flex-1 flex-col gap-1">
+          <div className="flex min-w-0 flex-wrap items-center gap-1.5">
             {depth > 0 && (
-              <span className={styles.treeBranch} aria-hidden="true">
+              <span
+                className="mr-0.5 inline-flex items-center text-foreground-subtle"
+                aria-hidden="true"
+              >
                 <CornerDownRight size={13} />
               </span>
             )}
             <a
-              className={styles.rowLink}
               href={trailHref(q, change.key)}
               onClick={(e) => handleTrailClick(e, change.key, onOpenTrail)}
+              className="text-[13.5px] leading-snug font-medium text-foreground no-underline hover:text-primary-text"
             >
               {change.title}
             </a>
-            <span className={styles.rowId}>{change.id}</span>
+            <span className="font-mono text-[11.5px] text-muted-foreground">
+              {change.id}
+            </span>
             {state?.urgency && state.urgency !== "normal" && (
-              <Badge tone={urgencyTone(state.urgency)}>
+              <Badge variant={urgencyVariant(state.urgency)}>
                 {URGENCY_LABELS[state.urgency]}
               </Badge>
             )}
             {(state?.types ?? []).map((t) => (
-              <span key={t} className={styles.tag}>
+              <Badge key={t} variant="secondary">
                 {t}
-              </span>
+              </Badge>
             ))}
             {hasError && (
-              <Badge tone="danger">
-                <TriangleAlert size={11} /> 诊断
+              <Badge variant="destructive">
+                <TriangleAlert aria-hidden="true" />
+                诊断
               </Badge>
             )}
           </div>
           {(attachedSpikes.length > 0 ||
             (state?.dependsOn && state.dependsOn.length > 0)) && (
-            <div className={styles.rowSubLine}>
+            <div className="flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
               {state?.dependsOn && state.dependsOn.length > 0 && (
                 <span>依赖：{state.dependsOn.join("、")}</span>
               )}
               {attachedSpikes.map((spike) => (
-                <a
+                <Badge
                   key={spike.key}
-                  className={styles.spikePill}
-                  href={trailHref(q, spike.key)}
-                  onClick={(e) => handleTrailClick(e, spike.key, onOpenTrail)}
+                  variant="warning"
+                  render={
+                    <a
+                      href={trailHref(q, spike.key)}
+                      onClick={(e) =>
+                        handleTrailClick(e, spike.key, onOpenTrail)
+                      }
+                    />
+                  }
                 >
-                  <FlaskConical size={11} aria-hidden="true" />
+                  <FlaskConical aria-hidden="true" />
                   <span>{spike.title}</span>
                   {spike.assets.length > 0 && (
-                    <span>
-                      <Images size={11} aria-hidden="true" /> {spike.assets.length}
+                    <span className="inline-flex items-center gap-0.5">
+                      <Images className="size-3" aria-hidden="true" />{" "}
+                      {spike.assets.length}
                     </span>
                   )}
-                </a>
+                </Badge>
               ))}
             </div>
           )}
         </div>
-        <div className={styles.rowRight}>
+        <div className="flex shrink-0 items-center gap-3">
           {change.pr && <PrPill pr={change.pr} />}
           <StageDots change={change} />
           <TrailCollaborators trail={change} />
@@ -277,33 +321,45 @@ function SpikeRow({
   onOpenTrail: (key: string) => void;
 }) {
   return (
-    <div className={styles.row}>
-      <div className={styles.rowMain}>
-        <div className={styles.rowTitleLine}>
-          <FlaskConical size={14} aria-hidden="true" />
+    <div className="-mx-2.5 flex flex-wrap items-center gap-3 rounded-[10px] border-b-[0.5px] border-border px-2.5 py-2.5 transition-colors duration-120 last:border-b-0 hover:bg-accent">
+      <div className="flex min-w-0 flex-1 flex-col gap-1">
+        <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+          <FlaskConical
+            size={14}
+            className="shrink-0 text-warning"
+            aria-hidden="true"
+          />
           <a
-            className={styles.rowLink}
             href={trailHref(q, spike.key)}
             onClick={(e) => handleTrailClick(e, spike.key, onOpenTrail)}
+            className="text-[13.5px] leading-snug font-medium text-foreground no-underline hover:text-primary-text"
           >
             {spike.title}
           </a>
-          <span className={styles.rowId}>{spike.id}</span>
-          <Badge tone={statusTone(spike)}>{trailStatusLabel(spike)}</Badge>
+          <span className="font-mono text-[11.5px] text-muted-foreground">
+            {spike.id}
+          </span>
+          <Badge variant={statusVariant(spike)}>
+            {trailStatusLabel(spike)}
+          </Badge>
           {spike.assets.length > 0 && (
-            <span className={styles.tag}>
-              <Images size={11} aria-hidden="true" /> {spike.assets.length} 张截图
-            </span>
+            <Badge variant="secondary">
+              <Images aria-hidden="true" />
+              {spike.assets.length} 张截图
+            </Badge>
           )}
         </div>
         {spike.state?.summary && (
-          <div className={styles.rowSubLine}>{spike.state.summary}</div>
+          <div className="text-xs text-muted-foreground">
+            {spike.state.summary}
+          </div>
         )}
       </div>
-      <div className={styles.rowRight}>
+      <div className="flex shrink-0 items-center gap-3">
         {spike.state?.branch && (
-          <span className={styles.rowId}>
-            <GitBranch size={12} aria-hidden="true" /> {spike.state.branch}
+          <span className="inline-flex items-center gap-1 font-mono text-[11.5px] text-muted-foreground">
+            <GitBranch size={12} aria-hidden="true" />
+            {spike.state.branch}
           </span>
         )}
         <TrailCollaborators trail={spike} />
@@ -312,7 +368,7 @@ function SpikeRow({
   );
 }
 
-function TopicGroupCard({
+function TopicGroupSection({
   group,
   q,
   onOpenTrail,
@@ -325,48 +381,66 @@ function TopicGroupCard({
   const { topic, changeForest, directSpikes, archivedChanges, counts } = group;
 
   return (
-    <section className={styles.topicCard} aria-label={`Topic ${topic.title}`}>
-      <header className={styles.topicHeader}>
-        <div className={styles.topicMain}>
-          <div className={styles.topicTitleRow}>
+    <section
+      aria-label={`Topic ${topic.title}`}
+      className="flex flex-col gap-1"
+    >
+      <header className="flex items-start justify-between gap-3 border-b-[0.5px] border-border pb-2.5">
+        <div className="flex min-w-0 flex-1 flex-col gap-1">
+          <div className="flex flex-wrap items-center gap-2">
             <a
-              className={styles.topicLink}
               href={trailHref(q, topic.key)}
               onClick={(e) => handleTrailClick(e, topic.key, onOpenTrail)}
+              className="inline-flex items-center gap-1.5 text-[15px] font-semibold text-foreground no-underline hover:text-primary-text"
             >
-              <Compass size={16} aria-hidden="true" />
+              <Compass
+                size={16}
+                className="shrink-0 text-primary"
+                aria-hidden="true"
+              />
               <span>{topic.title}</span>
             </a>
-            <span className={styles.rowId}>{topic.id}</span>
-            <Badge tone={statusTone(topic)}>{trailStatusLabel(topic)}</Badge>
+            <span className="font-mono text-[11.5px] text-muted-foreground">
+              {topic.id}
+            </span>
+            <Badge variant={statusVariant(topic)}>
+              {trailStatusLabel(topic)}
+            </Badge>
           </div>
           {topic.state?.milestone && (
-            <p className={styles.topicMilestone}>
+            <p className="m-0 text-[12.5px] leading-snug text-foreground-secondary">
               里程碑：{topic.state.milestone}
             </p>
           )}
-          <div className={styles.topicMeta}>
-            <span>
+          <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+            <span className="tabular-nums">
               {counts.activeChanges} 进行中
               {counts.pendingMergeChanges > 0
                 ? ` · ${counts.pendingMergeChanges} 待合入`
                 : ""}
-              {counts.mergedChanges > 0 ? ` · ${counts.mergedChanges} 已合入` : ""}
+              {counts.mergedChanges > 0
+                ? ` · ${counts.mergedChanges} 已合入`
+                : ""}
               {counts.activeSpikes > 0
                 ? ` · ${counts.activeSpikes} 个探索中 Spike`
                 : ""}
             </span>
-            {topic.state?.branch && <code>{topic.state.branch}</code>}
+            {topic.state?.branch && (
+              <code className="rounded-sm bg-muted px-1.5 py-0.5 text-[11.5px] text-foreground-secondary">
+                {topic.state.branch}
+              </code>
+            )}
             {topic.prs.map((pr) => (
               <PrPill key={pr.url} pr={pr} />
             ))}
           </div>
         </div>
-        <div className={styles.topicRight}>
+        <div className="flex shrink-0 items-center gap-2.5">
           <TrailCollaborators trail={topic} />
         </div>
       </header>
-      <div className={styles.topicBody}>
+
+      <div className="flex flex-col">
         {changeForest.map((node) => (
           <ChangeRow
             key={node.change.key}
@@ -384,48 +458,60 @@ function TopicGroupCard({
           />
         ))}
         {changeForest.length === 0 && directSpikes.length === 0 && (
-          <div className={styles.topicEmpty}>
+          <div className="py-3 text-[12.5px] text-muted-foreground">
             当前筛选下暂无进行中的 Change 或 Spike。
           </div>
         )}
       </div>
+
       {archivedChanges.length > 0 && (
-        <>
+        <div className="pt-1">
           <button
             type="button"
-            className={styles.topicArchiveToggle}
             aria-expanded={showArchived}
             onClick={() => setShowArchived((v) => !v)}
+            className="-mx-2 inline-flex items-center gap-1.5 rounded-lg border-0 bg-transparent px-2 py-1 text-xs text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
           >
-            {showArchived ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+            {showArchived ? (
+              <ChevronDown size={14} aria-hidden="true" />
+            ) : (
+              <ChevronRight size={14} aria-hidden="true" />
+            )}
             <span>
-              {showArchived ? "收起" : "查看"}该 Topic 下 {archivedChanges.length}{" "}
-              个已结束 Change
+              {showArchived ? "收起" : "查看"}该 Topic 下{" "}
+              {archivedChanges.length} 个已结束 Change
             </span>
           </button>
           {showArchived && (
-            <div>
+            <div className="mt-1 flex flex-col">
               {archivedChanges.map((change) => (
-                <div key={change.key} className={styles.row}>
-                  <div className={styles.rowMain}>
-                    <div className={styles.rowTitleLine}>
-                      <a
-                        className={styles.rowLink}
-                        href={trailHref(q, change.key)}
-                        onClick={(e) => handleTrailClick(e, change.key, onOpenTrail)}
-                      >
-                        {change.title}
-                      </a>
-                      <span className={styles.rowId}>{change.id}</span>
-                      <Badge tone={statusTone(change)}>
-                        {trailStatusLabel(change)}
-                      </Badge>
-                    </div>
+                <div
+                  key={change.key}
+                  className="-mx-2.5 flex flex-wrap items-center gap-3 rounded-[10px] border-b-[0.5px] border-border px-2.5 py-2 transition-colors duration-120 last:border-b-0 hover:bg-accent"
+                >
+                  <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
+                    <a
+                      href={trailHref(q, change.key)}
+                      onClick={(e) =>
+                        handleTrailClick(e, change.key, onOpenTrail)
+                      }
+                      className="text-[13.5px] leading-snug font-medium text-foreground no-underline hover:text-primary-text"
+                    >
+                      {change.title}
+                    </a>
+                    <span className="font-mono text-[11.5px] text-muted-foreground">
+                      {change.id}
+                    </span>
+                    <Badge variant={statusVariant(change)}>
+                      {trailStatusLabel(change)}
+                    </Badge>
                   </div>
-                  <div className={styles.rowRight}>
+                  <div className="flex shrink-0 items-center gap-3">
                     {change.pr && <PrPill pr={change.pr} />}
                     {change.archiveDate && (
-                      <span className={styles.rowId}>{change.archiveDate}</span>
+                      <span className="font-mono text-[11.5px] text-muted-foreground">
+                        {change.archiveDate}
+                      </span>
                     )}
                     <TrailCollaborators trail={change} />
                   </div>
@@ -433,7 +519,7 @@ function TopicGroupCard({
               ))}
             </div>
           )}
-        </>
+        </div>
       )}
     </section>
   );
@@ -508,31 +594,35 @@ export function TrailsDirectory() {
 
   if (!data) {
     return (
-      <div className={styles.page}>
-        <Empty title={loading ? "正在读取 Trails…" : "选择仓库以查看 Trails"} />
+      <div className="min-h-0 flex-1 overflow-auto overscroll-contain pt-[var(--bar-h)] text-foreground">
+        <Empty
+          title={loading ? "正在读取 Trails…" : "选择仓库以查看 Trails"}
+        />
       </div>
     );
   }
 
   return (
-    <div className={styles.page}>
-      <div className={styles.inner}>
-        <header className={styles.header}>
-          <div className={styles.titleGroup}>
-            <h1>Trails</h1>
-            <small>
+    <div className="min-h-0 flex-1 overflow-auto overscroll-contain pt-[var(--bar-h)] text-foreground">
+      <div className="mx-auto flex max-w-[1120px] flex-col gap-5 px-10 pt-4.5 pb-24 max-[760px]:px-5 max-[760px]:pt-4 max-[760px]:pb-[calc(96px+env(safe-area-inset-bottom))] max-[360px]:px-4">
+        <header className="mt-2 flex flex-wrap items-end justify-between gap-3">
+          <div>
+            <h1 className="type-page-title m-0 text-foreground">Trails</h1>
+            <p className="mt-1 mb-0 text-[13px] text-muted-foreground tabular-nums">
               {activeCount} 进行中 · {archiveCount} 历史归档
-            </small>
+            </p>
           </div>
-          {data.documentStorage.message && (
-            <Badge tone="warning">
-              <TriangleAlert size={12} /> {data.documentStorage.message}
-            </Badge>
-          )}
         </header>
 
-        <div className={styles.controls}>
-          <div className={styles.controlsLeft}>
+        {data.documentStorage.message && (
+          <Alert variant="warning">
+            <TriangleAlert aria-hidden="true" />
+            <AlertDescription>{data.documentStorage.message}</AlertDescription>
+          </Alert>
+        )}
+
+        <div className="flex flex-wrap items-center justify-between gap-2.5 border-b-[0.5px] border-border pb-3">
+          <div className="flex flex-wrap items-center gap-2">
             <Tabs
               value={filter.tab}
               onValueChange={(value) =>
@@ -553,204 +643,247 @@ export function TrailsDirectory() {
             </Tabs>
           </div>
 
-          <div className={styles.controlsRight}>
+          <div className="flex flex-wrap items-center gap-2">
             {filter.tab === "active" && desktop && (
-              <SegmentedControl
-                label="视图切换"
-                value={filter.view}
-                onValueChange={(value) =>
-                  nav({ view: value === "board" ? "board" : null })
-                }
-                items={[
-                  {
-                    value: "grouped",
-                    label: (
-                      <span style={{ display: "inline-flex", alignItems: "center", gap: 5 }}>
-                        <LayoutList size={14} /> 关联视图
-                      </span>
-                    ),
-                  },
-                  {
-                    value: "board",
-                    label: (
-                      <span style={{ display: "inline-flex", alignItems: "center", gap: 5 }}>
-                        <Kanban size={14} /> 阶段看板
-                      </span>
-                    ),
-                  },
-                ]}
-              />
+              <ToggleGroup
+                variant="segmented"
+                aria-label="视图切换"
+                value={[filter.view]}
+                onValueChange={(next) => {
+                  const v = next[0];
+                  if (v === "grouped" || v === "board") {
+                    nav({ view: v === "board" ? "board" : null });
+                  }
+                }}
+              >
+                <ToggleGroupItem value="grouped">
+                  <LayoutList aria-hidden="true" />
+                  关联视图
+                </ToggleGroupItem>
+                <ToggleGroupItem value="board">
+                  <Kanban aria-hidden="true" />
+                  阶段看板
+                </ToggleGroupItem>
+              </ToggleGroup>
             )}
 
-            <Button
-              size="sm"
-              className={styles.mineButton}
-              data-active={filter.mine ? "true" : undefined}
-              onClick={() => nav({ mine: filter.mine ? null : "1" })}
+            <Toggle
+              variant="outline"
+              pressed={filter.mine}
+              onPressedChange={(pressed) => nav({ mine: pressed ? "1" : null })}
             >
-              <User size={14} />
+              <User aria-hidden="true" />
               与我相关
-            </Button>
+            </Toggle>
 
-            <Menu>
-              <MenuTrigger asChild>
-                <Button size="sm">
-                  <Filter size={14} />
-                  筛选{activeFilterCount > 0 ? ` (${activeFilterCount})` : ""}
-                </Button>
-              </MenuTrigger>
-              <MenuContent align="end" aria-label="筛选与排序">
-                <MenuLabel>对象类型</MenuLabel>
-                <MenuRadioGroup
-                  value={filter.kind ?? "all"}
-                  onValueChange={(v) =>
-                    nav({ kind: v === "all" ? null : (v as EntityKind) })
-                  }
-                >
-                  <MenuRadioItem value="all">全部（Topic / Change / Spike）</MenuRadioItem>
-                  <MenuRadioItem value="topic">仅 Topic</MenuRadioItem>
-                  <MenuRadioItem value="change">仅 Change</MenuRadioItem>
-                  <MenuRadioItem value="spike">仅 Spike</MenuRadioItem>
-                </MenuRadioGroup>
+            <DropdownMenu>
+              <DropdownMenuTrigger render={<Button variant="outline" />}>
+                <Filter data-icon="inline-start" aria-hidden="true" />
+                筛选{activeFilterCount > 0 ? ` (${activeFilterCount})` : ""}
+              </DropdownMenuTrigger>
+              <DropdownMenuContent
+                align="end"
+                aria-label="筛选与排序"
+                className="max-h-[min(520px,var(--available-height,calc(100dvh-24px)))]"
+              >
+                <DropdownMenuGroup>
+                  <DropdownMenuLabel>对象类型</DropdownMenuLabel>
+                  <DropdownMenuRadioGroup
+                    value={filter.kind ?? "all"}
+                    onValueChange={(v) =>
+                      nav({ kind: v === "all" ? null : (v as EntityKind) })
+                    }
+                  >
+                    <DropdownMenuRadioItem value="all">
+                      全部（Topic / Change / Spike）
+                    </DropdownMenuRadioItem>
+                    <DropdownMenuRadioItem value="topic">
+                      仅 Topic
+                    </DropdownMenuRadioItem>
+                    <DropdownMenuRadioItem value="change">
+                      仅 Change
+                    </DropdownMenuRadioItem>
+                    <DropdownMenuRadioItem value="spike">
+                      仅 Spike
+                    </DropdownMenuRadioItem>
+                  </DropdownMenuRadioGroup>
+                </DropdownMenuGroup>
 
+                <DropdownMenuSeparator />
                 {filter.tab === "active" ? (
-                  <>
-                    <MenuSeparator />
-                    <MenuLabel>交付状态</MenuLabel>
-                    <MenuRadioGroup
+                  <DropdownMenuGroup>
+                    <DropdownMenuLabel>交付状态</DropdownMenuLabel>
+                    <DropdownMenuRadioGroup
                       value={filter.statusFilter ?? "all"}
                       onValueChange={(v) =>
                         nav({ status: v === "all" ? null : v })
                       }
                     >
-                      <MenuRadioItem value="all">全部进行中</MenuRadioItem>
-                      <MenuRadioItem value="pending-merge">仅待合入 PR</MenuRadioItem>
-                    </MenuRadioGroup>
-                  </>
+                      <DropdownMenuRadioItem value="all">
+                        全部进行中
+                      </DropdownMenuRadioItem>
+                      <DropdownMenuRadioItem value="pending-merge">
+                        仅待合入 PR
+                      </DropdownMenuRadioItem>
+                    </DropdownMenuRadioGroup>
+                  </DropdownMenuGroup>
                 ) : (
-                  <>
-                    <MenuSeparator />
-                    <MenuLabel>归档结果</MenuLabel>
-                    <MenuRadioGroup
+                  <DropdownMenuGroup>
+                    <DropdownMenuLabel>归档结果</DropdownMenuLabel>
+                    <DropdownMenuRadioGroup
                       value={filter.statusFilter ?? "all"}
                       onValueChange={(v) =>
                         nav({ status: v === "all" ? null : v })
                       }
                     >
-                      <MenuRadioItem value="all">全部结果</MenuRadioItem>
-                      <MenuRadioItem value="completed">已合入 / 已归档 / 已定型</MenuRadioItem>
-                      <MenuRadioItem value="cancelled">已取消 / 已废弃</MenuRadioItem>
-                    </MenuRadioGroup>
-                  </>
+                      <DropdownMenuRadioItem value="all">
+                        全部结果
+                      </DropdownMenuRadioItem>
+                      <DropdownMenuRadioItem value="completed">
+                        已合入 / 已归档 / 已定型
+                      </DropdownMenuRadioItem>
+                      <DropdownMenuRadioItem value="cancelled">
+                        已取消 / 已废弃
+                      </DropdownMenuRadioItem>
+                    </DropdownMenuRadioGroup>
+                  </DropdownMenuGroup>
                 )}
 
                 {topicsList.length > 0 && (
                   <>
-                    <MenuSeparator />
-                    <MenuLabel>所属 Topic</MenuLabel>
-                    <MenuRadioGroup
-                      value={filter.topic ?? "all"}
-                      onValueChange={(v) =>
-                        nav({ topic: v === "all" ? null : v })
-                      }
-                    >
-                      <MenuRadioItem value="all">全部 Topic</MenuRadioItem>
-                      {topicsList.map((t) => (
-                        <MenuRadioItem key={t.key} value={t.id}>
-                          {t.title}
-                        </MenuRadioItem>
-                      ))}
-                    </MenuRadioGroup>
+                    <DropdownMenuSeparator />
+                    <DropdownMenuGroup>
+                      <DropdownMenuLabel>所属 Topic</DropdownMenuLabel>
+                      <DropdownMenuRadioGroup
+                        value={filter.topic ?? "all"}
+                        onValueChange={(v) =>
+                          nav({ topic: v === "all" ? null : v })
+                        }
+                      >
+                        <DropdownMenuRadioItem value="all">
+                          全部 Topic
+                        </DropdownMenuRadioItem>
+                        {topicsList.map((t) => (
+                          <DropdownMenuRadioItem key={t.key} value={t.id}>
+                            {t.title}
+                          </DropdownMenuRadioItem>
+                        ))}
+                      </DropdownMenuRadioGroup>
+                    </DropdownMenuGroup>
                   </>
                 )}
 
                 {typesList.length > 0 && (
                   <>
-                    <MenuSeparator />
-                    <MenuLabel>标签</MenuLabel>
-                    {typesList.map((tag) => (
-                      <MenuCheckboxItem
-                        key={tag}
-                        checked={filter.types.includes(tag)}
-                        onCheckedChange={() => toggleType(tag)}
-                      >
-                        {tag}
-                      </MenuCheckboxItem>
-                    ))}
+                    <DropdownMenuSeparator />
+                    <DropdownMenuGroup>
+                      <DropdownMenuLabel>标签</DropdownMenuLabel>
+                      {typesList.map((tag) => (
+                        <DropdownMenuCheckboxItem
+                          key={tag}
+                          closeOnClick={false}
+                          checked={filter.types.includes(tag)}
+                          onCheckedChange={() => toggleType(tag)}
+                        >
+                          {tag}
+                        </DropdownMenuCheckboxItem>
+                      ))}
+                    </DropdownMenuGroup>
                   </>
                 )}
 
-                <MenuSeparator />
-                <MenuLabel>紧急程度</MenuLabel>
-                <MenuRadioGroup
-                  value={filter.urgency ?? "all"}
-                  onValueChange={(v) =>
-                    nav({ urgency: v === "all" ? null : v })
-                  }
-                >
-                  <MenuRadioItem value="all">全部</MenuRadioItem>
-                  <MenuRadioItem value="urgent">紧急</MenuRadioItem>
-                  <MenuRadioItem value="high">高</MenuRadioItem>
-                  <MenuRadioItem value="normal">普通</MenuRadioItem>
-                  <MenuRadioItem value="low">低</MenuRadioItem>
-                </MenuRadioGroup>
+                <DropdownMenuSeparator />
+                <DropdownMenuGroup>
+                  <DropdownMenuLabel>紧急程度</DropdownMenuLabel>
+                  <DropdownMenuRadioGroup
+                    value={filter.urgency ?? "all"}
+                    onValueChange={(v) =>
+                      nav({ urgency: v === "all" ? null : v })
+                    }
+                  >
+                    <DropdownMenuRadioItem value="all">
+                      全部
+                    </DropdownMenuRadioItem>
+                    <DropdownMenuRadioItem value="urgent">
+                      紧急
+                    </DropdownMenuRadioItem>
+                    <DropdownMenuRadioItem value="high">
+                      高
+                    </DropdownMenuRadioItem>
+                    <DropdownMenuRadioItem value="normal">
+                      普通
+                    </DropdownMenuRadioItem>
+                    <DropdownMenuRadioItem value="low">
+                      低
+                    </DropdownMenuRadioItem>
+                  </DropdownMenuRadioGroup>
+                </DropdownMenuGroup>
 
-                <MenuSeparator />
-                <MenuLabel>排序</MenuLabel>
-                <MenuRadioGroup
-                  value={filter.sort}
-                  onValueChange={(v) =>
-                    nav({ sort: v === "urgency" ? "urgency" : null })
-                  }
-                >
-                  <MenuRadioItem value="recent">最新优先</MenuRadioItem>
-                  <MenuRadioItem value="urgency">紧急程度优先</MenuRadioItem>
-                </MenuRadioGroup>
-              </MenuContent>
-            </Menu>
+                <DropdownMenuSeparator />
+                <DropdownMenuGroup>
+                  <DropdownMenuLabel>排序</DropdownMenuLabel>
+                  <DropdownMenuRadioGroup
+                    value={filter.sort}
+                    onValueChange={(v) =>
+                      nav({ sort: v === "urgency" ? "urgency" : null })
+                    }
+                  >
+                    <DropdownMenuRadioItem value="recent">
+                      最新优先
+                    </DropdownMenuRadioItem>
+                    <DropdownMenuRadioItem value="urgency">
+                      紧急程度优先
+                    </DropdownMenuRadioItem>
+                  </DropdownMenuRadioGroup>
+                </DropdownMenuGroup>
+              </DropdownMenuContent>
+            </DropdownMenu>
           </div>
         </div>
 
         {activeFilterCount > 0 && (
-          <div className={styles.filterChips}>
+          <div className="flex flex-wrap items-center gap-1.5">
             {filter.mine && (
-              <span className={styles.chip}>
+              <span className="inline-flex items-center gap-1 rounded-sm bg-fill-selected px-2 py-0.5 text-xs text-foreground-secondary">
                 与我相关
                 <button
                   type="button"
                   aria-label="清除与我相关筛选"
                   onClick={() => nav({ mine: null })}
+                  className="inline-flex items-center text-muted-foreground hover:text-foreground"
                 >
-                  <X size={12} />
+                  <X size={12} aria-hidden="true" />
                 </button>
               </span>
             )}
             {filter.kind && (
-              <span className={styles.chip}>
+              <span className="inline-flex items-center gap-1 rounded-sm bg-fill-selected px-2 py-0.5 text-xs text-foreground-secondary">
                 类型：{KIND_LABELS[filter.kind]}
                 <button
                   type="button"
                   aria-label="清除类型筛选"
                   onClick={() => nav({ kind: null })}
+                  className="inline-flex items-center text-muted-foreground hover:text-foreground"
                 >
-                  <X size={12} />
+                  <X size={12} aria-hidden="true" />
                 </button>
               </span>
             )}
             {filter.topic && (
-              <span className={styles.chip}>
+              <span className="inline-flex items-center gap-1 rounded-sm bg-fill-selected px-2 py-0.5 text-xs text-foreground-secondary">
                 Topic：{filter.topic}
                 <button
                   type="button"
                   aria-label="清除 Topic 筛选"
                   onClick={() => nav({ topic: null })}
+                  className="inline-flex items-center text-muted-foreground hover:text-foreground"
                 >
-                  <X size={12} />
+                  <X size={12} aria-hidden="true" />
                 </button>
               </span>
             )}
             {filter.statusFilter && (
-              <span className={styles.chip}>
+              <span className="inline-flex items-center gap-1 rounded-sm bg-fill-selected px-2 py-0.5 text-xs text-foreground-secondary">
                 状态：
                 {filter.statusFilter === "pending-merge"
                   ? "待合入"
@@ -761,36 +894,42 @@ export function TrailsDirectory() {
                   type="button"
                   aria-label="清除状态筛选"
                   onClick={() => nav({ status: null })}
+                  className="inline-flex items-center text-muted-foreground hover:text-foreground"
                 >
-                  <X size={12} />
+                  <X size={12} aria-hidden="true" />
                 </button>
               </span>
             )}
             {filter.urgency && (
-              <span className={styles.chip}>
+              <span className="inline-flex items-center gap-1 rounded-sm bg-fill-selected px-2 py-0.5 text-xs text-foreground-secondary">
                 紧急度：{URGENCY_LABELS[filter.urgency]}
                 <button
                   type="button"
                   aria-label="清除紧急度筛选"
                   onClick={() => nav({ urgency: null })}
+                  className="inline-flex items-center text-muted-foreground hover:text-foreground"
                 >
-                  <X size={12} />
+                  <X size={12} aria-hidden="true" />
                 </button>
               </span>
             )}
             {filter.types.map((t) => (
-              <span key={t} className={styles.chip}>
+              <span
+                key={t}
+                className="inline-flex items-center gap-1 rounded-sm bg-fill-selected px-2 py-0.5 text-xs text-foreground-secondary"
+              >
                 #{t}
                 <button
                   type="button"
                   aria-label={`移除标签 ${t}`}
                   onClick={() => toggleType(t)}
+                  className="inline-flex items-center text-muted-foreground hover:text-foreground"
                 >
-                  <X size={12} />
+                  <X size={12} aria-hidden="true" />
                 </button>
               </span>
             ))}
-            <Button size="sm" variant="ghost" onClick={clearFilters}>
+            <Button size="xs" variant="ghost" onClick={clearFilters}>
               清除全部
             </Button>
           </div>
@@ -800,110 +939,152 @@ export function TrailsDirectory() {
           <>
             {(board.activeTopics.length > 0 ||
               board.unattachedSpikes.length > 0) && (
-              <div className={styles.boardRibbon}>
+              <div className="flex flex-wrap items-center gap-2 rounded-xl bg-surface-subtle px-3 py-2.5">
                 {board.activeTopics.length > 0 && (
                   <>
-                    <span className={styles.ribbonLabel}>Topic 聚焦：</span>
-                    {board.activeTopics.map((t) => (
-                      <button
-                        key={t.key}
-                        type="button"
-                        className={styles.ribbonChip}
-                        data-active={filter.topic === t.id ? "true" : undefined}
-                        onClick={() =>
-                          nav({ topic: filter.topic === t.id ? null : t.id })
-                        }
-                      >
-                        <Compass size={12} aria-hidden="true" />
-                        <span>{t.title}</span>
-                      </button>
-                    ))}
+                    <span className="text-xs font-medium text-muted-foreground">
+                      Topic 聚焦：
+                    </span>
+                    {board.activeTopics.map((t) => {
+                      const active = filter.topic === t.id;
+                      return (
+                        <button
+                          key={t.key}
+                          type="button"
+                          data-active={active ? "true" : undefined}
+                          onClick={() =>
+                            nav({ topic: active ? null : t.id })
+                          }
+                          className={cn(
+                            "inline-flex items-center gap-1 rounded-sm px-2 py-1 text-xs transition-colors duration-120",
+                            active
+                              ? "bg-primary-soft font-medium text-primary-text"
+                              : "bg-card text-foreground-secondary shadow-xs hover:text-foreground",
+                          )}
+                        >
+                          <Compass size={12} aria-hidden="true" />
+                          <span>{t.title}</span>
+                        </button>
+                      );
+                    })}
                   </>
                 )}
                 {board.unattachedSpikes.length > 0 && (
                   <>
-                    <span className={styles.ribbonLabel}>探索中 Spike：</span>
+                    <span className="text-xs font-medium text-muted-foreground">
+                      探索中 Spike：
+                    </span>
                     {board.unattachedSpikes.map((s) => (
-                      <button
+                      <Badge
                         key={s.key}
-                        type="button"
-                        className={styles.spikePill}
-                        onClick={() => openTrail(s.key)}
+                        variant="warning"
+                        render={
+                          <button
+                            type="button"
+                            onClick={() => openTrail(s.key)}
+                          />
+                        }
                       >
-                        <FlaskConical size={12} aria-hidden="true" />
+                        <FlaskConical aria-hidden="true" />
                         <span>{s.title}</span>
-                      </button>
+                      </Badge>
                     ))}
                   </>
                 )}
               </div>
             )}
 
-            <div className={styles.board} aria-label="Change 四阶段看板">
+            <div
+              className="grid grid-cols-4 items-start gap-3"
+              aria-label="Change 四阶段看板"
+            >
               {board.columns.map((col) => (
-                <section key={col.stage} className={styles.column}>
-                  <div className={styles.columnHead}>
-                    <strong>{STAGE_LABELS[col.stage]}</strong>
-                    <span>{col.changes.length}</span>
+                <section
+                  key={col.stage}
+                  className="flex min-h-[220px] flex-col gap-2 rounded-xl bg-surface-subtle p-2.5"
+                >
+                  <div className="flex items-center justify-between px-1 pt-0.5 pb-1">
+                    <strong className="text-[12.5px] font-semibold text-foreground-secondary">
+                      {STAGE_LABELS[col.stage]}
+                    </strong>
+                    <span className="rounded-sm bg-muted px-1.5 py-0.5 text-[11px] text-muted-foreground tabular-nums">
+                      {col.changes.length}
+                    </span>
                   </div>
                   {col.changes.length === 0 ? (
-                    <div className={styles.columnEmpty}>暂无项</div>
+                    <div className="px-2 py-4.5 text-center text-xs text-foreground-subtle">
+                      暂无项
+                    </div>
                   ) : (
                     col.changes.map(({ change, topic, attachedSpikes }) => (
-                      <article key={change.key} className={styles.card}>
+                      <article
+                        key={change.key}
+                        className="flex flex-col gap-2 rounded-lg bg-card p-3 shadow-xs transition-shadow duration-120 hover:shadow-pop"
+                      >
                         {topic && (
                           <button
                             type="button"
-                            className={styles.cardEyebrow}
                             onClick={() => openTrail(topic.key)}
+                            className="inline-flex w-fit items-center gap-1 text-[11px] text-primary-text hover:underline"
                           >
                             <Compass size={11} aria-hidden="true" />
                             <span>{topic.title}</span>
                           </button>
                         )}
                         <a
-                          className={styles.cardTitle}
                           href={trailHref(q, change.key)}
-                          onClick={(e) => handleTrailClick(e, change.key, openTrail)}
+                          onClick={(e) =>
+                            handleTrailClick(e, change.key, openTrail)
+                          }
+                          className="text-[13px] leading-snug font-medium text-foreground no-underline hover:text-primary-text"
                         >
                           {change.title}
                         </a>
-                        <div className={styles.cardMeta}>
+                        <div className="flex flex-wrap items-center gap-1">
                           {isTrailPendingMerge(change) && (
-                            <Badge tone="warning">待合入</Badge>
+                            <Badge variant="warning">待合入</Badge>
                           )}
                           {change.state?.urgency &&
                             change.state.urgency !== "normal" && (
-                              <Badge tone={urgencyTone(change.state.urgency)}>
+                              <Badge
+                                variant={urgencyVariant(change.state.urgency)}
+                              >
                                 {URGENCY_LABELS[change.state.urgency]}
                               </Badge>
                             )}
                           {change.state?.parent && (
-                            <span className={styles.tag}>
+                            <Badge variant="secondary">
                               子项 · {change.state.parent}
-                            </span>
+                            </Badge>
                           )}
                           {(change.state?.types ?? []).map((t) => (
-                            <span key={t} className={styles.tag}>
+                            <Badge key={t} variant="secondary">
                               {t}
-                            </span>
+                            </Badge>
                           ))}
                           {attachedSpikes.map((s) => (
-                            <button
+                            <Badge
                               key={s.key}
-                              type="button"
-                              className={styles.spikePill}
-                              onClick={() => openTrail(s.key)}
+                              variant="warning"
+                              render={
+                                <button
+                                  type="button"
+                                  onClick={() => openTrail(s.key)}
+                                />
+                              }
                             >
-                              <FlaskConical size={11} /> {s.title}
-                            </button>
+                              <FlaskConical aria-hidden="true" />
+                              {s.title}
+                            </Badge>
                           ))}
                         </div>
-                        <div className={styles.cardFooter}>
+                        <div className="flex items-center justify-between gap-1.5 border-t-[0.5px] border-border pt-2">
                           {change.pr ? (
                             <PrPill pr={change.pr} />
                           ) : (
-                            <span className={styles.rowId}>{change.id}</span>
+                            <span className="truncate font-mono text-[11px] text-muted-foreground">
+                              {change.id}
+                            </span>
                           )}
                           <TrailCollaborators trail={change} />
                         </div>
@@ -926,15 +1107,20 @@ export function TrailsDirectory() {
               }
             >
               {activeFilterCount > 0 ? (
-                <Button onClick={clearFilters}>清除筛选</Button>
+                <Button variant="outline" onClick={clearFilters}>
+                  清除筛选
+                </Button>
               ) : (
-                <p>通过 SpecTrail CLI 创建 Topic、Change 或 Spike 并发布文档仓后，会展示在这里。</p>
+                <p>
+                  通过 SpecTrail CLI 创建 Topic、Change 或 Spike
+                  并发布文档仓后，会展示在这里。
+                </p>
               )}
             </Empty>
           ) : (
-            <div className={styles.sectionList}>
+            <div className="flex flex-col gap-8">
               {grouped.topicGroups.map((group) => (
-                <TopicGroupCard
+                <TopicGroupSection
                   key={group.topic.key}
                   group={group}
                   q={q}
@@ -943,14 +1129,16 @@ export function TrailsDirectory() {
               ))}
 
               {grouped.standaloneChanges.length > 0 && (
-                <div>
+                <section className="flex flex-col gap-1">
                   {grouped.topicGroups.length > 0 && (
-                    <div className={styles.sectionHeading}>
-                      <span>独立 Change</span>
-                      <span>{grouped.standaloneChanges.length}</span>
-                    </div>
+                    <h2 className="m-0 border-b-[0.5px] border-border pb-2 text-[13px] font-semibold text-foreground">
+                      独立 Change
+                      <span className="ml-1.5 font-normal text-muted-foreground tabular-nums">
+                        {grouped.standaloneChanges.length}
+                      </span>
+                    </h2>
                   )}
-                  <div className={styles.groupCard}>
+                  <div className="flex flex-col">
                     {grouped.standaloneChanges.map((node) => (
                       <ChangeRow
                         key={node.change.key}
@@ -960,16 +1148,18 @@ export function TrailsDirectory() {
                       />
                     ))}
                   </div>
-                </div>
+                </section>
               )}
 
               {grouped.standaloneSpikes.length > 0 && (
-                <div>
-                  <div className={styles.sectionHeading}>
-                    <span>独立探索 Spike</span>
-                    <span>{grouped.standaloneSpikes.length}</span>
-                  </div>
-                  <div className={styles.groupCard}>
+                <section className="flex flex-col gap-1">
+                  <h2 className="m-0 border-b-[0.5px] border-border pb-2 text-[13px] font-semibold text-foreground">
+                    独立探索 Spike
+                    <span className="ml-1.5 font-normal text-muted-foreground tabular-nums">
+                      {grouped.standaloneSpikes.length}
+                    </span>
+                  </h2>
+                  <div className="flex flex-col">
                     {grouped.standaloneSpikes.map((spike) => (
                       <SpikeRow
                         key={spike.key}
@@ -979,7 +1169,7 @@ export function TrailsDirectory() {
                       />
                     ))}
                   </div>
-                </div>
+                </section>
               )}
             </div>
           )
@@ -992,35 +1182,46 @@ export function TrailsDirectory() {
             }
           >
             {activeFilterCount > 0 && (
-              <Button onClick={clearFilters}>清除筛选</Button>
+              <Button variant="outline" onClick={clearFilters}>
+                清除筛选
+              </Button>
             )}
           </Empty>
         ) : (
-          <div className={styles.groupCard}>
+          <div className="flex flex-col">
             {archiveList.map((trail) => (
-              <div key={trail.key} className={styles.row}>
-                <div className={styles.rowMain}>
-                  <div className={styles.rowTitleLine}>
-                    <Badge>{KIND_LABELS[trail.kind]}</Badge>
+              <div
+                key={trail.key}
+                className="-mx-2.5 flex flex-wrap items-center gap-3 rounded-[10px] border-b-[0.5px] border-border px-2.5 py-2.5 transition-colors duration-120 last:border-b-0 hover:bg-accent"
+              >
+                <div className="flex min-w-0 flex-1 flex-col gap-1">
+                  <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+                    <Badge variant="secondary">
+                      {KIND_LABELS[trail.kind]}
+                    </Badge>
                     <a
-                      className={styles.rowLink}
                       href={trailHref(q, trail.key)}
-                      onClick={(e) => handleTrailClick(e, trail.key, openTrail)}
+                      onClick={(e) =>
+                        handleTrailClick(e, trail.key, openTrail)
+                      }
+                      className="text-[13.5px] leading-snug font-medium text-foreground no-underline hover:text-primary-text"
                     >
                       {trail.title}
                     </a>
-                    <span className={styles.rowId}>{trail.id}</span>
-                    <Badge tone={statusTone(trail)}>
+                    <span className="font-mono text-[11.5px] text-muted-foreground">
+                      {trail.id}
+                    </span>
+                    <Badge variant={statusVariant(trail)}>
                       {trailStatusLabel(trail)}
                     </Badge>
                     {trail.kind === "change" &&
                       (trail.state?.types ?? []).map((t) => (
-                        <span key={t} className={styles.tag}>
+                        <Badge key={t} variant="secondary">
                           {t}
-                        </span>
+                        </Badge>
                       ))}
                   </div>
-                  <div className={styles.rowSubLine}>
+                  <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
                     {trail.kind === "change" && trail.state?.topic && (
                       <span>Topic：{trail.state.topic}</span>
                     )}
@@ -1040,12 +1241,14 @@ export function TrailsDirectory() {
                       )}
                   </div>
                 </div>
-                <div className={styles.rowRight}>
+                <div className="flex shrink-0 items-center gap-3">
                   {trail.kind === "change" && trail.pr && (
                     <PrPill pr={trail.pr} />
                   )}
                   {trail.archiveDate && (
-                    <span className={styles.rowId}>{trail.archiveDate}</span>
+                    <span className="font-mono text-[11.5px] text-muted-foreground">
+                      {trail.archiveDate}
+                    </span>
                   )}
                   <TrailCollaborators trail={trail} />
                 </div>

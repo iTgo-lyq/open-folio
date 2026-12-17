@@ -179,14 +179,17 @@ export function Reader({
   };
 
   const selectHeading = (id: string) => {
-    if (tocOpen) tocNavigated.current = true;
     scroll.current
       ?.querySelector<HTMLElement>(`#${CSS.escape(id)}`)
       ?.scrollIntoView({ block: "start" });
     headingFocus.current = id;
     onAnchor(id);
-    setTocOpen(false);
-    focusHeading();
+    if (tocOpen) {
+      tocNavigated.current = true;
+      setTocOpen(false);
+    } else {
+      focusHeading();
+    }
   };
 
   const toc = (
@@ -348,7 +351,7 @@ export function Reader({
                 <Button
                   ref={tocTrigger}
                   variant="ghost"
-                  size="icon"
+                  size="icon-sm"
                   aria-label="本页目录"
                   onClick={() => setTocOpen(true)}
                 />
@@ -367,7 +370,7 @@ export function Reader({
                   render={
                     <Button
                       variant="ghost"
-                      size="icon"
+                      size="icon-sm"
                       aria-label="阅读设置"
                     />
                   }
@@ -505,7 +508,6 @@ export function Reader({
           finalFocus={() => {
             if (tocNavigated.current) {
               tocNavigated.current = false;
-              headingFocus.current = anchor ?? "";
               focusHeading();
               return false;
             }

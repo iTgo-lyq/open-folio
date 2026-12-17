@@ -21,9 +21,11 @@ export function RecipesSection() {
         <div className="grid gap-4 md:grid-cols-2">
           <Card>
             <CardHeader>
-              <CardTitle className="flex items-center gap-2 text-success">
-                <Check className="size-4" />
-                Do · 每组仅一个陶土主按钮
+              <CardTitle>
+                <span className="inline-flex items-center gap-2 text-success">
+                  <Check className="size-4" />
+                  Do · 每组仅一个陶土主按钮
+                </span>
               </CardTitle>
             </CardHeader>
             <CardContent className="flex flex-wrap gap-2">
@@ -34,9 +36,11 @@ export function RecipesSection() {
 
           <Card>
             <CardHeader>
-              <CardTitle className="flex items-center gap-2 text-destructive">
-                <X className="size-4" />
-                Don&apos;t · 并排堆叠多个主强调按钮
+              <CardTitle>
+                <span className="inline-flex items-center gap-2 text-destructive">
+                  <X className="size-4" />
+                  Don&apos;t · 并排堆叠多个主强调按钮
+                </span>
               </CardTitle>
             </CardHeader>
             <CardContent className="flex flex-wrap gap-2">
@@ -47,9 +51,11 @@ export function RecipesSection() {
 
           <Card>
             <CardHeader>
-              <CardTitle className="flex items-center gap-2 text-success">
-                <Check className="size-4" />
-                Do · 无框发丝线列表与 6px 轻量筛选 Chip
+              <CardTitle>
+                <span className="inline-flex items-center gap-2 text-success">
+                  <Check className="size-4" />
+                  Do · 无框发丝线列表与 6px 轻量筛选 Chip
+                </span>
               </CardTitle>
             </CardHeader>
             <CardContent className="flex flex-col gap-3">
@@ -76,9 +82,11 @@ export function RecipesSection() {
 
           <Card>
             <CardHeader>
-              <CardTitle className="flex items-center gap-2 text-destructive">
-                <X className="size-4" />
-                Don&apos;t · 粗边框套卡片 + 全大写标题 + 胶囊 Chip
+              <CardTitle>
+                <span className="inline-flex items-center gap-2 text-destructive">
+                  <X className="size-4" />
+                  Don&apos;t · 粗边框套卡片 + 全大写标题 + 胶囊 Chip
+                </span>
               </CardTitle>
             </CardHeader>
             <CardContent className="flex flex-col gap-3 opacity-80">
