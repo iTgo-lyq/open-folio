@@ -1,0 +1,568 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>SpecTrail</title>
+    <style>
+      :root {
+        --bg: var(--color-background-primary, #ffffff);
+        --bg-sub: var(--color-background-secondary, #f7f8fa);
+        --bg-hover: var(--color-background-tertiary, #f0f2f6);
+        --fg: var(--color-text-primary, #171a1f);
+        --fg-muted: var(--color-text-secondary, #5b6472);
+        --fg-subtle: var(--color-text-tertiary, #8892a0);
+        --border: var(--color-border-primary, #e4e7ee);
+        --border-sub: var(--color-border-secondary, #eef0f5);
+        --accent: var(--color-text-info, #1a66e8);
+        --accent-bg: var(--color-background-info, #ebf2ff);
+        --accent-border: var(--color-border-info, #a8c7fa);
+        --success: var(--color-text-success, #127848);
+        --success-bg: var(--color-background-success, #e8f6ee);
+        --warning: var(--color-text-warning, #9a5b00);
+        --warning-bg: var(--color-background-warning, #fef4e2);
+        --warning-border: var(--color-border-warning, #f0c97a);
+        --danger: var(--color-text-danger, #b92b27);
+        --danger-bg: var(--color-background-danger, #fdeeee);
+        --danger-border: var(--color-border-danger, #f2b4b2);
+        --solid-bg: var(--color-background-inverse, #1d1d1b);
+        --solid-fg: var(--color-text-inverse, #ffffff);
+        --font: var(--font-sans, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif);
+      }
+
+      :root[data-theme="dark"] {
+        --bg: var(--color-background-primary, #16181d);
+        --bg-sub: var(--color-background-secondary, #1d2128);
+        --bg-hover: var(--color-background-tertiary, #262c35);
+        --fg: var(--color-text-primary, #eef1f6);
+        --fg-muted: var(--color-text-secondary, #a2adbd);
+        --fg-subtle: var(--color-text-tertiary, #748091);
+        --border: var(--color-border-primary, #2c333e);
+        --border-sub: var(--color-border-secondary, #232933);
+        --accent: var(--color-text-info, #7cb2ff);
+        --accent-bg: var(--color-background-info, rgba(66, 133, 244, 0.16));
+        --accent-border: var(--color-border-info, rgba(124, 178, 255, 0.42));
+        --success: var(--color-text-success, #5bd396);
+        --success-bg: var(--color-background-success, rgba(46, 174, 112, 0.16));
+        --warning: var(--color-text-warning, #f6bd60);
+        --warning-bg: var(--color-background-warning, rgba(246, 189, 96, 0.14));
+        --warning-border: var(--color-border-warning, rgba(246, 189, 96, 0.36));
+        --danger: var(--color-text-danger, #ff8a85);
+        --danger-bg: var(--color-background-danger, rgba(255, 100, 100, 0.14));
+        --danger-border: var(--color-border-danger, rgba(255, 138, 133, 0.36));
+        --solid-bg: var(--color-background-inverse, #eef1f6);
+        --solid-fg: var(--color-text-inverse, #16181d);
+      }
+
+      * {
+        box-sizing: border-box;
+      }
+
+      html,
+      body {
+        margin: 0;
+        padding: 0;
+        background: transparent;
+        color: var(--fg);
+        font-family: var(--font);
+        font-size: 13px;
+        line-height: 1.45;
+        -webkit-font-smoothing: antialiased;
+      }
+
+      .card {
+        border: 1px solid var(--border);
+        border-radius: 10px;
+        background: var(--bg);
+        overflow: hidden;
+      }
+
+      :root[data-surface="pane"],
+      :root[data-surface="pane"] body,
+      :root[data-surface="pane"] #app {
+        height: 100%;
+        background: var(--bg);
+      }
+
+      :root[data-surface="pane"] .card {
+        height: 100%;
+        border: none;
+        border-radius: 0;
+        display: flex;
+        flex-direction: column;
+      }
+
+      :root[data-surface="pane"] .head,
+      :root[data-surface="pane"] .banner {
+        flex-shrink: 0;
+      }
+
+      :root[data-surface="pane"] .head {
+        padding: 10px 12px;
+      }
+
+      :root[data-surface="pane"] .body {
+        flex: 1;
+        min-height: 0;
+        overflow-y: auto;
+      }
+
+      .head {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        padding: 8px 12px;
+        background: var(--bg-sub);
+        border-bottom: 1px solid var(--border-sub);
+      }
+
+      .head-left {
+        display: flex;
+        align-items: center;
+        gap: 7px;
+        min-width: 0;
+      }
+
+      .brand-mark {
+        width: 15px;
+        height: 15px;
+        flex-shrink: 0;
+        color: var(--fg);
+      }
+
+      .head-title {
+        font-size: 12.5px;
+        font-weight: 600;
+        color: var(--fg);
+        white-space: nowrap;
+      }
+
+      .head-right {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        min-width: 0;
+      }
+
+      .head-sync {
+        font-size: 11px;
+        color: var(--fg-muted);
+        white-space: nowrap;
+      }
+
+      .head-note {
+        font-size: 11px;
+        color: var(--success);
+        background: var(--success-bg);
+        padding: 1px 6px;
+        border-radius: 999px;
+        white-space: nowrap;
+      }
+
+      .head-meta {
+        font-size: 11.5px;
+        color: var(--fg-subtle);
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+
+      .btn-refresh {
+        height: 24px;
+        padding: 0 7px;
+        border-radius: 6px;
+        border: 1px solid var(--border);
+        background: var(--bg);
+        color: var(--fg-muted);
+        font-family: inherit;
+        font-size: 11.5px;
+        font-weight: 500;
+        display: inline-flex;
+        align-items: center;
+        gap: 4px;
+        cursor: pointer;
+        flex-shrink: 0;
+        transition: background 120ms ease, color 120ms ease, border-color 120ms ease, opacity 120ms ease;
+      }
+
+      .btn-refresh:hover:not(:disabled) {
+        background: var(--bg-hover);
+        color: var(--fg);
+      }
+
+      .btn-refresh:disabled {
+        opacity: 0.72;
+        cursor: default;
+      }
+
+      .refresh-icon {
+        flex-shrink: 0;
+      }
+
+      .btn-refresh.is-syncing .refresh-icon {
+        animation: st-spin 0.9s linear infinite;
+      }
+
+      @keyframes st-spin {
+        from {
+          transform: rotate(0deg);
+        }
+        to {
+          transform: rotate(360deg);
+        }
+      }
+
+      .banner {
+        padding: 9px 12px;
+        border-bottom: 1px solid var(--border-sub);
+        display: flex;
+        flex-direction: column;
+        gap: 3px;
+      }
+
+      .banner-error {
+        background: var(--danger-bg);
+        color: var(--danger);
+        border-bottom-color: var(--danger-border);
+      }
+
+      .banner-warning {
+        background: var(--warning-bg);
+        color: var(--warning);
+        border-bottom-color: var(--warning-border);
+      }
+
+      .banner-title {
+        font-size: 12px;
+        font-weight: 600;
+      }
+
+      .banner-detail {
+        font-size: 12px;
+        line-height: 1.45;
+        word-break: break-word;
+      }
+
+      .banner-cmd {
+        font-size: 11.5px;
+        margin-top: 2px;
+      }
+
+      .banner-cmd code {
+        font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+        padding: 1px 5px;
+        border-radius: 4px;
+        background: rgba(0, 0, 0, 0.06);
+      }
+
+      .body {
+        display: flex;
+        flex-direction: column;
+      }
+
+      .row {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+        padding: 10px 12px 10px 10px;
+        border-left: 2px solid transparent;
+        border-bottom: 1px solid var(--border-sub);
+        transition: background 120ms ease, border-color 120ms ease;
+      }
+
+      .row:last-child {
+        border-bottom: none;
+      }
+
+      .row:hover {
+        background: var(--bg-sub);
+      }
+
+      .row.is-attached {
+        border-left-color: var(--accent);
+      }
+
+      .row-main {
+        min-width: 0;
+        flex: 1;
+        display: flex;
+        flex-direction: column;
+        gap: 3px;
+      }
+
+      .row-title-line {
+        display: flex;
+        align-items: center;
+        flex-wrap: wrap;
+        gap: 6px;
+        min-width: 0;
+      }
+
+      .pill {
+        display: inline-flex;
+        align-items: center;
+        padding: 1px 6px;
+        border-radius: 4px;
+        font-size: 11px;
+        font-weight: 600;
+        white-space: nowrap;
+        flex-shrink: 0;
+      }
+
+      .pill-change {
+        background: var(--success-bg);
+        color: var(--success);
+      }
+
+      .pill-topic {
+        background: var(--accent-bg);
+        color: var(--accent);
+      }
+
+      .pill-spike {
+        background: var(--bg-hover);
+        color: var(--fg-muted);
+      }
+
+      .pill-warning {
+        background: var(--warning-bg);
+        color: var(--warning);
+      }
+
+      .row-title {
+        font-size: 13px;
+        font-weight: 600;
+        color: var(--fg);
+        word-break: break-word;
+      }
+
+      .row-id {
+        font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+        font-size: 11.5px;
+        color: var(--fg-subtle);
+      }
+
+      .row-sub {
+        font-size: 11.5px;
+        color: var(--fg-muted);
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+
+      .row-actions {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        flex-shrink: 0;
+      }
+
+      .btn {
+        height: 28px;
+        padding: 0 10px;
+        border-radius: 6px;
+        font-size: 12px;
+        font-weight: 500;
+        font-family: inherit;
+        white-space: nowrap;
+        cursor: pointer;
+        border: 1px solid transparent;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        transition: background 120ms ease, border-color 120ms ease, color 120ms ease, opacity 120ms ease;
+      }
+
+      .btn:disabled {
+        opacity: 0.7;
+        cursor: default;
+      }
+
+      .btn-ghost {
+        background: transparent;
+        border-color: var(--border);
+        color: var(--fg-muted);
+      }
+
+      .btn-ghost:hover:not(:disabled) {
+        background: var(--bg-hover);
+        color: var(--fg);
+      }
+
+      .btn-attached {
+        background: var(--accent-bg);
+        border-color: var(--accent-border);
+        color: var(--accent);
+      }
+
+      .btn-attached:hover:not(:disabled) {
+        opacity: 0.9;
+      }
+
+      .btn-solid {
+        background: var(--solid-bg);
+        border-color: var(--solid-bg);
+        color: var(--solid-fg);
+      }
+
+      .btn-solid:hover:not(:disabled) {
+        opacity: 0.88;
+      }
+
+      .btn-sent {
+        background: var(--success-bg);
+        border-color: transparent;
+        color: var(--success);
+      }
+
+      .empty {
+        padding: 18px 14px;
+        text-align: center;
+        font-size: 12.5px;
+        color: var(--fg-muted);
+      }
+
+      .setup {
+        padding: 16px 14px;
+        display: flex;
+        flex-direction: column;
+        gap: 10px;
+      }
+
+      .setup-title {
+        font-size: 13px;
+        font-weight: 600;
+        color: var(--fg);
+      }
+
+      .setup-desc {
+        font-size: 12px;
+        color: var(--fg-muted);
+        line-height: 1.5;
+      }
+
+      .setup-desc code {
+        font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+        font-size: 11.5px;
+        padding: 1px 4px;
+        border-radius: 4px;
+        background: var(--bg-hover);
+      }
+
+      .setup-choices {
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+      }
+
+      .choice-btn {
+        width: 100%;
+        text-align: left;
+        padding: 8px 10px;
+        border-radius: 8px;
+        border: 1px solid var(--border);
+        background: var(--bg-sub);
+        color: var(--fg);
+        font-family: inherit;
+        cursor: pointer;
+        display: flex;
+        flex-direction: column;
+        gap: 2px;
+        transition: background 120ms ease, border-color 120ms ease;
+      }
+
+      .choice-btn:hover:not(:disabled) {
+        background: var(--bg-hover);
+        border-color: var(--accent-border);
+      }
+
+      .choice-btn:disabled {
+        opacity: 0.65;
+        cursor: default;
+      }
+
+      .choice-name {
+        font-size: 12.5px;
+        font-weight: 600;
+        color: var(--fg);
+      }
+
+      .choice-path {
+        font-size: 11px;
+        color: var(--fg-subtle);
+        font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+
+      .setup-form {
+        display: flex;
+        gap: 6px;
+        align-items: center;
+      }
+
+      .setup-input {
+        flex: 1;
+        min-width: 0;
+        height: 28px;
+        padding: 0 9px;
+        border-radius: 6px;
+        border: 1px solid var(--border);
+        background: var(--bg);
+        color: var(--fg);
+        font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+        font-size: 11.5px;
+        outline: none;
+      }
+
+      .setup-input:focus {
+        border-color: var(--accent-border);
+      }
+
+      @media (max-width: 460px) {
+        .row {
+          flex-direction: column;
+          align-items: stretch;
+          gap: 8px;
+        }
+        .row-actions {
+          justify-content: flex-end;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <div id="app">
+      <div class="card">
+        <div class="empty">正在读取进行中的 SpecTrail…</div>
+      </div>
+    </div>
+    <script>
+      (function () {
+        function showFatal(prefix, detail) {
+          var root = document.getElementById("app");
+          if (!root) return;
+          root.innerHTML =
+            '<div class="card"><div class="banner banner-error"><div class="banner-title">' +
+            prefix +
+            '</div><div class="banner-detail">' +
+            String(detail) +
+            "</div></div></div>";
+        }
+        window.addEventListener("error", function (e) {
+          showFatal("脚本错误", (e && (e.message || (e.error && e.error.stack))) || "unknown");
+        });
+        window.addEventListener("unhandledrejection", function (e) {
+          var r = e && e.reason;
+          showFatal("异步错误", (r && (r.stack || r.message)) || r || "unknown");
+        });
+      })();
+    </script>
+    <script>
+/*__INLINE_SCRIPT__*/
+    </script>
+  </body>
+</html>
