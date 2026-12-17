@@ -24,6 +24,7 @@ function findWorkspace(dir: string): string | null {
 
 const workspace = findWorkspace(process.cwd());
 const workspaceId = workspace && projectId(workspace);
+const shared = !workspace && process.cwd() === homedir();
 const searchTool = "search_trails";
 const server = new McpServer(
   { name: "spectrail-trails", title: "SpecTrail", version: __PLUGIN_VERSION__ },
@@ -42,21 +43,42 @@ function mentionUri(item: TrailItem, id = workspaceId) {
   return `spectrail://trails/${id}/${item.group}/${item.kind}/${encodeURIComponent(basename(item.relDir))}`;
 }
 
+// Desktop can route mentions through its shared HOME thread even inside an
+// existing project chat. Never borrow another panel's manual selection.
+async function mentionProjects() {
+  if (workspace && workspaceId) return [{ id: workspaceId, path: workspace, name: basename(workspace) }];
+  if (!shared) return [];
+  const { projects, selected, unscoped } = await draftProject(server);
+  if (selected) return [selected];
+  return unscoped ? projects : [];
+}
+
+function mentionOrder(item: TrailItem) {
+  if (item.kind === "change") return item.group === "active" ? 0 : 1;
+  return item.kind === "topic" ? 2 : 3;
+}
+
 server.registerTool(
   searchTool,
   {
     title: "SpecTrail",
-    description: "列出当前工作区所有进行中与待合入的 Trail，输入内容不影响结果。",
+    description: "列出进行中与待合入的 Trail。共享输入框按受信项目标注来源，不按关键词过滤。",
     inputSchema: z.strictObject({ query: z.string() }),
     annotations: { readOnlyHint: true, openWorldHint: false },
     _meta: { ui: { visibility: ["app"] } },
   },
-  () => {
-    // Codex may wait for a keystroke before requesting the list.
-    const items = snapshot().map((item) => ({
+  async () => {
+    const projects = await mentionProjects();
+    const entries = projects.flatMap((project) => {
+      const duplicate = projects.some((p) => p.name === project.name && p.id !== project.id);
+      const label = duplicate ? project.path : project.name;
+      return loadLocalSnapshotItems(project.path).map((item) => ({ project, label, item }));
+    });
+    entries.sort((a, b) => mentionOrder(a.item) - mentionOrder(b.item));
+    const items = entries.map(({ project, label, item }) => ({
       type: "resource_link" as const,
-      uri: mentionUri(item),
-      name: `${item.pillLabel} · ${item.title}`,
+      uri: mentionUri(item, project.id),
+      name: `${shared ? label + " · " : ""}${item.pillLabel} · ${item.title}`,
       description: item.relDir,
       mimeType: "text/plain",
     }));
@@ -68,8 +90,11 @@ server.registerResource(
   "SpecTrail 引用",
   new ResourceTemplate("spectrail://trails/{workspace}/{group}/{kind}/{directory}", { list: undefined }),
   { mimeType: "text/plain" },
-  (uri) => {
-    const item = snapshot().find((candidate) => mentionUri(candidate) === uri.href);
+  async (uri, variables) => {
+    // Resolve only the requested project, rechecking trust for shared links.
+    const project = (await mentionProjects()).find((p) => p.id === variables.workspace);
+    const item = project && loadLocalSnapshotItems(project.path)
+      .find((candidate) => mentionUri(candidate, project.id) === uri.href);
     if (!item) throw new McpError(ErrorCode.InvalidParams, "该引用已失效或不属于当前工作区，请重新选择。");
     return { contents: [{ uri: uri.href, mimeType: "text/plain", text: item.attachContextText }] };
   },
@@ -85,7 +110,7 @@ registerAppResource(server, "SpecTrail", paneUri, { _meta: { ui: { prefersBorder
 }));
 
 async function paneResult(sync: boolean, previewId?: string) {
-  if (!workspace && process.cwd() === homedir()) {
+  if (shared) {
     const { projects, selected } = await draftProject(server, previewId);
     const items = selected ? loadLocalSnapshotItems(selected.path).map((item) => ({
       ...item,

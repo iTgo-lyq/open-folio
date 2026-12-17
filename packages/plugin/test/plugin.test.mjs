@@ -243,6 +243,9 @@ test("new chat never treats home as the project or guesses the only trusted matc
   assert.equal(choices.workspaceState, "unbound");
   assert.deepEqual(choices.knownWorkspaces.map((p) => p.path), [a]);
   assert.deepEqual(choices.items, []);
+  const shared = await search(client, "x");
+  assert.equal(shared.length, 5);
+  assert.ok(shared.every((item) => item.name.startsWith("trusted-one · ")));
   assert.ok((await client.callTool({ name: "sync_trails", arguments: { previewId: b } })).isError);
 
   const fixed = await connect(t, b, codex, { env });
@@ -250,6 +253,10 @@ test("new chat never treats home as the project or guesses the only trusted matc
     name: "sync_trails", arguments: { previewId: choices.knownWorkspaces[0].id },
   })).isError);
   assert.equal((await panel(fixed)).workspacePath, b);
+  await assert.rejects(fixed.readResource({ uri: shared[0].uri }), /失效/);
+  const same = await connect(t, a, codex, { env });
+  assert.equal((await search(same))[0].uri, shared[0].uri);
+  assert.ok((await same.readResource({ uri: shared[0].uri })).contents[0].text.includes(a));
 });
 
 test("draft selection is per pane, revalidates trust and never runs a project CLI", async (t) => {
@@ -270,8 +277,17 @@ test("draft selection is per pane, revalidates trust and never runs a project CL
   assert.ok(first.items[0].inspectPrompt.includes(a));
   assert.equal(second.workspacePath, b);
   assert.notEqual(first.items[0].key, second.items[0].key);
-  assert.deepEqual(await search(client), []);
-  await assert.rejects(client.readResource({ uri: first.items[0].key }), /失效/);
+  const all = await search(client, "x");
+  assert.equal(all.length, 10);
+  assert.ok(all[0].name.startsWith("preview-a · Change"));
+  assert.ok(all[1].name.startsWith("preview-b · Change"));
+  assert.deepEqual(all.slice(0, 2).map((item) => item.uri), [first.items[0].key, second.items[0].key]);
+  assert.deepEqual(await search(client, "z"), all);
+  assert.deepEqual(await search(client), all);
+  for (const [index, root] of [a, b].entries()) {
+    const { contents } = await client.readResource({ uri: all[index].uri });
+    assert.ok(contents[0].text.includes(root));
+  }
   assert.equal((await panel(client)).workspaceState, "unbound");
   assert.deepEqual(await panel(client, one.id), first);
   trust(b);
@@ -279,6 +295,8 @@ test("draft selection is per pane, revalidates trust and never runs a project CL
   assert.equal(revoked.workspaceState, "unbound");
   assert.deepEqual(revoked.items, []);
   assert.deepEqual(revoked.knownWorkspaces, [two]);
+  assert.deepEqual(await search(client), all.filter((item) => item.name.startsWith("preview-b · ")));
+  await assert.rejects(client.readResource({ uri: first.items[0].key }), /失效/);
   assert.ok(!existsSync(join(a, "called")) && !existsSync(join(b, "called")));
 });
 
@@ -298,4 +316,44 @@ test("draft auto-preview needs one exact trusted local MCP root", async (t) => {
   assert.equal((await panel(client)).workspaceState, "unbound");
   roots[0].uri = "https://example.org/project";
   assert.equal((await panel(client)).workspaceState, "unbound");
+});
+
+test("shared mentions disambiguate same-name checkouts and preserve exact links", async (t) => {
+  const { env, trust } = draftHome("same-name-home");
+  const a = fixture("checkout-a/repo");
+  const b = fixture("checkout-b/repo");
+  trust(a, b);
+  const client = await connect(t, env.HOME, codex, { env });
+  const links = await search(client, "y");
+  assert.equal(new Set(links.map((item) => item.uri)).size, 10);
+  assert.ok(links[0].name.startsWith(a + " · "));
+  assert.ok(links[1].name.startsWith(b + " · "));
+  rmSync(join(a, links[0].description), { recursive: true });
+  await assert.rejects(client.readResource({ uri: links[0].uri }), /失效/);
+  assert.ok((await client.readResource({ uri: links[1].uri })).contents[0].text.includes(b));
+  assert.equal((await search(client)).length, 9);
+});
+
+test("shared mentions distinguish no host root from a revoked or ambiguous root", async (t) => {
+  const { env, trust } = draftHome("mention-roots");
+  const a = fixture("mention-a");
+  const b = fixture("mention-b");
+  trust(a, b);
+  const roots = [];
+  const client = await connect(t, env.HOME, codex, { env, roots });
+  const links = await search(client);
+  assert.equal(links.length, 10);
+  roots.push({ uri: pathToFileURL(a).href });
+  assert.equal((await search(client)).length, 5);
+  await assert.rejects(client.readResource({ uri: links[1].uri }), /失效/);
+  trust(b);
+  assert.deepEqual(await search(client), []);
+  await assert.rejects(client.readResource({ uri: links[0].uri }), /失效/);
+  await assert.rejects(client.readResource({ uri: links[1].uri }), /失效/);
+  roots.push({ uri: pathToFileURL(b).href });
+  assert.deepEqual(await search(client), []);
+  roots.splice(0, 2, { uri: "https://example.org" });
+  assert.deepEqual(await search(client), []);
+  client.setRequestHandler(ListRootsRequestSchema, () => { throw new Error("roots unavailable"); });
+  assert.deepEqual(await search(client), []);
 });
