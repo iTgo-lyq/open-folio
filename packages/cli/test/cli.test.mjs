@@ -369,16 +369,48 @@ test("full Change lifecycle, dependsOn at archive, unarchive rework, and status 
     assert.equal(depArch.status, 0);
     assert.equal(f.getPr(depPr).isDraft, false);
 
-    // Status shows dep-base under pendingMerge while OPEN
+    // Status shows dep-base under pendingMerge while OPEN and does NOT prompt worktree cleanup yet
     const sPending = f.cli(["status", "--json"]);
-    assert.equal(JSON.parse(sPending.stdout).pendingMerge[0].id, "dep-base");
+    const sPendingJson = JSON.parse(sPending.stdout);
+    assert.equal(sPendingJson.pendingMerge[0].id, "dep-base");
+    assert.deepEqual(sPendingJson.cleanupWorktrees, []);
 
-    // Flip depPr to MERGED -> `cli status` auto-flips change.json to merged and pushes!
+    // Flip depPr to MERGED -> `cli status` auto-flips change.json to merged, pushes, and surfaces stale depWt!
     f.setPr(depPr, "MERGED", false);
     const sMerged = f.cli(["status", "--json"]);
     const sMergedJson = JSON.parse(sMerged.stdout);
     assert.deepEqual(sMergedJson.autoMerged, ["dep-base"]);
     assert.equal(sMergedJson.pendingMerge.length, 0);
+    assert.deepEqual(sMergedJson.cleanupWorktrees, [
+      {
+        kind: "change",
+        id: "dep-base",
+        status: "merged",
+        branch: "change/dep-base",
+        worktree: "../my-app-worktrees/change-dep-base",
+        current: false,
+      },
+    ]);
+    assert.ok(sMergedJson.actions.some((a) => a.includes("dep-base") && a.includes("待清理本地 worktree")));
+
+    // Running `cli status` INSIDE the stale worktree itself reports current: true, worktree: "." and unbind guidance
+    const sMergedInWt = JSON.parse(f.cli(["status", "--json"], { cwd: depWt }).stdout);
+    assert.deepEqual(sMergedInWt.cleanupWorktrees, [
+      {
+        kind: "change",
+        id: "dep-base",
+        status: "merged",
+        branch: "change/dep-base",
+        worktree: ".",
+        current: true,
+      },
+    ]);
+    assert.ok(sMergedInWt.actions.some((a) => a.includes("先解绑/切回主工作区")));
+
+    // Once the worktree is removed, cleanup reminder disappears cleanly
+    git(f.codeRepo, ["worktree", "remove", "--force", depWt]);
+    const sAfterCleanup = JSON.parse(f.cli(["status", "--json"]).stdout);
+    assert.deepEqual(sAfterCleanup.cleanupWorktrees, []);
 
     // Now archive feat-main succeeds!
     f.setPr(prNew, "OPEN", true);
@@ -1074,6 +1106,126 @@ test("scoped handoff & spike start ignore unrelated/sibling dirty docs while blo
     assert.equal(execNext.status, 0, execNext.stderr);
     assert.match(git(docDir, ["status", "--porcelain"]), /unrelated-wip/);
     assert.equal(f.cli(["change", "handoff", "--id", "sib-a"]).status, 0);
+  } finally {
+    f.cleanup();
+  }
+});
+
+test("cli status cleanupWorktrees covers cancelled Change, archived Spike, and guards against reused IDs, pendingMerge, and corrupted JSON", () => {
+  const f = createFixture();
+  try {
+    f.writeWorkflow();
+    assert.equal(f.cli(["init"]).status, 0);
+    const docDir = join(f.codeRepo, ".spectrail/docs");
+
+    // 1. Cancelled (--mode keep) Change with lingering worktree -> surfaced in cleanupWorktrees
+    assert.equal(f.cli(["change", "create", "--id", "drop-me", "--title", "Drop Me"]).status, 0);
+    assert.equal(f.cli(["doc", "publish", "--scope", "change/drop-me", "-m", "drop-me"]).status, 0);
+    assert.equal(f.cli(["change", "handoff", "--id", "drop-me"]).status, 0);
+    assert.equal(
+      f.cli(["change", "cancel", "--id", "drop-me", "--mode", "keep", "--reason", "superseded"]).status,
+      0,
+    );
+    assert.equal(f.cli(["doc", "publish", "--scope", "change/drop-me", "-m", "cancel drop-me"]).status, 0);
+
+    // 2. Archived Spike with lingering worktree -> surfaced in cleanupWorktrees
+    assert.equal(f.cli(["spike", "start", "--id", "sp-old", "--title", "Old Spike"]).status, 0);
+    const spWt = join(f.baseDir, "my-app-worktrees/spike-sp-old");
+    assert.equal(
+      f.cli(["spike", "archive", "--status", "settled", "--summary", "done"], { cwd: spWt }).status,
+      0,
+    );
+    assert.equal(f.cli(["doc", "publish", "-m", "archive sp-old"], { cwd: spWt }).status, 0);
+
+    const sClean = JSON.parse(f.cli(["status", "--json"]).stdout);
+    assert.deepEqual(
+      sClean.cleanupWorktrees.map((item) => ({ kind: item.kind, id: item.id, status: item.status })),
+      [
+        { kind: "change", id: "drop-me", status: "cancelled" },
+        { kind: "spike", id: "sp-old", status: "settled" },
+      ],
+    );
+    assert.ok(sClean.actions.some((a) => a.includes("Change `drop-me` 已取消")));
+    assert.ok(sClean.actions.some((a) => a.includes("Spike `sp-old` 已归档")));
+
+    // 3. Guard: if an archived ID is reused by a newer active Change (or raw active dir / corrupted JSON), NEVER prompt cleanup!
+    mkdirSync(join(docDir, "archive/changes/2026-11-01-reuse-id"), { recursive: true });
+    writeFileSync(
+      join(docDir, "archive/changes/2026-11-01-reuse-id/change.json"),
+      JSON.stringify(
+        {
+          schemaVersion: 2,
+          id: "reuse-id",
+          title: "Old Merged",
+          branch: "change/reuse-id",
+          stage: "archive",
+          status: "merged",
+          pr: "https://github.com/org/repo/pull/10",
+        },
+        null,
+        2,
+      ) + "\n",
+      "utf8",
+    );
+    assert.equal(f.cli(["doc", "publish", "--scope", "change/2026-11-01-reuse-id", "-m", "old merged"]).status, 0);
+    assert.equal(f.cli(["change", "create", "--id", "reuse-id", "--title", "New Active"]).status, 0);
+    assert.equal(f.cli(["doc", "publish", "--scope", "change/reuse-id", "-m", "new active"]).status, 0);
+    assert.equal(f.cli(["change", "handoff", "--id", "reuse-id"]).status, 0);
+
+    const sReused = JSON.parse(f.cli(["status", "--json"]).stdout);
+    assert.equal(sReused.cleanupWorktrees.some((item) => item.id === "reuse-id"), false);
+
+    // Corrupt the active reuse-id change.json -> store.errors + active dir guard still MUST prevent false-positive cleanup!
+    writeFileSync(join(docDir, "changes/reuse-id/change.json"), "{ invalid json", "utf8");
+    const sCorruptActive = JSON.parse(f.cli(["status", "--json"]).stdout);
+    assert.equal(sCorruptActive.cleanupWorktrees.some((item) => item.id === "reuse-id"), false);
+    // Also test corrupted newer archive JSON when active dir is absent
+    rmSync(join(docDir, "changes/reuse-id"), { recursive: true, force: true });
+    mkdirSync(join(docDir, "archive/changes/2026-12-16-reuse-id"), { recursive: true });
+    writeFileSync(join(docDir, "archive/changes/2026-12-16-reuse-id/change.json"), "{ invalid json", "utf8");
+    const sCorruptArchive = JSON.parse(f.cli(["status", "--json"]).stdout);
+    assert.equal(sCorruptArchive.cleanupWorktrees.some((item) => item.id === "reuse-id"), false);
+    rmSync(join(docDir, "archive/changes/2026-12-16-reuse-id"), { recursive: true, force: true });
+
+    // 4. Guard: when a Change has BOTH an older merged archive AND a newer `status: "archived"` (pending merge), NEVER prompt cleanup!
+    const pendingPr = "https://github.com/org/repo/pull/11";
+    f.setPr(pendingPr, "OPEN", false);
+    mkdirSync(join(docDir, "archive/changes/2026-12-17-reuse-id"), { recursive: true });
+    writeFileSync(
+      join(docDir, "archive/changes/2026-12-17-reuse-id/change.json"),
+      JSON.stringify(
+        {
+          schemaVersion: 2,
+          id: "reuse-id",
+          title: "Pending Merge",
+          branch: "change/reuse-id",
+          stage: "archive",
+          status: "archived",
+          pr: pendingPr,
+        },
+        null,
+        2,
+      ) + "\n",
+      "utf8",
+    );
+    git(docDir, ["add", "-A", "--", "changes/reuse-id", "archive/changes/2026-12-17-reuse-id"]);
+    git(docDir, ["commit", "-m", "archive reuse-id pending merge"]);
+    git(docDir, ["push", "origin", "main"]);
+    const sPendingReuse = JSON.parse(f.cli(["status", "--json"]).stdout);
+    assert.equal(sPendingReuse.pendingMerge.some((p) => p.id === "reuse-id"), true);
+    assert.equal(sPendingReuse.cleanupWorktrees.some((item) => item.id === "reuse-id"), false);
+
+    // 5. Guard: MERGED_LOCAL (push fails after local merge commit) stays in pendingMerge and MUST NOT appear in cleanupWorktrees!
+    const savedDocUrl = git(docDir, ["remote", "get-url", "origin"]);
+    git(docDir, ["remote", "set-url", "--push", "origin", "/nonexistent/push-target.git"]);
+    f.setPr(pendingPr, "MERGED", false);
+    const sMergedLocal = JSON.parse(f.cli(["status", "--json"]).stdout);
+    assert.equal(
+      sMergedLocal.pendingMerge.some((p) => p.id === "reuse-id" && p.prState === "MERGED_LOCAL"),
+      true,
+    );
+    assert.equal(sMergedLocal.cleanupWorktrees.some((item) => item.id === "reuse-id"), false);
+    git(docDir, ["remote", "set-url", "--push", "origin", savedDocUrl]);
   } finally {
     f.cleanup();
   }

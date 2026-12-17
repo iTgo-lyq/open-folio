@@ -4324,7 +4324,7 @@ async function spikeArchive(argv, runtime) {
 
 // packages/cli/src/commands/status.ts
 import { existsSync as existsSync11 } from "node:fs";
-import { join as join13 } from "node:path";
+import { join as join13, relative as relative3 } from "node:path";
 
 // packages/cli/src/commands/status-render.ts
 var RECENT_LIMIT = 20;
@@ -4525,6 +4525,7 @@ function renderMissingWorkflowOutput(repoInfo, exists, errors, actions) {
       active: null,
       pendingMerge: [],
       autoMerged: [],
+      cleanupWorktrees: [],
       focus: null,
       actions
     }
@@ -4561,13 +4562,26 @@ function renderMissingDocOutput(repoInfo, workflow, actions) {
       active: null,
       pendingMerge: [],
       autoMerged: [],
+      cleanupWorktrees: [],
       focus: null,
       actions
     }
   };
 }
 function renderStatusOutput(input) {
-  const { repoInfo, workflow, docSync, store, pendingMerge, autoMerged, showRecent, recentMerged, focusRecord, actions } = input;
+  const {
+    repoInfo,
+    workflow,
+    docSync,
+    store,
+    pendingMerge,
+    autoMerged,
+    cleanupWorktrees,
+    showRecent,
+    recentMerged,
+    focusRecord,
+    actions
+  } = input;
   const lines = [];
   if (docSync.remoteUpdatedTrailFiles.length > 0) {
     lines.push("提醒：远端文档仓已快进更新，以下目标 Trail 文件在远端有修改，请先查阅核对：");
@@ -4649,6 +4663,7 @@ function renderStatusOutput(input) {
     },
     pendingMerge: pendingMerge.map(({ id, pr, prState }) => ({ id, pr, prState })),
     autoMerged,
+    cleanupWorktrees,
     ...showRecent ? {
       recentMerged: recentMerged ?? [],
       archiveDir: `${DOCS_REL_DIR}/archive/changes`
@@ -4825,6 +4840,74 @@ function collectRecentMerged(store, focusRecord) {
     topic: c.state.topic ?? null
   }));
 }
+function collectCleanupWorktrees(repoRoot, store, pendingMerge) {
+  const erroredEntities = /* @__PURE__ */ new Set();
+  for (const errItem of store.errors) {
+    const sc = docPathToScope(errItem.path);
+    if (sc && (sc.kind === "change" || sc.kind === "spike")) {
+      erroredEntities.add(`${sc.kind}/${sc.id}`);
+    }
+  }
+  const pendingMergeIds = new Set(pendingMerge.map((item) => item.id));
+  const items = [];
+  for (const wt of listWorktrees(repoRoot).slice(1)) {
+    if (!wt.branch) continue;
+    const ent = inferBranchEntity(wt.branch);
+    if (!ent || ent.kind !== "change" && ent.kind !== "spike") continue;
+    if (erroredEntities.has(`${ent.kind}/${ent.id}`)) continue;
+    const plural = ent.kind === "change" ? "changes" : "spikes";
+    if (existsSync11(join13(store.docDir, plural, ent.id))) continue;
+    const relPath = relative3(repoRoot, wt.path).split("\\").join("/") || ".";
+    const current = relPath === ".";
+    if (ent.kind === "change") {
+      if (pendingMergeIds.has(ent.id)) continue;
+      if (store.activeChanges.some((c) => c.id === ent.id)) continue;
+      if (store.archivedChanges.some((c) => c.id === ent.id && c.state.status === "archived")) continue;
+      const latest = store.archivedChanges.filter(
+        (c) => c.id === ent.id && c.state.branch === wt.branch && (c.state.status === "merged" || c.state.status === "cancelled")
+      ).sort((a, b) => b.dirName.localeCompare(a.dirName))[0];
+      if (!latest) continue;
+      items.push({
+        kind: "change",
+        id: ent.id,
+        status: latest.state.status,
+        branch: wt.branch,
+        worktree: relPath,
+        current
+      });
+    } else {
+      if (store.activeSpikes.some((s) => s.id === ent.id)) continue;
+      const latest = store.archivedSpikes.filter(
+        (s) => s.id === ent.id && s.state.branch === wt.branch && (s.state.status === "settled" || s.state.status === "dropped")
+      ).sort((a, b) => b.dirName.localeCompare(a.dirName))[0];
+      if (!latest) continue;
+      items.push({
+        kind: "spike",
+        id: ent.id,
+        status: latest.state.status,
+        branch: wt.branch,
+        worktree: relPath,
+        current
+      });
+    }
+  }
+  return items.sort((a, b) => a.current === b.current ? a.branch.localeCompare(b.branch) : a.current ? -1 : 1);
+}
+function appendCleanupWorktreeTodos(actions, cleanupWorktrees) {
+  for (const item of cleanupWorktrees) {
+    const kindLabel = item.kind === "change" ? "Change" : "Spike";
+    const statusLabel = item.status === "merged" ? "已合入" : item.status === "cancelled" ? "已取消" : "已归档";
+    if (item.current) {
+      actions.push(
+        `${kindLabel} \`${item.id}\` ${statusLabel}，当前工作区与分支 \`${item.branch}\` 待清理（请经用户确认后，先解绑/切回主工作区再清理）。`
+      );
+    } else {
+      actions.push(
+        `${kindLabel} \`${item.id}\` ${statusLabel}，待清理本地 worktree \`${item.worktree}\` 与分支 \`${item.branch}\`（请经用户确认后清理）。`
+      );
+    }
+  }
+}
 function appendCodeRepoTodos(actions, repoInfo, hasDocPending = false) {
   const b = repoInfo.branch ?? "当前";
   const prefix = hasDocPending ? "再" : "";
@@ -4945,6 +5028,8 @@ async function runStatus(argv, runtime) {
   await inspectActiveTopics(repoRoot, store, workflow, runtime, actions);
   const focusRecord = resolveFocusRecord(store, explicitId, repoInfo.branch);
   appendSyncAndWorkflowTodos(repoRoot, docDir, repoInfo, docSync, focusRecord, store, workflow, actions);
+  const cleanupWorktrees = collectCleanupWorktrees(repoRoot, store, pendingMerge);
+  appendCleanupWorktreeTodos(actions, cleanupWorktrees);
   const recentMerged = showRecent ? collectRecentMerged(store, focusRecord) : void 0;
   return renderStatusOutput({
     repoInfo,
@@ -4953,6 +5038,7 @@ async function runStatus(argv, runtime) {
     store,
     pendingMerge,
     autoMerged,
+    cleanupWorktrees,
     showRecent,
     recentMerged,
     focusRecord,
@@ -5363,7 +5449,7 @@ var TOP_HELP = `用法: cli <命令> [子命令] [选项]
   --help               显示此帮助`;
 var HELP_TEXT = {
   "": TOP_HELP,
-  status: `定位 .spectrail/docs 与业务仓 Specs，自动快进同步远端文档仓、轻量 fetch 代码仓当前与目标分支（均不做自动 rebase）、核查已归档待合入 Change 的 PR 状态（已合入时自动翻为 merged 并推送），并输出活跃项树与聚焦状态。
+  status: `定位 .spectrail/docs 与业务仓 Specs，自动快进同步远端文档仓、轻量 fetch 代码仓当前与目标分支（均不做自动 rebase）、核查已归档待合入 Change 的 PR 状态（已合入时自动翻为 merged 并推送）、扫描已终结的本地残留 worktree 并输出活跃项树与聚焦状态。
 
 用法:
   cli status [id] [选项]

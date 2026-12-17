@@ -87,7 +87,7 @@ archive/                       # YYYY-MM-DD 统一使用北京时间（UTC+8）�
 
 ### A. Agent 引导与查询（默认紧凑纯文本，支持 `--json`）
 
-- `status [id]`：定位 `.spectrail/docs/` 与 `workflow.json.specsPath`，检查主仓库（含 `behind`/`diverged`/`upstream-gone`/`unknown`）与文档仓同步态（不做自动 rebase）、树状活跃项、已归档待合入 Change（检测到 PR 已合入时同步定向更新为 `merged` 并推送）与聚焦 Trail 目录；仅在显式传 `--recent` 时附带近期已合入 Change（最近 20 条：仅含顶层 Change 及与当前聚焦 Change 相关的子项，末尾附归档目录提示自查）；仅在存在未同步/缺失前置时输出可执行待办（先发布文档、再推代码；`execute` 有实际代码差异后再提醒 Draft PR）。
+- `status [id]`：定位 `.spectrail/docs/` 与 `workflow.json.specsPath`，检查主仓库（含 `behind`/`diverged`/`upstream-gone`/`unknown`）与文档仓同步态（不做自动 rebase）、树状活跃项、已归档待合入 Change（检测到 PR 已合入时同步定向更新为 `merged` 并推送）与聚焦 Trail 目录；仅在显式传 `--recent` 时附带近期已合入 Change（最近 20 条：仅含顶层 Change 及与当前聚焦 Change 相关的子项，末尾附归档目录提示自查）；自动扫描本地非主 worktree，对已终结（`merged`/`cancelled` Change、已归档 Spike）且不与活跃项、待合入项或损坏状态文件冲突的残留工作区输出清理待办与 JSON `cleanupWorktrees`；仅在存在未同步、残留工作区或缺失前置时输出可执行待办（先发布文档、再推代码；`execute` 有实际代码差异后再提醒 Draft PR）。
 - `init`：校验 `workflow.json`（缺失/无效时提示接入指南），克隆或同步最新远端 `.spectrail/docs/` 并补齐 Git hooks。
 
 ### B. 确定性状态、Git/PR 与门禁（默认紧凑中文纯文本，支持 `--json`）
