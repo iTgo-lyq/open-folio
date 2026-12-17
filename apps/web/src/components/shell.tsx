@@ -7,6 +7,7 @@ import {
   GitPullRequest,
   House,
   KeyRound,
+  Layers,
   LogOut,
   Moon,
   RefreshCw,
@@ -49,13 +50,22 @@ import { useTheme } from "./theme";
 import { useMediaQuery, useOnline } from "./use-media";
 import { ToolbarSlotContext, type ToolbarSlots } from "./toolbar-slot";
 
-export type Module = "home" | "specs" | "trails" | "connections";
+export type Module = "home" | "specs" | "trails" | "prototypes" | "connections";
 
-const NAV = [
+const BASE_NAV = [
   { id: "home", title: "我的仓库", short: "仓库", icon: House },
   { id: "specs", title: "Specs", short: "Specs", icon: BookOpen },
   { id: "trails", title: "Trails", short: "Trails", icon: GitPullRequest },
 ] as const;
+
+const PROTOTYPES_NAV = {
+  id: "prototypes",
+  title: "原型",
+  short: "原型",
+  icon: Layers,
+} as const;
+
+type NavItem = (typeof BASE_NAV)[number] | typeof PROTOTYPES_NAV;
 
 export function Shell({
   module,
@@ -87,8 +97,13 @@ export function Shell({
     [],
   );
 
-  const reading = module === "specs" || module === "trails";
+  const reading =
+    module === "specs" || module === "trails" || module === "prototypes";
   const trailReading = module === "trails" && !!q.trail;
+  const hasPrototypes = Boolean(data?.prototypes);
+  const navItems: readonly NavItem[] = hasPrototypes
+    ? [...BASE_NAV, PROTOTYPES_NAV]
+    : BASE_NAV;
 
   const toggle = useCallback(() => {
     if (mobile) return;
@@ -121,6 +136,7 @@ export function Shell({
       da: null,
       anchor: null,
       raw: null,
+      ...(m !== "prototypes" ? { p: null, vp: null } : {}),
     });
 
   const signedIn = !!personal.session?.authenticated;
@@ -139,7 +155,7 @@ export function Shell({
   };
 
   const navLink = (
-    item: (typeof NAV)[number],
+    item: NavItem,
     variant: "full" | "rail" | "mobile",
   ) => {
     const current = module === item.id;
@@ -166,7 +182,10 @@ export function Shell({
               disabled && "cursor-not-allowed opacity-38 hover:bg-transparent",
             )
           : cn(
-              "flex h-12 w-[70px] flex-col items-center justify-center gap-0.5 rounded-[24px] text-[11px] font-medium text-foreground-secondary no-underline max-[360px]:w-[62px]",
+              "flex h-12 flex-col items-center justify-center gap-0.5 rounded-[24px] text-[11px] font-medium text-foreground-secondary no-underline",
+              hasPrototypes
+                ? "w-[64px] max-[360px]:w-[56px]"
+                : "w-[70px] max-[360px]:w-[62px]",
               current &&
                 "bg-surface-raised text-primary shadow-[0_0_0_0.5px_var(--glass-line),0_1px_3px_rgba(0,0,0,0.1)]",
               disabled && "cursor-not-allowed opacity-38",
@@ -285,11 +304,11 @@ export function Shell({
             )}
           >
             <nav className="flex flex-col gap-0.5" aria-label="模块导航">
-              {navLink(NAV[0], "full")}
+              {navLink(navItems[0], "full")}
               {signedIn && personal.connection && (
                 <div className="mt-3.5 flex flex-col gap-0.5">
                   <RepoMenu variant="side" />
-                  {NAV.slice(1).map((n) => navLink(n, "full"))}
+                  {navItems.slice(1).map((n) => navLink(n, "full"))}
                 </div>
               )}
             </nav>
@@ -311,7 +330,7 @@ export function Shell({
               aria-label="模块导航"
               className="of-glass-capsule absolute top-1/2 left-1/2 flex -translate-x-1/2 translate-y-[calc(-50%-28px)] flex-col gap-1 rounded-[26px] p-[5px]"
             >
-              {NAV.map((n) => navLink(n, "rail"))}
+              {navItems.map((n) => navLink(n, "rail"))}
             </nav>
             {signedIn && (
               <div className="absolute inset-x-0 bottom-3 flex justify-center">
@@ -362,7 +381,7 @@ export function Shell({
           aria-label="模块导航"
           className="of-glass-capsule fixed bottom-[calc(12px+env(safe-area-inset-bottom))] left-1/2 z-30 hidden -translate-x-1/2 gap-0.5 rounded-full p-[5px] max-[760px]:flex"
         >
-          {NAV.map((n) => navLink(n, "mobile"))}
+          {navItems.map((n) => navLink(n, "mobile"))}
         </nav>
       </div>
     </ToolbarSlotContext.Provider>
@@ -629,12 +648,13 @@ function SyncStatus({ module }: { module: Module }) {
   const personal = usePersonal();
   const online = useOnline();
   const status = syncStatus({ online, loading, refreshing, error, errorCode });
-  const branch =
-    module === "trails"
-      ? data?.documentStorage.branch
-      : data?.integrationBranch;
-  const commit =
-    module === "trails" ? data?.documentStorage.commit : data?.codeCommit;
+  const docSourceModule = module === "trails" || module === "prototypes";
+  const branch = docSourceModule
+    ? data?.documentStorage.branch
+    : data?.integrationBranch;
+  const commit = docSourceModule
+    ? data?.documentStorage.commit
+    : data?.codeCommit;
   const capturedAt = data ? new Date(data.capturedAt) : null;
   const time = data
     ? new Date(data.capturedAt).toLocaleString("zh-CN", { hour12: false })
