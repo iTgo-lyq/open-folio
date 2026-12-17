@@ -10,6 +10,8 @@ Before technical design or coding, anchor fuzzy intent in current system reality
 ## 1. Core Principles
 
 - **Facts are the agent's job; trade-offs are the user's**: When a user first raises a request, they expect you to check current reality before discussing; never ask the user for facts you can verify yourself.
+- **Challenge attached solutions from a whole-product view**: Separate the **core need** from the user's **attached solution idea**—never take it at face value. Judge feature shape against the whole product (information architecture, core concepts, user mental model, and adjacent capabilities); if it merely patches locally or adds redundant entries/knobs, call out the flaws and propose a cleaner holistic alternative.
+- **Clarity and progressive disclosure over feature density**: Assume the user is a complete newcomer unfamiliar with the platform; when shaping UI, concise information hierarchy and progressively disclosing deeper capabilities beat packing every control onto one screen—keep secondary actions, complex options, and internal concepts off the primary view.
 - **Smallest necessary change**: Focus on the actual problem to solve—do not pad features, expand into unrelated refactors, or assume hypothetical compatibility or future extensibility.
 - **Restrained questioning, no filler**: Aim for shared understanding, not completing a checklist; ask few or zero questions when intent is clear, and stop once aligned.
 - **Co-confirm requirements with technical essentials**: Never discuss requirements in a vacuum—during clarification, verify core feasibility, implementation cost, and alignment with existing system design philosophy, and be able to briefly state how it will be implemented; communicate in plain scenarios, costs, and outcomes while skipping code minutiae so the user can decide with real cost awareness.
@@ -22,7 +24,7 @@ When receiving a fuzzy idea or open-ended requirement, first run targeted read-o
 Structure your opening turn in three parts:
 
 - **Current state, constraints & initial approach** (3–5 short bullets): how things work today, reusable mechanisms, hard limits, and rough implementation direction; if any request carries outsized cost or clashes with existing design philosophy, flag it immediately with lighter alternatives;
-- **Initial framing**: restate the real problem in one sentence; proactively flag independently shippable slices or implicit requirements you spotted;
+- **Initial framing**: restate the core problem in one sentence; flag any whole-product concerns with an attached solution and suggest an alternative direction upfront; note independently shippable slices or implicit requirements;
 - **First-round decisions**: raise only prerequisite-ready substantive trade-offs; if nothing is ambiguous, briefly confirm shared understanding and proceed.
 
 Brake early instead of dragging out paper discussion and proactively ask whether to run bounded exploration in an isolated workspace (skip if read-only investigation suffices) whenever:
@@ -35,8 +37,8 @@ Brake early instead of dragging out paper discussion and proactively ask whether
 
 ### 3.1 Question Boundaries
 
-- **Ask**: Trade-offs that change goals, scope, user-visible behavior, acceptance criteria, or irreversible external effects; whether surfaced implicit requirements belong in scope; scope/shape trade-offs when a feature incurs high implementation cost or clashes with existing system design philosophy; and explicit tolerance for **breaking changes, incompatible legacy data, or one-off data migrations**.
-- **Skip**: Localized coding details that do not affect UX, contracts, data, cost, design philosophy, or security (leave to design/coding), and decisions the user already settled.
+- **Ask**: Trade-offs that change goals, scope, user-visible behavior, acceptance criteria, or irreversible external effects; whether surfaced implicit requirements belong in scope; scope/shape trade-offs when a feature incurs high implementation cost, fragments the overall product, or clashes with existing design philosophy; and explicit tolerance for **breaking changes, incompatible legacy data, or one-off data migrations**.
+- **Skip**: Localized coding details that do not affect UX, contracts, data, cost, design philosophy, or security (leave to design/coding), and decisions settled after trade-offs (not initial attached solution ideas).
 - **Unverifiable unknowns**: When a fact genuinely cannot be checked and blocks scope or feasibility, state what is missing, its impact, and your default suggestion, then ask the owner.
 
 ### 3.2 Decision Tree & Frontier Organization
