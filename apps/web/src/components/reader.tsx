@@ -6,26 +6,35 @@ import {
   PanelLeftClose,
   PanelLeftOpen,
   Type,
-  X,
 } from "lucide-react";
+import { Button } from "@open-folio/ui/components/ui/button";
 import {
-  IconButton,
   Popover,
   PopoverContent,
+  PopoverTitle,
   PopoverTrigger,
-  SegmentedControl,
+} from "@open-folio/ui/components/ui/popover";
+import {
   Sheet,
-  SheetBody,
   SheetContent,
   SheetHeader,
   SheetTitle,
-  Switch,
-} from "@open-folio/ui";
+} from "@open-folio/ui/components/ui/sheet";
+import { Switch } from "@open-folio/ui/components/ui/switch";
+import {
+  ToggleGroup,
+  ToggleGroupItem,
+} from "@open-folio/ui/components/ui/toggle-group";
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipTrigger,
+} from "@open-folio/ui/components/ui/tooltip";
+import { cn } from "@open-folio/ui/lib/utils";
 import type { Heading } from "@/lib/model";
 import { useSavedScroll } from "./context";
 import { ToolbarSlot } from "./toolbar-slot";
 import { useMediaQuery } from "./use-media";
-import styles from "./reader.module.css";
 
 type Preferences = { size: "normal" | "large"; focus: boolean };
 const preferenceKey = "openfolio.reading";
@@ -181,25 +190,35 @@ export function Reader({
   };
 
   const toc = (
-    <nav aria-label="本页目录" className={styles.tocLinks}>
-      {headings.map((h) => (
-        <a
-          key={h.id}
-          href={`#${encodeURIComponent(h.id)}`}
-          aria-current={active === h.id ? "location" : undefined}
-          style={{ paddingLeft: 10 + Math.max(0, h.depth - 2) * 12 }}
-          onClick={(event) => {
-            event.preventDefault();
-            selectHeading(h.id);
-          }}
-        >
-          {h.text}
-        </a>
-      ))}
+    <nav aria-label="本页目录" className="flex flex-col">
+      {headings.map((h) => {
+        const isCurrent = active === h.id;
+        return (
+          <a
+            key={h.id}
+            href={`#${encodeURIComponent(h.id)}`}
+            aria-current={isCurrent ? "location" : undefined}
+            style={{ paddingLeft: 10 + Math.max(0, h.depth - 2) * 12 }}
+            onClick={(event) => {
+              event.preventDefault();
+              selectHeading(h.id);
+            }}
+            className={cn(
+              "block border-l-[1.5px] py-1 pr-2.5 text-[12.5px] leading-normal break-words no-underline transition-colors hover:text-foreground",
+              isCurrent
+                ? "border-primary text-foreground"
+                : "border-border text-foreground-secondary",
+            )}
+          >
+            {h.text}
+          </a>
+        );
+      })}
     </nav>
   );
 
   const hidePane = hidden || preferences.focus;
+  const hideToc = !headings.length || preferences.focus || wide;
   const collapsed = !desktop || hidePane;
   useEffect(() => {
     if (!collapsed) setSwitcherOpen(false);
@@ -232,72 +251,86 @@ export function Reader({
     <>
       {collapsed && (
         <ToolbarSlot side="left">
-          <span className={styles.crumb} data-crumb="">
+          <span
+            data-crumb=""
+            className="flex min-w-0 items-center gap-2 max-[360px]:gap-1"
+          >
             <span
-              className={styles.separator}
               data-crumb-separator=""
               aria-hidden="true"
+              className="shrink-0 text-[13px] leading-none text-foreground-subtle"
             >
               /
             </span>
             <Popover open={switcherOpen} onOpenChange={setSwitcherOpen}>
-              <PopoverTrigger asChild>
-                <button
-                  ref={switcher}
-                  type="button"
-                  className={styles.switcher}
-                  aria-label={`${paneLabel}：${location}`}
-                >
-                  {current?.icon}
-                  <span>{location}</span>
-                  <ChevronDown
-                    size={14}
-                    strokeWidth={1.5}
-                    className={styles.chevron}
-                    aria-hidden="true"
+              <PopoverTrigger
+                render={
+                  <button
+                    ref={switcher}
+                    type="button"
+                    aria-label={`${paneLabel}：${location}`}
+                    className="flex h-7 max-w-[280px] min-w-0 items-center gap-1.5 rounded-lg border-0 bg-transparent px-2.5 text-[13px] leading-normal font-medium text-foreground transition-colors duration-120 hover:bg-accent data-[popup-open]:bg-accent max-[760px]:max-w-[180px] max-[360px]:gap-1 max-[360px]:px-1 [&>svg:first-child]:size-[15px] [&>svg:first-child]:shrink-0 [&>svg:first-child]:text-foreground-secondary max-[360px]:[&>svg:first-child]:hidden"
                   />
-                </button>
+                }
+              >
+                {current?.icon}
+                <span className="min-w-0 truncate">{location}</span>
+                <ChevronDown
+                  size={14}
+                  strokeWidth={1.5}
+                  className="shrink-0 text-muted-foreground"
+                  aria-hidden="true"
+                />
               </PopoverTrigger>
               <PopoverContent
                 ref={switcherPanel}
                 aria-label={paneLabel}
-                className={styles.switcherPanel}
+                align="start"
+                className="max-h-[min(560px,var(--available-height,calc(100dvh-24px)))] w-[min(300px,calc(100vw-16px))] gap-0 overflow-auto px-2 pt-1.5 pb-2.5"
                 onClick={closePaneForLink}
-                onOpenAutoFocus={(event) => {
+                initialFocus={() => {
                   const panel = switcherPanel.current;
                   const item =
                     panel?.querySelector<HTMLElement>("[aria-current]") ??
                     panel?.querySelector<HTMLElement>("a[href]");
-                  if (!item) return;
-                  event.preventDefault();
-                  item.focus({ preventScroll: true });
+                  if (!item) return true;
                   requestAnimationFrame(() =>
                     item.scrollIntoView({ block: "nearest" }),
                   );
+                  return item;
                 }}
-                onCloseAutoFocus={(event) => {
+                finalFocus={() => {
                   if (paneExpanded.current) {
-                    event.preventDefault();
-                    collapseButton.current?.focus({ preventScroll: true });
-                  } else if (paneNavigated.current) {
-                    event.preventDefault();
-                    article.current?.focus({ preventScroll: true });
+                    paneExpanded.current = false;
+                    return collapseButton.current ?? true;
                   }
-                  paneExpanded.current = false;
-                  paneNavigated.current = false;
+                  if (paneNavigated.current) {
+                    paneNavigated.current = false;
+                    return article.current ?? true;
+                  }
+                  return true;
                 }}
               >
-                <div className={styles.paneHeading}>
-                  <strong>{paneTitle}</strong>
+                <div className="flex h-9 items-center gap-1.5 pr-0.5 pl-2.5 text-[12.5px] text-foreground-secondary">
+                  <strong className="flex-1 truncate font-semibold">
+                    {paneTitle}
+                  </strong>
                   {desktop && (
-                    <IconButton
-                      size="sm"
-                      aria-label="展开目录"
-                      tooltip
-                      onClick={expand}
-                    >
-                      <PanelLeftOpen strokeWidth={1.5} />
-                    </IconButton>
+                    <Tooltip>
+                      <TooltipTrigger
+                        render={
+                          <Button
+                            variant="ghost"
+                            size="icon-sm"
+                            aria-label="展开目录"
+                            onClick={expand}
+                          />
+                        }
+                      >
+                        <PanelLeftOpen strokeWidth={1.5} aria-hidden="true" />
+                      </TooltipTrigger>
+                      <TooltipContent>展开目录</TooltipContent>
+                    </Tooltip>
                   )}
                 </div>
                 {pane}
@@ -306,46 +339,72 @@ export function Reader({
           </span>
         </ToolbarSlot>
       )}
+
       <ToolbarSlot side="right">
         {headings.length > 0 && (!fullToc || preferences.focus || wide) && (
-          <IconButton
-            ref={tocTrigger}
-            aria-label="本页目录"
-            tooltip
-            onClick={() => setTocOpen(true)}
-          >
-            <ListTree />
-          </IconButton>
+          <Tooltip>
+            <TooltipTrigger
+              render={
+                <Button
+                  ref={tocTrigger}
+                  variant="ghost"
+                  size="icon"
+                  aria-label="本页目录"
+                  onClick={() => setTocOpen(true)}
+                />
+              }
+            >
+              <ListTree aria-hidden="true" />
+            </TooltipTrigger>
+            <TooltipContent>本页目录</TooltipContent>
+          </Tooltip>
         )}
         <Popover>
-          <PopoverTrigger asChild>
-            <IconButton aria-label="阅读设置" tooltip>
-              <Type />
-            </IconButton>
-          </PopoverTrigger>
+          <Tooltip>
+            <TooltipTrigger
+              render={
+                <PopoverTrigger
+                  render={
+                    <Button
+                      variant="ghost"
+                      size="icon"
+                      aria-label="阅读设置"
+                    />
+                  }
+                />
+              }
+            >
+              <Type aria-hidden="true" />
+            </TooltipTrigger>
+            <TooltipContent>阅读设置</TooltipContent>
+          </Tooltip>
           <PopoverContent
             aria-label="阅读设置"
             align="end"
-            className={styles.preferences}
+            className="w-[300px] gap-2"
           >
-            <strong>阅读设置</strong>
-            <div className={styles.preferenceRow}>
+            <PopoverTitle>阅读设置</PopoverTitle>
+            <div className="flex items-center justify-between gap-3 py-1.5">
               <span>字号</span>
-              <SegmentedControl
-                label="字号"
-                value={preferences.size}
-                onValueChange={(value) =>
-                  update({ size: value as Preferences["size"] })
-                }
-                items={[
-                  { value: "normal", label: "标准" },
-                  { value: "large", label: "较大" },
-                ]}
-              />
+              <ToggleGroup
+                variant="segmented"
+                size="sm"
+                aria-label="字号"
+                value={[preferences.size]}
+                onValueChange={(next) => {
+                  const value = next[0];
+                  if (value === "normal" || value === "large") {
+                    update({ size: value });
+                  }
+                }}
+              >
+                <ToggleGroupItem value="normal">标准</ToggleGroupItem>
+                <ToggleGroupItem value="large">较大</ToggleGroupItem>
+              </ToggleGroup>
             </div>
             {desktop && (
               <>
-                <div className={styles.preferenceRow}>
+                <div className="flex items-center justify-between gap-3 py-1.5">
                   <span>专注阅读</span>
                   <Switch
                     aria-label="专注阅读"
@@ -353,74 +412,110 @@ export function Reader({
                     onCheckedChange={(focus) => update({ focus })}
                   />
                 </div>
-                <p>专注阅读收起目录，只保留正文。</p>
+                <p className="m-0 text-xs text-muted-foreground">
+                  专注阅读收起目录，只保留正文。
+                </p>
               </>
             )}
           </PopoverContent>
         </Popover>
       </ToolbarSlot>
+
       <div
-        className={styles.reader}
         data-pane-hidden={hidePane || undefined}
-        data-toc-hidden={
-          !headings.length || preferences.focus || wide || undefined
-        }
+        data-toc-hidden={hideToc || undefined}
         data-size={preferences.size}
         data-wide={wide || undefined}
+        className={cn(
+          "grid min-h-0 min-w-0 flex-1 text-foreground",
+          "[--pane-width:236px] [--toc-width:208px]",
+          hidePane && "[--pane-width:0px]",
+          hideToc && "[--toc-width:0px]",
+          "max-[1279px]:[--toc-width:0px] max-[1023px]:[--pane-width:0px]",
+          "grid-cols-[var(--pane-width)_minmax(0,1fr)_var(--toc-width)]",
+        )}
       >
-        <aside className={styles.pane} aria-label={paneLabel} id={paneId}>
-          <div className={styles.paneHeading}>
-            <strong>{paneTitle}</strong>
-            <IconButton
-              ref={collapseButton}
-              size="sm"
-              aria-label="收起目录"
-              aria-controls={paneId}
-              tooltip
-              onClick={collapse}
-            >
-              <PanelLeftClose strokeWidth={1.5} />
-            </IconButton>
+        <aside
+          aria-label={paneLabel}
+          id={paneId}
+          className={cn(
+            "col-start-1 row-start-1 min-w-0 overflow-auto max-[1023px]:hidden",
+            hidePane
+              ? "invisible border-0 p-0"
+              : "border-r-[0.5px] border-border pt-[calc(var(--bar-h)+4px)] pr-2.5 pb-6 pl-3",
+          )}
+        >
+          <div className="flex h-9 items-center gap-1.5 pr-0.5 pl-2.5 text-[12.5px] text-foreground-secondary">
+            <strong className="flex-1 truncate font-semibold">
+              {paneTitle}
+            </strong>
+            <Tooltip>
+              <TooltipTrigger
+                render={
+                  <Button
+                    ref={collapseButton}
+                    variant="ghost"
+                    size="icon-sm"
+                    aria-label="收起目录"
+                    aria-controls={paneId}
+                    onClick={collapse}
+                  />
+                }
+              >
+                <PanelLeftClose strokeWidth={1.5} aria-hidden="true" />
+              </TooltipTrigger>
+              <TooltipContent>收起目录</TooltipContent>
+            </Tooltip>
           </div>
           {pane}
         </aside>
+
         <div
-          className={styles.scroll}
           ref={scroll}
           role="region"
           aria-label="阅读正文"
+          className="col-start-2 row-start-1 min-w-0 overflow-auto overscroll-contain pt-[var(--bar-h)] [scroll-padding-top:calc(var(--bar-h)+24px)]"
         >
-          <article className={styles.article} ref={article} tabIndex={-1}>
+          <article
+            ref={article}
+            tabIndex={-1}
+            className={cn(
+              "mx-auto px-12 pt-6.5 pb-30 outline-none max-[1279px]:px-9 max-[760px]:px-5 max-[760px]:pt-5.5 max-[760px]:pb-[calc(110px+env(safe-area-inset-bottom))] max-[360px]:px-4",
+              wide ? "max-w-[1040px]" : "max-w-[740px]",
+            )}
+          >
             {children}
           </article>
         </div>
-        {!!headings.length && (
-          <aside className={styles.toc}>
-            <div>本页目录</div>
+
+        {!!headings.length && !hideToc && (
+          <aside className="col-start-3 row-start-1 min-w-0 overflow-auto pt-[calc(var(--bar-h)+34px)] pr-4 pb-6 pl-1 max-[1279px]:hidden">
+            <div className="px-2.5 pb-1.5 text-xs font-semibold text-muted-foreground">
+              本页目录
+            </div>
             {toc}
           </aside>
         )}
       </div>
+
       <Sheet open={tocOpen} onOpenChange={setTocOpen}>
         <SheetContent
-          className={styles.directorySheet}
           aria-describedby={undefined}
-          onCloseAutoFocus={(event) => {
-            event.preventDefault();
+          className="w-[min(380px,calc(100vw-24px))] max-[760px]:max-h-[90dvh] max-[760px]:w-full"
+          finalFocus={() => {
             if (tocNavigated.current) {
               tocNavigated.current = false;
               headingFocus.current = anchor ?? "";
               focusHeading();
-            } else tocTrigger.current?.focus({ preventScroll: true });
+              return false;
+            }
+            return tocTrigger.current ?? true;
           }}
         >
           <SheetHeader>
             <SheetTitle>本页目录</SheetTitle>
-            <IconButton aria-label="关闭目录" onClick={() => setTocOpen(false)}>
-              <X />
-            </IconButton>
           </SheetHeader>
-          <SheetBody>{toc}</SheetBody>
+          <div className="min-h-0 flex-1 overflow-auto px-5 pb-6">{toc}</div>
         </SheetContent>
       </Sheet>
     </>

@@ -1,7 +1,9 @@
 "use client";
 import { useEffect, useMemo, useState } from "react";
 import { ChevronDown, ChevronRight, FileText, Folder } from "lucide-react";
-import { Avatar, Badge, Button } from "@open-folio/ui";
+import { Badge } from "@open-folio/ui/components/ui/badge";
+import { Button } from "@open-folio/ui/components/ui/button";
+import { cn } from "@open-folio/ui/lib/utils";
 import {
   KIND_LABELS,
   allTrails,
@@ -12,9 +14,9 @@ import {
 import { usePersonal } from "./personal-context";
 import { useWorkspace, useDocument } from "./context";
 import { Empty } from "./document";
+import { NamedAvatar } from "./named-avatar";
 import { Reader } from "./reader";
 import { ReadingDocument } from "./reading-document";
-import styles from "./specs.module.css";
 
 type Tree = { path: string; name: string; spec?: SpecRef; children: Tree[] };
 
@@ -93,68 +95,88 @@ export default function Specs() {
   const tree = useMemo(() => treeOf(specs), [specs]);
 
   function nodes(items: Tree[], depth = 0): React.ReactNode {
-    return items.map((node) => (
-      <li key={node.path}>
-        <div
-          className={styles.treeRow}
-          data-selected={selected?.id === node.path || undefined}
-          style={{ paddingLeft: depth * 14 }}
-        >
-          {node.children.length ? (
-            <button
-              className={styles.toggle}
-              type="button"
-              aria-label={`${closed.includes(node.path) ? "展开" : "收起"} ${node.name}`}
-              aria-expanded={!closed.includes(node.path)}
-              onClick={() => toggle(node.path)}
-            >
-              {closed.includes(node.path) ? (
-                <ChevronRight strokeWidth={1.5} />
-              ) : (
-                <ChevronDown strokeWidth={1.5} />
-              )}
-            </button>
-          ) : (
-            <span className={styles.spacer} />
+    return items.map((node) => {
+      const isSelected = selected?.id === node.path;
+      return (
+        <li key={node.path}>
+          <div
+            data-selected={isSelected || undefined}
+            style={{ paddingLeft: depth * 14 }}
+            className={cn(
+              "my-px flex min-w-0 items-center rounded-[7px] transition-colors duration-120 hover:bg-accent",
+              isSelected && "bg-fill-selected",
+            )}
+          >
+            {node.children.length ? (
+              <button
+                type="button"
+                aria-label={`${closed.includes(node.path) ? "展开" : "收起"} ${node.name}`}
+                aria-expanded={!closed.includes(node.path)}
+                onClick={() => toggle(node.path)}
+                className="grid h-[34px] w-[22px] shrink-0 place-items-center rounded-[5px] border-0 bg-transparent p-0 text-foreground-secondary focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring"
+              >
+                {closed.includes(node.path) ? (
+                  <ChevronRight className="size-[13px]" strokeWidth={1.5} />
+                ) : (
+                  <ChevronDown className="size-[13px]" strokeWidth={1.5} />
+                )}
+              </button>
+            ) : (
+              <span className="w-[22px] shrink-0" />
+            )}
+            {node.spec ? (
+              <a
+                href={`?${new URLSearchParams({ ...q, m: "specs", s: node.path, anchor: "", raw: "" })}`}
+                aria-current={isSelected ? "page" : undefined}
+                onClick={(event) => {
+                  if (
+                    event.metaKey ||
+                    event.ctrlKey ||
+                    event.shiftKey ||
+                    event.altKey
+                  ) {
+                    return;
+                  }
+                  event.preventDefault();
+                  nav({ s: node.path, anchor: null, raw: null });
+                }}
+                className={cn(
+                  "flex min-h-[34px] min-w-0 flex-1 items-center gap-2 rounded-[7px] py-[7px] pr-1.5 pl-0 text-left text-[13px] leading-normal break-words text-foreground-secondary no-underline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring",
+                  isSelected && "font-medium text-foreground",
+                )}
+              >
+                <FileText
+                  className={cn(
+                    "size-3.5 shrink-0",
+                    isSelected ? "text-primary" : "text-muted-foreground",
+                  )}
+                  aria-hidden="true"
+                />
+                <span>{node.spec.title}</span>
+              </a>
+            ) : (
+              <button
+                type="button"
+                onClick={() => toggle(node.path)}
+                aria-expanded={!closed.includes(node.path)}
+                className="flex min-h-[34px] min-w-0 flex-1 items-center gap-2 rounded-[7px] border-0 bg-transparent py-[7px] pr-1.5 pl-0 text-left text-[13px] leading-normal break-words text-foreground-secondary focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring"
+              >
+                <Folder
+                  className="size-3.5 shrink-0 text-muted-foreground"
+                  aria-hidden="true"
+                />
+                <span>{node.name}</span>
+              </button>
+            )}
+          </div>
+          {node.children.length > 0 && !closed.includes(node.path) && (
+            <ul className="m-0 list-none p-0">
+              {nodes(node.children, depth + 1)}
+            </ul>
           )}
-          {node.spec ? (
-            <a
-              className={styles.item}
-              href={`?${new URLSearchParams({ ...q, m: "specs", s: node.path, anchor: "", raw: "" })}`}
-              aria-current={selected?.id === node.path ? "page" : undefined}
-              onClick={(event) => {
-                if (
-                  event.metaKey ||
-                  event.ctrlKey ||
-                  event.shiftKey ||
-                  event.altKey
-                ) {
-                  return;
-                }
-                event.preventDefault();
-                nav({ s: node.path, anchor: null, raw: null });
-              }}
-            >
-              <FileText aria-hidden="true" />
-              <span>{node.spec.title}</span>
-            </a>
-          ) : (
-            <button
-              type="button"
-              className={styles.item}
-              onClick={() => toggle(node.path)}
-              aria-expanded={!closed.includes(node.path)}
-            >
-              <Folder aria-hidden="true" />
-              <span>{node.name}</span>
-            </button>
-          )}
-        </div>
-        {node.children.length > 0 && !closed.includes(node.path) && (
-          <ul>{nodes(node.children, depth + 1)}</ul>
-        )}
-      </li>
-    ));
+        </li>
+      );
+    });
   }
 
   const relatedTrails: TrailRecord[] = useMemo(() => {
@@ -176,12 +198,22 @@ export default function Specs() {
   ];
 
   const after = !!relatedTrails.length && (
-    <section className={styles.related} aria-labelledby="related-trails">
-      <div className={styles.relatedHeading}>
-        <h2 id="related-trails">相关 Trails</h2>
-        <small>最近 {relatedTrails.length} 项</small>
+    <section
+      aria-labelledby="related-trails"
+      className="mt-9 border-t-[0.5px] border-border pt-6"
+    >
+      <div className="mb-3 flex items-baseline justify-between gap-3">
+        <h2
+          id="related-trails"
+          className="type-section m-0 text-foreground"
+        >
+          相关 Trails
+        </h2>
+        <small className="text-xs text-muted-foreground">
+          最近 {relatedTrails.length} 项
+        </small>
       </div>
-      <ul>
+      <ul className="m-0 list-none p-0">
         {relatedTrails.map((trail) => (
           <li key={trail.key}>
             <a
@@ -190,16 +222,20 @@ export default function Specs() {
                 event.preventDefault();
                 openTrail(trail.key);
               }}
+              className="-mx-2.5 flex items-center gap-2.5 rounded-[9px] p-2.5 text-foreground no-underline transition-colors duration-120 hover:bg-accent"
             >
-              <span>
-                <strong>{trail.title}</strong>
-                <small>
+              <span className="flex min-w-0 flex-1 flex-col gap-[3px]">
+                <strong className="font-semibold">{trail.title}</strong>
+                <small className="text-xs text-muted-foreground">
                   {KIND_LABELS[trail.kind]} · {trail.id}
                 </small>
               </span>
-              <Badge>{trailStatusLabel(trail)}</Badge>
+              <Badge variant="secondary">{trailStatusLabel(trail)}</Badge>
               {trail.creator && (
-                <Avatar name={trail.creator.login ?? trail.creator.name} />
+                <NamedAvatar
+                  name={trail.creator.login ?? trail.creator.name}
+                  size="default"
+                />
               )}
             </a>
           </li>
@@ -220,7 +256,7 @@ export default function Specs() {
       }
       pane={
         <nav aria-label="能力目录">
-          <ul className={styles.tree}>{nodes(tree.children)}</ul>
+          <ul className="m-0 list-none p-0">{nodes(tree.children)}</ul>
         </nav>
       }
       headings={headings}
@@ -241,7 +277,10 @@ export default function Specs() {
       ) : q.s ? (
         <Empty title="此来源中没有这项能力">
           <p>{q.s}</p>
-          <Button onClick={() => nav({ s: null, anchor: null })}>
+          <Button
+            variant="outline"
+            onClick={() => nav({ s: null, anchor: null })}
+          >
             返回能力目录
           </Button>
         </Empty>
@@ -250,7 +289,9 @@ export default function Specs() {
           <p>
             当前仓库的 <code>{data.specsPath}</code> 下尚未收录能力文档。
           </p>
-          <Button onClick={() => nav({ m: "trails" })}>查看 Trails</Button>
+          <Button variant="outline" onClick={() => nav({ m: "trails" })}>
+            查看 Trails
+          </Button>
         </Empty>
       )}
     </Reader>
