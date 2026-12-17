@@ -30,7 +30,7 @@ import {
 } from "@open-folio/core";
 import { assertNoExtraPositionals, getStringFlag, parseFlags, requireStringFlag } from "../../args.js";
 import {
-  assertDocRepoCleanAndPushed,
+  assertDocScopesCleanAndPushed,
   cloneOrSyncDocRepo,
   getWorktreePath,
   makeActiveScope,
@@ -81,20 +81,23 @@ export async function changeHandoff(argv: string[], runtime: CliRuntime): Promis
   return withSyncedWorkspace(runtime.cwd, { targetScopes }, async (ctx) => {
     const id = resolveChangeId(explicitId, ctx.branch);
 
-    assertDocRepoCleanAndPushed(
-      ctx.docDir,
-      ctx.workflow.documentRepo.branch,
-      ctx.branch,
-      "移交工作区（handoff）",
-      ctx.workflow.documentRepo.repository,
-    );
-
     const store = loadStore(ctx.docDir);
     assertStoreHealthy(store);
     const rec = findActiveChange(store, id);
     if (!rec) {
       throw new SpecTrailError({ code: "NOT_FOUND", message: `未找到活跃 Change \`${id}\`。` });
     }
+
+    assertDocScopesCleanAndPushed({
+      docDir: ctx.docDir,
+      docBranch: ctx.workflow.documentRepo.branch,
+      currentBranch: ctx.branch,
+      actionLabel: "移交工作区（handoff）",
+      targetScopes: [makeActiveScope("change", id)],
+      store,
+      blockAnyUnpushedCommits: false,
+      docRepository: ctx.workflow.documentRepo.repository,
+    });
 
     const branchName = rec.state.branch;
     const targetBranch = resolveChangeTargetBranch(rec.state, store, ctx.workflow);

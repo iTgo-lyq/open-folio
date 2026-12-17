@@ -992,3 +992,89 @@ test("regression: real installed hooks, P0-8 rename bypass, P0-10 missing remote
     f.cleanup();
   }
 });
+
+test("scoped handoff & spike start ignore unrelated/sibling dirty docs while blocking target/ancestor/coupled dirty & unpushed commits", () => {
+  const f = createFixture();
+  try {
+    f.writeWorkflow();
+    assert.equal(f.cli(["init"]).status, 0);
+    const docDir = join(f.codeRepo, ".spectrail/docs");
+
+    // Set up clean Topic + clean Parent + clean Sibling A + clean Sibling B
+    assert.equal(f.cli(["topic", "create", "--id", "t-shared", "--title", "Shared", "--milestone", "M"]).status, 0);
+    assert.equal(f.cli(["doc", "publish", "--scope", "topic/t-shared", "-m", "topic"]).status, 0);
+    assert.equal(f.cli(["change", "create", "--id", "parent-s", "--title", "Parent", "--topic", "t-shared"]).status, 0);
+    assert.equal(f.cli(["doc", "publish", "--scope", "change/parent-s", "-m", "parent"]).status, 0);
+    assert.equal(f.cli(["change", "create", "--id", "sib-a", "--title", "Sib A", "--parent", "parent-s"]).status, 0);
+    assert.equal(f.cli(["change", "create", "--id", "sib-b", "--title", "Sib B", "--parent", "parent-s"]).status, 0);
+    assert.equal(
+      f.cli(["doc", "publish", "--scope", "change/parent-s,change/sib-a,change/sib-b", "-m", "siblings"]).status,
+      0,
+    );
+
+    // Parallel sessions leave dirty uncommitted docs in Sibling B (same Parent/Topic) and an unrelated Change
+    assert.equal(f.cli(["change", "create", "--id", "unrelated-wip", "--title", "Unrelated"]).status, 0);
+    writeFileSync(join(docDir, "changes/sib-b/requirement.md"), "# Sib B draft\n", "utf8");
+
+    // 1. Clean Sibling A handoff succeeds despite dirty Sibling B (no Topic/Parent hub explosion) and dirty unrelated-wip!
+    const hoA = f.cli(["change", "handoff", "--id", "sib-a"]);
+    assert.equal(hoA.status, 0, hoA.stderr);
+
+    // 2. Spike on clean Sibling A & Spike on clean Topic both succeed without committing unrelated dirty docs!
+    const spA = f.cli(["spike", "start", "--id", "sp-a", "--title", "Spike A", "--change", "sib-a"]);
+    assert.equal(spA.status, 0, spA.stderr);
+    const spTopic = f.cli(["spike", "start", "--id", "sp-topic", "--title", "Spike Topic", "--topic", "t-shared"]);
+    assert.equal(spTopic.status, 0, spTopic.stderr);
+    // Unrelated dirty files must still be uncommitted in primary doc repo
+    const dirtyAfterSpikes = git(docDir, ["status", "--porcelain"]);
+    assert.match(dirtyAfterSpikes, /unrelated-wip/);
+    assert.match(dirtyAfterSpikes, /sib-b\/requirement\.md/);
+
+    // 3. Spike on clean Parent with dirty direct child `sib-b` MUST fail fast BEFORE creating remote branch/worktree!
+    const spParentBlocked = f.cli(["spike", "start", "--id", "sp-blocked", "--title", "Blocked", "--change", "parent-s", "--json"]);
+    assert.equal(spParentBlocked.status, 1);
+    const spParentErr = JSON.parse(spParentBlocked.stdout);
+    assert.equal(spParentErr.error.code, "DOC_DIRTY");
+    assert.match(spParentErr.error.message, /change\/sib-b/);
+    assert.equal(existsSync(join(f.baseDir, "my-app-worktrees/spike-sp-blocked")), false);
+    assert.equal(git(f.codeRepo, ["ls-remote", "--heads", "origin", "spike/sp-blocked"]), "");
+
+    // 4. Dirty ancestor Topic blocks handoff of Sibling A
+    writeFileSync(join(docDir, "topics/t-shared/overview.md"), "# Draft\n", "utf8");
+    const hoBlockedTopic = f.cli(["change", "handoff", "--id", "sib-a", "--json"]);
+    assert.equal(hoBlockedTopic.status, 1);
+    assert.equal(JSON.parse(hoBlockedTopic.stdout).error.code, "DOC_DIRTY");
+    assert.match(JSON.parse(hoBlockedTopic.stdout).error.message, /topic\/t-shared/);
+    rmSync(join(docDir, "topics/t-shared/overview.md"));
+
+    // 5. Unpushed local commit on Sibling B does NOT block handoff of Sibling A, but DOES block `spike start` (ahead > 0)!
+    git(docDir, ["add", "changes/sib-b/requirement.md"]);
+    git(docDir, ["commit", "-m", "local unpushed sib-b"]);
+    const hoAWithUnrelatedAhead = f.cli(["change", "handoff", "--id", "sib-a"]);
+    assert.equal(hoAWithUnrelatedAhead.status, 0, hoAWithUnrelatedAhead.stderr);
+
+    const spBlockedAhead = f.cli(["spike", "start", "--id", "sp-ahead", "--title", "Ahead", "--json"]);
+    assert.equal(spBlockedAhead.status, 1);
+    const spAheadErr = JSON.parse(spBlockedAhead.stdout);
+    assert.equal(spAheadErr.error.code, "DOC_DIRTY");
+    assert.match(spAheadErr.error.nextCommand, /cli doc publish --scope change\/sib-b/);
+
+    // 6. Unpushed local commit on Sibling A itself blocks handoff AND emits an executable nextCommand even with dirty unrelated-wip!
+    writeFileSync(join(docDir, "changes/sib-a/requirement.md"), "# Sib A req\n", "utf8");
+    git(docDir, ["add", "changes/sib-a/requirement.md"]);
+    git(docDir, ["commit", "-m", "local unpushed sib-a"]);
+    const hoBlockedAhead = f.cli(["change", "handoff", "--id", "sib-a", "--json"]);
+    assert.equal(hoBlockedAhead.status, 1);
+    const hoAheadErr = JSON.parse(hoBlockedAhead.stdout);
+    assert.equal(hoAheadErr.error.code, "DOC_DIRTY");
+    assert.equal(hoAheadErr.error.nextCommand, "cli doc publish --scope change/sib-a");
+
+    // Running the emitted nextCommand pushes cleanly without committing dirty unrelated-wip, unblocking handoff!
+    const execNext = f.cli(["doc", "publish", "--scope", "change/sib-a"]);
+    assert.equal(execNext.status, 0, execNext.stderr);
+    assert.match(git(docDir, ["status", "--porcelain"]), /unrelated-wip/);
+    assert.equal(f.cli(["change", "handoff", "--id", "sib-a"]).status, 0);
+  } finally {
+    f.cleanup();
+  }
+});

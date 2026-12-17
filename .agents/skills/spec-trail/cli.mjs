@@ -1413,13 +1413,14 @@ function buildRelationGraph(docDir, store, dirtyPaths) {
   }
   return adj;
 }
-function assertNoRelatedDirtyScopes(docDir, scopes, message, explicitPathPrefixes) {
-  if (scopes.length === 0) return;
-  const dirtyPaths = getDirtyEntries(docDir).map((e) => e.path);
+function findRelatedDirtyScopes(docDir, scopes, options = {}) {
+  if (scopes.length === 0) return [];
+  const { explicitPathPrefixes } = options;
+  const dirtyPaths = options.dirtyPaths ?? getDirtyEntries(docDir).map((e) => e.path);
   const isMatched = (p) => explicitPathPrefixes ? explicitPathPrefixes.some((prefix) => p === prefix || p.startsWith(`${prefix}/`)) : scopes.some((s) => scopeMatchesPath(s, p, docDir));
   const otherPaths = dirtyPaths.filter((p) => !isMatched(p));
-  if (otherPaths.length === 0) return;
-  const store = loadStore(docDir);
+  if (otherPaths.length === 0) return [];
+  const store = options.store ?? loadStore(docDir);
   const relationGraph = buildRelationGraph(docDir, store, dirtyPaths);
   const requestedCanonical = new Set(scopes.map((s) => `${s.kind}/${s.id}`));
   const otherDirtyScopes = /* @__PURE__ */ new Map();
@@ -1442,6 +1443,10 @@ function assertNoRelatedDirtyScopes(docDir, scopes, message, explicitPathPrefixe
       }
     }
   }
+  return relatedDirty;
+}
+function assertNoRelatedDirtyScopes(docDir, scopes, message, explicitPathPrefixes) {
+  const relatedDirty = findRelatedDirtyScopes(docDir, scopes, { explicitPathPrefixes });
   if (relatedDirty.length > 0) {
     const combined = [...scopes.map((s) => s.raw), ...relatedDirty.map((s) => s.raw)].join(",");
     const msgFlag = message ? ` -m ${JSON.stringify(message)}` : ' -m "<说明>"';
@@ -2296,9 +2301,8 @@ async function withSyncedWorkspace(cwd, options, fn) {
     return fn(ctx);
   });
 }
-function assertDocRepoCleanAndPushed(docDir, docBranch, currentBranch, actionLabel, docRepository) {
+function assertDocRemoteBaseline(docDir, docBranch, actionLabel, docRepository) {
   assertDocCheckoutHealthy(docDir, docBranch, docRepository);
-  const dirty = getDirtyEntries(docDir);
   const remoteRef = `refs/remotes/origin/${docBranch}`;
   const hasRemote = runGit(docDir, ["rev-parse", "--verify", "--quiet", `${remoteRef}^{commit}`], {
     allowNonZero: true
@@ -2311,6 +2315,11 @@ function assertDocRepoCleanAndPushed(docDir, docBranch, currentBranch, actionLab
     });
   }
   const { ahead, behind } = getAheadBehind(docDir, "HEAD", remoteRef, true);
+  return { ahead, behind, remoteRef };
+}
+function assertDocRepoCleanAndPushed(docDir, docBranch, currentBranch, actionLabel, docRepository) {
+  const { ahead, behind } = assertDocRemoteBaseline(docDir, docBranch, actionLabel, docRepository);
+  const dirty = getDirtyEntries(docDir);
   if (dirty.length === 0 && ahead === 0 && behind === 0) return;
   const branchScope = inferBranchScope(currentBranch);
   let publishCmd;
@@ -2331,6 +2340,93 @@ function assertDocRepoCleanAndPushed(docDir, docBranch, currentBranch, actionLab
   throw new SpecTrailError({
     code: "DOC_DIRTY",
     message: `${actionLabel}前要求文档仓 \`.spectrail/docs\` 干净且已全部推送远端（当前${reasons.join("、")}），请先发布：
+  ${publishCmd}`,
+    nextCommand: publishCmd
+  });
+}
+function assertDocScopesCleanAndPushed(options) {
+  const {
+    docDir,
+    docBranch,
+    currentBranch,
+    actionLabel,
+    targetScopes,
+    extraRequiredScopes = [],
+    store,
+    blockAnyUnpushedCommits = false,
+    docRepository
+  } = options;
+  const { ahead, behind, remoteRef } = assertDocRemoteBaseline(docDir, docBranch, actionLabel, docRepository);
+  const dirtyPaths = getDirtyEntries(docDir).map((e) => e.path);
+  const requiredScopes = expandScopesWithAncestors(store, [...targetScopes, ...extraRequiredScopes]);
+  const dirtyRequiredMap = /* @__PURE__ */ new Map();
+  for (const relPath of dirtyPaths) {
+    const matched = requiredScopes.find((s) => scopeMatchesPath(s, relPath, docDir));
+    if (!matched) continue;
+    const sc = docPathToScope(relPath) ?? matched;
+    dirtyRequiredMap.set(sc.raw, sc);
+  }
+  const dirtyRequiredScopes = [...dirtyRequiredMap.values()];
+  const bfsSeedsMap = /* @__PURE__ */ new Map();
+  for (const s of [...targetScopes, ...dirtyRequiredScopes]) bfsSeedsMap.set(s.raw, s);
+  const relatedDirtyScopes = findRelatedDirtyScopes(docDir, [...bfsSeedsMap.values()], { store, dirtyPaths });
+  const blockingDirtyMap = /* @__PURE__ */ new Map();
+  for (const s of [...dirtyRequiredScopes, ...relatedDirtyScopes]) blockingDirtyMap.set(s.raw, s);
+  const blockingDirtyScopes = [...blockingDirtyMap.values()];
+  const unpushedPaths = ahead > 0 ? getDiffNameOnly(docDir, `${remoteRef}..HEAD`, { strict: true }) : [];
+  let hasBlockingUnpushed = false;
+  if (ahead > 0) {
+    if (blockAnyUnpushedCommits) {
+      hasBlockingUnpushed = true;
+    } else {
+      const unpushedScopeMap = /* @__PURE__ */ new Map();
+      for (const s of requiredScopes) unpushedScopeMap.set(s.raw, s);
+      for (const s of targetScopes) {
+        if (s.kind !== "change") continue;
+        const ch = findAnyChange(store, s.target);
+        if (!ch) continue;
+        for (const childId of ch.state.children ?? []) {
+          const cs = makeActiveScope("change", childId);
+          unpushedScopeMap.set(cs.raw, cs);
+        }
+        for (const spId of ch.state.spikes ?? []) {
+          const ss = makeActiveScope("spike", spId);
+          unpushedScopeMap.set(ss.raw, ss);
+        }
+      }
+      const unpushedScopes = [...unpushedScopeMap.values()];
+      hasBlockingUnpushed = unpushedPaths.some((p) => unpushedScopes.some((s) => scopeMatchesPath(s, p, docDir)));
+    }
+  }
+  if (blockingDirtyScopes.length === 0 && !hasBlockingUnpushed && behind === 0) return;
+  const branchScope = inferBranchScope(currentBranch);
+  let publishCmd;
+  if (blockingDirtyScopes.length > 0) {
+    if (branchScope && blockingDirtyScopes.length === 1 && blockingDirtyScopes[0].raw === branchScope.raw) {
+      publishCmd = 'cli doc publish -m "<说明>"';
+    } else {
+      publishCmd = `cli doc publish --scope ${blockingDirtyScopes.map((s) => s.raw).join(",")} -m "<说明>"`;
+    }
+  } else if (dirtyPaths.length === 0) {
+    publishCmd = "cli doc publish";
+  } else if (!blockAnyUnpushedCommits && targetScopes.length > 0) {
+    publishCmd = `cli doc publish --scope ${targetScopes[0].raw}`;
+  } else {
+    const cleanUnpushedScope = unpushedPaths.map((p) => docPathToScope(p)).find((sc) => Boolean(sc) && !dirtyPaths.some((dp) => scopeMatchesPath(sc, dp, docDir)));
+    publishCmd = cleanUnpushedScope ? `cli doc publish --scope ${cleanUnpushedScope.raw}` : "git -C .spectrail/docs push";
+  }
+  const reasons = [];
+  if (blockingDirtyScopes.length > 0) {
+    reasons.push(`目标/关联范围（${blockingDirtyScopes.map((s) => `\`${s.raw}\``).join("、")}）存在未提交改动`);
+  }
+  if (hasBlockingUnpushed) {
+    reasons.push(blockAnyUnpushedCommits ? `文档仓存在 ${ahead} 个未推送提交` : "目标/关联范围存在未推送提交");
+  }
+  if (behind > 0) reasons.push(`落后远端 ${behind} 个提交`);
+  const scopeDesc = blockAnyUnpushedCommits ? "目标及关联文档范围无未提交改动且文档仓无未推送提交" : "目标及关联文档范围干净且已推送远端";
+  throw new SpecTrailError({
+    code: "DOC_DIRTY",
+    message: `${actionLabel}前要求${scopeDesc}（当前${reasons.join("、")}），请先发布：
   ${publishCmd}`,
     nextCommand: publishCmd
   });
@@ -2858,19 +2954,22 @@ async function changeHandoff(argv, runtime) {
   const targetScopes = explicitId ? [makeActiveScope("change", explicitId)] : [];
   return withSyncedWorkspace(runtime.cwd, { targetScopes }, async (ctx) => {
     const id = resolveChangeId(explicitId, ctx.branch);
-    assertDocRepoCleanAndPushed(
-      ctx.docDir,
-      ctx.workflow.documentRepo.branch,
-      ctx.branch,
-      "移交工作区（handoff）",
-      ctx.workflow.documentRepo.repository
-    );
     const store = loadStore(ctx.docDir);
     assertStoreHealthy(store);
     const rec = findActiveChange(store, id);
     if (!rec) {
       throw new SpecTrailError({ code: "NOT_FOUND", message: `未找到活跃 Change \`${id}\`。` });
     }
+    assertDocScopesCleanAndPushed({
+      docDir: ctx.docDir,
+      docBranch: ctx.workflow.documentRepo.branch,
+      currentBranch: ctx.branch,
+      actionLabel: "移交工作区（handoff）",
+      targetScopes: [makeActiveScope("change", id)],
+      store,
+      blockAnyUnpushedCommits: false,
+      docRepository: ctx.workflow.documentRepo.repository
+    });
     const branchName = rec.state.branch;
     const targetBranch = resolveChangeTargetBranch(rec.state, store, ctx.workflow);
     const fetchBranchRes = fetchBranch(ctx.repoRoot, branchName);
@@ -3902,18 +4001,9 @@ async function spikeStart(argv, runtime) {
   if (changeId) targetScopes.push(makeActiveScope("change", changeId));
   if (topicId) targetScopes.push(makeActiveScope("topic", topicId));
   return withSyncedWorkspace(runtime.cwd, { targetScopes }, async (ctx) => {
-    assertDocRepoCleanAndPushed(
-      ctx.docDir,
-      ctx.workflow.documentRepo.branch,
-      ctx.branch,
-      "启动探索 Spike",
-      ctx.workflow.documentRepo.repository
-    );
     const store = loadStore(ctx.docDir);
     assertStoreHealthy(store);
     assertActiveIdAvailable(store, id);
-    const spikeBranch = `spike/${id}`;
-    assertBranchAbsent(ctx.repoRoot, spikeBranch, "启动");
     const linkedChange = changeId ? findActiveChange(store, changeId) : void 0;
     if (changeId && !linkedChange) {
       throw new SpecTrailError({ code: "NOT_FOUND", message: `未找到活跃 Change \`${changeId}\`。` });
@@ -3931,6 +4021,19 @@ async function spikeStart(argv, runtime) {
     if (topicId && !linkedTopic) {
       throw new SpecTrailError({ code: "NOT_FOUND", message: `未找到活跃 Topic \`${topicId}\`。` });
     }
+    assertDocScopesCleanAndPushed({
+      docDir: ctx.docDir,
+      docBranch: ctx.workflow.documentRepo.branch,
+      currentBranch: ctx.branch,
+      actionLabel: "启动探索 Spike",
+      targetScopes: [makeActiveScope("spike", id), ...linkedChange ? [makeActiveScope("change", linkedChange.id)] : []],
+      extraRequiredScopes: linkedTopic ? [makeActiveScope("topic", linkedTopic.id)] : [],
+      store,
+      blockAnyUnpushedCommits: true,
+      docRepository: ctx.workflow.documentRepo.repository
+    });
+    const spikeBranch = `spike/${id}`;
+    assertBranchAbsent(ctx.repoRoot, spikeBranch, "启动");
     let baseBranch = explicitBase;
     if (!baseBranch && linkedChange) {
       baseBranch = getRemoteBranchSha(ctx.repoRoot, linkedChange.state.branch) ? linkedChange.state.branch : resolveChangeTargetBranch(linkedChange.state, store, ctx.workflow);
@@ -5413,7 +5516,7 @@ var HELP_TEXT = {
   --force              改挂改变目标分支且已有独有提交或 PR 时，手动对齐代码与 PR 后强制更新关系
   --json               以 JSON 格式输出
   -h, --help           显示帮助`,
-  "change handoff": `进入开发时为 change/<id> 创建/复用本地同级 worktree（../<项目名>-worktrees/change-<id>）并初始化其 .spectrail/docs（前置要求当前文档仓干净且已推送远端；若分支尚无独有提交则自动快进对齐最新目标分支）。
+  "change handoff": `进入开发时为 change/<id> 创建/复用本地同级 worktree（../<项目名>-worktrees/change-<id>）并初始化其 .spectrail/docs（前置要求目标及关联文档范围干净且已推送远端，不阻塞无关未提交讨论；若分支尚无独有提交则自动快进对齐最新目标分支）。
 
 用法:
   cli change handoff [--id <id>] [选项]
@@ -5480,7 +5583,7 @@ var HELP_TEXT = {
 
 说明:
   在 spike/<id> 工作区运行时，update 与 archive 的 --id 均可省略。`,
-  "spike start": `切出探索分支 spike/<id> 与同级 worktree（../<项目名>-worktrees/spike-<id>）：前置要求当前文档仓干净且已推送；校验不与活跃项重名且本地/远端无同名 spike/<id> 历史分支；先建分支与 worktree，再写 spike.json（及同步更新关联 Change 的 spikes，不建占位正文）并自动提交推送远端，最后初始化探索工作区文档仓（任一步失败自动清理与条件回滚）。
+  "spike start": `切出探索分支 spike/<id> 与同级 worktree（../<项目名>-worktrees/spike-<id>）：前置要求目标及关联文档范围无未提交改动且文档仓无未推送提交（不阻塞无关未提交讨论）；校验不与活跃项重名且本地/远端无同名 spike/<id> 历史分支；先建分支与 worktree，再写 spike.json（及同步更新关联 Change 的 spikes，不建占位正文）并自动提交推送远端，最后初始化探索工作区文档仓（任一步失败自动清理与条件回滚）。
 
 用法:
   cli spike start --id <id> --title <文本> [选项]

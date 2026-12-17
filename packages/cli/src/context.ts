@@ -6,18 +6,24 @@ import {
   SpecTrailError,
   assertDocCheckoutHealthy,
   docPathToScope,
+  expandScopesWithAncestors,
+  findAnyChange,
+  findRelatedDirtyScopes,
   getAheadBehind,
   getCurrentBranch,
+  getDiffNameOnly,
   getDirtyEntries,
   getGitCommonDir,
   getRepoRoot,
   listWorktrees,
   requireWorkflowConfig,
   runGit,
+  scopeMatchesPath,
   syncDocRepo,
   withDocLock,
   type DocScope,
   type EntityKind,
+  type LoadedStore,
   type PlatformRegistry,
   type SyncDocResult,
   type WorkflowConfig,
@@ -164,17 +170,14 @@ export async function withSyncedWorkspace<T>(
   });
 }
 
-/** Verifies `.spectrail/docs` is healthy, clean, and fully pushed to remote (P0-6 + P1-1). */
-export function assertDocRepoCleanAndPushed(
+function assertDocRemoteBaseline(
   docDir: string,
   docBranch: string,
-  currentBranch: string | null,
   actionLabel: string,
   docRepository?: string,
-): void {
+): { ahead: number; behind: number; remoteRef: string } {
   assertDocCheckoutHealthy(docDir, docBranch, docRepository);
 
-  const dirty = getDirtyEntries(docDir);
   const remoteRef = `refs/remotes/origin/${docBranch}`;
   const hasRemote = runGit(docDir, ["rev-parse", "--verify", "--quiet", `${remoteRef}^{commit}`], {
     allowNonZero: true,
@@ -187,6 +190,19 @@ export function assertDocRepoCleanAndPushed(
     });
   }
   const { ahead, behind } = getAheadBehind(docDir, "HEAD", remoteRef, true);
+  return { ahead, behind, remoteRef };
+}
+
+/** Verifies `.spectrail/docs` is healthy, clean, and fully pushed to remote (P0-6 + P1-1). */
+export function assertDocRepoCleanAndPushed(
+  docDir: string,
+  docBranch: string,
+  currentBranch: string | null,
+  actionLabel: string,
+  docRepository?: string,
+): void {
+  const { ahead, behind } = assertDocRemoteBaseline(docDir, docBranch, actionLabel, docRepository);
+  const dirty = getDirtyEntries(docDir);
 
   if (dirty.length === 0 && ahead === 0 && behind === 0) return;
 
@@ -214,6 +230,128 @@ export function assertDocRepoCleanAndPushed(
   throw new SpecTrailError({
     code: "DOC_DIRTY",
     message: `${actionLabel}前要求文档仓 \`.spectrail/docs\` 干净且已全部推送远端（当前${reasons.join("、")}），请先发布：\n  ${publishCmd}`,
+    nextCommand: publishCmd,
+  });
+}
+
+export interface AssertDocScopesCleanOptions {
+  docDir: string;
+  docBranch: string;
+  currentBranch: string | null;
+  actionLabel: string;
+  /** Primary target scopes (seeded into dirty-only relation BFS; matches auto-publish scopes). */
+  targetScopes: DocScope[];
+  /** Additional upstream scopes that must themselves be clean/pushed without seeding clean hubs into dirty BFS. */
+  extraRequiredScopes?: DocScope[];
+  store: LoadedStore;
+  /** True when the caller will run `git push` on `.spectrail/docs` (e.g., `spike start`), requiring `ahead === 0`. */
+  blockAnyUnpushedCommits?: boolean;
+  docRepository?: string;
+}
+
+/**
+ * Scoped doc-repo precondition for `change handoff` and `spike start`:
+ * allows unrelated uncommitted discussions in `.spectrail/docs` while blocking dirty/unpushed
+ * target, upstream ancestor, or dirty-coupled scopes (avoiding clean Topic/Parent hub explosion).
+ */
+export function assertDocScopesCleanAndPushed(options: AssertDocScopesCleanOptions): void {
+  const {
+    docDir,
+    docBranch,
+    currentBranch,
+    actionLabel,
+    targetScopes,
+    extraRequiredScopes = [],
+    store,
+    blockAnyUnpushedCommits = false,
+    docRepository,
+  } = options;
+
+  const { ahead, behind, remoteRef } = assertDocRemoteBaseline(docDir, docBranch, actionLabel, docRepository);
+  const dirtyPaths = getDirtyEntries(docDir).map((e) => e.path);
+
+  const requiredScopes = expandScopesWithAncestors(store, [...targetScopes, ...extraRequiredScopes]);
+  const dirtyRequiredMap = new Map<string, DocScope>();
+  for (const relPath of dirtyPaths) {
+    const matched = requiredScopes.find((s) => scopeMatchesPath(s, relPath, docDir));
+    if (!matched) continue;
+    const sc = docPathToScope(relPath) ?? matched;
+    dirtyRequiredMap.set(sc.raw, sc);
+  }
+  const dirtyRequiredScopes = [...dirtyRequiredMap.values()];
+
+  // Seed dirty-only BFS with targetScopes + already-dirty required scopes (never with clean ancestor hubs).
+  const bfsSeedsMap = new Map<string, DocScope>();
+  for (const s of [...targetScopes, ...dirtyRequiredScopes]) bfsSeedsMap.set(s.raw, s);
+  const relatedDirtyScopes = findRelatedDirtyScopes(docDir, [...bfsSeedsMap.values()], { store, dirtyPaths });
+
+  const blockingDirtyMap = new Map<string, DocScope>();
+  for (const s of [...dirtyRequiredScopes, ...relatedDirtyScopes]) blockingDirtyMap.set(s.raw, s);
+  const blockingDirtyScopes = [...blockingDirtyMap.values()];
+
+  const unpushedPaths = ahead > 0 ? getDiffNameOnly(docDir, `${remoteRef}..HEAD`, { strict: true }) : [];
+  let hasBlockingUnpushed = false;
+  if (ahead > 0) {
+    if (blockAnyUnpushedCommits) {
+      hasBlockingUnpushed = true;
+    } else {
+      const unpushedScopeMap = new Map<string, DocScope>();
+      for (const s of requiredScopes) unpushedScopeMap.set(s.raw, s);
+      for (const s of targetScopes) {
+        if (s.kind !== "change") continue;
+        const ch = findAnyChange(store, s.target);
+        if (!ch) continue;
+        for (const childId of ch.state.children ?? []) {
+          const cs = makeActiveScope("change", childId);
+          unpushedScopeMap.set(cs.raw, cs);
+        }
+        for (const spId of ch.state.spikes ?? []) {
+          const ss = makeActiveScope("spike", spId);
+          unpushedScopeMap.set(ss.raw, ss);
+        }
+      }
+      const unpushedScopes = [...unpushedScopeMap.values()];
+      hasBlockingUnpushed = unpushedPaths.some((p) => unpushedScopes.some((s) => scopeMatchesPath(s, p, docDir)));
+    }
+  }
+
+  if (blockingDirtyScopes.length === 0 && !hasBlockingUnpushed && behind === 0) return;
+
+  const branchScope = inferBranchScope(currentBranch);
+  let publishCmd: string;
+  if (blockingDirtyScopes.length > 0) {
+    if (branchScope && blockingDirtyScopes.length === 1 && blockingDirtyScopes[0]!.raw === branchScope.raw) {
+      publishCmd = 'cli doc publish -m "<说明>"';
+    } else {
+      publishCmd = `cli doc publish --scope ${blockingDirtyScopes.map((s) => s.raw).join(",")} -m "<说明>"`;
+    }
+  } else if (dirtyPaths.length === 0) {
+    publishCmd = "cli doc publish";
+  } else if (!blockAnyUnpushedCommits && targetScopes.length > 0) {
+    publishCmd = `cli doc publish --scope ${targetScopes[0]!.raw}`;
+  } else {
+    const cleanUnpushedScope = unpushedPaths
+      .map((p) => docPathToScope(p))
+      .find((sc): sc is DocScope => Boolean(sc) && !dirtyPaths.some((dp) => scopeMatchesPath(sc!, dp, docDir)));
+    publishCmd = cleanUnpushedScope ? `cli doc publish --scope ${cleanUnpushedScope.raw}` : "git -C .spectrail/docs push";
+  }
+
+  const reasons: string[] = [];
+  if (blockingDirtyScopes.length > 0) {
+    reasons.push(`目标/关联范围（${blockingDirtyScopes.map((s) => `\`${s.raw}\``).join("、")}）存在未提交改动`);
+  }
+  if (hasBlockingUnpushed) {
+    reasons.push(blockAnyUnpushedCommits ? `文档仓存在 ${ahead} 个未推送提交` : "目标/关联范围存在未推送提交");
+  }
+  if (behind > 0) reasons.push(`落后远端 ${behind} 个提交`);
+
+  const scopeDesc = blockAnyUnpushedCommits
+    ? "目标及关联文档范围无未提交改动且文档仓无未推送提交"
+    : "目标及关联文档范围干净且已推送远端";
+
+  throw new SpecTrailError({
+    code: "DOC_DIRTY",
+    message: `${actionLabel}前要求${scopeDesc}（当前${reasons.join("、")}），请先发布：\n  ${publishCmd}`,
     nextCommand: publishCmd,
   });
 }
