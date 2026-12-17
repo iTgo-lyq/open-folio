@@ -45,13 +45,13 @@ discuss (requirement / technical / plan) -> execute <-> accept -> archive
 
 Filenames below are defaults only; **follow repo/skill conventions (e.g., Feishu, Wiki) without duplicating content**. Wherever details live, **leave a clear trace or link in the Trail directory** so anyone can locate full context:
 
-- **Change Trail**: `change.json` (CLI-managed); default `requirement.md` (goals, scope, acceptance bounds), `technical.md` (core design, trade-offs, risks), `plan.md` (steps or child split); consolidate self-check and acceptance outcomes under `acceptance.md` as the default unified entry (actual scope, verification evidence, code review conclusions, open items—split lengthy tracks into dedicated sub-files and keep only summaries with relative links in the entry); optional `research.md` and `assets/` (screenshots/attachments).
+- **Change Trail**: `change.json` (CLI-managed); default `summary.md` (One-Screen Decision Summary, overwritten with the latest settled version at key checkpoints), `requirement.md` (goals, scope, acceptance bounds), `technical.md` (core design, trade-offs, risks), `plan.md` (steps or child split); consolidate self-check and acceptance outcomes under `acceptance.md` as the default unified entry (actual scope, verification evidence, code review conclusions, open items—split lengthy tracks into dedicated sub-files and keep only summaries with relative links in the entry); optional `research.md` and `assets/` (screenshots/attachments).
 - **Topic Trail**: `topic.json` (CLI-managed); optional `overview.md` (goals, roadmap, milestone progress) and `assets/`.
 - **Spike Trail**: `spike.json` (CLI-managed); optional `notes.md` (exploration notes & conclusions) and `assets/` (prototype screenshots).
 
 ## One-Screen Decision Summary
 
-Assume the user will not read full docs—**the in-chat One-Screen Decision Summary is the primary human checkpoint** (do not repeat atop docs; omit empty sections):
+Assume the user will not read full docs—**the in-chat One-Screen Decision Summary is the primary human checkpoint and must also be persisted to `summary.md` in the Change Trail** (always overwrite with the latest settled one-screen snapshot rather than stacking historical drafts; do not repeat atop `requirement.md` / `technical.md` / `plan.md`; omit empty sections):
 
 - **Style**: **Plain language first, length second.** Use short, scannable bullets (one point per bullet—no walls of prose, jargon packing, nested parentheticals, or code walkthroughs) so the user can decide at a glance, then keep it within roughly one screen.
 - **When**: Output a One-Screen Decision Summary (1) **mid-way** when long clarification stretches context, (2) **when requirement clarification ends, before technical design and planning**, awaiting user confirmation on shared understanding, and (3) **once design and plan are settled** (deltas and core technical design; no need to wait for confirmation if nothing blocks). Attach share/PR links when available.
