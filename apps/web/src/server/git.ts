@@ -1,5 +1,5 @@
 import "server-only";
-import { execFile } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { promisify } from "node:util";
 import { createHash } from "node:crypto";
 import {
@@ -15,7 +15,6 @@ import { join } from "node:path";
 import type {
   Diagnostic,
   DocumentRef,
-  DocumentStorageSource,
   Limits,
   TrailAuthor,
   WorkflowConfig,
@@ -28,6 +27,7 @@ import { parseWorkflowV2 } from "./schema.ts";
 import type { GitTransport } from "./providers/types.ts";
 
 const exec = promisify(execFile);
+const GIT_TIMEOUT_MS = 120_000;
 
 export const hash = (s: string) => createHash("sha256").update(s).digest("hex");
 
@@ -82,6 +82,14 @@ export type TrailHistoryInfo = {
   collaborators: TrailAuthor[];
 };
 
+export type TrailHistoryCache = {
+  schemaVersion: 1;
+  repository: string;
+  branch: string;
+  commit: string;
+  entries: Record<string, TrailHistoryInfo>;
+};
+
 const GITHUB_NOREPLY =
   /^(?:(\d+)\+)?([a-z\d](?:[a-z\d-]{0,37}[a-z\d])?)@users\.noreply\.github\.com$/i;
 
@@ -96,6 +104,32 @@ export function parseGitAuthor(name: string, email: string): TrailAuthor {
     };
   }
   return { name: trimmedName };
+}
+
+function authorKeyOf(author: TrailAuthor): string {
+  return author.subjectId
+    ? `id:${author.subjectId}`
+    : author.login
+      ? `login:${author.login.toLowerCase()}`
+      : `name:${author.name.toLowerCase()}`;
+}
+
+function sortCollaborators(
+  authors: Iterable<TrailAuthor>,
+  creator?: TrailAuthor,
+): TrailAuthor[] {
+  const list = [...authors];
+  if (creator) {
+    const cKey = authorKeyOf(creator);
+    list.sort((a, b) => {
+      const ka = authorKeyOf(a);
+      const kb = authorKeyOf(b);
+      if (ka === cKey && kb !== cKey) return -1;
+      if (kb === cKey && ka !== cKey) return 1;
+      return 0;
+    });
+  }
+  return list;
 }
 
 function trailBucketFromDocPath(path: string): string | null {
@@ -114,17 +148,6 @@ function trailBucketFromDocPath(path: string): string | null {
   }
   return null;
 }
-
-export type CollectedSnapshotData = {
-  workflow: WorkflowConfig;
-  codeCommit: string;
-  documentStorage: DocumentStorageSource;
-  documents: DocumentRef[];
-  blobs: Map<string, Buffer>;
-  trailHistory: Map<string, TrailHistoryInfo>;
-  diagnostics: Diagnostic[];
-  unchanged: boolean;
-};
 
 type TreeEntry = {
   mode: string;
@@ -154,6 +177,13 @@ function parseLsTreeZ(output: Buffer): TreeEntry[] {
   }
   return entries;
 }
+
+type GitInvocation = {
+  isolated: string;
+  env: NodeJS.ProcessEnv;
+  fullArgs: string[];
+  signal: AbortSignal;
+};
 
 export class GitReader {
   directory: string;
@@ -225,12 +255,10 @@ export class GitReader {
     await this.initialization;
   }
 
-  async run(
+  private async prepareGitInvocation(
     args: string[],
     signal?: AbortSignal,
-    maxBuffer = 32 * 1024 * 1024,
-    input?: string | Buffer,
-  ): Promise<Buffer> {
+  ): Promise<GitInvocation> {
     const combined = AbortSignal.any([
       ...(signal ? [signal] : []),
       ...(this.signal ? [this.signal] : []),
@@ -314,37 +342,46 @@ export class GitReader {
       env[`GIT_CONFIG_KEY_${i}`] = key;
       env[`GIT_CONFIG_VALUE_${i}`] = value;
     });
+
+    const fullArgs = [
+      "-C",
+      this.directory,
+      "--literal-pathspecs",
+      "-c",
+      "core.hooksPath=/dev/null",
+      "-c",
+      "protocol.allow=never",
+      "-c",
+      `protocol.${this.protocol}.allow=always`,
+      "-c",
+      "http.followRedirects=false",
+      "-c",
+      "credential.interactive=false",
+      "-c",
+      "gc.auto=0",
+      "-c",
+      "maintenance.auto=false",
+      ...args,
+    ];
+
+    return { isolated, env, fullArgs, signal: combined };
+  }
+
+  async run(
+    args: string[],
+    signal?: AbortSignal,
+    maxBuffer = 32 * 1024 * 1024,
+    input?: string | Buffer,
+  ): Promise<Buffer> {
+    const inv = await this.prepareGitInvocation(args, signal);
     try {
-      const command = exec(
-        "git",
-        [
-          "-C",
-          this.directory,
-          "--literal-pathspecs",
-          "-c",
-          "core.hooksPath=/dev/null",
-          "-c",
-          "protocol.allow=never",
-          "-c",
-          `protocol.${this.protocol}.allow=always`,
-          "-c",
-          "http.followRedirects=false",
-          "-c",
-          "credential.interactive=false",
-          "-c",
-          "gc.auto=0",
-          "-c",
-          "maintenance.auto=false",
-          ...args,
-        ],
-        {
-          env,
-          encoding: "buffer",
-          maxBuffer,
-          timeout: 120_000,
-          signal: combined,
-        },
-      );
+      const command = exec("git", inv.fullArgs, {
+        env: inv.env,
+        encoding: "buffer",
+        maxBuffer,
+        timeout: GIT_TIMEOUT_MS,
+        signal: inv.signal,
+      });
       command.child.stdin?.on("error", () => {});
       command.child.stdin?.end(input);
       const r = await command;
@@ -359,24 +396,187 @@ export class GitReader {
       }
       throw new AppError("GIT_READ_FAILED", "Git 读取失败，请重试。", 503);
     } finally {
-      await rm(isolated, { recursive: true, force: true }).catch(() => {});
+      await rm(inv.isolated, { recursive: true, force: true }).catch(() => {});
     }
   }
 
-  async fetchBranch(branch: string, signal?: AbortSignal): Promise<string> {
-    await this.initialize(signal);
-    await this.run(
-      [
-        "fetch",
-        "--no-tags",
-        "--prune",
-        "origin",
-        `+refs/heads/${branch}:refs/heads/${branch}`,
-      ],
+  async runStream(
+    args: string[],
+    onRecord: (record: string) => void,
+    signal?: AbortSignal,
+  ): Promise<void> {
+    const inv = await this.prepareGitInvocation(args, signal);
+    const timeoutController = new AbortController();
+    const timer = setTimeout(() => timeoutController.abort(), GIT_TIMEOUT_MS);
+    const combined = AbortSignal.any([inv.signal, timeoutController.signal]);
+
+    try {
+      await new Promise<void>((resolve, reject) => {
+        const child = spawn("git", inv.fullArgs, {
+          env: inv.env,
+          stdio: ["ignore", "pipe", "pipe"],
+          signal: combined,
+        });
+
+        let carry: Buffer = Buffer.alloc(0);
+        let settled = false;
+        const fail = (err: unknown) => {
+          if (settled) return;
+          settled = true;
+          reject(err);
+        };
+
+        child.stdout.on("data", (chunk: Buffer) => {
+          let offset = 0;
+          while (offset < chunk.length) {
+            const sep = chunk.indexOf(0x1e, offset);
+            if (sep < 0) {
+              carry =
+                carry.length > 0
+                  ? Buffer.concat([carry, chunk.subarray(offset)])
+                  : Buffer.from(chunk.subarray(offset));
+              break;
+            }
+            const piece =
+              carry.length > 0
+                ? Buffer.concat([carry, chunk.subarray(offset, sep)])
+                : chunk.subarray(offset, sep);
+            carry = Buffer.alloc(0);
+            if (piece.length > 0) {
+              try {
+                onRecord(piece.toString("utf8"));
+              } catch (err) {
+                child.kill("SIGTERM");
+                fail(err);
+                return;
+              }
+            }
+            offset = sep + 1;
+          }
+        });
+
+        // Drain stderr so child never blocks on a full stderr pipe.
+        child.stderr.resume();
+
+        child.on("error", (err) => {
+          fail(
+            err instanceof AppError
+              ? err
+              : new AppError("GIT_READ_FAILED", "Git 读取失败，请重试。", 503),
+          );
+        });
+
+        child.on("close", (code, sig) => {
+          if (settled) return;
+          if (code === 0 && !sig && !combined.aborted) {
+            if (carry.length > 0) {
+              try {
+                onRecord(carry.toString("utf8"));
+              } catch (err) {
+                fail(err);
+                return;
+              }
+            }
+            settled = true;
+            resolve();
+          } else {
+            fail(
+              new AppError(
+                "GIT_READ_FAILED",
+                combined.aborted ? "Git 读取已取消或超时。" : "Git 读取失败，请重试。",
+                503,
+              ),
+            );
+          }
+        });
+      });
+    } finally {
+      clearTimeout(timer);
+      await rm(inv.isolated, { recursive: true, force: true }).catch(() => {});
+    }
+  }
+
+  async isAncestor(
+    ancestorCommit: string,
+    headCommit: string,
+    signal?: AbortSignal,
+  ): Promise<boolean> {
+    if (
+      !/^[a-f0-9]{40,64}$/.test(ancestorCommit) ||
+      !/^[a-f0-9]{40,64}$/.test(headCommit)
+    ) {
+      return false;
+    }
+    const inv = await this.prepareGitInvocation(
+      ["merge-base", "--is-ancestor", ancestorCommit, headCommit],
       signal,
     );
+    const timeoutController = new AbortController();
+    const timer = setTimeout(() => timeoutController.abort(), GIT_TIMEOUT_MS);
+    const combined = AbortSignal.any([inv.signal, timeoutController.signal]);
+
+    try {
+      return await new Promise<boolean>((resolve, reject) => {
+        const child = spawn("git", inv.fullArgs, {
+          env: inv.env,
+          stdio: ["ignore", "ignore", "ignore"],
+          signal: combined,
+        });
+        let settled = false;
+        child.on("error", () => {
+          if (settled) return;
+          settled = true;
+          reject(
+            new AppError("GIT_READ_FAILED", "Git 历史检查失败，请重试。", 503),
+          );
+        });
+        child.on("close", (code, sig) => {
+          if (settled) return;
+          settled = true;
+          if (combined.aborted || sig) {
+            reject(
+              new AppError("GIT_READ_FAILED", "Git 读取已取消或超时。", 503),
+            );
+            return;
+          }
+          if (code === 0) {
+            resolve(true);
+            return;
+          }
+          // 1 = not an ancestor; 128 = missing object / force-push pruned commit.
+          if (code === 1 || code === 128) {
+            resolve(false);
+            return;
+          }
+          reject(
+            new AppError("GIT_READ_FAILED", "Git 历史检查失败，请重试。", 503),
+          );
+        });
+      });
+    } finally {
+      clearTimeout(timer);
+      await rm(inv.isolated, { recursive: true, force: true }).catch(() => {});
+    }
+  }
+
+  async fetchBranch(
+    branch: string,
+    options?: AbortSignal | { shallow?: boolean; signal?: AbortSignal },
+  ): Promise<string> {
+    const shallow =
+      options && !(options instanceof AbortSignal) ? Boolean(options.shallow) : false;
+    const signal =
+      options instanceof AbortSignal ? options : options?.signal;
+    await this.initialize(signal);
+    const fetchArgs = ["fetch", "--no-tags", "--prune"];
+    if (shallow) fetchArgs.push("--depth=1");
+    fetchArgs.push("origin", `+refs/heads/${branch}:refs/heads/${branch}`);
+    await this.run(fetchArgs, signal);
     const rev = (
-      await this.run(["rev-parse", "--verify", `refs/heads/${branch}^{commit}`], signal)
+      await this.run(
+        ["rev-parse", "--verify", `refs/heads/${branch}^{commit}`],
+        signal,
+      )
     )
       .toString("utf8")
       .trim();
@@ -409,6 +609,53 @@ export class GitReader {
     return blobs.get(entry.sha) ?? null;
   }
 
+  async readWorkflow(
+    commit: string,
+    integrationBranch: string,
+    maxBytes: number,
+    signal?: AbortSignal,
+  ): Promise<WorkflowConfig> {
+    const workflowBytes = await this.readSingleFile(
+      commit,
+      ".spectrail/workflow.json",
+      maxBytes,
+      signal,
+    );
+    if (!workflowBytes) {
+      throw new AppError(
+        "WORKFLOW_NOT_FOUND",
+        `分支 ${integrationBranch} 缺少 .spectrail/workflow.json。`,
+        409,
+      );
+    }
+    let workflowRaw: unknown;
+    try {
+      workflowRaw = JSON.parse(workflowBytes.toString("utf8"));
+    } catch {
+      throw new AppError(
+        "WORKFLOW_INVALID",
+        ".spectrail/workflow.json 不是有效的 JSON。",
+        422,
+      );
+    }
+    const workflow = parseWorkflowV2(workflowRaw);
+    if (!workflow) {
+      throw new AppError(
+        "WORKFLOW_INVALID",
+        ".spectrail/workflow.json 不符合 SpecTrail v2 (schemaVersion: 2) 契约。",
+        422,
+      );
+    }
+    if (workflow.integrationBranch !== integrationBranch) {
+      throw new AppError(
+        "WORKFLOW_BRANCH_MISMATCH",
+        `集成分支 ${integrationBranch} 与 workflow.json 声明 (${workflow.integrationBranch}) 不一致。`,
+        409,
+      );
+    }
+    return workflow;
+  }
+
   async scanTree(
     source: "code" | "documents",
     branch: string,
@@ -416,7 +663,7 @@ export class GitReader {
     prefixes: string[],
     limits: Limits,
     signal?: AbortSignal,
-    budget?: { count: number; totalBytes: number },
+    budget?: { count: number; totalBytes: number; seenBlobs?: Set<string> },
   ): Promise<{
     documents: DocumentRef[];
     blobs: Map<string, Buffer>;
@@ -431,6 +678,7 @@ export class GitReader {
     const selected: { entry: TreeEntry; kind: DocumentRef["kind"] }[] = [];
     const blobSizes = new Map<string, number>();
     const tracker = budget ?? { count: 0, totalBytes: 0 };
+    const seen = tracker.seenBlobs ?? new Set<string>();
 
     for (const entry of entries) {
       if (!safeRelativePath(entry.path)) continue;
@@ -461,9 +709,12 @@ export class GitReader {
       }
 
       if (!blobSizes.has(entry.sha)) {
-        tracker.totalBytes += entry.size;
-        if (tracker.totalBytes > limits.totalBytes) {
-          throw new AppError("LIMIT_EXCEEDED", "仓库文档总体积超过读取上限。", 422);
+        if (!seen.has(entry.sha)) {
+          tracker.totalBytes += entry.size;
+          if (tracker.totalBytes > limits.totalBytes) {
+            throw new AppError("LIMIT_EXCEEDED", "仓库文档总体积超过读取上限。", 422);
+          }
+          seen.add(entry.sha);
         }
         blobSizes.set(entry.sha, entry.size);
       }
@@ -624,22 +875,26 @@ export class GitReader {
 
   async readTrailHistory(
     commit: string,
-    signal?: AbortSignal,
-  ): Promise<Map<string, TrailHistoryInfo>> {
-    const out = await this.run(
-      [
-        "log",
-        "--no-merges",
-        "--format=%x1e%aI%x1f%aN%x1f%aE%x1f",
-        "--name-only",
-        "-z",
-        commit,
-      ],
-      signal,
-      64 * 1024 * 1024,
-    ).catch(() => Buffer.alloc(0));
+    previous: TrailHistoryCache | null | undefined,
+    options: { repository: string; branch: string; signal?: AbortSignal },
+  ): Promise<TrailHistoryCache> {
+    const { repository, branch, signal } = options;
 
-    const history = new Map<
+    let incremental = false;
+    if (
+      previous &&
+      previous.repository === repository &&
+      previous.branch === branch
+    ) {
+      if (previous.commit === commit) {
+        return previous;
+      }
+      incremental = await this.isAncestor(previous.commit, commit, signal);
+    }
+
+    const revRange = incremental ? `${previous!.commit}..${commit}` : commit;
+
+    const delta = new Map<
       string,
       {
         createdAt?: string;
@@ -648,228 +903,100 @@ export class GitReader {
       }
     >();
 
-    const text = out.toString("utf8");
-    const records = text.split("\x1e");
-    // git log emits newest -> oldest, so the LAST commit touching a bucket is its creator/createdAt.
-    for (const record of records) {
-      if (!record.trim()) continue;
-      const parts = record.split("\x1f");
-      if (parts.length < 4) continue;
-      const [isoDate, rawName, rawEmail, rawFiles] = parts;
-      const author = parseGitAuthor(rawName, rawEmail);
-      const authorKey =
-        author.subjectId
-          ? `id:${author.subjectId}`
-          : author.login
-            ? `login:${author.login.toLowerCase()}`
-            : `name:${author.name.toLowerCase()}`;
-      const files = rawFiles.split("\0").map((s) => s.trim()).filter(Boolean);
-      const touched = new Set<string>();
-      for (const file of files) {
-        const bucket = trailBucketFromDocPath(file);
-        if (bucket) touched.add(bucket);
-      }
-      for (const bucket of touched) {
-        let entry = history.get(bucket);
-        if (!entry) {
-          entry = { authors: new Map() };
-          history.set(bucket, entry);
+    // git log emits newest -> oldest, so the LAST commit touching a bucket in this range is its earliest in this range.
+    await this.runStream(
+      [
+        "log",
+        "--no-merges",
+        "--format=%x1e%aI%x1f%aN%x1f%aE%x1f",
+        "--name-only",
+        "-z",
+        revRange,
+      ],
+      (record) => {
+        if (!record.trim()) return;
+        const parts = record.split("\x1f");
+        if (parts.length < 4) return;
+        const [isoDate, rawName, rawEmail, rawFiles] = parts;
+        const author = parseGitAuthor(rawName, rawEmail);
+        const authorKey = authorKeyOf(author);
+        const files = rawFiles
+          .split("\0")
+          .map((s) => s.trim())
+          .filter(Boolean);
+        const touched = new Set<string>();
+        for (const file of files) {
+          const bucket = trailBucketFromDocPath(file);
+          if (bucket) touched.add(bucket);
         }
-        entry.createdAt = isoDate.trim();
-        entry.creator = author;
-        if (!entry.authors.has(authorKey)) {
-          entry.authors.set(authorKey, author);
+        for (const bucket of touched) {
+          let entry = delta.get(bucket);
+          if (!entry) {
+            entry = { authors: new Map() };
+            delta.set(bucket, entry);
+          }
+          entry.createdAt = isoDate.trim();
+          entry.creator = author;
+          if (!entry.authors.has(authorKey)) {
+            entry.authors.set(authorKey, author);
+          }
         }
-      }
-    }
-
-    const result = new Map<string, TrailHistoryInfo>();
-    for (const [bucket, entry] of history) {
-      const list = [...entry.authors.values()];
-      // Put creator first when present
-      if (entry.creator) {
-        const cKey = entry.creator.subjectId ?? entry.creator.login ?? entry.creator.name;
-        list.sort((a, b) => {
-          const ka = a.subjectId ?? a.login ?? a.name;
-          const kb = b.subjectId ?? b.login ?? b.name;
-          if (ka === cKey && kb !== cKey) return -1;
-          if (kb === cKey && ka !== cKey) return 1;
-          return 0;
-        });
-      }
-      result.set(bucket, {
-        createdAt: entry.createdAt,
-        creator: entry.creator,
-        collaborators: list,
-      });
-    }
-    return result;
-  }
-
-  async collect(
-    integrationBranch: string,
-    limits: Limits,
-    previous?: {
-      codeCommit: string;
-      docCommit?: string;
-      scanFingerprint: string;
-    },
-    signal?: AbortSignal,
-  ): Promise<CollectedSnapshotData> {
-    const codeCommit = await this.fetchBranch(integrationBranch, signal);
-    const workflowBytes = await this.readSingleFile(
-      codeCommit,
-      ".spectrail/workflow.json",
-      limits.jsonBytes,
+      },
       signal,
     );
-    if (!workflowBytes) {
-      throw new AppError(
-        "WORKFLOW_NOT_FOUND",
-        `分支 ${integrationBranch} 缺少 .spectrail/workflow.json。`,
-        409,
-      );
-    }
-    let workflowRaw: unknown;
-    try {
-      workflowRaw = JSON.parse(workflowBytes.toString("utf8"));
-    } catch {
-      throw new AppError(
-        "WORKFLOW_INVALID",
-        ".spectrail/workflow.json 不是有效的 JSON。",
-        422,
-      );
-    }
-    const workflow = parseWorkflowV2(workflowRaw);
-    if (!workflow) {
-      throw new AppError(
-        "WORKFLOW_INVALID",
-        ".spectrail/workflow.json 不符合 SpecTrail v2 (schemaVersion: 2) 契约。",
-        422,
-      );
-    }
-    if (workflow.integrationBranch !== integrationBranch) {
-      throw new AppError(
-        "WORKFLOW_BRANCH_MISMATCH",
-        `集成分支 ${integrationBranch} 与 workflow.json 声明 (${workflow.integrationBranch}) 不一致。`,
-        409,
-      );
-    }
 
-    const diagnostics: Diagnostic[] = [];
-    const budget = { count: 0, totalBytes: 0 };
+    const entries: Record<string, TrailHistoryInfo> = {};
 
-    // Open document repository via same provider/token
-    let docCommit: string | undefined;
-    let docRepoKey: string | undefined;
-    let docError: string | undefined;
-    let docReader: GitReader | undefined;
-
-    if (this.openDocuments) {
-      try {
-        const opened = await this.openDocuments(
-          workflow.documentRepo,
-          signal ?? new AbortController().signal,
-        );
-        docReader = opened.reader;
-        docRepoKey = opened.repositoryKey;
-        docCommit = await docReader.fetchBranch(
-          workflow.documentRepo.branch,
-          signal,
-        );
-      } catch (e) {
-        if (
-          e instanceof AppError &&
-          ["TOKEN_INVALID", "IDENTITY_CHANGED"].includes(e.code)
-        ) {
-          throw e;
-        }
-        docError =
-          e instanceof AppError
-            ? e.message
-            : "独立文档仓库暂不可读取，请检查 Token 权限或仓库地址。";
-        diagnostics.push({
-          code: "DOCUMENT_STORAGE",
-          severity: "warning",
-          message: docError,
-        });
+    if (incremental && previous) {
+      for (const [bucket, info] of Object.entries(previous.entries)) {
+        entries[bucket] = {
+          createdAt: info.createdAt,
+          creator: info.creator,
+          collaborators: [...info.collaborators],
+        };
       }
-    }
-
-    const fp = scanFingerprint(limits);
-    if (
-      previous &&
-      previous.scanFingerprint === fp &&
-      previous.codeCommit === codeCommit &&
-      previous.docCommit === docCommit &&
-      !docError
-    ) {
-      return {
-        workflow,
-        codeCommit,
-        documentStorage: {
-          repository: workflow.documentRepo.repository,
-          branch: workflow.documentRepo.branch,
-          repositoryKey: docRepoKey,
-          commit: docCommit,
-        },
-        documents: [],
-        blobs: new Map(),
-        trailHistory: new Map(),
-        diagnostics,
-        unchanged: true,
-      };
-    }
-
-    // Scan code repo Specs
-    const codeScan = await this.scanTree(
-      "code",
-      integrationBranch,
-      codeCommit,
-      [workflow.specsPath],
-      limits,
-      signal,
-      budget,
-    );
-
-    const allDocuments = [...codeScan.documents];
-    const allBlobs = new Map(codeScan.blobs);
-    diagnostics.push(...codeScan.diagnostics);
-
-    let trailHistory = new Map<string, TrailHistoryInfo>();
-
-    // Scan doc repo Trails
-    if (docReader && docCommit) {
-      const docScan = await docReader.scanTree(
-        "documents",
-        workflow.documentRepo.branch,
-        docCommit,
-        ["topics", "changes", "spikes", "archive"],
-        limits,
-        signal,
-        budget,
-      );
-      allDocuments.push(...docScan.documents);
-      for (const [sha, buf] of docScan.blobs) allBlobs.set(sha, buf);
-      diagnostics.push(...docScan.diagnostics);
-      trailHistory = await docReader.readTrailHistory(docCommit, signal);
+      for (const [bucket, change] of delta) {
+        const existing = entries[bucket];
+        if (existing) {
+          const merged = new Map<string, TrailAuthor>();
+          for (const author of existing.collaborators) {
+            merged.set(authorKeyOf(author), author);
+          }
+          for (const [k, author] of change.authors) {
+            if (!merged.has(k)) merged.set(k, author);
+          }
+          entries[bucket] = {
+            createdAt: existing.createdAt,
+            creator: existing.creator,
+            collaborators: sortCollaborators(merged.values(), existing.creator),
+          };
+        } else {
+          entries[bucket] = {
+            createdAt: change.createdAt,
+            creator: change.creator,
+            collaborators: sortCollaborators(
+              change.authors.values(),
+              change.creator,
+            ),
+          };
+        }
+      }
+    } else {
+      for (const [bucket, entry] of delta) {
+        entries[bucket] = {
+          createdAt: entry.createdAt,
+          creator: entry.creator,
+          collaborators: sortCollaborators(entry.authors.values(), entry.creator),
+        };
+      }
     }
 
     return {
-      workflow,
-      codeCommit,
-      documentStorage: {
-        repository: workflow.documentRepo.repository,
-        branch: workflow.documentRepo.branch,
-        repositoryKey: docRepoKey,
-        commit: docCommit,
-        ...(docError ? { message: docError } : {}),
-      },
-      documents: allDocuments,
-      blobs: allBlobs,
-      trailHistory,
-      diagnostics,
-      unchanged: false,
+      schemaVersion: 1,
+      repository,
+      branch,
+      commit,
+      entries,
     };
   }
 }
