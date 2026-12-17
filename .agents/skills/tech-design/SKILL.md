@@ -13,6 +13,7 @@ Before coding any logic change, follow **Produce Design & Plan -> Joint Independ
 
 - **Default autonomy & preference alignment**: Assume the user delegates technical details to you by default; read this skill's built-in [references/preferences.md](references/preferences.md) before designing to align with concrete implementation preferences, decide routine details yourself, and interrupt the user only on major trade-offs or when independent review triggers `Human review required`.
 - **Reuse first, avoid overengineering**: Prioritize solving the root problem and long-term architectural health; reuse existing modules and data paths instead of adding speculative abstractions or unsubstantiated complexity.
+- **Look at the upper system, not just local fixes**: Never analyze problems solely inside a local scope—step back to see the upper system flow as a whole. **Never pile up defensive, compensating, or edge-case logic to make a local piece "airtight"; eliminating a problem via upstream system design is always superior to patching it locally.**
 - **Translate choices into concrete costs**: Decide routine local implementation details per repo conventions; when a technical trade-off needs user sign-off, translate it into concrete impacts on UX, migration, operational cost, security boundaries, or feasibility—never ask the user to pick blindly from framework, algorithm, or library names.
 - **Default to the bold option on breaking upgrades**: Breaking changes to data models, shared contracts, or persisted structures require user sign-off, and **accepting incompatibility directly is a valid choice**. Default your recommendation to the cleanest bold option (rebuild or one-off migration) and never add compatibility layers, dual-read/write shims, or defensive auto-migrations for hypothetical needs.
 
@@ -22,11 +23,14 @@ Grounded in the confirmed `requirement.md` (or settled goal) and current codebas
 
 Scale depth to complexity, omit empty sections, and do not turn it into a task list, yet **make it concrete enough that a new agent taking over mid-flight can implement it without drifting**; specify key contracts explicitly (interface signatures, data schemas, field names/types, state transitions, error semantics, and boundary invariants) instead of vague prose, covering five core areas:
 
-- **End-to-end mechanism & flow**: Clarify key data flow, control flow, state transitions, and side-effect boundaries; prefer concise type/schema diffs and flow diagrams over walls of prose when structures or flows shift noticeably.
+- **End-to-end mechanism & flow**: Clarify key data flow, control flow, state transitions, and side-effect boundaries; prefer concise type/schema diffs over walls of prose when structures shift noticeably.
 - **Shared contracts, data models & incompatibility handling**: Specify added, modified, or removed interfaces, persisted schemas, config sources, and environment/deployment differences; record the user-approved strategy for breaking upgrades and legacy data.
 - **Failure paths, concurrency & recovery**: Prefer explicit failure over silent fallbacks; define error handling, idempotency, concurrency/locking boundaries, auth/security invariants, and rollback or recovery paths for irreversible external state.
 - **Key trade-offs & external prerequisites**: Record rejected alternatives with rationales; for unsettled external prerequisites, document interface, owner, status, completion signal, and blocking impact.
 - **Verification strategy**: Map core behaviors, failure bounds, contract checks, and key risks to concrete automated tests or live environment checks, confirming required data and environments are actually available.
+
+**Visual diagrams & HTML escalation for complex designs**:
+- Whenever the user engages in deep technical design debate, or the change is large or spans many modules, `technical.md` **must include diagrams** (e.g., Mermaid or other diagramming guidelines for flow, architecture, or state diagrams) to clarify module boundaries and end-to-end flows. When complex interactions, multi-option comparisons, or system-wide flows still exceed Markdown's clarity, **escalate to a standalone HTML document** as needed and link it from `technical.md`.
 
 **Backtracking & exploration brake**:
 - If deeper design reveals the requirement cannot be met at reasonable cost or must alter user-visible behavior or acceptance criteria, pause immediately and realign requirements with the user—never silently shift scope.
@@ -44,14 +48,14 @@ Produce an executable `plan.md` alongside the technical design as needed (at the
 
 **Whenever code logic changes—even if the change is very small—run a joint independent review of the design and plan before writing code** (never skip it even when `technical.md` or `plan.md` is omitted):
 
-1. **Dispatch independent reviewer**: If the user specifies a preferred review agent (e.g., an external reviewer or specific model), use it; otherwise default to spawning a clean-context, read-only subagent. **Dispatch directly using the minimal template below with the guide path, a one-sentence requirement summary, and design paths** so the reviewer reads the guide, preferences, docs, and code directly:
+1. **Dispatch independent reviewer**: Spawn a fresh, empty-context independent subagent, **passing only the guide path, a one-sentence requirement summary, and design paths via the minimal template below** (never include author justifications or expected conclusions) so the reviewer reads the guide, preferences, docs, and code directly:
 
 ```text
 Run an independent review of the technical design and plan strictly following <tech-design skill dir>/references/design-review.md.
 Requirement: <one-sentence summary of the requirement>
 Design & plan paths: <path to technical.md> (and plan.md; or a few-line summary if omitted for a tiny change)
 ```
-2. **Closure & re-review (max 3 rounds)**: Revise the design and plan to address substantive review findings. Localized detail tweaks close directly; **if review leads to a fundamental architectural change, dispatch a fresh clean-context independent reviewer again after revising, up to 3 rounds max** (escalate to human review if still unresolved after 3 rounds). Once closed with **`Human review not needed`**, **proceed straight to coding without pausing for user confirmation**; pause only when review concludes **`Human review required`**, presenting the core risks, disagreements, and options in chat until the user explicitly confirms.
+2. **Closure & re-review (max 3 rounds)**: Revise the design and plan to address substantive review findings. Localized detail tweaks close directly; **if review leads to a fundamental architectural change, dispatch a fresh empty-context independent subagent again after revising, up to 3 rounds max** (escalate to human review if still unresolved after 3 rounds). Once closed with **`Human review not needed`**, **proceed straight to coding without pausing for user confirmation**; pause only when review concludes **`Human review required`**, presenting the core risks, disagreements, and options in chat until the user explicitly confirms.
 
 ## Part 3: Recording Technical Preferences
 

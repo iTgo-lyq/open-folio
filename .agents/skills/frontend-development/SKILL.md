@@ -39,3 +39,4 @@ Context & scope: <one-sentence target behavior, affected user actions/modules, C
 
 - Pass only the review mode, context, diff scope, and raw artifacts—never pass the primary agent's justifications or expected conclusions.
 - After fixes, run bounded `verification` review (at most 2 `No-Go` rounds; escalate to human adjudication if unresolved or if the fix expands product/architecture scope).
+- During iterative acceptance polish, skip re-dispatch for minor copy/style tweaks; if multiple rounds accumulate substantive frontend logic, state-flow, or public API changes, run one consolidated incremental review on the accumulated diff once settled, before commit or archival.
