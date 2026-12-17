@@ -30,11 +30,20 @@ export function requestRevision(request: Request) {
   return Number(value);
 }
 
+function firstHeaderToken(request: Request, name: string): string {
+  return (request.headers.get(name) ?? "").split(",")[0]?.trim().toLowerCase() ?? "";
+}
+
+export function isSecureRequest(request: Request): boolean {
+  return (
+    new URL(request.url).protocol === "https:" ||
+    firstHeaderToken(request, "x-forwarded-proto") === "https"
+  );
+}
+
 export function requestOrigin(request: Request) {
   const url = new URL(request.url);
-  const secure =
-    url.protocol === "https:" ||
-    request.headers.get("x-forwarded-proto") === "https";
+  const secure = isSecureRequest(request);
   const authority = request.headers.get("host") ?? url.host;
   let external: URL;
   try {
@@ -69,9 +78,7 @@ export function cookieHeader(
   value: string,
   expiresAt?: number,
 ) {
-  const secure =
-    new URL(request.url).protocol === "https:" ||
-    request.headers.get("x-forwarded-proto") === "https";
+  const secure = isSecureRequest(request);
   return `${sessionCookieName}=${value}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${value && expiresAt ? Math.max(0, Math.floor((expiresAt - Date.now()) / 1000)) : 0}${secure ? "; Secure" : ""}`;
 }
 

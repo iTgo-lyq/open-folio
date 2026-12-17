@@ -2,11 +2,28 @@ import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
-import { mkdir, mkdtemp, readFile, rm, unlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, rm, unlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { GitReader } from "../src/server/git.ts";
 import { SnapshotStore } from "../src/server/store.ts";
+import { Repositories } from "../src/server/repositories.ts";
+import { repositoryPermissions } from "../src/server/repository-permissions.ts";
+import { RepositoryRefresher } from "../src/server/background-refresh.ts";
+import { PersonalSessions } from "../src/server/personal-sessions.ts";
+import { Discovery } from "../src/server/discovery.ts";
+import { ProviderRegistry } from "../src/server/providers/registry.ts";
+import {
+  ProviderError,
+  repositoryKey,
+  type RepositoryIdentity,
+  type RepositoryProvider,
+} from "../src/server/providers/types.ts";
+import {
+  cookieHeader,
+  requestOrigin,
+  requirePersonalOrigin,
+} from "../src/server/personal-http.ts";
 import { AppError } from "../src/server/errors.ts";
 import { DEFAULT_LIMITS, type PullRequestInfo } from "../src/lib/model.ts";
 
@@ -459,5 +476,248 @@ describe("Shared SnapshotStore & decoupled Git performance", () => {
     } finally {
       await rm(root, { recursive: true, force: true });
     }
+  });
+
+  it("shares one repository instance across multiple workspaces and deduplicates/fails over background refresh", async () => {
+    const root = await mkdtemp(join(tmpdir(), "openfolio-shared-multi-"));
+    try {
+      const { codeRemote, docRemote } = await createCodeAndDocRepos(root);
+
+      const codeIdentity: RepositoryIdentity = {
+        providerId: "github",
+        instanceId: "github.com",
+        repositoryId: "5001",
+        fullName: "org/app",
+        displayName: "app",
+        webUrl: "https://github.com/org/app",
+        cloneUrl: "https://github.com/org/app.git",
+        defaultBranch: "develop",
+      };
+      const docIdentity: RepositoryIdentity = {
+        providerId: "github",
+        instanceId: "github.com",
+        repositoryId: "5002",
+        fullName: "org/app-docs",
+        displayName: "app-docs",
+        webUrl: "https://github.com/org/app-docs",
+        cloneUrl: "https://github.com/org/app-docs.git",
+        defaultBranch: "main",
+      };
+
+      const state = {
+        bobCanReadDoc: false,
+        aliceRevoked: false,
+        gitTransportCallsByLogin: [] as string[],
+      };
+
+      const provider: RepositoryProvider = {
+        id: "github",
+        describeConnection: () => ({
+          id: "github",
+          name: "GitHub",
+          instance: "github.com",
+          tokenUrl: "https://github.com/settings/tokens",
+          permissions: ["Contents: Read"],
+        }),
+        parseRepositoryUrl: (input) => {
+          if (input.includes("app-docs")) return { fullName: "org/app-docs" };
+          return { fullName: "org/app" };
+        },
+        authenticate: async (secret) => ({
+          providerId: "github",
+          instanceId: "github.com",
+          subjectId: secret.use((v) => (v.includes("bob") ? "2002" : "1001")),
+          login: secret.use((v) => (v.includes("bob") ? "bob" : "alice")),
+          displayName: secret.use((v) => (v.includes("bob") ? "Bob" : "Alice")),
+        }),
+        listRepositories: async () => ({ items: [codeIdentity], nextCursor: null }),
+        resolveRepository: async (ctx, selector) => {
+          if (ctx.identity.login === "alice" && state.aliceRevoked) {
+            throw new ProviderError("TOKEN_INVALID", "revoked", 401);
+          }
+          if (
+            selector.repositoryId === "5002" ||
+            selector.fullName === "org/app-docs"
+          ) {
+            if (ctx.identity.login === "bob" && !state.bobCanReadDoc) {
+              throw new ProviderError("READ_DENIED", "no doc access", 403);
+            }
+            return docIdentity;
+          }
+          return codeIdentity;
+        },
+        assertRead: async (ctx, repo) => {
+          if (ctx.identity.login === "alice" && state.aliceRevoked) {
+            throw new ProviderError("TOKEN_INVALID", "revoked", 401);
+          }
+          if (
+            repo.repositoryId === "5002" &&
+            ctx.identity.login === "bob" &&
+            !state.bobCanReadDoc
+          ) {
+            throw new ProviderError("READ_DENIED", "no doc access", 403);
+          }
+        },
+        probeWorkflow: async () => ({
+          kind: "file",
+          commit: "a".repeat(40),
+          bytes: Buffer.from(
+            JSON.stringify({
+              schemaVersion: 2,
+              integrationBranch: "develop",
+              releaseBranch: "master",
+              openfolioUrl: "http://127.0.0.1:11117",
+              specsPath: "docs/specs",
+              documentRepo: {
+                repository: "https://github.com/org/app-docs.git",
+                branch: "main",
+              },
+            }),
+          ),
+        }),
+        gitTransport: async (ctx, repo) => {
+          state.gitTransportCallsByLogin.push(
+            `${ctx.identity.login}:${repo.displayName}`,
+          );
+          return {
+            url: repo.cloneUrl,
+            username: "x-access-token",
+            secret: ctx.secret,
+          };
+        },
+      };
+
+      const registry = new ProviderRegistry([provider]);
+      const sessions = new PersonalSessions(join(root, "personal"), registry);
+      const disc = new Discovery(join(root, "discovery"), sessions);
+      const reposRoot = join(root, "repositories-v3");
+      const repos = new Repositories(reposRoot, sessions, disc, (dir, transport) => {
+        const localUrl = transport.url.includes("app-docs")
+          ? `file://${docRemote}`
+          : `file://${codeRemote}`;
+        return new GitReader(dir, localUrl);
+      });
+
+      const sig = new AbortController().signal;
+      const bobReg = await sessions.register("", "bob", "password1234", sig, "Dev");
+      const bobBound = await sessions.bind(
+        bobReg.cookie,
+        "github",
+        "ghp_bob_token_12345",
+        "Bob",
+        sig,
+        bobReg.session.browserRevision,
+      );
+      const aliceReg = await sessions.register(
+        "",
+        "alice",
+        "password1234",
+        sig,
+        "Dev",
+      );
+      const aliceBound = await sessions.bind(
+        aliceReg.cookie,
+        "github",
+        "ghp_alice_token_12345",
+        "Alice",
+        sig,
+        aliceReg.session.browserRevision,
+      );
+
+      // Both users discover the same repository
+      await disc.check(
+        bobReg.cookie,
+        bobBound.connection.id,
+        "https://github.com/org/app",
+        "develop",
+      );
+      await disc.check(
+        aliceReg.cookie,
+        aliceBound.connection.id,
+        "https://github.com/org/app",
+        "develop",
+      );
+
+      const repoKey = repositoryKey(codeIdentity);
+      let fakeNow = 1_000_000;
+      repositoryPermissions(sessions).now = () => fakeNow;
+      const errors: unknown[] = [];
+      const refresher = new RepositoryRefresher(repos, {
+        now: () => fakeNow,
+        limits: async () => DEFAULT_LIMITS,
+        onError: (e) => errors.push(e),
+      });
+
+      // Scan 1: Bob is listed first (no doc access) -> fails over to Alice (doc access) and locks Alice as preferred
+      await refresher.scan();
+      assert.equal(errors.length, 0);
+
+      // Verify ONLY ONE shared repository cache directory exists under repositories-v3/
+      const repoEntries = (await readdir(reposRoot)).filter(
+        (name) => name !== "writer.lock",
+      );
+      assert.equal(repoEntries.length, 1);
+
+      // Both users read the shared snapshot via hot read path (zero new gitTransport calls!)
+      const transportCountBeforeRead = state.gitTransportCallsByLogin.length;
+      const aliceWb = await repos.read(
+        aliceReg.cookie,
+        aliceBound.connection.id,
+        repoKey,
+        (ctx) => ctx.store.workbench(),
+      );
+      const bobWb = await repos.read(
+        bobReg.cookie,
+        bobBound.connection.id,
+        repoKey,
+        (ctx) => ctx.store.workbench(),
+      );
+      assert.equal(
+        state.gitTransportCallsByLogin.length,
+        transportCountBeforeRead,
+      );
+      assert.equal(aliceWb.snapshot?.changes.length, 1);
+      assert.equal(bobWb.snapshot?.changes.length, 0);
+      assert.ok(bobWb.snapshot?.documentStorage.message);
+
+      // Scan 2 (after idle interval): uses preferredWorkspace (Alice) ONLY — 1 repo refresh instead of 2!
+      state.gitTransportCallsByLogin.length = 0;
+      fakeNow += 6 * 60_000;
+      await refresher.scan();
+      assert.deepEqual(state.gitTransportCallsByLogin, [
+        "alice:app",
+        "alice:app-docs",
+      ]);
+
+      // Scan 3: Alice's token is revoked & Bob now has doc access -> fails over to Bob cleanly!
+      state.aliceRevoked = true;
+      state.bobCanReadDoc = true;
+      state.gitTransportCallsByLogin.length = 0;
+      fakeNow += 6 * 60_000;
+      await refresher.scan();
+      assert.equal(errors.length, 0);
+      assert.deepEqual(state.gitTransportCallsByLogin, [
+        "bob:app",
+        "bob:app-docs",
+      ]);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it("handles multi-hop x-forwarded-proto headers for reverse proxy origin and cookies", () => {
+    const req = new Request("http://127.0.0.1:11117/api/session", {
+      method: "POST",
+      headers: {
+        host: "proxy.example.net",
+        origin: "https://proxy.example.net",
+        "x-forwarded-proto": "https, http",
+        "sec-fetch-site": "same-origin",
+      },
+    });
+    assert.equal(requestOrigin(req), "https://proxy.example.net");
+    assert.doesNotThrow(() => requirePersonalOrigin(req));
+    const header = cookieHeader(req, "tok123", Date.now() + 60_000);
+    assert.ok(header.includes("; Secure"));
   });
 });
