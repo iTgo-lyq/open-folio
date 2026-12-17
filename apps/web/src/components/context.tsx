@@ -9,6 +9,7 @@ import {
   useState,
   type ReactNode,
 } from "react";
+import { toast } from "@open-folio/ui/components/ui/toast";
 import {
   AUTO_REFRESH_MS,
   type Snapshot,
@@ -38,7 +39,6 @@ type WorkspaceValue = {
   refreshing: boolean;
   error: string;
   errorCode: string;
-  message: string;
   notice: (text: string) => void;
   refresh: (automatic?: boolean) => Promise<void>;
   selectRepository: (
@@ -73,7 +73,6 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState("");
   const [errorCode, setErrorCode] = useState("");
-  const [message, setMessage] = useState("");
   const [revealVersion, setRevealVersion] = useState(0);
 
   const cache = useMemo(
@@ -81,12 +80,14 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     [personal.connection?.id, personal.epoch],
   );
 
-  const toastTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const activeToastId = useRef<string | null>(null);
   const notice = useCallback((text: string) => {
-    clearTimeout(toastTimer.current);
-    setMessage(text);
+    if (activeToastId.current) {
+      toast.close(activeToastId.current);
+      activeToastId.current = null;
+    }
     if (text) {
-      toastTimer.current = setTimeout(() => setMessage(""), 4200);
+      activeToastId.current = toast.add({ title: text });
     }
   }, []);
 
@@ -435,7 +436,6 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
         refreshing,
         error,
         errorCode,
-        message,
         notice,
         refresh,
         selectRepository,

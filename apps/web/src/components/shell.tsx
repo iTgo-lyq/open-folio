@@ -13,35 +13,41 @@ import {
   Settings,
   Sun,
   TriangleAlert,
-  X,
 } from "lucide-react";
+import { BrandMark } from "@open-folio/ui/components/brand-mark";
+import { Button } from "@open-folio/ui/components/ui/button";
 import {
-  Avatar,
-  BrandMark,
-  Button,
-  IconButton,
-  Menu,
-  MenuContent,
-  MenuItem,
-  MenuLabel,
-  MenuRadioGroup,
-  MenuRadioItem,
-  MenuSeparator,
-  MenuTrigger,
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuGroup,
+  DropdownMenuItem,
+  DropdownMenuLabel,
+  DropdownMenuRadioGroup,
+  DropdownMenuRadioItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@open-folio/ui/components/ui/dropdown-menu";
+import {
   Popover,
   PopoverContent,
+  PopoverTitle,
   PopoverTrigger,
+} from "@open-folio/ui/components/ui/popover";
+import {
   Tooltip,
-} from "@open-folio/ui";
+  TooltipContent,
+  TooltipTrigger,
+} from "@open-folio/ui/components/ui/tooltip";
+import { cn } from "@open-folio/ui/lib/utils";
 import { isTrailInProgress } from "@/lib/model";
 import { syncStatus } from "@/lib/sync-status";
 import { useWorkspace } from "./context";
+import { NamedAvatar } from "./named-avatar";
 import { usePersonal } from "./personal-context";
 import { useAccountActions } from "./account-actions";
 import { useTheme } from "./theme";
 import { useMediaQuery, useOnline } from "./use-media";
 import { ToolbarSlotContext, type ToolbarSlots } from "./toolbar-slot";
-import styles from "./shell.module.css";
 
 export type Module = "home" | "specs" | "trails" | "connections";
 
@@ -58,7 +64,7 @@ export function Shell({
   module: Module;
   children: ReactNode;
 }) {
-  const { nav, q, projectId, data, message, notice } = useWorkspace();
+  const { nav, q, projectId, data, notice } = useWorkspace();
   const personal = usePersonal();
   const mobile = useMediaQuery("(max-width: 760px)");
   const tablet = useMediaQuery("(min-width: 761px) and (max-width: 1023px)");
@@ -84,15 +90,18 @@ export function Shell({
   const reading = module === "specs" || module === "trails";
   const trailReading = module === "trails" && !!q.trail;
 
-  const toggle = () => {
+  const toggle = useCallback(() => {
     if (mobile) return;
-    if (tablet) return setTabletExpanded((v) => !v);
+    if (tablet) {
+      setTabletExpanded((v) => !v);
+      return;
+    }
     const next = !collapsedPref;
     setCollapsedPref(next);
     void personal
       .updatePreferences({ railCollapsed: next })
       .catch((e) => notice(e.message));
-  };
+  }, [mobile, tablet, collapsedPref, personal, notice]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -103,7 +112,7 @@ export function Shell({
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  });
+  }, [toggle]);
 
   const go = (m: string) =>
     nav({
@@ -140,11 +149,34 @@ export function Shell({
       item.id === "trails" &&
       !disabled &&
       activeTrailsCount > 0;
+
+    const itemClass =
+      variant === "full"
+        ? cn(
+            "flex h-8 items-center gap-2.5 rounded-lg px-2.5 font-medium text-foreground-secondary no-underline transition-colors duration-120 hover:bg-accent hover:text-foreground",
+            "[&>svg]:text-muted-foreground",
+            current && "bg-fill-selected text-foreground [&>svg]:text-primary",
+            disabled && "cursor-not-allowed opacity-38 hover:bg-transparent",
+          )
+        : variant === "rail"
+          ? cn(
+              "relative grid size-[42px] place-items-center rounded-[21px] text-foreground-secondary no-underline transition-[background,color,box-shadow] duration-140 hover:bg-accent hover:text-foreground",
+              current &&
+                "bg-surface-raised text-primary shadow-[0_0_0_0.5px_var(--glass-line),0_1px_3px_rgba(0,0,0,0.1)]",
+              disabled && "cursor-not-allowed opacity-38 hover:bg-transparent",
+            )
+          : cn(
+              "flex h-12 w-[70px] flex-col items-center justify-center gap-0.5 rounded-[24px] text-[11px] font-medium text-foreground-secondary no-underline max-[360px]:w-[62px]",
+              current &&
+                "bg-surface-raised text-primary shadow-[0_0_0_0.5px_var(--glass-line),0_1px_3px_rgba(0,0,0,0.1)]",
+              disabled && "cursor-not-allowed opacity-38",
+            );
+
     const link = (
       <a
         key={item.id}
         href={`?${new URLSearchParams({ ...q, m: item.id })}`}
-        className={styles[`${variant}Item`]}
+        className={itemClass}
         aria-label={variant === "rail" ? item.title : undefined}
         aria-describedby={showBadge ? activeTrailsDescriptionId : undefined}
         aria-current={current ? "page" : undefined}
@@ -157,140 +189,193 @@ export function Shell({
         <item.icon size={variant === "full" ? 16 : 18} aria-hidden="true" />
         {showBadge && (
           <>
-            <span className={styles.railBadge} aria-hidden="true">
+            <span
+              className="pointer-events-none absolute top-0 right-0 grid h-[18px] min-w-[18px] place-items-center rounded-[9px] border-[1.5px] border-surface-raised bg-primary px-1 text-[10px] leading-none font-semibold text-primary-foreground tabular-nums"
+              aria-hidden="true"
+            >
               {activeTrailsCount > 99 ? "99+" : activeTrailsCount}
             </span>
-            <span className={styles.srOnly} id={activeTrailsDescriptionId}>
+            <span className="sr-only" id={activeTrailsDescriptionId}>
               {activeTrailsCount} 个进行中的工作项
             </span>
           </>
         )}
         {variant === "full" && (
           <>
-            <span className={styles.grow}>{item.title}</span>
+            <span className="min-w-0 flex-1 truncate">{item.title}</span>
             {count(item.id) && (
-              <span className={styles.count}>{count(item.id)}</span>
+              <span className="text-xs text-muted-foreground tabular-nums">
+                {count(item.id)}
+              </span>
             )}
           </>
         )}
         {variant === "mobile" && <span>{item.short}</span>}
       </a>
     );
-    return variant === "rail" ? (
-      <Tooltip
-        key={item.id}
-        side="right"
-        content={
-          disabled ? `${item.title}：先选择仓库并绑定 Token` : item.title
-        }
-      >
-        {link}
-      </Tooltip>
-    ) : (
-      link
-    );
+
+    if (variant === "rail") {
+      return (
+        <Tooltip key={item.id}>
+          <TooltipTrigger render={link} />
+          <TooltipContent side="right">
+            {disabled ? `${item.title}：先选择仓库并绑定 Token` : item.title}
+          </TooltipContent>
+        </Tooltip>
+      );
+    }
+    return link;
   };
 
   return (
     <ToolbarSlotContext.Provider value={slots}>
       <div
-        className={styles.app}
         data-collapsed={collapsed || undefined}
-        style={{ colorScheme: "var(--of-color-scheme)" }}
+        className={cn(
+          "group/app grid h-dvh bg-window text-[13.5px] leading-normal text-foreground antialiased transition-[grid-template-columns] duration-260 ease-[var(--ease-of)]",
+          "[--side-w:244px] [--rail-w:72px] max-[1023px]:[--side-w:232px]",
+          collapsed
+            ? "grid-cols-[var(--rail-w)_minmax(0,1fr)]"
+            : "grid-cols-[var(--side-w)_minmax(0,1fr)]",
+          "max-[760px]:grid-cols-[minmax(0,1fr)]",
+        )}
       >
-        <aside className={styles.side} aria-label="工作台导航">
-          <div className={styles.sideHead}>
-            <Tooltip
-              side="right"
-              content={`${collapsed ? "展开侧栏" : "收起侧栏"}  ⌘\\`}
-            >
-              <button
-                type="button"
-                className={styles.logo}
-                onClick={toggle}
-                aria-label={collapsed ? "展开侧栏" : "收起侧栏"}
-                aria-expanded={!collapsed}
-                aria-keyshortcuts="Meta+Backslash Control+Backslash"
+        <aside
+          aria-label="工作台导航"
+          className="relative min-w-0 overflow-hidden max-[760px]:hidden"
+        >
+          <div className="flex h-14 items-center pr-3.5 pl-4">
+            <Tooltip>
+              <TooltipTrigger
+                render={
+                  <button
+                    type="button"
+                    onClick={toggle}
+                    aria-label={collapsed ? "展开侧栏" : "收起侧栏"}
+                    aria-expanded={!collapsed}
+                    aria-keyshortcuts="Meta+Backslash Control+Backslash"
+                    className={cn(
+                      "flex h-9.5 items-center rounded-[10px] whitespace-nowrap text-foreground transition-colors duration-150 hover:bg-accent",
+                      collapsed ? "w-10 justify-center p-0" : "gap-2.5 px-2",
+                    )}
+                  />
+                }
               >
                 <BrandMark size={24} label="OpenFolio" />
-                <span className={styles.wordmark} aria-hidden="true">
-                  OpenFolio
-                </span>
-              </button>
+                {!collapsed && (
+                  <span
+                    className="text-[15px] font-semibold tracking-[-0.01em]"
+                    aria-hidden="true"
+                  >
+                    OpenFolio
+                  </span>
+                )}
+              </TooltipTrigger>
+              <TooltipContent side="right">
+                {`${collapsed ? "展开侧栏" : "收起侧栏"}  ⌘\\`}
+              </TooltipContent>
             </Tooltip>
           </div>
-          <div className={styles.full} inert={collapsed}>
-            <nav className={styles.sideNav} aria-label="模块导航">
+
+          <div
+            inert={collapsed}
+            className={cn(
+              "absolute inset-y-0 top-14 left-0 flex w-[var(--side-w)] flex-col pt-1.5 pr-2.5 pb-2.5 pl-3 transition-[opacity,visibility] duration-160",
+              collapsed ? "invisible opacity-0" : "visible opacity-100",
+            )}
+          >
+            <nav className="flex flex-col gap-0.5" aria-label="模块导航">
               {navLink(NAV[0], "full")}
               {signedIn && personal.connection && (
-                <div className={styles.group}>
+                <div className="mt-3.5 flex flex-col gap-0.5">
                   <RepoMenu variant="side" />
                   {NAV.slice(1).map((n) => navLink(n, "full"))}
                 </div>
               )}
             </nav>
             {signedIn && (
-              <div className={styles.foot}>
+              <div className="mt-auto">
                 <AccountMenu active={module === "connections"} />
               </div>
             )}
           </div>
-          <div className={styles.rail} inert={!collapsed}>
-            <nav className={styles.capsule} aria-label="模块导航">
+
+          <div
+            inert={!collapsed}
+            className={cn(
+              "absolute inset-0 top-14 w-[var(--rail-w)] transition-[opacity,visibility] duration-180 delay-60",
+              collapsed ? "visible opacity-100" : "invisible opacity-0",
+            )}
+          >
+            <nav
+              aria-label="模块导航"
+              className="of-glass-capsule absolute top-1/2 left-1/2 flex -translate-x-1/2 translate-y-[calc(-50%-28px)] flex-col gap-1 rounded-[26px] p-[5px]"
+            >
               {NAV.map((n) => navLink(n, "rail"))}
             </nav>
             {signedIn && (
-              <div className={styles.railFoot}>
+              <div className="absolute inset-x-0 bottom-3 flex justify-center">
                 <AccountMenu compact active={module === "connections"} />
               </div>
             )}
           </div>
         </aside>
-        <main className={styles.surface} id="main" tabIndex={-1}>
-          <header className={styles.toolbar}>
-            <div className={styles.tbLeft}>
+
+        <main
+          id="main"
+          tabIndex={-1}
+          className="relative my-2 mr-2 flex min-h-0 min-w-0 flex-col overflow-hidden rounded-2xl bg-background shadow-surface outline-none max-[760px]:m-0 max-[760px]:rounded-none max-[760px]:shadow-none"
+        >
+          <header className="of-glass-bar absolute inset-x-0 top-0 z-10 flex h-[var(--bar-h)] items-center gap-2 border-b-[0.5px] border-border pr-3 pl-3.5 max-[760px]:pr-2 max-[760px]:pl-2.5">
+            <div
+              className={cn(
+                "flex min-w-0 flex-1 items-center gap-1 has-[[data-crumb]]:gap-0 [&_[data-crumb]]:pl-2 max-[360px]:[&_[data-crumb]]:pl-1",
+                "min-[761px]:group-[:not([data-collapsed])]/app:[&_[data-crumb]:first-child]:pl-0",
+                "min-[761px]:group-[:not([data-collapsed])]/app:[&_[data-crumb]:first-child>[data-crumb-separator]]:hidden",
+                "max-[760px]:has-[[data-crumb]]:[&_[data-repo-name]]:hidden",
+                "max-[360px]:has-[[data-crumb]]:[&_[data-repo-btn]]:px-1 max-[360px]:has-[[data-crumb]]:[&_[data-repo-btn]>svg]:hidden",
+              )}
+            >
               {trailReading ? null : reading && personal.connection ? (
-                <RepoMenu variant="toolbar" />
+                <RepoMenu variant="toolbar" collapsed={collapsed} />
               ) : (
-                <span className={styles.tbBrand}>
+                <span className="hidden px-[3px] text-foreground max-[760px]:inline-flex">
                   <BrandMark size={22} />
                 </span>
               )}
-              <div className={styles.slot} ref={leftSlot} />
+              <div className="contents" ref={leftSlot} />
             </div>
-            <div className={styles.tbRight}>
-              <div className={styles.slot} ref={rightSlot} />
+            <div className="flex min-w-0 items-center gap-1">
+              <div className="contents" ref={rightSlot} />
               {reading && personal.connection && <SyncStatus module={module} />}
               {signedIn && !trailReading && (
-                <span className={styles.tbAccount}>
+                <span className="hidden max-[760px]:inline-flex">
                   <AccountMenu compact active={module === "connections"} />
                 </span>
               )}
             </div>
           </header>
-          <div className={styles.body}>{children}</div>
+          <div className="flex min-h-0 flex-1 flex-col">{children}</div>
         </main>
-        <nav className={styles.mobileNav} aria-label="模块导航">
+
+        <nav
+          aria-label="模块导航"
+          className="of-glass-capsule fixed bottom-[calc(12px+env(safe-area-inset-bottom))] left-1/2 z-30 hidden -translate-x-1/2 gap-0.5 rounded-full p-[5px] max-[760px]:flex"
+        >
           {NAV.map((n) => navLink(n, "mobile"))}
         </nav>
-        {message && (
-          <div className={styles.toast} role="status">
-            <span>{message}</span>
-            <IconButton
-              aria-label="关闭提示"
-              size="sm"
-              onClick={() => notice("")}
-            >
-              <X />
-            </IconButton>
-          </div>
-        )}
       </div>
     </ToolbarSlotContext.Provider>
   );
 }
 
-function RepoMenu({ variant }: { variant: "side" | "toolbar" }) {
+function RepoMenu({
+  variant,
+  collapsed,
+}: {
+  variant: "side" | "toolbar";
+  collapsed?: boolean;
+}) {
   const { projects, projectId, q, selectRepository, nav } = useWorkspace();
   const current =
     projects.find((p) => p.id === projectId)?.name ??
@@ -301,66 +386,91 @@ function RepoMenu({ variant }: { variant: "side" | "toolbar" }) {
         current.slice(current.indexOf("/") + 1),
       ]
     : ["", current];
+
   return (
-    <Menu>
-      <MenuTrigger asChild>
-        <button
-          type="button"
-          className={variant === "side" ? styles.repoSwitch : styles.tbRepo}
-          aria-label={current ? `当前仓库：${current}，切换仓库` : "选择仓库"}
-        >
-          <Avatar
-            name={name || "?"}
-            shape="square"
-            size={variant === "side" ? undefined : "sm"}
+    <DropdownMenu>
+      <DropdownMenuTrigger
+        render={
+          <button
+            type="button"
+            data-repo-btn={variant === "toolbar" ? "" : undefined}
+            aria-label={current ? `当前仓库：${current}，切换仓库` : "选择仓库"}
+            className={
+              variant === "side"
+                ? "mb-1 flex items-center gap-2.5 rounded-[10px] px-2 py-[7px] text-foreground transition-colors duration-120 hover:bg-accent data-[popup-open]:bg-accent"
+                : cn(
+                    "h-7 max-w-[260px] items-center gap-1.5 rounded-lg px-2.5 text-[13px] font-medium text-foreground transition-colors duration-120 hover:bg-accent data-[popup-open]:bg-accent",
+                    collapsed ? "flex" : "hidden max-[760px]:flex",
+                  )
+            }
           />
-          {variant === "side" ? (
-            <span className={styles.stack}>
-              <strong>{name || "选择仓库"}</strong>
-              {owner && <small>{owner}</small>}
-            </span>
-          ) : (
-            <span className={styles.clamp}>{name || "选择仓库"}</span>
-          )}
-          {variant === "side" ? (
-            <ChevronsUpDown
-              size={14}
-              className={styles.faint}
-              aria-hidden="true"
-            />
-          ) : (
-            <ChevronDown
-              size={14}
-              className={styles.faint}
-              aria-hidden="true"
-            />
-          )}
-        </button>
-      </MenuTrigger>
-      <MenuContent aria-label="切换仓库" className={styles.wideMenu}>
-        <MenuLabel>切换仓库</MenuLabel>
-        <MenuRadioGroup
-          value={projectId}
-          onValueChange={(key) => selectRepository(key)}
-        >
-          {projects.map((p) => (
-            <MenuRadioItem key={p.id} value={p.id}>
-              <Avatar
-                name={p.name.split("/").pop() ?? p.name}
-                shape="square"
-                size="sm"
-              />
-              <span className={styles.clamp}>{p.name}</span>
-            </MenuRadioItem>
-          ))}
-        </MenuRadioGroup>
-        <MenuSeparator />
-        <MenuItem onSelect={() => nav({ m: "home", doc: null, trail: null })}>
-          <House aria-hidden="true" />
-          所有仓库
-        </MenuItem>
-      </MenuContent>
-    </Menu>
+        }
+      >
+        <NamedAvatar
+          name={name || "?"}
+          shape="square"
+          size={variant === "side" ? "default" : "sm"}
+        />
+        {variant === "side" ? (
+          <span className="flex min-w-0 flex-1 flex-col text-left">
+            <strong className="truncate text-[13.5px] font-semibold">
+              {name || "选择仓库"}
+            </strong>
+            {owner && (
+              <small className="truncate text-xs text-muted-foreground">
+                {owner}
+              </small>
+            )}
+          </span>
+        ) : (
+          <span data-repo-name="" className="min-w-0 truncate">
+            {name || "选择仓库"}
+          </span>
+        )}
+        {variant === "side" ? (
+          <ChevronsUpDown
+            size={14}
+            className="shrink-0 text-muted-foreground"
+            aria-hidden="true"
+          />
+        ) : (
+          <ChevronDown
+            size={14}
+            className="shrink-0 text-muted-foreground"
+            aria-hidden="true"
+          />
+        )}
+      </DropdownMenuTrigger>
+      <DropdownMenuContent aria-label="切换仓库" className="min-w-[260px]">
+        <DropdownMenuGroup>
+          <DropdownMenuLabel>切换仓库</DropdownMenuLabel>
+          <DropdownMenuRadioGroup
+            value={projectId}
+            onValueChange={(key) => selectRepository(key)}
+          >
+            {projects.map((p) => (
+              <DropdownMenuRadioItem key={p.id} value={p.id}>
+                <NamedAvatar
+                  name={p.name.split("/").pop() ?? p.name}
+                  shape="square"
+                  size="sm"
+                />
+                <span className="min-w-0 truncate">{p.name}</span>
+              </DropdownMenuRadioItem>
+            ))}
+          </DropdownMenuRadioGroup>
+        </DropdownMenuGroup>
+        <DropdownMenuSeparator />
+        <DropdownMenuGroup>
+          <DropdownMenuItem
+            onClick={() => nav({ m: "home", doc: null, trail: null })}
+          >
+            <House aria-hidden="true" />
+            所有仓库
+          </DropdownMenuItem>
+        </DropdownMenuGroup>
+      </DropdownMenuContent>
+    </DropdownMenu>
   );
 }
 
@@ -378,23 +488,37 @@ function AccountMenu({
   const username = personal.session?.account?.username ?? "";
   const connection = personal.connection;
 
-  const trigger = (
+  const triggerButton = (
     <button
       type="button"
-      className={compact ? styles.accountCompact : styles.accountButton}
       data-active={active || undefined}
       aria-label={`账号：${username}`}
+      className={
+        compact
+          ? cn(
+              "grid size-10 place-items-center rounded-full p-0 transition-colors duration-120 hover:bg-accent data-[popup-open]:bg-accent",
+              active && "bg-fill-selected",
+            )
+          : cn(
+              "flex w-full items-center gap-2.5 rounded-[10px] px-2 py-[7px] text-foreground transition-colors duration-120 hover:bg-accent data-[popup-open]:bg-accent",
+              active && "bg-fill-selected",
+            )
+      }
     >
-      <Avatar name={username || "?"} size="md" />
+      <NamedAvatar name={username || "?"} size="default" />
       {!compact && (
         <>
-          <span className={styles.stack}>
-            <strong>{username}</strong>
-            <small>{connection?.label ?? "尚未选择 Token"}</small>
+          <span className="flex min-w-0 flex-1 flex-col text-left">
+            <strong className="truncate text-[13.5px] font-semibold">
+              {username}
+            </strong>
+            <small className="truncate text-xs text-muted-foreground">
+              {connection?.label ?? "尚未选择 Token"}
+            </small>
           </span>
           <ChevronsUpDown
             size={14}
-            className={styles.faint}
+            className="shrink-0 text-muted-foreground"
             aria-hidden="true"
           />
         </>
@@ -403,82 +527,99 @@ function AccountMenu({
   );
 
   return (
-    <Menu>
+    <DropdownMenu>
       {compact ? (
-        <Tooltip side="right" content="账号">
-          <MenuTrigger asChild>{trigger}</MenuTrigger>
+        <Tooltip>
+          <TooltipTrigger
+            render={<DropdownMenuTrigger render={triggerButton} />}
+          />
+          <TooltipContent side="right">账号</TooltipContent>
         </Tooltip>
       ) : (
-        <MenuTrigger asChild>{trigger}</MenuTrigger>
+        <DropdownMenuTrigger render={triggerButton} />
       )}
-      <MenuContent
+      <DropdownMenuContent
         aria-label="账号"
         side={compact ? "right" : "top"}
         align={compact ? "end" : "start"}
-        className={styles.wideMenu}
+        className="min-w-[260px]"
       >
-        <div className={styles.menuHead}>
-          <Avatar name={username || "?"} size="lg" />
-          <span className={styles.stack}>
-            <strong>{username}</strong>
-            <small>OpenFolio 账号</small>
+        <div className="flex items-center gap-2.5 px-[9px] pt-2 pb-1.5">
+          <NamedAvatar name={username || "?"} size="lg" />
+          <span className="flex min-w-0 flex-1 flex-col text-left">
+            <strong className="truncate text-[13.5px] font-semibold">
+              {username}
+            </strong>
+            <small className="truncate text-xs text-muted-foreground">
+              OpenFolio 账号
+            </small>
           </span>
         </div>
-        <MenuSeparator />
-        <MenuLabel>使用的 Token</MenuLabel>
-        {personal.session?.connections.length ? (
-          <MenuRadioGroup
-            value={connection?.id ?? ""}
-            onValueChange={(id) =>
-              void switchTo(id).then(
-                (error) => error && notice(`切换失败：${error}`),
-              )
+        <DropdownMenuSeparator />
+        <DropdownMenuGroup>
+          <DropdownMenuLabel>使用的 Token</DropdownMenuLabel>
+          {personal.session?.connections.length ? (
+            <DropdownMenuRadioGroup
+              value={connection?.id ?? ""}
+              onValueChange={(id) =>
+                void switchTo(id).then(
+                  (error) => error && notice(`切换失败：${error}`),
+                )
+              }
+            >
+              {personal.session.connections.map((c) => (
+                <DropdownMenuRadioItem key={c.id} value={c.id} disabled={!!busy}>
+                  <KeyRound aria-hidden="true" />
+                  <span className="flex min-w-0 flex-1 flex-col text-left">
+                    <span className="truncate">{c.label}</span>
+                    <small className="truncate text-xs text-muted-foreground">
+                      @{c.identity.login}
+                    </small>
+                  </span>
+                </DropdownMenuRadioItem>
+              ))}
+            </DropdownMenuRadioGroup>
+          ) : (
+            <p className="m-0 px-[9px] pt-1 pb-1.5 text-xs text-muted-foreground">
+              尚未绑定 Token。
+            </p>
+          )}
+          <DropdownMenuItem onClick={() => nav({ m: "connections", doc: null })}>
+            <Settings aria-hidden="true" />
+            账号与 Token
+          </DropdownMenuItem>
+        </DropdownMenuGroup>
+        <DropdownMenuSeparator />
+        <DropdownMenuGroup>
+          <DropdownMenuLabel>外观</DropdownMenuLabel>
+          <DropdownMenuRadioGroup
+            value={theme}
+            onValueChange={(v) => setTheme(v as "light" | "dark")}
+          >
+            <DropdownMenuRadioItem value="light">
+              <Sun aria-hidden="true" />
+              浅色
+            </DropdownMenuRadioItem>
+            <DropdownMenuRadioItem value="dark">
+              <Moon aria-hidden="true" />
+              深色
+            </DropdownMenuRadioItem>
+          </DropdownMenuRadioGroup>
+        </DropdownMenuGroup>
+        <DropdownMenuSeparator />
+        <DropdownMenuGroup>
+          <DropdownMenuItem
+            disabled={!!busy}
+            onClick={() =>
+              void logout().then((error) => error && notice(`退出失败：${error}`))
             }
           >
-            {personal.session.connections.map((c) => (
-              <MenuRadioItem key={c.id} value={c.id} disabled={!!busy}>
-                <KeyRound aria-hidden="true" />
-                <span className={styles.stack}>
-                  <span>{c.label}</span>
-                  <small>@{c.identity.login}</small>
-                </span>
-              </MenuRadioItem>
-            ))}
-          </MenuRadioGroup>
-        ) : (
-          <p className={styles.menuNote}>尚未绑定 Token。</p>
-        )}
-        <MenuItem onSelect={() => nav({ m: "connections", doc: null })}>
-          <Settings aria-hidden="true" />
-          账号与 Token
-        </MenuItem>
-        <MenuSeparator />
-        <MenuLabel>外观</MenuLabel>
-        <MenuRadioGroup
-          value={theme}
-          onValueChange={(v) => setTheme(v as "light" | "dark")}
-        >
-          <MenuRadioItem value="light">
-            <Sun aria-hidden="true" />
-            浅色
-          </MenuRadioItem>
-          <MenuRadioItem value="dark">
-            <Moon aria-hidden="true" />
-            深色
-          </MenuRadioItem>
-        </MenuRadioGroup>
-        <MenuSeparator />
-        <MenuItem
-          disabled={!!busy}
-          onSelect={() =>
-            void logout().then((error) => error && notice(`退出失败：${error}`))
-          }
-        >
-          <LogOut aria-hidden="true" />
-          退出登录
-        </MenuItem>
-      </MenuContent>
-    </Menu>
+            <LogOut aria-hidden="true" />
+            退出登录
+          </DropdownMenuItem>
+        </DropdownMenuGroup>
+      </DropdownMenuContent>
+    </DropdownMenu>
   );
 }
 
@@ -501,95 +642,131 @@ function SyncStatus({ module }: { module: Module }) {
   const label = status.tone === "ok" ? "上次更新" : status.label;
   const busy = loading || refreshing;
 
+  const dotClass =
+    status.tone === "busy"
+      ? "animate-pulse bg-muted-foreground shadow-[0_0_0_3px_var(--fill-selected)]"
+      : status.tone === "offline"
+        ? "bg-muted-foreground shadow-[0_0_0_3px_var(--accent)]"
+        : status.tone === "error"
+          ? "bg-destructive shadow-[0_0_0_3px_var(--destructive-soft)]"
+          : "bg-success shadow-[0_0_0_3px_var(--success-soft)]";
+
   return (
-    <div className={styles.syncControls}>
+    <div className="flex flex-none items-center gap-0.5">
       <Popover>
-        <PopoverTrigger asChild>
-          <button
-            type="button"
-            className={styles.sync}
-            data-tone={status.tone}
-            aria-label={`同步状态：${label}，${time}`}
-          >
-            <span className={styles.syncDot} aria-hidden="true" />
-            <span className={styles.syncInfo}>
-              <span className={styles.syncLabel}>{label}</span>
-              {data && capturedAt ? (
-                <time dateTime={data.capturedAt} title={`上次更新：${time}`}>
-                  <span className={styles.syncDate}>
-                    {capturedAt.toLocaleDateString("zh-CN", {
-                      month: "2-digit",
-                      day: "2-digit",
-                    })}{" "}
-                  </span>
-                  {capturedAt.toLocaleTimeString("zh-CN", {
-                    hour: "2-digit",
-                    minute: "2-digit",
-                    second: "2-digit",
-                    hour12: false,
-                  })}
-                </time>
-              ) : (
-                <span>尚未读取</span>
-              )}
-            </span>
-          </button>
+        <PopoverTrigger
+          render={
+            <button
+              type="button"
+              data-tone={status.tone}
+              aria-label={`同步状态：${label}，${time}`}
+              className="inline-flex min-h-9 items-center gap-[7px] rounded-lg px-2 py-0.5 text-[12.5px] whitespace-nowrap text-foreground-secondary transition-colors duration-120 hover:bg-accent data-[popup-open]:bg-accent max-[760px]:gap-[5px] max-[760px]:px-[5px]"
+            />
+          }
+        >
+          <span
+            className={cn("size-[7px] rounded-full", dotClass)}
+            aria-hidden="true"
+          />
+          <span className="flex flex-col items-start leading-[15px] tabular-nums">
+            <span className="text-[10px] text-muted-foreground">{label}</span>
+            {data && capturedAt ? (
+              <time dateTime={data.capturedAt} title={`上次更新：${time}`}>
+                <span className="max-[760px]:hidden">
+                  {capturedAt.toLocaleDateString("zh-CN", {
+                    month: "2-digit",
+                    day: "2-digit",
+                  })}{" "}
+                </span>
+                {capturedAt.toLocaleTimeString("zh-CN", {
+                  hour: "2-digit",
+                  minute: "2-digit",
+                  second: "2-digit",
+                  hour12: false,
+                })}
+              </time>
+            ) : (
+              <span>尚未读取</span>
+            )}
+          </span>
         </PopoverTrigger>
         <PopoverContent
           aria-label="读取来源"
           align="end"
-          className={styles.syncPop}
+          className="w-[300px] gap-3"
         >
-          <strong className={styles.popTitle}>读取来源</strong>
-          <dl className={styles.kv}>
-            <dt>代码仓库</dt>
-            <dd>{data?.projectName ?? q.fullName ?? "—"}</dd>
-            <dt>集成分支</dt>
-            <dd>
-              <code>{data?.integrationBranch ?? q.integrationBranch ?? "—"}</code>
+          <PopoverTitle>读取来源</PopoverTitle>
+          <dl className="m-0 grid grid-cols-[auto_minmax(0,1fr)] gap-x-3.5 gap-y-1.5 text-[13px]">
+            <dt className="text-muted-foreground">代码仓库</dt>
+            <dd className="m-0 min-w-0 break-words">
+              {data?.projectName ?? q.fullName ?? "—"}
+            </dd>
+            <dt className="text-muted-foreground">集成分支</dt>
+            <dd className="m-0 min-w-0 break-words">
+              <code className="text-xs">
+                {data?.integrationBranch ?? q.integrationBranch ?? "—"}
+              </code>
               {data?.codeCommit && (
                 <>
                   {" "}
-                  <code>{data.codeCommit.slice(0, 7)}</code>
+                  <code className="text-xs">{data.codeCommit.slice(0, 7)}</code>
                 </>
               )}
             </dd>
             {data?.documentStorage && (
               <>
-                <dt>文档仓库</dt>
-                <dd>
-                  <code>{data.documentStorage.branch}</code>
+                <dt className="text-muted-foreground">文档仓库</dt>
+                <dd className="m-0 min-w-0 break-words">
+                  <code className="text-xs">{data.documentStorage.branch}</code>
                   {data.documentStorage.commit && (
                     <>
                       {" "}
-                      <code>{data.documentStorage.commit.slice(0, 7)}</code>
+                      <code className="text-xs">
+                        {data.documentStorage.commit.slice(0, 7)}
+                      </code>
                     </>
                   )}
                 </dd>
               </>
             )}
-            <dt>当前来源</dt>
-            <dd>
-              <code>{branch ?? "待读取"}</code>{" "}
-              {commit && <code>{commit.slice(0, 7)}</code>} {time}
+            <dt className="text-muted-foreground">当前来源</dt>
+            <dd className="m-0 min-w-0 break-words">
+              <code className="text-xs">{branch ?? "待读取"}</code>{" "}
+              {commit && <code className="text-xs">{commit.slice(0, 7)}</code>}{" "}
+              {time}
             </dd>
-            <dt>Token</dt>
-            <dd>{personal.connection?.label ?? "未选择"}</dd>
+            <dt className="text-muted-foreground">Token</dt>
+            <dd className="m-0 min-w-0 break-words">
+              {personal.connection?.label ?? "未选择"}
+            </dd>
           </dl>
           {status.detail && (
-            <p className={styles.popNote} data-tone={status.tone}>
-              <TriangleAlert size={15} aria-hidden="true" />
+            <p className="m-0 flex items-start gap-1.5 text-[12.5px] text-foreground-secondary">
+              <TriangleAlert
+                size={15}
+                className={cn(
+                  "mt-0.5 shrink-0",
+                  status.tone === "offline"
+                    ? "text-warning"
+                    : "text-destructive",
+                )}
+                aria-hidden="true"
+              />
               <span>{status.detail}</span>
             </p>
           )}
           {data?.documentStorage.message && (
-            <p className={styles.popNote} data-tone="error">
-              <TriangleAlert size={15} aria-hidden="true" />
+            <p className="m-0 flex items-start gap-1.5 text-[12.5px] text-foreground-secondary">
+              <TriangleAlert
+                size={15}
+                className="mt-0.5 shrink-0 text-destructive"
+                aria-hidden="true"
+              />
               <span>{data.documentStorage.message}</span>
             </p>
           )}
           {status.tone === "error" && (
-            <div className={styles.popActions}>
+            <div className="flex gap-2 pt-0.5">
               <Button
                 size="sm"
                 variant="ghost"
@@ -601,18 +778,27 @@ function SyncStatus({ module }: { module: Module }) {
           )}
         </PopoverContent>
       </Popover>
-      <IconButton
-        size="sm"
-        tooltip
-        aria-label={busy ? "正在读取中心仓库" : "刷新中心仓库"}
-        disabled={!personal.connection || busy}
-        onClick={() => void refresh()}
-      >
-        <RefreshCw
-          className={busy ? styles.spin : undefined}
-          aria-hidden="true"
-        />
-      </IconButton>
+      <Tooltip>
+        <TooltipTrigger
+          render={
+            <Button
+              variant="ghost"
+              size="icon-sm"
+              aria-label={busy ? "正在读取中心仓库" : "刷新中心仓库"}
+              disabled={!personal.connection || busy}
+              onClick={() => void refresh()}
+            />
+          }
+        >
+          <RefreshCw
+            className={cn(busy && "animate-spin")}
+            aria-hidden="true"
+          />
+        </TooltipTrigger>
+        <TooltipContent>
+          {busy ? "正在读取中心仓库" : "刷新中心仓库"}
+        </TooltipContent>
+      </Tooltip>
     </div>
   );
 }
