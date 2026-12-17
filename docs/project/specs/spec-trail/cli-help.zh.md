@@ -254,7 +254,7 @@ $ cli change update --help
 ```text
 $ cli change handoff --help
 
-进入开发时为 change/<id> 创建/复用本地同级 worktree（../<项目名>-worktrees/change-<id>）并初始化其 .spectrail/docs（前置要求当前文档仓干净且已推送远端；若分支尚无独有提交则自动快进对齐最新目标分支）。
+进入开发时为 change/<id> 创建/复用本地同级 worktree（../<项目名>-worktrees/change-<id>）并初始化其 .spectrail/docs（前置要求目标及关联文档范围干净且已推送远端，不阻塞无关未提交讨论；若分支尚无独有提交则自动快进对齐最新目标分支）。
 
 用法:
   cli change handoff [--id <id>] [选项]
@@ -355,7 +355,7 @@ $ cli spike --help
 ```text
 $ cli spike start --help
 
-切出探索分支 spike/<id> 与同级 worktree（../<项目名>-worktrees/spike-<id>）：前置要求当前文档仓干净且已推送；校验不与活跃项重名且本地/远端无同名 spike/<id> 历史分支；先建分支与 worktree，再写 spike.json（及同步更新关联 Change 的 spikes，不建占位正文）并自动提交推送远端，最后初始化探索工作区文档仓（任一步失败自动清理与条件回滚）。
+切出探索分支 spike/<id> 与同级 worktree（../<项目名>-worktrees/spike-<id>）：前置要求目标及关联文档范围无未提交改动且文档仓无未推送提交（不阻塞无关未提交讨论）；校验不与活跃项重名且本地/远端无同名 spike/<id> 历史分支；先建分支与 worktree，再写 spike.json（及同步更新关联 Change 的 spikes，不建占位正文）并自动提交推送远端，最后初始化探索工作区文档仓（任一步失败自动清理与条件回滚）。
 
 用法:
   cli spike start --id <id> --title <文本> [选项]

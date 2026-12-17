@@ -490,7 +490,7 @@ $ cli change update \
 ### `cli change handoff`
 ```bash
 # 进入开发时创建/复用本地同级 worktree（../<项目名>-worktrees/change-<id>）并初始化其 .spectrail/docs
-# 前置：当前工作区 .spectrail/docs 必须干净（无未提交改动）且已全部推送远端（否则退出码 1 并给出发布命令）
+# 前置：目标及关联文档范围（自身、上游 parent/topic 及直接关联项）干净且已推送远端，不阻塞无关未提交讨论或无关未推提交（否则退出码 1 并给出可直接执行的发布命令）
 # 说明：若 change/<id> 尚无独有提交且远端目标分支已推进，自动将 change/<id> 快进对齐最新目标分支
 $ cli change handoff --id token-rotate
 
@@ -572,7 +572,7 @@ $ cli change cancel --id token-rotate --mode keep --reason '需求已被上级�
 ### `cli spike start`
 ```bash
 # 经用户确认后启动探索（必传 --id，仅写 spike.json 并同步更新关联 Change 的 spikes，不建占位正文）：
-# 前置：当前工作区 .spectrail/docs 必须干净且已推送远端；校验不与活跃项重名且本地/远端无同名 spike/<id> 历史分支
+# 前置：目标及关联文档范围无未提交改动且文档仓无未推送提交（不阻塞无关未提交讨论；因需执行 git push 仍要求 ahead === 0）；校验不与活跃项重名且本地/远端无同名 spike/<id> 历史分支
 # 流程：先切出远端/本地 spike/<id> 与同级 worktree（../<项目名>-worktrees/spike-<id>）-> 写 .spectrail/docs/spikes/<id>/spike.json（及关联 change.json）并自动提交推送文档仓远端 -> 初始化新 worktree 的 .spectrail/docs（任一步失败自动清理与条件回滚）
 # 可选：--topic <id>、--change <id>、--base <基线分支>
 # 说明：指定 --change 时自动双向同步到该 Change 的 spikes 数组（允许多个），并自动继承该 Change 的 topic；基线分支默认依次取 change.branch -> change 目标分支 -> topic.branch -> integrationBranch

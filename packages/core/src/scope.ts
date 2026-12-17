@@ -212,24 +212,30 @@ function buildRelationGraph(docDir: string, store: LoadedStore, dirtyPaths: stri
   return adj;
 }
 
-/** Checks whether any dirty scope outside `scopes` is structurally related (`parent`/`children`/`topic`/`change`/`spikes`). */
-export function assertNoRelatedDirtyScopes(
+export interface FindRelatedDirtyScopesOptions {
+  store?: LoadedStore;
+  dirtyPaths?: string[];
+  explicitPathPrefixes?: string[];
+}
+
+/** Finds dirty scopes outside `scopes` that are structurally related via `parent`/`children`/`topic`/`change`/`spikes` (dirty-only BFS). */
+export function findRelatedDirtyScopes(
   docDir: string,
   scopes: DocScope[],
-  message?: string,
-  explicitPathPrefixes?: string[],
-): void {
-  if (scopes.length === 0) return;
-  const dirtyPaths = getDirtyEntries(docDir).map((e) => e.path);
+  options: FindRelatedDirtyScopesOptions = {},
+): DocScope[] {
+  if (scopes.length === 0) return [];
+  const { explicitPathPrefixes } = options;
+  const dirtyPaths = options.dirtyPaths ?? getDirtyEntries(docDir).map((e) => e.path);
   const isMatched = (p: string) =>
     explicitPathPrefixes
       ? explicitPathPrefixes.some((prefix) => p === prefix || p.startsWith(`${prefix}/`))
       : scopes.some((s) => scopeMatchesPath(s, p, docDir));
 
   const otherPaths = dirtyPaths.filter((p) => !isMatched(p));
-  if (otherPaths.length === 0) return;
+  if (otherPaths.length === 0) return [];
 
-  const store = loadStore(docDir);
+  const store = options.store ?? loadStore(docDir);
   const relationGraph = buildRelationGraph(docDir, store, dirtyPaths);
 
   const requestedCanonical = new Set(scopes.map((s) => `${s.kind}/${s.id}`));
@@ -254,7 +260,17 @@ export function assertNoRelatedDirtyScopes(
       }
     }
   }
+  return relatedDirty;
+}
 
+/** Checks whether any dirty scope outside `scopes` is structurally related (`parent`/`children`/`topic`/`change`/`spikes`). */
+export function assertNoRelatedDirtyScopes(
+  docDir: string,
+  scopes: DocScope[],
+  message?: string,
+  explicitPathPrefixes?: string[],
+): void {
+  const relatedDirty = findRelatedDirtyScopes(docDir, scopes, { explicitPathPrefixes });
   if (relatedDirty.length > 0) {
     const combined = [...scopes.map((s) => s.raw), ...relatedDirty.map((s) => s.raw)].join(",");
     const msgFlag = message ? ` -m ${JSON.stringify(message)}` : ' -m "<说明>"';

@@ -13,7 +13,7 @@
    - 达成归档里程碑且其下无活跃或待合入 Change / Spike（若有专属分支还需批次 PR 均已合入）后，归档至 `archive/topics/`（若有专属分支再经用户确认清理）。
 2. **`Change`**（正式交付单元）
    - **取消规模档位枚举**（无 `small/medium/large/xlarge` 机选状态分支）。仅当整体方向已定、细节难以一次讨论清楚且明确部分可先行推进时，才拆分为**不限层级**的父子 Change（仅防成环；细节已明时不因代码体量大而拆分）；父 Change 只管整体需求、架构与拆分，子 Change 各自独立讨论、验收并逐层合入父分支。
-   - **统一 4 阶段**：`discuss`（产出需求、高信噪比技术方案、Plan，不预设提问上限，输出一屏决策摘要）→ `execute` ↔ `accept` → `archive`。
+   - **统一 4 阶段**：`discuss`（需求澄清收敛后、进入技术方案与 Plan 前输出一屏决策摘要，长讨论中途可阶段性总结；无阻断且评审未要求人工介入时直接 `handoff` 推进）→ `execute` ↔ `accept` → `archive`。
    - **归档与合入分离（4 态 `status`）**：`active`（推进中）→ `archived`（已归档待合入）→ `merged`（PR 已合入交付）或 `cancelled`。验收后**先归档再合入 PR**（归档先发布文档仓再自动将 PR 转为非草稿，触发代码仓 `ready_for_review` CI）；后续由 `cli status` 检查 `archived` 项的 PR 状态，确认合入后带锁同步定向更新为 `merged` 并推送。归档后 PR Review 不改行为的小修推代码后由 PR 平台 Review 审批把关；实质改行为则通过 `change stage` 解归档回流 `execute`/`discuss`（先把 PR 转回草稿锁死合入，再移回 `changes/`）。父项进 `accept`、`dependsOn` 归档门禁均以 `merged`（平台 PR 已合入）为交付判据；`dependsOn` 不阻塞并行开发与部分验收，仅在 `archive` 时强校验，并在创建/更新时对「父等待子 + 前置依赖」统一等待图做防环校验。
 3. **`Spike`**（有界探索与原型验证）
    - 是否切入由用户自主决定；当出现**画原型/看 UI 效果**或**验证某链路需大范围试改代码**时，Agent 主动询问是否先切出探索工作区（`spike/<id>`）。不设并发硬上限。
@@ -39,7 +39,7 @@ flowchart LR
 
 - 目标分支唯一推导规则：`有 parent → parent.branch`；否则 `有 topic 且该 Topic 启用了独立分支（topic.branch 存在）→ topic.branch`；否则 `integrationBranch`。存在 `parent` 时 `topic` 由 `parent` 推导不可单独覆盖；改挂 `parent`/`topic` 时递归同步子树与关联活跃 Spike 的 `topic` 及新旧 `parent.children`，且仅在不会改变目标分支、或无已登记 `pr` 且无独有代码提交时允许直接改挂（自动重置空远端分支基线），否则需手动处理代码/PR 后带 `--force` 执行。
 - **已归档 Change 补关联 Topic**：`cli change update --id <id|YYYY-MM-DD-<id>> --topic <topic-id>` 支持给已归档 Change 补写/改写 `topic`（仅允许改 `topic`，其余历史字段只读；`merged`/`cancelled` 始终允许，`archived` 待合入项在不改变其递归目标分支时亦允许；同 ID 多次归档时用目录名消歧）。
-- **建分支与建工作区解耦**：`topic create --branch`（仅启用独立分支时）与 `change create` 先完成全部本地校验，再以“目标 ref 原先不存在”前提建好远端分支（主工作区保持在集成分支不切换）；若随后本地写入 JSON 失败，CLI 自动用基线 SHA 条件删除刚建的远端分支回滚（若回滚也失败则报错留待人工处理，绝不盲删不明分支）。进入开发再由 `change handoff`（前置要求当前文档仓干净且已推送）创建同级 `../<项目名>-worktrees/change-<id>` worktree 并初始化 `.spectrail/docs`（空分支自动快进对齐最新目标分支）；`spike start` 同样要求当前文档仓干净已推，写入记录后自动提交推送远端再初始化 `../<项目名>-worktrees/spike-<id>` worktree。
+- **建分支与建工作区解耦**：`topic create --branch`（仅启用独立分支时）与 `change create` 先完成全部本地校验，再以“目标 ref 原先不存在”前提建好远端分支（主工作区保持在集成分支不切换）；若随后本地写入 JSON 失败，CLI 自动用基线 SHA 条件删除刚建的远端分支回滚（若回滚也失败则报错留待人工处理，绝不盲删不明分支）。进入开发再由 `change handoff`（前置仅要求目标及关联文档范围干净且已推送远端，不阻塞主工作区其他无关讨论）创建同级 `../<项目名>-worktrees/change-<id>` worktree 并初始化 `.spectrail/docs`（空分支自动快进对齐最新目标分支）；`spike start` 前置同样仅要求目标及关联文档范围无未提交改动且文档仓无未推送提交（防顺手推送无关本地提交），写入记录后自动提交推送远端再初始化 `../<项目名>-worktrees/spike-<id>` worktree。
 - **ID 唯一性与归档路径规则**：创建时仅校验不与当前**活跃**的 Topic / Change / Spike 重名，允许复用已归档的历史 ID；`cli status <id>` 优先匹配活跃项，解归档回流仅允许在无同名活跃项且存在唯一 `status: "archived"` 记录时执行。归档目录 `YYYY-MM-DD-<id>` 统一使用 **北京时间（UTC+8）**，CLI 查找历史归档始终按末尾 `-<id>` 匹配。
 - **直接登记 PR URL + 不限合并方式**：发起 Draft PR 时即把 PR URL 登记到独立文档仓（不改变代码 SHA）；换 PR 时自动把旧链接留存在可选 `previousPrs` 中；允许普通 merge / squash / rebase，编号、状态、diff 与时间均由第三方 PR 平台提供。
 - `Topic` 下 PR 总数 = `topic.json.prs` + 其下所有 Change（含递归子项）的 `change.json.pr`。

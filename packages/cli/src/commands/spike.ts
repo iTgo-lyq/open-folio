@@ -32,7 +32,7 @@ import {
 } from "@open-folio/core";
 import { assertNoExtraPositionals, getStringFlag, parseFlags, requireStringFlag } from "../args.js";
 import {
-  assertDocRepoCleanAndPushed,
+  assertDocScopesCleanAndPushed,
   cloneOrSyncDocRepo,
   getWorktreePath,
   inferBranchEntity,
@@ -102,20 +102,9 @@ async function spikeStart(argv: string[], runtime: CliRuntime): Promise<CommandO
   if (topicId) targetScopes.push(makeActiveScope("topic", topicId));
 
   return withSyncedWorkspace(runtime.cwd, { targetScopes }, async (ctx) => {
-    assertDocRepoCleanAndPushed(
-      ctx.docDir,
-      ctx.workflow.documentRepo.branch,
-      ctx.branch,
-      "启动探索 Spike",
-      ctx.workflow.documentRepo.repository,
-    );
-
     const store = loadStore(ctx.docDir);
     assertStoreHealthy(store);
     assertActiveIdAvailable(store, id);
-
-    const spikeBranch = `spike/${id}`;
-    assertBranchAbsent(ctx.repoRoot, spikeBranch, "启动");
 
     const linkedChange = changeId ? findActiveChange(store, changeId) : undefined;
     if (changeId && !linkedChange) {
@@ -134,6 +123,21 @@ async function spikeStart(argv: string[], runtime: CliRuntime): Promise<CommandO
     if (topicId && !linkedTopic) {
       throw new SpecTrailError({ code: "NOT_FOUND", message: `未找到活跃 Topic \`${topicId}\`。` });
     }
+
+    assertDocScopesCleanAndPushed({
+      docDir: ctx.docDir,
+      docBranch: ctx.workflow.documentRepo.branch,
+      currentBranch: ctx.branch,
+      actionLabel: "启动探索 Spike",
+      targetScopes: [makeActiveScope("spike", id), ...(linkedChange ? [makeActiveScope("change", linkedChange.id)] : [])],
+      extraRequiredScopes: linkedTopic ? [makeActiveScope("topic", linkedTopic.id)] : [],
+      store,
+      blockAnyUnpushedCommits: true,
+      docRepository: ctx.workflow.documentRepo.repository,
+    });
+
+    const spikeBranch = `spike/${id}`;
+    assertBranchAbsent(ctx.repoRoot, spikeBranch, "启动");
 
     let baseBranch = explicitBase;
     if (!baseBranch && linkedChange) {
