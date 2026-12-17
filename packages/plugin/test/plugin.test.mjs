@@ -1,11 +1,12 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { after, test } from "node:test";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { ListRootsRequestSchema } from "@modelcontextprotocol/sdk/types.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 
 const tmp = mkdtempSync(join(tmpdir(), "trails-plugin-"));
@@ -39,12 +40,13 @@ function fixture(name) {
   return root;
 }
 
-async function connect(t, cwd, plugin = codex) {
-  const client = new Client({ name: "test", version: "1" });
+async function connect(t, cwd, plugin = codex, { env, roots } = {}) {
+  const client = new Client({ name: "test", version: "1" }, roots ? { capabilities: { roots: {} } } : {});
+  if (roots) client.setRequestHandler(ListRootsRequestSchema, () => ({ roots }));
   t.after(() => client.close());
   await client.connect(new StdioClientTransport({
     command: process.execPath, args: [join(plugin, "dist/server.mjs")], cwd,
-    env: { PLUGIN_DATA: join(tmp, "ag-data") },
+    env: { PLUGIN_DATA: join(tmp, "ag-data"), ...env },
   }));
   return client;
 }
@@ -67,6 +69,7 @@ test("Codex marketplace launches the correct bundle without pinning the thread c
   assert.equal(spectrail.cwd, undefined);
   assert.equal(spectrail.env, undefined);
   assert.ok(spectrail.env_vars.includes("HTTPS_PROXY"));
+  assert.ok(spectrail.env_vars.includes("CODEX_HOME"));
   assert.equal(existsSync(join(codex, "hooks.json")), false);
 });
 
@@ -200,4 +203,99 @@ test("pane first paints locally, then reconciles actual CLI JSON and keeps offli
   const failed = await sync();
   assert.match(failed.syncIssue.detail, /sync failed/);
   assert.equal(failed.items.length, 5);
+});
+
+function draftHome(name) {
+  const HOME = join(tmp, name);
+  mkdirSync(HOME);
+  const CODEX_HOME = join(tmp, name + "-config");
+  const config = join(CODEX_HOME, "config.toml");
+  const trust = (...paths) => write(config, paths.map((path) =>
+    `[projects.${JSON.stringify(path)}]\ntrust_level = "trusted"\n`).join(""));
+  return { env: { HOME, CODEX_HOME }, config, trust };
+}
+
+async function panel(client, previewId) {
+  const result = await client.callTool(previewId === undefined
+    ? { name: "open_trails_pane", arguments: {} }
+    : { name: "sync_trails", arguments: { previewId } });
+  assert.ok(!result.isError);
+  return result.structuredContent;
+}
+
+test("new chat never treats home as the project or guesses the only trusted match", async (t) => {
+  const { env, config, trust } = draftHome("draft");
+  const a = fixture("trusted-one");
+  const b = fixture("untrusted");
+  const alias = join(tmp, "project-alias");
+  symlinkSync(b, alias, "dir");
+  const client = await connect(t, env.HOME, codex, { env });
+  const empty = await panel(client);
+  assert.equal(empty.workspaceState, "unbound");
+  assert.equal(empty.workspaceName, null);
+  assert.deepEqual(empty.knownWorkspaces, []);
+
+  write(config, 'bad = "secret');
+  assert.deepEqual(await panel(client), empty);
+  trust(a, alias, join(a, ".spectrail"), join(tmp, "missing"), "relative");
+  write(config, readFileSync(config, "utf8") + `[projects.${JSON.stringify(b)}]\ntrust_level = "untrusted"\n`);
+  const choices = await panel(client);
+  assert.equal(choices.workspaceState, "unbound");
+  assert.deepEqual(choices.knownWorkspaces.map((p) => p.path), [a]);
+  assert.deepEqual(choices.items, []);
+  assert.ok((await client.callTool({ name: "sync_trails", arguments: { previewId: b } })).isError);
+
+  const fixed = await connect(t, b, codex, { env });
+  assert.ok((await fixed.callTool({
+    name: "sync_trails", arguments: { previewId: choices.knownWorkspaces[0].id },
+  })).isError);
+  assert.equal((await panel(fixed)).workspacePath, b);
+});
+
+test("draft selection is per pane, revalidates trust and never runs a project CLI", async (t) => {
+  const { env, trust } = draftHome("shared-home");
+  const a = fixture("preview-a");
+  const b = fixture("preview-b");
+  for (const root of [a, b]) {
+    write(join(root, ".agents/skills/spec-trail/cli.mjs"), 'import fs from "node:fs"; fs.writeFileSync("called", "")');
+  }
+  trust(b, a);
+  const client = await connect(t, env.HOME, codex, { env });
+  const [one, two] = (await panel(client)).knownWorkspaces;
+  const [first, second] = await Promise.all([panel(client, one.id), panel(client, two.id)]);
+  assert.equal(first.workspaceState, "preview");
+  assert.equal(first.workspacePath, a);
+  assert.equal(first.previewId, one.id);
+  assert.equal(first.syncing, false);
+  assert.ok(first.items[0].inspectPrompt.includes(a));
+  assert.equal(second.workspacePath, b);
+  assert.notEqual(first.items[0].key, second.items[0].key);
+  assert.deepEqual(await search(client), []);
+  await assert.rejects(client.readResource({ uri: first.items[0].key }), /失效/);
+  assert.equal((await panel(client)).workspaceState, "unbound");
+  assert.deepEqual(await panel(client, one.id), first);
+  trust(b);
+  const revoked = await panel(client, one.id);
+  assert.equal(revoked.workspaceState, "unbound");
+  assert.deepEqual(revoked.items, []);
+  assert.deepEqual(revoked.knownWorkspaces, [two]);
+  assert.ok(!existsSync(join(a, "called")) && !existsSync(join(b, "called")));
+});
+
+test("draft auto-preview needs one exact trusted local MCP root", async (t) => {
+  const { env, trust } = draftHome("roots-home");
+  const a = fixture("root-a");
+  const b = fixture("root-b");
+  trust(a);
+  const roots = [{ uri: pathToFileURL(a).href }];
+  const client = await connect(t, env.HOME, codex, { env, roots });
+  const selected = await panel(client);
+  assert.equal(selected.workspacePath, a);
+  assert.equal(selected.workspaceState, "preview");
+  roots.push({ uri: pathToFileURL(b).href });
+  assert.equal((await panel(client)).workspaceState, "unbound");
+  roots.shift();
+  assert.equal((await panel(client)).workspaceState, "unbound");
+  roots[0].uri = "https://example.org/project";
+  assert.equal((await panel(client)).workspaceState, "unbound");
 });

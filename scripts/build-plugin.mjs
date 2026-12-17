@@ -140,7 +140,7 @@ function writeCodexPlugin() {
         command: "node",
         args: [server],
         // Pass names only. Git and gh may need the SSH host's proxy to sync.
-        env_vars: ["HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "no_proxy"],
+        env_vars: ["CODEX_HOME", "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "no_proxy"],
       },
     },
   });

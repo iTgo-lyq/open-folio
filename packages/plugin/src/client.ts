@@ -42,9 +42,10 @@ interface TrailItem {
   inspectButtonLabel: string;
 }
 
-type WorkspaceState = "ready" | "unbound" | "not_spectrail";
+type WorkspaceState = "ready" | "preview" | "unbound" | "not_spectrail";
 
 interface KnownWorkspaceOption {
+  id?: string;
   path: string;
   name: string;
 }
@@ -54,6 +55,7 @@ interface InlinePayload {
   workspacePath: string | null;
   workspaceName: string | null;
   workspaceState?: WorkspaceState;
+  previewId?: string;
   nonSpecTrailWorkspace?: string | null;
   knownWorkspaces?: KnownWorkspaceOption[];
   items: TrailItem[];
@@ -150,8 +152,13 @@ app.ontoolinput = ({ arguments: args }) => {
   render();
 };
 
-function syncTrails(options: { reason: "initial" | "manual" | "visible"; force: boolean }): Promise<void> {
+function syncTrails(options: {
+  reason: "initial" | "manual" | "visible";
+  force: boolean;
+  previewId?: string | null;
+}): Promise<void> {
   if (!state.caps.serverTools) return Promise.resolve();
+  if (__CODEX__ && (state.attachingKey || state.sendingKey)) return Promise.resolve();
   if (syncInFlight || state.bindingPath) return syncInFlight ?? Promise.resolve();
 
   if (options.reason === "initial") {
@@ -167,7 +174,12 @@ function syncTrails(options: { reason: "initial" | "manual" | "visible"; force: 
   }
 
   const toolArgs: Record<string, unknown> = {};
-  if (!__CODEX__) {
+  const preview = __CODEX__ && state.payload?.workspaceState === "preview";
+  if (__CODEX__) {
+    // A manual selection belongs to this view only. Null returns to the picker.
+    const id = options.previewId === undefined ? state.payload?.previewId : options.previewId;
+    if (id) toolArgs.previewId = id;
+  } else {
     const targetWorkspace = state.surface === "inline"
       ? explicitWorkspacePath ?? state.payload?.workspacePath
       : explicitWorkspacePath;
@@ -190,13 +202,21 @@ function syncTrails(options: { reason: "initial" | "manual" | "visible"; force: 
         throw new Error(detail?.text || "同步工具未返回任务数据。");
       }
       const next = res.structuredContent as unknown as InlinePayload;
-      state.payload = { ...next, surface: state.surface };
       if (state.attachedKey && !next.items.some((item) => item.key === state.attachedKey)) {
+        if (preview && state.caps.updateModelContext) {
+          try {
+            await app.updateModelContext({ content: [] });
+          } catch {
+            state.inlineError = "请在输入框中手动移除之前附加的任务。";
+          }
+        }
         state.attachedKey = null;
       }
+      state.payload = { ...next, surface: state.surface };
       lastSyncFinishedAtMs = Date.now();
     } catch (err) {
-      state.inlineError = `远端同步失败：${err instanceof Error ? err.message : String(err)}`;
+      const action = preview || state.payload?.workspaceState === "unbound" ? "加载项目" : "远端同步";
+      state.inlineError = `${action}失败：${err instanceof Error ? err.message : String(err)}`;
     } finally {
       state.syncingRemote = false;
       syncInFlight = null;
@@ -370,6 +390,7 @@ function renderRow(item: TrailItem): string {
   const isSending = state.sendingKey === item.key;
   const isSent = state.sentKey === item.key;
   const badge = getBadgeInfo(item);
+  const switching = __CODEX__ && state.payload?.workspaceState === "preview" && state.syncingRemote;
 
   const subParts: string[] = [];
   if (item.branch) subParts.push(`分支 ${item.branch}`);
@@ -402,7 +423,7 @@ function renderRow(item: TrailItem): string {
                 class="btn ${isAttached ? "btn-attached" : "btn-ghost"}"
                 data-action="attach"
                 data-key="${escapeHtml(item.key)}"
-                ${isAttaching ? "disabled" : ""}
+                ${isAttaching || switching ? "disabled" : ""}
                 title="${isAttached ? "点击取消附加" : "作为单选上下文芯片附加到下一条消息"}"
               >${isAttaching ? "处理中…" : isAttached ? "✓ 已附加" : "@ 附加"}</button>`
             : ""
@@ -414,7 +435,7 @@ function renderRow(item: TrailItem): string {
                 class="btn ${isSent ? "btn-sent" : "btn-solid"}"
                 data-action="inspect"
                 data-key="${escapeHtml(item.key)}"
-                ${isSending || isSent ? "disabled" : ""}
+                ${isSending || isSent || switching ? "disabled" : ""}
                 title="让 Agent 阅读文档并确认此项现状"
               >${isSending ? "发送中…" : isSent ? "✓ 已发送" : escapeHtml(item.inspectButtonLabel)}</button>`
             : ""
@@ -440,13 +461,20 @@ function renderEmptyBody(payload: InlinePayload | null): string {
   }
 
   if (payload?.workspaceState === "unbound") {
-    const known = payload.knownWorkspaces ?? [];
+    const known = __CODEX__ && !state.caps.serverTools ? [] : payload.knownWorkspaces ?? [];
+    const title = __CODEX__
+      ? known.length ? "选择要预览的项目" : "等待项目路径"
+      : "等待关联当前对话仓库";
+    const description = __CODEX__
+      ? known.length
+        ? "新聊天尚未提供项目路径。选择已信任的项目，查看本地任务快照。"
+        : "新聊天尚未提供项目路径。请在项目中发送首条消息，再重新打开面板。"
+      : "在当前对话发送任意消息后会自动绑定对应仓库并支持刷新" +
+        (known.length ? "；或直接选择最近会话使用过的仓库立即绑定：" : "；也可输入本地仓库绝对路径立即绑定：");
     return `
       <div class="setup">
-        <div class="setup-title">等待关联当前对话仓库</div>
-        <div class="setup-desc">在当前对话发送任意消息后会自动绑定对应仓库并支持刷新${
-          known.length > 0 ? "；或直接选择最近会话使用过的仓库立即绑定：" : "；也可输入本地仓库绝对路径立即绑定："
-        }</div>
+        <div class="setup-title">${title}</div>
+        <div class="setup-desc">${description}</div>
         ${
           known.length > 0
             ? `<div class="setup-choices">
@@ -455,9 +483,9 @@ function renderEmptyBody(payload: InlinePayload | null): string {
                     (ws) => `<button
                       type="button"
                       class="choice-btn"
-                      data-action="bind-workspace"
-                      data-path="${escapeHtml(ws.path)}"
-                      ${state.bindingPath ? "disabled" : ""}
+                      data-action="${__CODEX__ ? "preview" : "bind-workspace"}"
+                      data-path="${escapeHtml(__CODEX__ ? ws.id ?? "" : ws.path)}"
+                      ${state.bindingPath || state.syncingRemote ? "disabled" : ""}
                       title="${escapeHtml(ws.path)}"
                     >
                       <span class="choice-name">${escapeHtml(ws.name)}</span>
@@ -469,7 +497,7 @@ function renderEmptyBody(payload: InlinePayload | null): string {
             : ""
         }
         ${
-          state.caps.serverTools
+          !__CODEX__ && state.caps.serverTools
             ? `<form class="setup-form" id="bind-form">
                 <input
                   type="text"
@@ -511,6 +539,10 @@ function render(): void {
 
   const heading = state.surface === "pane" ? "SpecTrail" : "进行中的 SpecTrail";
   const showRefreshBtn = state.caps.serverTools;
+  const preview = __CODEX__ && payload?.workspaceState === "preview";
+  const choosing = __CODEX__ && payload?.workspaceState === "unbound";
+  const refreshTitle = preview ? "刷新本地快照" : choosing ? "刷新项目列表" : "同步远端文档仓与待合入 PR 状态";
+  const busy = state.syncingRemote || (__CODEX__ && (state.attachingKey || state.sendingKey));
 
   root.innerHTML = `
     <div class="card">
@@ -535,8 +567,8 @@ function render(): void {
                   type="button"
                   class="btn-refresh ${state.syncingRemote ? "is-syncing" : ""}"
                   data-action="refresh"
-                  ${state.syncingRemote ? "disabled" : ""}
-                  title="同步远端文档仓与待合入 PR 状态"
+                  ${busy ? "disabled" : ""}
+                  title="${refreshTitle}"
                   aria-label="刷新 SpecTrail 状态"
                 >
                   <svg class="refresh-icon" viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -552,6 +584,11 @@ function render(): void {
         </div>
       </header>
 
+      ${preview ? `<div class="preview-bar">
+        <span class="head-sync">本地快照</span>
+        <span class="head-meta" title="${escapeHtml(payload?.workspacePath ?? "")}">${escapeHtml(payload?.workspacePath ?? "")}</span>
+        ${payload?.previewId && state.caps.serverTools ? `<button type="button" class="btn-refresh" data-action="preview" ${busy ? "disabled" : ""}>切换项目</button>` : ""}
+      </div>` : ""}
       ${
         syncIssue
           ? `<div class="banner banner-${syncIssue.severity}">
@@ -592,6 +629,10 @@ function bindEvents(): void {
       const action = btn.dataset.action;
       if (action === "refresh") {
         void syncTrails({ reason: "manual", force: true });
+        return;
+      }
+      if (__CODEX__ && action === "preview") {
+        void syncTrails({ reason: "manual", force: true, previewId: btn.dataset.path || null });
         return;
       }
       if (action === "bind-workspace") {
