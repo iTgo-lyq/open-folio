@@ -1,4 +1,5 @@
-import { copyFileSync, cpSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { copyFileSync, cpSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -7,8 +8,12 @@ import { build } from "esbuild";
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const PLUGIN_NAME = "spectrail-trails";
 const PLUGIN_PKG_DIR = join(ROOT, "packages", "plugin");
-const DEFAULT_OUT_DIR = join(PLUGIN_PKG_DIR, "dist", PLUGIN_NAME);
-const GLOBAL_INSTALL_DIR = join(homedir(), ".gemini", "config", "plugins", PLUGIN_NAME);
+const codex = process.argv.slice(2).includes("--codex");
+const MARKETPLACE = "spectrail-local";
+const DEFAULT_OUT_DIR = join(PLUGIN_PKG_DIR, "dist", codex ? "codex" : PLUGIN_NAME);
+const GLOBAL_INSTALL_DIR = codex
+  ? join(homedir(), ".local", "share", PLUGIN_NAME, "codex")
+  : join(homedir(), ".gemini", "config", "plugins", PLUGIN_NAME);
 
 // Root package.json is the sole version source of truth.
 const rootPkg = JSON.parse(readFileSync(join(ROOT, "package.json"), "utf8"));
@@ -47,15 +52,16 @@ function swapIntoPlace(stagedDir, targetDir) {
 }
 
 const stagedDir = join(dirname(outDir), `.${PLUGIN_NAME}.tmp-${process.pid}-${Date.now()}`);
-mkdirSync(join(stagedDir, "dist"), { recursive: true });
-mkdirSync(join(stagedDir, "assets"), { recursive: true });
-mkdirSync(join(stagedDir, "rules"), { recursive: true });
+const pluginDir = codex ? join(stagedDir, "plugins", PLUGIN_NAME) : stagedDir;
+mkdirSync(join(pluginDir, "dist"), { recursive: true });
+mkdirSync(join(pluginDir, "assets"), { recursive: true });
+if (!codex) mkdirSync(join(stagedDir, "rules"), { recursive: true });
 
 try {
   // 1. Bundle stdio MCP server (ESM, self-contained)
   await build({
-    entryPoints: [join(PLUGIN_PKG_DIR, "src", "server.ts")],
-    outfile: join(stagedDir, "dist", "server.mjs"),
+    entryPoints: [join(PLUGIN_PKG_DIR, "src", codex ? "codex.ts" : "server.ts")],
+    outfile: join(pluginDir, "dist", "server.mjs"),
     bundle: true,
     platform: "node",
     format: "esm",
@@ -70,6 +76,71 @@ try {
     },
   });
 
+  copyFileSync(join(PLUGIN_PKG_DIR, "assets", "logo.svg"), join(pluginDir, "assets", "logo.svg"));
+  if (codex) {
+    writeCodexPlugin();
+  } else {
+    await buildAntigravity();
+  }
+
+  swapIntoPlace(stagedDir, outDir);
+
+  console.log(`Built ${PLUGIN_NAME} for ${codex ? "Codex" : "Antigravity"} (v${rootPkg.version}) -> ${outDir}`);
+
+  if (shouldInstall) {
+    const installStage = join(dirname(GLOBAL_INSTALL_DIR), `.${PLUGIN_NAME}.install-${process.pid}-${Date.now()}`);
+    cpSync(outDir, installStage, { recursive: true });
+    try {
+      swapIntoPlace(installStage, GLOBAL_INSTALL_DIR);
+    } catch (err) {
+      rmSync(installStage, { recursive: true, force: true });
+      throw err;
+    }
+    if (codex) {
+      execFileSync("codex", ["plugin", "marketplace", "add", GLOBAL_INSTALL_DIR], { stdio: "inherit" });
+      execFileSync("codex", ["plugin", "add", `${PLUGIN_NAME}@${MARKETPLACE}`], { stdio: "inherit" });
+    }
+    console.log(`Installed ${PLUGIN_NAME} (v${rootPkg.version}) -> ${GLOBAL_INSTALL_DIR}`);
+  }
+} catch (err) {
+  rmSync(stagedDir, { recursive: true, force: true });
+  throw err;
+}
+
+function writeJson(path, value) {
+  mkdirSync(dirname(path), { recursive: true });
+  writeFileSync(path, JSON.stringify(value, null, 2) + "\n");
+}
+
+function writeCodexPlugin() {
+  copyFileSync(join(PLUGIN_PKG_DIR, "CODEX.md"), join(pluginDir, "README.md"));
+  writeJson(join(stagedDir, ".agents", "plugins", "marketplace.json"), {
+    name: MARKETPLACE,
+    plugins: [{
+      name: PLUGIN_NAME,
+      source: { source: "local", path: `./plugins/${PLUGIN_NAME}` },
+      category: "Productivity",
+    }],
+  });
+  writeJson(join(pluginDir, ".codex-plugin", "plugin.json"), {
+    name: PLUGIN_NAME,
+    version: rootPkg.version,
+    description: "在当前工作区搜索并引用 SpecTrail 任务。",
+    interface: { displayName: "SpecTrail", logo: "./assets/logo.svg" },
+    mcpServers: "./.mcp.json",
+  });
+  // The compatibility manifest preserves the thread cwd but does not expand
+  // PLUGIN_ROOT in args. Resolve only the executable, never set a fixed cwd.
+  const root = shouldInstall ? GLOBAL_INSTALL_DIR : outDir;
+  const server = join(root, "plugins", PLUGIN_NAME, "dist", "server.mjs");
+  writeJson(join(pluginDir, ".mcp.json"), {
+    mcpServers: {
+      spectrail: { command: "node", args: [server] },
+    },
+  });
+}
+
+async function buildAntigravity() {
   // 2. Bundle PreInvocation fast-path & prefetch hook (zero external deps)
   await build({
     entryPoints: [join(PLUGIN_PKG_DIR, "src", "hook.ts")],
@@ -104,8 +175,6 @@ try {
   const inlineHtml = template.replace("/*__INLINE_SCRIPT__*/", () => safeScript);
   writeFileSync(join(stagedDir, "dist", "inline.html"), inlineHtml, "utf8");
 
-  // 3. Copy static plugin assets, rules, and docs
-  copyFileSync(join(PLUGIN_PKG_DIR, "assets", "logo.svg"), join(stagedDir, "assets", "logo.svg"));
   copyFileSync(join(PLUGIN_PKG_DIR, "rules", "AGENTS.md"), join(stagedDir, "rules", "AGENTS.md"));
   copyFileSync(join(PLUGIN_PKG_DIR, "README.md"), join(stagedDir, "README.md"));
 
@@ -178,26 +247,4 @@ try {
     `${JSON.stringify(hooksConfig, null, 2)}\n`,
     "utf8"
   );
-
-  swapIntoPlace(stagedDir, outDir);
-
-  const serverKiB = (statSync(join(outDir, "dist", "server.mjs")).size / 1024).toFixed(1);
-  const hookKiB = (statSync(join(outDir, "dist", "hook.mjs")).size / 1024).toFixed(1);
-  const htmlKiB = (statSync(join(outDir, "dist", "inline.html")).size / 1024).toFixed(1);
-  console.log(`Built ${PLUGIN_NAME} (v${rootPkg.version}) -> ${outDir} (server.mjs ${serverKiB} KiB, hook.mjs ${hookKiB} KiB, inline.html ${htmlKiB} KiB)`);
-
-  if (shouldInstall) {
-    const installStage = join(dirname(GLOBAL_INSTALL_DIR), `.${PLUGIN_NAME}.install-${process.pid}-${Date.now()}`);
-    cpSync(outDir, installStage, { recursive: true });
-    try {
-      swapIntoPlace(installStage, GLOBAL_INSTALL_DIR);
-    } catch (err) {
-      rmSync(installStage, { recursive: true, force: true });
-      throw err;
-    }
-    console.log(`Installed ${PLUGIN_NAME} (v${rootPkg.version}) -> ${GLOBAL_INSTALL_DIR}`);
-  }
-} catch (err) {
-  rmSync(stagedDir, { recursive: true, force: true });
-  throw err;
 }
