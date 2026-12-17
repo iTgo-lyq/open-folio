@@ -17,6 +17,7 @@ import {
   listWorktrees,
   loadStore,
   readWorkflowConfig,
+  reconcilePluginStatus,
   resolveChangeTargetBranch,
   revCount,
   runGit,
@@ -26,12 +27,14 @@ import {
   type CodeRepoState,
   type DocScope,
   type LoadedStore,
+  type PluginStatusSummary,
   type StoredRecord,
   type SyncDocResult,
   type WorkflowConfig,
 } from "@open-folio/core";
 import { assertNoExtraPositionals, getBoolFlag, parseFlags } from "../args.js";
 import { inferBranchEntity, inferBranchScope, type CliRuntime, type CommandOutput } from "../context.js";
+import { resolveBundledPluginDir } from "./plugin.js";
 import {
   RECENT_LIMIT,
   renderMissingDocOutput,
@@ -445,6 +448,19 @@ function appendSyncAndWorkflowTodos(
   }
 }
 
+async function runLocalPluginCheck(
+  repoRoot: string,
+  actions: string[],
+): Promise<{ summary: PluginStatusSummary | null; statusLine?: string }> {
+  if (process.env.SPECTRAIL_SKIP_PLUGIN_CHECK === "1") {
+    return { summary: null };
+  }
+  const bundleDir = resolveBundledPluginDir(repoRoot);
+  const res = await reconcilePluginStatus({ bundleDir });
+  actions.push(...res.actions);
+  return { summary: res.summary, statusLine: res.statusLine };
+}
+
 export async function runStatus(argv: string[], runtime: CliRuntime): Promise<CommandOutput> {
   const parsed = parseFlags(argv, { recent: { type: "boolean" } });
   assertNoExtraPositionals(parsed, 1);
@@ -463,7 +479,15 @@ export async function runStatus(argv: string[], runtime: CliRuntime): Promise<Co
         ? `修复 \`${WORKFLOW_REL_PATH}\` 校验错误：${wfResult.errors.join("；")}。`
         : `创建 \`${WORKFLOW_REL_PATH}\`（参考 \`${SETUP_GUIDE_PATH}\`）。`,
     );
-    return renderMissingWorkflowOutput(repoInfo, wfResult.exists, wfResult.errors, actions);
+    const pluginRes = await runLocalPluginCheck(repoRoot, actions);
+    return renderMissingWorkflowOutput(
+      repoInfo,
+      wfResult.exists,
+      wfResult.errors,
+      actions,
+      pluginRes.summary,
+      pluginRes.statusLine,
+    );
   }
 
   const workflow = wfResult.config;
@@ -471,7 +495,8 @@ export async function runStatus(argv: string[], runtime: CliRuntime): Promise<Co
   if (!existsSync(join(docDir, ".git"))) {
     actions.push("运行 `cli init` 初始化 `.spectrail/docs`。");
     appendCodeRepoTodos(actions, repoInfo);
-    return renderMissingDocOutput(repoInfo, workflow, actions);
+    const pluginRes = await runLocalPluginCheck(repoRoot, actions);
+    return renderMissingDocOutput(repoInfo, workflow, actions, pluginRes.summary, pluginRes.statusLine);
   }
 
   const targetScopes = collectTargetScopes(docDir, repoInfo.branch, explicitId);
@@ -504,6 +529,7 @@ export async function runStatus(argv: string[], runtime: CliRuntime): Promise<Co
   appendSyncAndWorkflowTodos(repoRoot, docDir, repoInfo, docSync, focusRecord, store, workflow, actions);
   const cleanupWorktrees = collectCleanupWorktrees(repoRoot, store, pendingMerge);
   appendCleanupWorktreeTodos(actions, cleanupWorktrees);
+  const pluginRes = await runLocalPluginCheck(repoRoot, actions);
   const recentMerged = showRecent ? collectRecentMerged(store, focusRecord) : undefined;
 
   return renderStatusOutput({
@@ -514,6 +540,8 @@ export async function runStatus(argv: string[], runtime: CliRuntime): Promise<Co
     pendingMerge,
     autoMerged,
     cleanupWorktrees,
+    plugin: pluginRes.summary,
+    pluginStatusLine: pluginRes.statusLine,
     showRecent,
     recentMerged,
     focusRecord,

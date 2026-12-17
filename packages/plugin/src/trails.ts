@@ -1,10 +1,17 @@
 import { execFile } from "node:child_process";
-import { readdirSync, readFileSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { dirname, join, resolve, sep } from "node:path";
+import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
+import {
+  DEFAULT_CLI_REL_PATH,
+  isSafeRelativePath,
+  normalizeSafeRelativePath,
+  readUserConfig,
+} from "@open-folio/core";
 
 const execFileAsync = promisify(execFile);
-export const CLI_REL_PATH = join(".agents", "skills", "spec-trail", "cli.mjs");
+export const CLI_REL_PATH = DEFAULT_CLI_REL_PATH;
 
 type TrailKind = "change" | "topic" | "spike";
 type TrailGroup = "active" | "pending_merge";
@@ -72,6 +79,93 @@ export function readJsonSafe<T>(filePath: string): T | null {
   }
 }
 
+export function getCliCandidates(): string[] {
+  const out: string[] = [];
+  const seen = new Set<string>();
+  const add = (candidate: unknown) => {
+    if (!isSafeRelativePath(candidate)) return;
+    const norm = normalizeSafeRelativePath(candidate);
+    if (!seen.has(norm)) {
+      seen.add(norm);
+      out.push(norm);
+    }
+  };
+
+  // 1. User-level config cliPriority (highest precedence)
+  const userCfg = readUserConfig();
+  if (!userCfg.error && userCfg.config?.plugin?.cliPriority) {
+    for (const p of userCfg.config.plugin.cliPriority) add(p);
+  }
+
+  // 2. Installed plugin sibling meta.json cliPriority
+  try {
+    const metaPath = fileURLToPath(new URL("./meta.json", import.meta.url));
+    const meta = readJsonSafe<{ cliPriority?: unknown }>(metaPath);
+    if (meta && Array.isArray(meta.cliPriority)) {
+      for (const p of meta.cliPriority) add(p);
+    }
+  } catch {
+    // Non-fatal
+  }
+
+  // 3. Upstream default fallback
+  add(DEFAULT_CLI_REL_PATH);
+  return out;
+}
+
+export function getPrimaryCliRelPath(): string {
+  return getCliCandidates()[0] ?? DEFAULT_CLI_REL_PATH;
+}
+
+export function resolveRepoCliPath(workspacePath: string): { relPath: string; absPath: string } | null {
+  const rootAbs = resolve(workspacePath);
+  for (const relPath of getCliCandidates()) {
+    const absPath = resolve(rootAbs, relPath);
+    if (!absPath.startsWith(`${rootAbs}${sep}`)) continue;
+    if (existsSync(absPath)) {
+      return { relPath, absPath };
+    }
+  }
+  return null;
+}
+
+/** Git-bounded upward search for `.spectrail/workflow.json` (used by Codex host). */
+export function findSpecTrailWorkspaceBounded(startDir: string): string | null {
+  let dir = startDir;
+  while (true) {
+    if (existsSync(join(dir, ".spectrail", "workflow.json"))) return dir;
+    const parent = dirname(dir);
+    if (parent === dir || existsSync(join(dir, ".git"))) return null;
+    dir = parent;
+  }
+}
+
+export function mentionOrder(item: TrailItem): number {
+  if (item.kind === "change") return item.group === "active" ? 0 : 1;
+  return item.kind === "topic" ? 2 : 3;
+}
+
+export function loadBundledUiHtml(host: "antigravity" | "codex", surface: "inline" | "pane"): string {
+  const htmlPath =
+    (host === "antigravity" && process.env.SPECTRAIL_INLINE_HTML) ||
+    fileURLToPath(new URL("./ui.html", import.meta.url));
+  const html = readFileSync(htmlPath, "utf8");
+  return html.replace(/<html(\s[^>]*)?>/i, (tag) => {
+    let next = tag;
+    if (/data-surface=/i.test(next)) {
+      next = next.replace(/data-surface="[^"]*"/i, `data-surface="${surface}"`);
+    } else {
+      next = next.replace(/^<html/i, `<html data-surface="${surface}"`);
+    }
+    if (/data-host=/i.test(next)) {
+      next = next.replace(/data-host="[^"]*"/i, `data-host="${host}"`);
+    } else {
+      next = next.replace(/^<html/i, `<html data-host="${host}"`);
+    }
+    return next;
+  });
+}
+
 function formatStageZh(stage?: string): string {
   if (stage === "discuss") return "讨论中";
   if (stage === "execute") return "开发中";
@@ -96,7 +190,7 @@ function buildItem(
   group: TrailGroup,
   relDir: string,
   meta: Record<string, unknown>,
-  prState?: string
+  prState?: string,
 ): TrailItem {
   const id = String(meta.id);
   const title = typeof meta.title === "string" && meta.title.trim() ? meta.title.trim() : id;
@@ -110,11 +204,7 @@ function buildItem(
 
   const kindTitle = kind === "topic" ? "Topic" : kind === "change" ? "Change" : "Spike";
   const stageLabel =
-    group === "pending_merge"
-      ? "待合入"
-      : kind === "change"
-        ? formatStageZh(stage)
-        : "进行中";
+    group === "pending_merge" ? "待合入" : kind === "change" ? formatStageZh(stage) : "进行中";
 
   const pillLabel =
     group === "pending_merge"
@@ -123,7 +213,6 @@ function buildItem(
         ? `${kindTitle} · ${id}（${stageLabel}）`
         : `${kindTitle} · ${id}`;
 
-  // Concise hidden context attached via `@ 附加` (4-5 lines, omitting empty fields)
   const metaParts: string[] = [];
   if (branch) metaParts.push(`分支：${branch}`);
   if (topic) metaParts.push(`Topic：${topic}`);
@@ -138,7 +227,6 @@ function buildItem(
     "用户显式引用了此 Trail，请按需读取其目录文档并按 spec-trail 响应用户指令。",
   ];
 
-  // Natural user message sent when clicking `确认现状` / `检查合入`
   let inspectPrompt: string;
   let inspectButtonLabel = "确认现状";
 
@@ -198,7 +286,7 @@ function tryParseJson(raw: string): Record<string, unknown> | null {
   }
 }
 
-function extractSyncIssueFromStatus(status: CliStatusJson): SyncIssue | null {
+function extractSyncIssueFromStatus(status: CliStatusJson, cliRelPath: string): SyncIssue | null {
   if (status.workflow && status.workflow.valid === false) {
     return {
       severity: "error",
@@ -215,7 +303,7 @@ function extractSyncIssueFromStatus(status: CliStatusJson): SyncIssue | null {
       severity: "error",
       title: "文档仓尚未初始化，请先手动处理",
       detail: "当前仓库缺少已初始化的 .spectrail/docs。",
-      nextCommand: "node .agents/skills/spec-trail/cli.mjs init",
+      nextCommand: `node ${cliRelPath} init`,
     };
   }
 
@@ -248,12 +336,13 @@ function extractSyncIssueFromStatus(status: CliStatusJson): SyncIssue | null {
 
 export function parseCliExecResult(
   workspacePath: string,
-  result: { ok: boolean; stdout: string; stderr: string; message?: string; killed?: boolean }
+  result: { ok: boolean; stdout: string; stderr: string; message?: string; killed?: boolean; cliRelPath?: string },
 ): {
   items: TrailItem[];
   syncIssue: SyncIssue | null;
   autoMerged: string[];
 } {
+  const cliRelPath = result.cliRelPath || getPrimaryCliRelPath();
   if (result.ok) {
     const parsed = tryParseJson(result.stdout) as CliStatusJson | null;
     if (!parsed) {
@@ -263,17 +352,17 @@ export function parseCliExecResult(
           severity: "error",
           title: "SpecTrail 状态解析失败，请手动排查",
           detail: "cli status --json 未返回有效 JSON 输出。",
-          nextCommand: "node .agents/skills/spec-trail/cli.mjs status",
+          nextCommand: `node ${cliRelPath} status`,
         },
         autoMerged: [],
       };
     }
 
-    const syncIssue = extractSyncIssueFromStatus(parsed);
+    const syncIssue = extractSyncIssueFromStatus(parsed, cliRelPath);
     return {
       items: loadLocalSnapshotItems(workspacePath, syncIssue ? undefined : parsed),
       syncIssue,
-      autoMerged: parsed.autoMerged ?? [],
+      autoMerged: Array.isArray(parsed.autoMerged) ? parsed.autoMerged : [],
     };
   }
 
@@ -306,21 +395,33 @@ export function parseCliExecResult(
       severity: "error",
       title: "远端同步失败，请先手动解决",
       detail: detail.slice(0, 400),
-      nextCommand: "node .agents/skills/spec-trail/cli.mjs status",
+      nextCommand: `node ${cliRelPath} status`,
     },
     autoMerged: [],
   };
 }
 
 export async function runCliStatus(workspacePath: string) {
-  const cliPath = join(workspacePath, CLI_REL_PATH);
+  const resolved = resolveRepoCliPath(workspacePath);
+  if (!resolved) {
+    return {
+      items: loadLocalSnapshotItems(workspacePath),
+      syncIssue: {
+        severity: "error" as const,
+        title: "未找到 SpecTrail CLI，仅展示本地快照",
+        detail: `缺少 ${getPrimaryCliRelPath()}，请确认当前仓库已接入 SpecTrail。`,
+      },
+      autoMerged: [] as string[],
+    };
+  }
   try {
-    const { stdout } = await execFileAsync("node", [cliPath, "status", "--json"], {
+    const { stdout } = await execFileAsync("node", [resolved.absPath, "status", "--json"], {
       cwd: workspacePath,
+      env: { ...process.env, SPECTRAIL_SKIP_PLUGIN_CHECK: "1" },
       timeout: 20_000,
       maxBuffer: 4 * 1024 * 1024,
     });
-    return parseCliExecResult(workspacePath, { ok: true, stdout, stderr: "" });
+    return parseCliExecResult(workspacePath, { ok: true, stdout, stderr: "", cliRelPath: resolved.relPath });
   } catch (err: unknown) {
     const execErr = err as {
       stdout?: string;
@@ -334,6 +435,7 @@ export async function runCliStatus(workspacePath: string) {
       stderr: execErr.stderr || "",
       message: execErr.message,
       killed: Boolean(execErr.killed),
+      cliRelPath: resolved.relPath,
     });
   }
 }
@@ -343,9 +445,9 @@ export async function runCliStatus(workspacePath: string) {
 export function loadLocalSnapshotItems(workspacePath: string, status?: CliStatusJson): TrailItem[] {
   const docsRoot = join(workspacePath, ".spectrail", "docs");
   const items: TrailItem[] = [];
-  const changes = status?.active && new Set(status.active.changes?.map(({ id }) => id));
-  const topics = status?.active && new Set(status.active.topics);
-  const spikes = status?.active && new Set(status.active.spikes?.map(({ id }) => id));
+  const changes = status?.active?.changes && new Set(status.active.changes.map((c) => (typeof c === "string" ? c : c.id)));
+  const topics = status?.active?.topics && new Set(status.active.topics);
+  const spikes = status?.active?.spikes && new Set(status.active.spikes.map((s) => (typeof s === "string" ? s : s.id)));
 
   type Metadata = Record<string, unknown> & { id: string };
   function scanDir(relBase: string, jsonFile: string, handle: (entry: string, meta: Metadata) => void) {
@@ -375,8 +477,16 @@ export function loadLocalSnapshotItems(workspacePath: string, status?: CliStatus
     const pending = status?.pendingMerge?.find((row) => row.id === meta.id && (row.pr ?? "") === (meta.pr ?? ""));
     if (status?.pendingMerge && !pending) return;
     if (meta.status !== "archived" && pending?.prState !== "MERGED_LOCAL") return;
-    items.push(buildItem(workspacePath, "change", "pending_merge",
-      `.spectrail/docs/archive/changes/${entry}`, meta, pending?.prState));
+    items.push(
+      buildItem(
+        workspacePath,
+        "change",
+        "pending_merge",
+        `.spectrail/docs/archive/changes/${entry}`,
+        meta,
+        pending?.prState,
+      ),
+    );
   });
   scanDir("topics", "topic.json", (entry, meta) => {
     if (topics && !topics.has(meta.id)) return;

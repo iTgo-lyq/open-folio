@@ -1,6 +1,6 @@
 # SpecTrail CLI 帮助输出设计（`--help`）
 
-本文件定义顶层、各命令组与全部 22 个子命令的 `--help` 输出文本，与 [cli-io.zh.md](./cli-io.zh.md) 及 [SKILL.zh.md](../../../../skills/spec-trail/SKILL.zh.md) 保持逐字一致。
+本文件定义顶层、各命令组与全部 26 个子命令的 `--help` 输出文本，与 [cli-io.zh.md](./cli-io.zh.md) 及 [SKILL.zh.md](../../../../skills/spec-trail/SKILL.zh.md) 保持逐字一致。
 
 ---
 
@@ -22,6 +22,7 @@ $ cli --help
   doc      publish
 
 其他:
+  plugin   status | install | disable | ignore-upstream
   version              查看 SpecTrail 版本
   --help               显示此帮助
 ```
@@ -441,6 +442,84 @@ $ cli doc publish --help
 选项:
   -m, --message <文本> 提交说明（有未提交改动时必填）
   --scope <范围>       提交范围：topic/<id> | change/<id|YYYY-MM-DD-<id>> | spike/<id>（可逗号分隔）
+  --json               以 JSON 格式输出
+  -h, --help           显示帮助
+```
+
+---
+
+## 5.5. `plugin` 命令组
+
+```text
+$ cli plugin --help
+
+管理本机用户级 SpecTrail 插件偏好（~/.config/spectrail/config.json）与多宿主（antigravity / codex）安装更新。
+
+用法:
+  cli plugin <子命令> [选项]
+
+子命令:
+  status               查看用户级插件偏好、当前仓库内置插件元信息与本机各宿主安装状态
+  install              安装/更新当前仓库内置插件到显式指定的宿主并清空上游版本忽略记录
+  disable              禁用本机插件自动检查与安装（cli status 不再提示）
+  ignore-upstream      记录忽略指定上游版本的超前提醒（发生任意插件更新后自动清空）
+```
+
+```text
+$ cli plugin status --help
+
+查看本机用户级插件配置（~/.config/spectrail/config.json）、当前仓库内置插件元信息及各宿主安装状态。
+
+用法:
+  cli plugin status [选项]
+
+选项:
+  --json               以 JSON 格式输出
+  -h, --help           显示帮助
+```
+
+```text
+$ cli plugin install --help
+
+将当前仓库内置的 SpecTrail 插件安装或更新到指定宿主（不自动探测宿主；写入 ~/.config/spectrail/config.json 并清空 ignoredUpstreamVersion）。
+
+用法:
+  cli plugin install [--hosts <宿主列表>] [选项]
+
+选项:
+  --hosts <列表>              逗号分隔宿主列表：antigravity,codex（首次必填；后续可省略沿用已配置宿主）
+  --preferred-origin <源>     设置偏好插件源（默认首次取当前仓库插件 origin）
+  --cli-priority <路径列表>   逗号分隔的多 CLI 探测相对路径优先级（默认兜底 .agents/skills/spec-trail/cli.mjs）
+  --force                     跨源覆盖安装时跳过偏好源保护（默认保留原 preferredOrigin）
+  --json                      以 JSON 格式输出
+  -h, --help                  显示帮助
+```
+
+```text
+$ cli plugin disable --help
+
+明确禁用本机 SpecTrail 插件自动检查与安装（后续 cli status 将静默跳过插件提示）。
+
+用法:
+  cli plugin disable [选项]
+
+选项:
+  --json               以 JSON 格式输出
+  -h, --help           显示帮助
+```
+
+```text
+$ cli plugin ignore-upstream --help
+
+当本机偏好下游插件且某上游仓库版本高于当前下游所基于的 upstreamBaseVersion 时，记录忽略该上游版本提醒（一旦发生任意插件更新将自动清空）。
+
+用法:
+  cli plugin ignore-upstream <version> [选项]
+
+参数:
+  version              必填：合法 SemVer 上游版本号（如 1.2.0）
+
+选项:
   --json               以 JSON 格式输出
   -h, --help           显示帮助
 ```

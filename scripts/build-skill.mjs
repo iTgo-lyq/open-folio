@@ -2,6 +2,7 @@ import { chmodSync, copyFileSync, existsSync, mkdirSync, readdirSync, readFileSy
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
+import { buildUnifiedPluginBundle } from "./lib/build-plugin-bundle.mjs";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const SRC_SKILLS_ROOT = join(ROOT, "skills");
@@ -45,6 +46,16 @@ function copySkillFiles(srcDir, dstDir, rootTmp, copiedFiles) {
   }
 }
 
+function dirSizeBytes(dir) {
+  let total = 0;
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    const abs = join(dir, entry.name);
+    if (entry.isDirectory()) total += dirSizeBytes(abs);
+    else if (entry.isFile()) total += statSync(abs).size;
+  }
+  return total;
+}
+
 mkdirSync(DIST_SKILLS_ROOT, { recursive: true });
 
 for (const skillName of skillNames) {
@@ -60,8 +71,15 @@ for (const skillName of skillNames) {
 
     const hasCli = skillName === "spec-trail";
     if (hasCli) {
-      // Generate distribution version.json directly from root package.json.
-      writeFileSync(join(tmpSkill, "version.json"), `${JSON.stringify({ version: pkg.version }, null, 2)}\n`, "utf8");
+      const pluginDir = join(tmpSkill, "plugin");
+      const { meta } = await buildUnifiedPluginBundle({ root: ROOT, outDir: pluginDir, rootPkgOverride: pkg });
+
+      // Generate distribution version.json directly from root package.json & distribution meta.
+      writeFileSync(
+        join(tmpSkill, "version.json"),
+        `${JSON.stringify({ version: meta.version, origin: meta.origin, upstreamBaseVersion: meta.upstreamBaseVersion }, null, 2)}\n`,
+        "utf8",
+      );
       copiedFiles.push("version.json");
 
       const cliOut = join(tmpSkill, "cli.mjs");
@@ -102,8 +120,9 @@ for (const skillName of skillNames) {
 
     if (hasCli) {
       const cliBytes = statSync(join(distSkill, "cli.mjs")).size;
+      const pluginBytes = dirSizeBytes(join(distSkill, "plugin"));
       console.log(
-        `Built .agents/skills/${skillName} (v${pkg.version}): ${copiedFiles.length} skill files [${copiedFiles.join(", ")}] + cli.mjs (${(cliBytes / 1024).toFixed(1)} KB)`,
+        `Built .agents/skills/${skillName} (v${pkg.version}): ${copiedFiles.length} skill files [${copiedFiles.join(", ")}] + cli.mjs (${(cliBytes / 1024).toFixed(1)} KB) + plugin/ (${(pluginBytes / 1024).toFixed(1)} KB)`,
       );
     } else {
       console.log(

@@ -83,12 +83,13 @@ archive/                       # YYYY-MM-DD 统一使用北京时间（UTC+8）�
 
 ## 5. CLI 命令面与契约
 
-详细输入输出规范见 [cli-io.zh.md](./cli-io.zh.md)，全部顶层与子命令 `--help` 契约见 [cli-help.zh.md](./cli-help.zh.md)。调用入口：`node .agents/skills/spec-trail/cli.mjs <command> ...`。PR 平台交互统一收敛在独立的平台适配层接口（默认提供 GitHub 实现，可基于本机 CLI 或 HTTP API），避免将 GitHub 逻辑耦合到主流程，便于下游 fork 替换为 GitLab 或企业内部基建。除 `version`、`--help`、纯离线门禁与 `pre-push` 放行路径外，所有命令执行前均带本地目录锁自动快进同步远端文档仓（离线/认证失败时只读 `status` 降级、写命令退出码 1）；若远端修改了当前目标 Trail（含上游父项），`status` 高亮提醒、写命令与 `pre-push` 直接退出码 1 阻断交由 Agent 核对。
+详细输入输出规范见 [cli-io.zh.md](./cli-io.zh.md)，全部顶层与子命令 `--help` 契约见 [cli-help.zh.md](./cli-help.zh.md)，配套多宿主任务选择插件契约见 [plugin/spec.md](./plugin/spec.md)。调用入口：`node .agents/skills/spec-trail/cli.mjs <command> ...`。PR 平台交互统一收敛在独立的平台适配层接口（默认提供 GitHub 实现，可基于本机 CLI 或 HTTP API），避免将 GitHub 逻辑耦合到主流程，便于下游 fork 替换为 GitLab 或企业内部基建。除 `version`、`--help`、`plugin`、纯离线门禁与 `pre-push` 放行路径外，所有命令执行前均带本地目录锁自动快进同步远端文档仓（离线/认证失败时只读 `status` 降级、写命令退出码 1）；若远端修改了当前目标 Trail（含上游父项），`status` 高亮提醒、写命令与 `pre-push` 直接退出码 1 阻断交由 Agent 核对。
 
 ### A. Agent 引导与查询（默认紧凑纯文本，支持 `--json`）
 
-- `status [id]`：定位 `.spectrail/docs/` 与 `workflow.json.specsPath`，检查主仓库（含 `behind`/`diverged`/`upstream-gone`/`unknown`）与文档仓同步态（不做自动 rebase）、树状活跃项、已归档待合入 Change（检测到 PR 已合入时同步定向更新为 `merged` 并推送）与聚焦 Trail 目录；仅在显式传 `--recent` 时附带近期已合入 Change（最近 20 条：仅含顶层 Change 及与当前聚焦 Change 相关的子项，末尾附归档目录提示自查）；自动扫描本地非主 worktree，对已终结（`merged`/`cancelled` Change、已归档 Spike）且不与活跃项、待合入项或损坏状态文件冲突的残留工作区输出清理待办与 JSON `cleanupWorktrees`；仅在存在未同步、残留工作区或缺失前置时输出可执行待办（先发布文档、再推代码；`execute` 有实际代码差异后再提醒 Draft PR）。
+- `status [id]`：定位 `.spectrail/docs/` 与 `workflow.json.specsPath`，检查主仓库（含 `behind`/`diverged`/`upstream-gone`/`unknown`）与文档仓同步态（不做自动 rebase）、树状活跃项、已归档待合入 Change（检测到 PR 已合入时同步定向更新为 `merged` 并推送）与聚焦 Trail 目录；仅在显式传 `--recent` 时附带近期已合入 Change（最近 20 条：仅含顶层 Change 及与当前聚焦 Change 相关的子项，末尾附归档目录提示自查）；自动扫描本地非主 worktree，对已终结（`merged`/`cancelled` Change、已归档 Spike）且不与活跃项、待合入项或损坏状态文件冲突的残留工作区输出清理待办与 JSON `cleanupWorktrees`；同时按 `~/.config/spectrail/config.json` 检查本机插件偏好与上下游版本（首次未配置不自动探测宿主、偏好源更高版本自动更新并清空忽略记录、非偏好上游超前时提醒；插件子进程刷新通过 `SPECTRAIL_SKIP_PLUGIN_CHECK=1` 跳过）；仅在存在未同步、残留工作区、插件待确认或缺失前置时输出可执行待办（先发布文档、再推代码；`execute` 有实际代码差异后再提醒 Draft PR）。
 - `init`：校验 `workflow.json`（缺失/无效时提示接入指南），克隆或同步最新远端 `.spectrail/docs/` 并补齐 Git hooks。
+- `plugin`：`status`, `install`, `disable`, `ignore-upstream`（管理本机用户级插件偏好、多 CLI 优先级与 Antigravity / Codex 安装更新，详见 [plugin/spec.md](./plugin/spec.md)）。
 
 ### B. 确定性状态、Git/PR 与门禁（默认紧凑中文纯文本，支持 `--json`）
 

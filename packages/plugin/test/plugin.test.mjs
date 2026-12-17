@@ -40,13 +40,20 @@ function fixture(name) {
   return root;
 }
 
-async function connect(t, cwd, plugin = codex, { env, roots } = {}) {
+async function connect(t, cwd, plugin = codex, { env, roots, host } = {}) {
+  const resolvedHost = host ?? (plugin === antigravity ? "antigravity" : "codex");
   const client = new Client({ name: "test", version: "1" }, roots ? { capabilities: { roots: {} } } : {});
   if (roots) client.setRequestHandler(ListRootsRequestSchema, () => ({ roots }));
   t.after(() => client.close());
   await client.connect(new StdioClientTransport({
-    command: process.execPath, args: [join(plugin, "dist/server.mjs")], cwd,
-    env: { PLUGIN_DATA: join(tmp, "ag-data"), ...env },
+    command: process.execPath,
+    args: [join(plugin, "dist/server.mjs"), "--host", resolvedHost],
+    cwd,
+    env: {
+      PLUGIN_DATA: join(tmp, "ag-data"),
+      SPECTRAIL_CONFIG: join(tmp, "isolated-user-config.json"),
+      ...env,
+    },
   }));
   return client;
 }
@@ -65,11 +72,13 @@ test("Codex marketplace launches the correct bundle without pinning the thread c
   assert.equal(manifest.interface.displayName, "SpecTrail");
   const { spectrail } = json(join(codex, manifest.mcpServers)).mcpServers;
   assert.equal(spectrail.command, "node");
-  assert.deepEqual(spectrail.args, [join(codex, "dist/server.mjs")]);
+  assert.deepEqual(spectrail.args, [join(codex, "dist/server.mjs"), "--host", "codex"]);
   assert.equal(spectrail.cwd, undefined);
   assert.equal(spectrail.env, undefined);
   assert.ok(spectrail.env_vars.includes("HTTPS_PROXY"));
   assert.ok(spectrail.env_vars.includes("CODEX_HOME"));
+  assert.ok(spectrail.env_vars.includes("XDG_CONFIG_HOME"));
+  assert.ok(spectrail.env_vars.includes("SPECTRAIL_CONFIG"));
   assert.equal(existsSync(join(codex, "hooks.json")), false);
 });
 
@@ -147,7 +156,7 @@ test("Codex exposes one thread UI, accepts empty arguments and rejects workspace
   const { contents } = await client.readResource({ uri: pane._meta.ui.resourceUri });
   assert.equal(contents[0].mimeType, "text/html;profile=mcp-app");
   assert.match(contents[0].text, /data-surface="pane"/);
-  assert.doesNotMatch(contents[0].text, /com\.google\.antigravity/);
+  assert.match(contents[0].text, /data-host="codex"/);
   for (const name of ["open_trails_pane", "sync_trails"]) {
     const { structuredContent: result } = await client.callTool({ name, arguments: {} });
     assert.equal(result.workspacePath, root);
@@ -176,6 +185,7 @@ test("pane first paints locally, then reconciles actual CLI JSON and keeps offli
   write(cli, `
     import fs from "node:fs";
     fs.writeFileSync("args", JSON.stringify(process.argv.slice(2)));
+    fs.writeFileSync("skip-flag", String(process.env.SPECTRAIL_SKIP_PLUGIN_CHECK || ""));
     console.log(JSON.stringify(${JSON.stringify(status)}));
   `);
   const client = await connect(t, root);
@@ -185,6 +195,7 @@ test("pane first paints locally, then reconciles actual CLI JSON and keeps offli
   const sync = async () => (await client.callTool({ name: "sync_trails", arguments: {} })).structuredContent;
   const result = await sync();
   assert.deepEqual(JSON.parse(readFileSync(join(root, "args"), "utf8")), ["status", "--json"]);
+  assert.equal(readFileSync(join(root, "skip-flag"), "utf8"), "1");
   assert.equal(result.syncIssue, null);
   assert.equal(result.syncing, false);
   assert.deepEqual(result.autoMerged, ["done"]);
@@ -414,4 +425,35 @@ test("shared surfaces distinguish no host root from a revoked or ambiguous root"
   await assertNoProjects();
   client.setRequestHandler(ListRootsRequestSchema, () => { throw new Error("roots unavailable"); });
   await assertNoProjects();
+});
+
+test("plugin respects user config cliPriority over default upstream CLI path", async (t) => {
+  const root = fixture("multi-cli");
+  const customRel = ".agents/skills/spec-trail-internal/cli.mjs";
+  const defaultRel = ".agents/skills/spec-trail/cli.mjs";
+  const userCfgPath = join(tmp, "priority-config.json");
+  write(userCfgPath, {
+    schemaVersion: 1,
+    plugin: {
+      enabled: true,
+      hosts: ["codex"],
+      preferredOrigin: "internal",
+      cliPriority: [customRel, defaultRel],
+    },
+  });
+  write(join(root, customRel), `
+    import fs from "node:fs";
+    fs.writeFileSync("used-cli", "internal");
+    console.log(JSON.stringify({ active: { topics: ["ui"], changes: [{ id: "auth" }], spikes: [{ id: "zoom" }] }, pendingMerge: [], autoMerged: [] }));
+  `);
+  write(join(root, defaultRel), `
+    import fs from "node:fs";
+    fs.writeFileSync("used-cli", "upstream");
+    console.log(JSON.stringify({ active: { topics: ["ui"], changes: [{ id: "auth" }], spikes: [{ id: "zoom" }] }, pendingMerge: [], autoMerged: [] }));
+  `);
+
+  const client = await connect(t, root, codex, { env: { SPECTRAIL_CONFIG: userCfgPath } });
+  const res = (await client.callTool({ name: "sync_trails", arguments: {} })).structuredContent;
+  assert.equal(res.syncIssue, null);
+  assert.equal(readFileSync(join(root, "used-cli"), "utf8"), "internal");
 });
