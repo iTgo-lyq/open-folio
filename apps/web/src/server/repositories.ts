@@ -320,7 +320,7 @@ export class Repositories {
           },
           authorizeDocuments,
         );
-        const snap = await ownerStore.refresh(project, limits, {
+        const outcome = await ownerStore.refresh(project, limits, {
           signal: owner.context.signal,
           beforePublish: async () => {
             await permissions.checkWorkspace(owner, key, repository, {
@@ -343,7 +343,7 @@ export class Repositories {
             : undefined,
         });
         await lease.assertCurrent();
-        return snap;
+        return outcome.snapshot;
       } finally {
         owner.release();
       }
