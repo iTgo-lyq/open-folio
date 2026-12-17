@@ -1,4 +1,4 @@
-import { existsSync } from "node:fs";
+import { existsSync, realpathSync } from "node:fs";
 import { dirname, join, resolve, sep } from "node:path";
 import {
   PLUGIN_HOSTS,
@@ -13,14 +13,22 @@ import {
 import { assertNoExtraPositionals, getBoolFlag, getStringFlag, parseFlags } from "../args.js";
 import type { CliRuntime, CommandOutput } from "../context.js";
 
+function canonicalPath(p: string): string {
+  try {
+    return realpathSync(p);
+  } catch {
+    return resolve(p);
+  }
+}
+
 /**
  * Resolves the bundled `plugin/` directory strictly within `repoRoot` so invoking a
  * CLI binary from outside `repoRoot` never leaks another repository's plugin bundle.
  */
 export function resolveBundledPluginDir(repoRoot: string | null): string | null {
   if (!repoRoot) return null;
-  const normRepo = resolve(repoRoot);
-  const entry = process.argv[1] ? resolve(process.argv[1]) : null;
+  const normRepo = canonicalPath(repoRoot);
+  const entry = process.argv[1] ? canonicalPath(process.argv[1]) : null;
 
   if (entry && (entry === normRepo || entry.startsWith(`${normRepo}${sep}`))) {
     const siblingPlugin = join(dirname(entry), "plugin");
@@ -122,7 +130,14 @@ export async function runPlugin(
         force: { type: "boolean" },
       });
       assertNoExtraPositionals(parsed, 0);
-      const hostsRaw = splitCsvFlag(getStringFlag(parsed, "hosts"));
+      const hostsFlag = getStringFlag(parsed, "hosts");
+      const hostsRaw = splitCsvFlag(hostsFlag);
+      if (hostsFlag !== undefined && (!hostsRaw || hostsRaw.length === 0)) {
+        throw new SpecTrailError({
+          code: "INVALID_ARGS",
+          message: `--hosts 不能为空（可选：${PLUGIN_HOSTS.join(", ")}）。`,
+        });
+      }
       const hosts = hostsRaw ? parsePluginHostList(hostsRaw, "--hosts") : undefined;
       const preferredOrigin = getStringFlag(parsed, "preferred-origin");
       const cliPriority = splitCsvFlag(getStringFlag(parsed, "cli-priority"));

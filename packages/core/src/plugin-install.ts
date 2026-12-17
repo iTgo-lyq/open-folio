@@ -262,7 +262,10 @@ function defaultRunCodexRegister(installDir: string): { ok: boolean; warning?: s
   }
 }
 
-function mergeClaudeMcpConfig(homeDir: string, serverAbsPath: string): void {
+function readAndValidateClaudeConfig(homeDir: string): {
+  claudeConfigPath: string;
+  data: Record<string, unknown>;
+} {
   const claudeConfigPath = join(resolve(homeDir), ".claude.json");
   let data: Record<string, unknown> = {};
 
@@ -286,15 +289,24 @@ function mergeClaudeMcpConfig(homeDir: string, serverAbsPath: string): void {
   }
 
   const existingServers = data.mcpServers;
-  if (existingServers !== undefined && (!existingServers || typeof existingServers !== "object" || Array.isArray(existingServers))) {
+  if (
+    existingServers !== undefined &&
+    (!existingServers || typeof existingServers !== "object" || Array.isArray(existingServers))
+  ) {
     throw new SpecTrailError({
       code: "CONFIG_ERROR",
       message: `${claudeConfigPath} 的 mcpServers 字段不是对象（已拒绝覆盖）。`,
     });
   }
+  return { claudeConfigPath, data };
+}
+
+function mergeClaudeMcpConfig(homeDir: string, serverAbsPath: string): void {
+  const { claudeConfigPath, data } = readAndValidateClaudeConfig(homeDir);
+  const existingServers = data.mcpServers as Record<string, unknown> | undefined;
 
   data.mcpServers = {
-    ...(existingServers as Record<string, unknown> | undefined),
+    ...existingServers,
     spectrail: {
       type: "stdio",
       command: "node",
@@ -430,9 +442,10 @@ function installSingleHost(
     copyFileContent(requireBundleFile(bundleDir, "server.mjs"), join(stageDir, "dist", "server.mjs"));
     writeJsonFile(join(stageDir, "dist", "meta.json"), meta);
     const finalServerPath = join(targetDir, "dist", "server.mjs");
-    // Validate & update ~/.claude.json BEFORE swapping or right alongside it so corrupted JSON aborts cleanly.
-    mergeClaudeMcpConfig(homeDir, finalServerPath);
+    // Pre-validate ~/.claude.json before swapping, then swap files first and atomically update ~/.claude.json.
+    readAndValidateClaudeConfig(homeDir);
     swapIntoPlace(stageDir, targetDir);
+    mergeClaudeMcpConfig(homeDir, finalServerPath);
     return { host, installDir: targetDir, warnings };
   } catch (err) {
     rmSync(stageDir, { recursive: true, force: true });
@@ -446,6 +459,11 @@ export function installBundledPluginToHosts(
   hosts: PluginHost[],
   options: PluginInstallOptions = {},
 ): HostInstallResult[] {
+  const homeDir = options.homeDir ?? homedir();
+  // Pre-validate ~/.claude.json before mutating any other host directory to avoid partial multi-host updates.
+  if (hosts.includes("claude")) {
+    readAndValidateClaudeConfig(homeDir);
+  }
   const results: HostInstallResult[] = [];
   for (const host of hosts) {
     results.push(installSingleHost(bundleDir, meta, host, options));
@@ -577,19 +595,54 @@ export async function reconcilePluginStatus(
         () => {
           // Re-read inside lock to avoid double work under concurrency.
           const lockedCfgRes = readUserConfig(configPath);
-          if (lockedCfgRes.error || !lockedCfgRes.config?.plugin?.enabled) {
+          if (lockedCfgRes.error) {
+            actions.push(`用户级插件配置异常（${configPath}：${lockedCfgRes.error}），请先手动修复。`);
             return {
               summary: {
-                state: lockedCfgRes.error ? "config-error" : "disabled",
+                state: "config-error",
                 configPath,
                 available,
-                error: lockedCfgRes.error ?? undefined,
+                error: lockedCfgRes.error,
               },
               actions,
             };
           }
-          const latestCfg = lockedCfgRes.config.plugin;
-          if (repoMeta.origin !== latestCfg.preferredOrigin || !shouldAutoUpdatePreferred(repoMeta, latestCfg, homeDir)) {
+          const latestCfg = lockedCfgRes.config?.plugin;
+          if (!latestCfg) {
+            actions.push(
+              `尚未配置本机 SpecTrail 插件偏好（不会自动探测宿主）：请先询问用户是否需要安装插件及支持哪些宿主（${PLUGIN_HOSTS.join(" / ")}）；同意后运行 \`cli plugin install --hosts <列表>\`，不需要则运行 \`cli plugin disable\`。`,
+            );
+            return {
+              summary: { state: "unconfigured", configPath, available },
+              actions,
+            };
+          }
+          if (!latestCfg.enabled) {
+            return {
+              summary: {
+                state: "disabled",
+                configPath,
+                available,
+                preferredOrigin: latestCfg.preferredOrigin,
+                installed: latestCfg.installed,
+              },
+              actions,
+            };
+          }
+          if (repoMeta.origin !== latestCfg.preferredOrigin) {
+            return {
+              summary: {
+                state: "non-preferred",
+                configPath,
+                available,
+                preferredOrigin: latestCfg.preferredOrigin,
+                installed: latestCfg.installed,
+                ignoredUpstreamVersion: latestCfg.ignoredUpstreamVersion,
+              },
+              actions,
+            };
+          }
+          if (!shouldAutoUpdatePreferred(repoMeta, latestCfg, homeDir)) {
             return {
               summary: {
                 state: "up-to-date",
@@ -776,15 +829,10 @@ export async function installPluginCommandAction(input: InstallPluginCommandInpu
       }
 
       const nextPreferred = input.preferredOrigin ?? existing?.preferredOrigin ?? repoMeta.origin;
-      if (
-        existing?.enabled &&
-        existing.preferredOrigin &&
-        repoMeta.origin !== nextPreferred &&
-        !input.force
-      ) {
+      if (repoMeta.origin !== nextPreferred && !input.force) {
         throw new SpecTrailError({
           code: "GATE_FAILED",
-          message: `当前偏好源为 \`${existing.preferredOrigin}\`，与本仓库插件源 \`${repoMeta.origin}\` 不一致。如需临时覆盖安装请加 \`--force\`，或同时传 \`--preferred-origin ${repoMeta.origin}\` 切换偏好源。`,
+          message: `当前偏好源为 \`${nextPreferred}\`，与本仓库插件源 \`${repoMeta.origin}\` 不一致。如需临时覆盖安装请加 \`--force\`，或同时传 \`--preferred-origin ${repoMeta.origin}\` 切换偏好源。`,
         });
       }
 

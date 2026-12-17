@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import {
@@ -118,8 +118,10 @@ export function getPrimaryCliRelPath(): string {
 }
 
 export function resolveRepoCliPath(workspacePath: string): { relPath: string; absPath: string } | null {
+  const rootAbs = resolve(workspacePath);
   for (const relPath of getCliCandidates()) {
-    const absPath = join(workspacePath, relPath);
+    const absPath = resolve(rootAbs, relPath);
+    if (!absPath.startsWith(`${rootAbs}${sep}`)) continue;
     if (existsSync(absPath)) {
       return { relPath, absPath };
     }

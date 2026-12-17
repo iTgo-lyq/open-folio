@@ -3,13 +3,13 @@ import { execFileSync, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync as existsSync3, mkdirSync as mkdirSync2, readFileSync as readFileSync3, renameSync as renameSync2, rmSync as rmSync2, statSync, writeFileSync as writeFileSync2 } from "node:fs";
 import { homedir as homedir2 } from "node:os";
-import { dirname as dirname3, join as join3, resolve as resolve2 } from "node:path";
+import { dirname as dirname3, join as join3, resolve as resolve3 } from "node:path";
 import { fileURLToPath as fileURLToPath2 } from "node:url";
 
 // packages/plugin/src/trails.ts
 import { execFile } from "node:child_process";
 import { existsSync as existsSync2, readdirSync, readFileSync as readFileSync2 } from "node:fs";
-import { dirname as dirname2, join as join2 } from "node:path";
+import { dirname as dirname2, join as join2, resolve as resolve2, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 
@@ -50,7 +50,7 @@ function isNonEmptyString(value) {
   return typeof value === "string" && value.trim().length > 0;
 }
 function isSafeRelativePath(value) {
-  if (!isNonEmptyString(value)) return false;
+  if (!isNonEmptyString(value) || value !== value.trim()) return false;
   if (value.startsWith("/") || value.includes("\\") || /^[a-zA-Z]:/.test(value)) return false;
   const parts = value.split("/");
   if (parts.some((p) => p === "" || p === "." || p === "..")) return false;
@@ -63,7 +63,7 @@ import { homedir } from "node:os";
 import { dirname, join, posix, resolve } from "node:path";
 var PLUGIN_HOSTS = ["antigravity", "codex", "claude"];
 var DEFAULT_CLI_REL_PATH = ".agents/skills/spec-trail/cli.mjs";
-var SEMVER_RE = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?(?:\+([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?$/;
+var SEMVER_RE = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-((?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*)(?:\.(?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*))*))?(?:\+([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?$/;
 var HOST_SET = new Set(PLUGIN_HOSTS);
 function isValidOrigin(value) {
   return typeof value === "string" && value.trim().length > 0 && !/\s/.test(value);
@@ -281,8 +281,10 @@ function getCliCandidates() {
   return out;
 }
 function resolveRepoCliPath(workspacePath) {
+  const rootAbs = resolve2(workspacePath);
   for (const relPath of getCliCandidates()) {
-    const absPath = join2(workspacePath, relPath);
+    const absPath = resolve2(rootAbs, relPath);
+    if (!absPath.startsWith(`${rootAbs}${sep}`)) continue;
     if (existsSync2(absPath)) {
       return { relPath, absPath };
     }
@@ -308,7 +310,7 @@ function recordSessionWorkspace(conversationId, workspacePath, isSpecTrail) {
         sessions = {};
       }
     }
-    const normalized = resolve2(workspacePath);
+    const normalized = resolve3(workspacePath);
     const prev = sessions[conversationId];
     const now = Date.now();
     if (prev && prev.workspacePath === normalized && prev.isSpecTrail === isSpecTrail && now - (prev.updatedAt ?? 0) < 6e4) {
@@ -333,7 +335,7 @@ function recordSessionWorkspace(conversationId, workspacePath, isSpecTrail) {
   }
 }
 function getCachePaths(workspacePath) {
-  const hash = createHash("sha256").update(resolve2(workspacePath)).digest("hex").slice(0, 16);
+  const hash = createHash("sha256").update(resolve3(workspacePath)).digest("hex").slice(0, 16);
   return {
     cacheFile: join3(PREFETCH_DIR, `${hash}.json`),
     lockFile: join3(PREFETCH_DIR, `${hash}.lock`)
@@ -360,7 +362,7 @@ function runPrefetchWorker(workspacePath) {
       tmpFile,
       JSON.stringify({
         timestamp: Date.now(),
-        workspacePath: resolve2(workspacePath),
+        workspacePath: resolve3(workspacePath),
         cliRelPath: resolvedCli.relPath,
         ok: true,
         stdout,
@@ -375,7 +377,7 @@ function runPrefetchWorker(workspacePath) {
       tmpFile,
       JSON.stringify({
         timestamp: Date.now(),
-        workspacePath: resolve2(workspacePath),
+        workspacePath: resolve3(workspacePath),
         cliRelPath: resolvedCli.relPath,
         ok: false,
         stdout: typeof execErr.stdout === "string" ? execErr.stdout : "",
@@ -400,7 +402,7 @@ function isSpecTrailRepo(dirPath) {
 }
 function findSpecTrailRootUpwards(startDir) {
   if (!startDir) return null;
-  let cur = resolve2(startDir);
+  let cur = resolve3(startDir);
   for (let i = 0; i < 10; i++) {
     if (isSpecTrailRepo(cur)) return cur;
     const parent = dirname3(cur);
@@ -420,7 +422,7 @@ function resolvePrimaryWorkspace(payload) {
       return { specTrailRoot: match, rawWorkspace: match };
     }
   }
-  const raw = candidates[0] ? resolve2(candidates[0]) : null;
+  const raw = candidates[0] ? resolve3(candidates[0]) : null;
   return { specTrailRoot: null, rawWorkspace: raw };
 }
 function isTrailCardTrigger(rawInput) {

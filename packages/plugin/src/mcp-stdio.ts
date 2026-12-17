@@ -104,18 +104,18 @@ export function validateToolArgs(args: unknown, schema: JsonSchemaObject): strin
   const props = schema.properties ?? {};
   if (schema.additionalProperties === false) {
     for (const key of Object.keys(args)) {
-      if (!(key in props)) {
+      if (!Object.hasOwn(props, key)) {
         return `不接受未声明的参数：${key}`;
       }
     }
   }
   for (const req of schema.required ?? []) {
-    if (!(req in args) || args[req] === undefined) {
+    if (!Object.hasOwn(args, req) || args[req] === undefined) {
       return `缺少必填参数：${req}`;
     }
   }
   for (const [key, propSchema] of Object.entries(props)) {
-    if (!(key in args) || args[key] === undefined) continue;
+    if (!Object.hasOwn(args, key) || args[key] === undefined) continue;
     const expectedType = propSchema.type;
     if (expectedType === "string" && typeof args[key] !== "string") {
       return `参数 ${key} 必须是字符串。`;
@@ -248,7 +248,7 @@ export class McpStdioServer {
           const requestedVersion = typeof params.protocolVersion === "string" ? params.protocolVersion : "";
           const protocolVersion = (SUPPORTED_PROTOCOL_VERSIONS as readonly string[]).includes(requestedVersion)
             ? requestedVersion
-            : "2025-03-26";
+            : SUPPORTED_PROTOCOL_VERSIONS[0];
           this.clientCapabilities = isPlainObject(params.capabilities) ? params.capabilities : {};
           result = {
             protocolVersion,

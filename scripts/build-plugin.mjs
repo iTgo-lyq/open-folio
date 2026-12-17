@@ -1,4 +1,4 @@
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -6,8 +6,10 @@ import {
   CODEX_MARKETPLACE_NAME,
   DEFAULT_CODEX_ENV_VARS,
   PLUGIN_NAME,
+  getUserPluginLockDir,
   installBundledPluginToHosts,
-} from "../packages/core/src/plugin-install.ts";
+  withDirLock,
+} from "../packages/core/src/index.ts";
 import { buildUnifiedPluginBundle } from "./lib/build-plugin-bundle.mjs";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -27,6 +29,11 @@ for (let i = 0; i < args.length; i++) {
 function writeJson(filePath, value) {
   mkdirSync(dirname(filePath), { recursive: true });
   writeFileSync(filePath, `${JSON.stringify(value, null, 2)}\n`, "utf8");
+}
+
+function copyFileContent(src, dst) {
+  mkdirSync(dirname(dst), { recursive: true });
+  writeFileSync(dst, readFileSync(src));
 }
 
 function swapIntoPlace(stagedDir, targetDir) {
@@ -53,13 +60,13 @@ function emitHostLayout(bundleDir, meta, targetHost, targetDir) {
       mkdirSync(join(staged, "dist"), { recursive: true });
       mkdirSync(join(staged, "assets"), { recursive: true });
       mkdirSync(join(staged, "rules"), { recursive: true });
-      copyFileSync(join(bundleDir, "server.mjs"), join(staged, "dist", "server.mjs"));
-      copyFileSync(join(bundleDir, "hook.mjs"), join(staged, "dist", "hook.mjs"));
-      copyFileSync(join(bundleDir, "ui.html"), join(staged, "dist", "ui.html"));
-      copyFileSync(join(bundleDir, "meta.json"), join(staged, "dist", "meta.json"));
-      copyFileSync(join(bundleDir, "logo.svg"), join(staged, "assets", "logo.svg"));
-      copyFileSync(join(bundleDir, "AGENTS.md"), join(staged, "rules", "AGENTS.md"));
-      copyFileSync(join(bundleDir, "README.md"), join(staged, "README.md"));
+      copyFileContent(join(bundleDir, "server.mjs"), join(staged, "dist", "server.mjs"));
+      copyFileContent(join(bundleDir, "hook.mjs"), join(staged, "dist", "hook.mjs"));
+      copyFileContent(join(bundleDir, "ui.html"), join(staged, "dist", "ui.html"));
+      copyFileContent(join(bundleDir, "meta.json"), join(staged, "dist", "meta.json"));
+      copyFileContent(join(bundleDir, "logo.svg"), join(staged, "assets", "logo.svg"));
+      copyFileContent(join(bundleDir, "AGENTS.md"), join(staged, "rules", "AGENTS.md"));
+      copyFileContent(join(bundleDir, "README.md"), join(staged, "README.md"));
       writeJson(join(staged, "plugin.json"), {
         name: meta.name,
         displayName: "SpecTrail",
@@ -95,11 +102,11 @@ function emitHostLayout(bundleDir, meta, targetHost, targetDir) {
       mkdirSync(join(pluginDir, "assets"), { recursive: true });
       mkdirSync(join(pluginDir, ".codex-plugin"), { recursive: true });
       mkdirSync(join(staged, ".agents", "plugins"), { recursive: true });
-      copyFileSync(join(bundleDir, "server.mjs"), join(pluginDir, "dist", "server.mjs"));
-      copyFileSync(join(bundleDir, "ui.html"), join(pluginDir, "dist", "ui.html"));
-      copyFileSync(join(bundleDir, "meta.json"), join(pluginDir, "dist", "meta.json"));
-      copyFileSync(join(bundleDir, "logo.svg"), join(pluginDir, "assets", "logo.svg"));
-      copyFileSync(join(bundleDir, "CODEX.md"), join(pluginDir, "README.md"));
+      copyFileContent(join(bundleDir, "server.mjs"), join(pluginDir, "dist", "server.mjs"));
+      copyFileContent(join(bundleDir, "ui.html"), join(pluginDir, "dist", "ui.html"));
+      copyFileContent(join(bundleDir, "meta.json"), join(pluginDir, "dist", "meta.json"));
+      copyFileContent(join(bundleDir, "logo.svg"), join(pluginDir, "assets", "logo.svg"));
+      copyFileContent(join(bundleDir, "CODEX.md"), join(pluginDir, "README.md"));
       writeJson(join(staged, ".agents", "plugins", "marketplace.json"), {
         name: CODEX_MARKETPLACE_NAME,
         plugins: [
@@ -129,8 +136,8 @@ function emitHostLayout(bundleDir, meta, targetHost, targetDir) {
       });
     } else {
       mkdirSync(join(staged, "dist"), { recursive: true });
-      copyFileSync(join(bundleDir, "server.mjs"), join(staged, "dist", "server.mjs"));
-      copyFileSync(join(bundleDir, "meta.json"), join(staged, "dist", "meta.json"));
+      copyFileContent(join(bundleDir, "server.mjs"), join(staged, "dist", "server.mjs"));
+      copyFileContent(join(bundleDir, "meta.json"), join(staged, "dist", "meta.json"));
     }
     swapIntoPlace(staged, targetDir);
   } catch (err) {
@@ -146,7 +153,9 @@ try {
   console.log(`Built ${PLUGIN_NAME} for ${host} (v${meta.version}, origin=${meta.origin}) -> ${outDir}`);
 
   if (shouldInstall) {
-    const [res] = installBundledPluginToHosts(bundleTmp, meta, [host], { homeDir: homedir() });
+    const [res] = await withDirLock(getUserPluginLockDir(), () =>
+      installBundledPluginToHosts(bundleTmp, meta, [host], { homeDir: homedir() }),
+    );
     console.log(`Installed ${PLUGIN_NAME} for ${host} (v${meta.version}) -> ${res.installDir}`);
     for (const w of res.warnings) {
       console.warn(`Warning: ${w}`);

@@ -79,6 +79,30 @@ test("readUserConfig fails fast on malformed or invalid user configs without ove
     const badPath = readUserConfig(cfgPath);
     assert.match(badPath.error, /非法路径/);
 
+    // Whitespace-prefixed traversal or absolute paths must also be rejected
+    for (const evil of [" ../escape/cli.mjs", " /etc/evil.mjs", "a/b.mjs "]) {
+      writeFileSync(
+        cfgPath,
+        JSON.stringify({
+          schemaVersion: 1,
+          plugin: { enabled: true, hosts: ["claude"], preferredOrigin: "upstream", cliPriority: [evil] },
+        }),
+        "utf8",
+      );
+      assert.match(readUserConfig(cfgPath).error, /非法路径/);
+    }
+
+    // SemVer leading-zero numeric prerelease must be rejected
+    writeFileSync(
+      cfgPath,
+      JSON.stringify({
+        schemaVersion: 1,
+        plugin: { enabled: true, hosts: ["claude"], preferredOrigin: "upstream", ignoredUpstreamVersion: "1.0.0-01" },
+      }),
+      "utf8",
+    );
+    assert.match(readUserConfig(cfgPath).error, /SemVer/);
+
     writeUserConfig(
       {
         schemaVersion: 1,
@@ -167,19 +191,21 @@ test("three-host installer writes aligned dist/meta.json, preserves ~/.claude.js
     assert.equal(claudeCfg.mcpServers.spectrail.args[1], "--host");
     assert.equal(claudeCfg.mcpServers.spectrail.args[2], "claude");
 
-    // Corrupted ~/.claude.json must fail with CONFIG_ERROR and never overwrite the file
+    // Corrupted ~/.claude.json must fail with CONFIG_ERROR BEFORE mutating any other host directory
+    rmSync(getHostInstallDir("antigravity", homeDir), { recursive: true, force: true });
     writeFileSync(join(homeDir, ".claude.json"), "{ invalid", "utf8");
     await assert.rejects(
       () =>
         installPluginCommandAction({
           bundleDir,
-          hosts: ["claude"],
+          hosts: ["antigravity", "claude"],
           configPath: cfgPath,
           homeDir,
         }),
       (err) => err.code === "CONFIG_ERROR",
     );
     assert.equal(readFileSync(join(homeDir, ".claude.json"), "utf8"), "{ invalid");
+    assert.equal(existsSync(getHostInstallDir("antigravity", homeDir)), false);
   } finally {
     rmSync(tmp, { recursive: true, force: true });
   }
@@ -297,7 +323,20 @@ test("reconcilePluginStatus covers full unconfigured -> install -> auto-update -
     assert.equal(rCatchUp.summary.state, "auto-updated");
     assert.equal(rCatchUp.summary.installed.origin, "internal");
 
-    // 10. inspectPluginCommandAction works even with bundleDir: null
+    // 10. Disabling after installing preferredOrigin="internal" still protects preferredOrigin on later non-preferred install
+    await disablePluginCommandAction({ configPath: cfgPath });
+    await assert.rejects(
+      () =>
+        installPluginCommandAction({
+          bundleDir: upstreamV13,
+          hosts: ["claude"],
+          configPath: cfgPath,
+          homeDir,
+        }),
+      (err) => err.code === "GATE_FAILED",
+    );
+
+    // 11. inspectPluginCommandAction works even with bundleDir: null
     const inspected = inspectPluginCommandAction({ bundleDir: null, configPath: cfgPath, homeDir });
     assert.equal(inspected.configExists, true);
     assert.equal(inspected.available, null);
