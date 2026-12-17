@@ -1,7 +1,8 @@
-import { existsSync, mkdirSync } from "node:fs";
+import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import {
   DOCS_REL_DIR,
+  PROTOTYPES_FILENAME,
   SpecTrailError,
   assertActiveIdAvailable,
   assertBranchAbsent,
@@ -20,6 +21,7 @@ import {
   isValidId,
   loadStore,
   moveDir,
+  planPrototypeIdRewrite,
   pruneEmptyKeys,
   removeDir,
   resolveChangeTargetBranch,
@@ -240,6 +242,7 @@ async function spikeStart(argv: string[], runtime: CliRuntime): Promise<CommandO
         `spike(${id}): start exploration`,
         explicitPrefixes,
         ctx.workflow.documentRepo.repository,
+        ctx.workflow.maxTrailSizeMb,
       );
     } catch (err: unknown) {
       // Revert local uncommitted doc changes if publish failed before push, and roll back worktree/branch.
@@ -430,9 +433,10 @@ async function spikeArchive(argv: string[], runtime: CliRuntime): Promise<Comman
       throw new SpecTrailError({ code: "NOT_FOUND", message: `未找到活跃 Change \`${changeId}\`。` });
     }
 
-    // P1-14: Check archive dir collision BEFORE modifying any Change or Spike files!
+    // P1-14: Check archive dir collision and prototypes.json legality BEFORE modifying any files!
     const archiveDirName = buildArchiveDirName(ctx.docDir, "spikes", id);
     const destAbs = join(ctx.docDir, "archive", "spikes", archiveDirName);
+    const protoPlan = planPrototypeIdRewrite(ctx.docDir, "spike", id, archiveDirName);
 
     const next: SpikeState = {
       ...rec.state,
@@ -460,6 +464,9 @@ async function spikeArchive(argv: string[], runtime: CliRuntime): Promise<Comman
     const cleanedNext = pruneEmptyKeys(next);
     writeJsonClean(rec.absJsonPath, cleanedNext);
     moveDir(rec.absDir, destAbs);
+    if (protoPlan.changed && protoPlan.nextContent !== undefined) {
+      writeFileSync(join(ctx.docDir, PROTOTYPES_FILENAME), protoPlan.nextContent, "utf8");
+    }
 
     const archiveTrail = `${DOCS_REL_DIR}/archive/spikes/${archiveDirName}`;
     const wt = getWorktreePath(ctx.repoRoot, "spike", id);
@@ -468,11 +475,22 @@ async function spikeArchive(argv: string[], runtime: CliRuntime): Promise<Comman
       `- 归档 Trail：\`${archiveTrail}\``,
     ];
     if (cleanedNext.change) lines.push(`- 关联 Change：\`${cleanedNext.change}\``);
+    if (protoPlan.changed) {
+      lines.push(
+        `- 已同步更新 \`${PROTOTYPES_FILENAME}\` 中 ${protoPlan.count} 处引用为 \`${archiveDirName}\`（发布时请一并包含 \`--scope spike/${archiveDirName},prototypes\`）`,
+      );
+    }
     lines.push(`- 待清理：\`${cleanedNext.branch}\`、\`${wt.relPath}\`（请经用户确认后清理）`);
 
     return {
       text: lines.join("\n"),
-      json: { spike: cleanedNext, archiveTrail, cleanupBranch: cleanedNext.branch, cleanupWorktree: wt.relPath },
+      json: {
+        spike: cleanedNext,
+        archiveTrail,
+        cleanupBranch: cleanedNext.branch,
+        cleanupWorktree: wt.relPath,
+        prototypesRewritten: protoPlan.count,
+      },
     };
   });
 }

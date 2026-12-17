@@ -57,6 +57,10 @@ function isSafeRelativePath(value) {
   return true;
 }
 
+// packages/core/src/prototypes.ts
+var VIEWPORT_KEYS = ["pc", "ipad", "mobile"];
+var VIEWPORT_KEY_SET = new Set(VIEWPORT_KEYS);
+
 // packages/core/src/user-config.ts
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";

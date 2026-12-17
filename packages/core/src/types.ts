@@ -15,7 +15,38 @@ export interface WorkflowConfig {
   releaseBranch: string;
   openfolioUrl: string;
   specsPath: string;
+  maxTrailSizeMb?: number;
   documentRepo: WorkflowDocumentRepo;
+}
+
+export type PrototypeViewportKey = "pc" | "ipad" | "mobile";
+
+export type PrototypeSource =
+  | { kind: "change"; id: string }
+  | { kind: "spike"; id: string }
+  | { kind: "url" };
+
+export interface PrototypeGroupNode {
+  id: string;
+  title: string;
+  description?: string;
+  children: PrototypeNode[];
+}
+
+export interface PrototypeLeafNode {
+  id: string;
+  title: string;
+  description?: string;
+  type: "image" | "html";
+  source: PrototypeSource;
+  viewports: Partial<Record<PrototypeViewportKey, string>>;
+}
+
+export type PrototypeNode = PrototypeGroupNode | PrototypeLeafNode;
+
+export interface PrototypesConfig {
+  schemaVersion: 2;
+  nodes: PrototypeNode[];
 }
 
 export interface TopicState {

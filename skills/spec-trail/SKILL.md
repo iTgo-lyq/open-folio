@@ -43,7 +43,7 @@ discuss (requirement / technical / plan) -> execute <-> accept -> archive
 
 ## Trail Material Conventions
 
-Filenames below are defaults only; **follow repo/skill conventions (e.g., Feishu, Wiki) without duplicating content**. Wherever details live, **leave a clear trace or link in the Trail directory** so anyone can locate full context:
+Filenames below are defaults only; **follow repo/skill conventions (e.g., Feishu, Wiki) without duplicating content**. Wherever details live, **leave a clear trace or link in the Trail directory** so anyone can locate full context. Keep primary reading materials at the Trail's **top level**—subdirectories (`assets/`, `proto/`, etc.) are for referenced attachments and static resources only, not primary documents:
 
 - **Change Trail**: `change.json` (CLI-managed); default `summary.md` (One-Screen Decision Summary, overwritten with the latest settled version at key checkpoints), `requirement.md` (goals, scope, acceptance bounds), `technical.md` (core design, trade-offs, risks), `plan.md` (steps or child split); consolidate self-check and acceptance outcomes under `acceptance.md` as the default unified entry (actual scope, verification evidence, code review conclusions, open items—split lengthy tracks into dedicated sub-files and keep only summaries with relative links in the entry); optional `research.md` and `assets/` (screenshots/attachments).
 - **Topic Trail**: `topic.json` (CLI-managed); optional `overview.md` (goals, roadmap, milestone progress) and `assets/`.
