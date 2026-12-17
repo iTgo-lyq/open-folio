@@ -51,7 +51,7 @@ Run an independent review of the technical design and plan strictly following <t
 Requirement: <one-sentence summary of the requirement>
 Design & plan paths: <path to technical.md> (and plan.md; or a few-line summary if omitted for a tiny change)
 ```
-2. **Closure & re-review (max 3 rounds)**: Revise the design and plan to address substantive review findings. Localized detail tweaks close directly; **if review leads to a fundamental architectural change, dispatch a fresh clean-context independent reviewer again after revising, up to 3 rounds max** (escalate to human review if still unresolved after 3 rounds). Whenever a review concludes **`Human review required`**, pause coding, present the core risks, disagreements, and options in chat, and proceed to coding only after explicit user confirmation.
+2. **Closure & re-review (max 3 rounds)**: Revise the design and plan to address substantive review findings. Localized detail tweaks close directly; **if review leads to a fundamental architectural change, dispatch a fresh clean-context independent reviewer again after revising, up to 3 rounds max** (escalate to human review if still unresolved after 3 rounds). Once closed with **`Human review not needed`**, **proceed straight to coding without pausing for user confirmation**; pause only when review concludes **`Human review required`**, presenting the core risks, disagreements, and options in chat until the user explicitly confirms.
 
 ## Part 3: Recording Technical Preferences
 
