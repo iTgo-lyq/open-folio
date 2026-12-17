@@ -1,0 +1,16 @@
+# SpecTrail 任务选择插件
+
+Antigravity 与 Codex 共用本地快照、条目信息、CLI 同步和面板交互。两者分别构建安装，不共享会话绑定或预取文件。版本以根 `package.json` 为准。
+
+## 任务与同步
+
+- 首帧读取当前工作区 `.spectrail/docs` 的活跃 Change、Topic、Spike 及 `archive/changes` 下状态为 `archived` 的 Change。刷新运行目标仓库的 `node .agents/skills/spec-trail/cli.mjs status --json`。该命令可能向远端文档仓写回已合入状态，遵循 [CLI 契约](../cli-io.zh.md)。
+- 同步后按当前快照和 CLI 清单展示。活跃 Change 和 Spike 的 ID 取自对象，Topic 直接返回 ID。待合入项不含归档目录，按 ID 和 PR 匹配归档元数据。保留真实相对目录以区分不同日期的同名记录。离线时展示本地快照和告警。
+- 面板支持手动及切回可见时刷新。按宿主能力开放向当前对话发送「确认现状 / 检查合入」和单选上下文附加。没有文档预览或跳转。
+
+## 宿主边界
+
+- Antigravity 提供 `show_active_trails` 内联卡片及 `aux_pane` 入口。Hook 记录会话工作区并预取，支持手动绑定。
+- Codex 在 SSH 开发机使用线程 cwd 启动 stdio。就近识别 `.spectrail/workflow.json`，止于 Git 根，不从插件位置推断仓库或接受工具覆盖路径。未接入的项目搜索为空，面板显示未接入提示。
+- Codex 通过 `openai/mentions` 声明 `search_trails`，接收可为空的 query，返回 `structuredContent.items` 中的 MCP 资源链接。搜索和读取引用只用本地快照。引用包含工作区摘要及任务目录身份，按当前快照完整匹配后返回精简文本。过期或跨工作树引用拒绝读取。
+- Codex 的 `open_trails_pane` 注册 `openai/ui` 的 `thread` 入口，空参打开 `ui://spectrail/pane.html`。面板空参调用 `sync_trails`，用 `openai/title` 标注附加内容并响应宿主移除通知。无内联卡片、斜杠命令或绑定 Hook。

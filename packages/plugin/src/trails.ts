@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { promisify } from "node:util";
 
@@ -39,14 +39,11 @@ export interface TrailItem {
 }
 
 interface CliStatusJson {
-  branch?: string;
   workflow?: {
-    path?: string;
     valid?: boolean;
     errors?: string[];
   };
   doc?: {
-    path?: string;
     state?: string;
     dirtyFiles?: number;
     ahead?: number;
@@ -56,17 +53,15 @@ interface CliStatusJson {
   };
   active?: {
     topics?: string[];
-    changes?: string[];
-    spikes?: string[];
+    changes?: Array<{ id: string }>;
+    spikes?: Array<{ id: string }>;
   };
   pendingMerge?: Array<{
     id: string;
-    dirName: string;
     pr?: string;
     prState?: string;
   }>;
   autoMerged?: string[];
-  actions?: string[];
 }
 
 export function readJsonSafe<T>(filePath: string): T | null {
@@ -251,41 +246,6 @@ function extractSyncIssueFromStatus(status: CliStatusJson): SyncIssue | null {
   return null;
 }
 
-function loadItemsFromStatus(workspacePath: string, status: CliStatusJson): TrailItem[] {
-  const docsRoot = join(workspacePath, ".spectrail", "docs");
-  const items: TrailItem[] = [];
-
-  for (const id of status.active?.changes ?? []) {
-    const relDir = `.spectrail/docs/changes/${id}`;
-    const meta = readJsonSafe<Record<string, unknown>>(join(docsRoot, "changes", id, "change.json"));
-    if (meta) items.push(buildItem(workspacePath, "change", "active", relDir, meta));
-  }
-
-  for (const pm of status.pendingMerge ?? []) {
-    const relDir = `.spectrail/docs/archive/changes/${pm.dirName}`;
-    const meta = readJsonSafe<Record<string, unknown>>(
-      join(docsRoot, "archive", "changes", pm.dirName, "change.json")
-    );
-    if (meta) {
-      items.push(buildItem(workspacePath, "change", "pending_merge", relDir, meta, pm.prState));
-    }
-  }
-
-  for (const id of status.active?.topics ?? []) {
-    const relDir = `.spectrail/docs/topics/${id}`;
-    const meta = readJsonSafe<Record<string, unknown>>(join(docsRoot, "topics", id, "topic.json"));
-    if (meta) items.push(buildItem(workspacePath, "topic", "active", relDir, meta));
-  }
-
-  for (const id of status.active?.spikes ?? []) {
-    const relDir = `.spectrail/docs/spikes/${id}`;
-    const meta = readJsonSafe<Record<string, unknown>>(join(docsRoot, "spikes", id, "spike.json"));
-    if (meta) items.push(buildItem(workspacePath, "spike", "active", relDir, meta));
-  }
-
-  return items;
-}
-
 export function parseCliExecResult(
   workspacePath: string,
   result: { ok: boolean; stdout: string; stderr: string; message?: string; killed?: boolean }
@@ -309,9 +269,10 @@ export function parseCliExecResult(
       };
     }
 
+    const syncIssue = extractSyncIssueFromStatus(parsed);
     return {
-      items: loadItemsFromStatus(workspacePath, parsed),
-      syncIssue: extractSyncIssueFromStatus(parsed),
+      items: loadLocalSnapshotItems(workspacePath, syncIssue ? undefined : parsed),
+      syncIssue,
       autoMerged: parsed.autoMerged ?? [],
     };
   }
@@ -377,43 +338,52 @@ export async function runCliStatus(workspacePath: string) {
   }
 }
 
-export function loadLocalSnapshotItems(workspacePath: string): TrailItem[] {
+// CLI status returns active references and PR states, not the archive directory.
+// Resolve those against the snapshot *after* status has synced the doc repo.
+export function loadLocalSnapshotItems(workspacePath: string, status?: CliStatusJson): TrailItem[] {
   const docsRoot = join(workspacePath, ".spectrail", "docs");
   const items: TrailItem[] = [];
+  const changes = status?.active && new Set(status.active.changes?.map(({ id }) => id));
+  const topics = status?.active && new Set(status.active.topics);
+  const spikes = status?.active && new Set(status.active.spikes?.map(({ id }) => id));
 
-  const scanDir = (relBase: string, jsonFile: string, handler: (entry: string, meta: Record<string, unknown>) => void) => {
+  type Metadata = Record<string, unknown> & { id: string };
+  function scanDir(relBase: string, jsonFile: string, handle: (entry: string, meta: Metadata) => void) {
     const absBase = join(docsRoot, relBase);
-    if (!existsSync(absBase)) return;
-    let entries: string[];
+    let names: string[];
     try {
-      entries = readdirSync(absBase).sort();
+      names = readdirSync(absBase, { withFileTypes: true })
+        .filter((entry) => entry.isDirectory())
+        .map((entry) => entry.name)
+        .sort();
     } catch {
       return;
     }
-    for (const entry of entries) {
-      const absDir = join(absBase, entry);
-      try {
-        if (!statSync(absDir).isDirectory()) continue;
-      } catch {
-        continue;
-      }
-      const meta = readJsonSafe<Record<string, unknown>>(join(absDir, jsonFile));
-      if (meta && typeof meta.id === "string") handler(entry, meta);
+    for (const name of names) {
+      const meta = readJsonSafe<Metadata>(join(absBase, name, jsonFile));
+      if (!meta || typeof meta.id !== "string") continue;
+      if (relBase !== "archive/changes" && (meta.id !== name || meta.status !== "active")) continue;
+      handle(name, meta);
     }
-  };
+  }
 
   scanDir("changes", "change.json", (entry, meta) => {
+    if (changes && !changes.has(meta.id)) return;
     items.push(buildItem(workspacePath, "change", "active", `.spectrail/docs/changes/${entry}`, meta));
   });
-  scanDir(join("archive", "changes"), "change.json", (entry, meta) => {
-    if (meta.status === "archived") {
-      items.push(buildItem(workspacePath, "change", "pending_merge", `.spectrail/docs/archive/changes/${entry}`, meta));
-    }
+  scanDir("archive/changes", "change.json", (entry, meta) => {
+    const pending = status?.pendingMerge?.find((row) => row.id === meta.id && (row.pr ?? "") === (meta.pr ?? ""));
+    if (status?.pendingMerge && !pending) return;
+    if (meta.status !== "archived" && pending?.prState !== "MERGED_LOCAL") return;
+    items.push(buildItem(workspacePath, "change", "pending_merge",
+      `.spectrail/docs/archive/changes/${entry}`, meta, pending?.prState));
   });
   scanDir("topics", "topic.json", (entry, meta) => {
+    if (topics && !topics.has(meta.id)) return;
     items.push(buildItem(workspacePath, "topic", "active", `.spectrail/docs/topics/${entry}`, meta));
   });
   scanDir("spikes", "spike.json", (entry, meta) => {
+    if (spikes && !spikes.has(meta.id)) return;
     items.push(buildItem(workspacePath, "spike", "active", `.spectrail/docs/spikes/${entry}`, meta));
   });
 
