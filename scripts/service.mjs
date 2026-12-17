@@ -171,8 +171,8 @@ async function tailLog(logFile, lines = 40) {
       const firstNewline = text.indexOf("\n");
       if (firstNewline >= 0) text = text.slice(firstNewline + 1);
     }
-    const list = text.split(/\r?\n/);
-    return list.slice(Math.max(0, list.length - lines)).join("\n").trim();
+    const list = text.replace(/\r?\n$/, "").split(/\r?\n/);
+    return list.slice(Math.max(0, list.length - lines)).join("\n");
   } catch {
     return "";
   } finally {
