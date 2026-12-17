@@ -1,5 +1,15 @@
 "use client";
-import { Button, EmptyState, Skeleton } from "@open-folio/ui";
+import { Button } from "@open-folio/ui/components/ui/button";
+import {
+  Empty,
+  EmptyContent,
+  EmptyDescription,
+  EmptyHeader,
+  EmptyTitle,
+} from "@open-folio/ui/components/ui/empty";
+import { Skeleton } from "@open-folio/ui/components/ui/skeleton";
+import { Toaster } from "@open-folio/ui/components/ui/toast";
+import { TooltipProvider } from "@open-folio/ui/components/ui/tooltip";
 import { AccountLogin } from "./account-login";
 import { AccountSettings } from "./account-settings";
 import { PersonalProvider, usePersonal } from "./personal-context";
@@ -9,7 +19,6 @@ import { Shell, type Module } from "./shell";
 import Specs from "./specs";
 import Trails from "./trails";
 import { WorkspaceProvider, useWorkspace } from "./context";
-import styles from "./personal.module.css";
 
 function WorkspaceBody() {
   const personal = usePersonal();
@@ -18,26 +27,28 @@ function WorkspaceBody() {
   if (!personal.session) {
     if (personal.sessionError) {
       return (
-        <main className={styles.auth} id="main">
-          <EmptyState
-            title="暂时无法连接 OpenFolio 服务"
-            action={
-              <Button
-                variant="primary"
-                onClick={() => void personal.reloadSession()}
-              >
-                重试
-              </Button>
-            }
-          >
-            <p>{personal.sessionError}</p>
-          </EmptyState>
+        <main
+          id="main"
+          className="grid min-h-dvh place-items-center bg-window px-4 py-8 text-foreground [background-image:radial-gradient(1200px_600px_at_50%_-10%,var(--surface-subtle),transparent_70%)]"
+        >
+          <Empty className="max-w-md">
+            <EmptyHeader>
+              <EmptyTitle>暂时无法连接 OpenFolio 服务</EmptyTitle>
+              <EmptyDescription>{personal.sessionError}</EmptyDescription>
+            </EmptyHeader>
+            <EmptyContent>
+              <Button onClick={() => void personal.reloadSession()}>重试</Button>
+            </EmptyContent>
+          </Empty>
         </main>
       );
     }
     return (
-      <main className={styles.auth} aria-label="正在加载">
-        <Skeleton style={{ width: 320, height: 180 }} />
+      <main
+        aria-label="正在加载"
+        className="grid min-h-dvh place-items-center bg-window px-4 py-8 text-foreground [background-image:radial-gradient(1200px_600px_at_50%_-10%,var(--surface-subtle),transparent_70%)]"
+      >
+        <Skeleton className="h-[180px] w-[320px] rounded-2xl" />
       </main>
     );
   }
@@ -70,10 +81,14 @@ function WorkspaceBody() {
 
 export default function Workspace() {
   return (
-    <PersonalProvider>
-      <WorkspaceProvider>
-        <WorkspaceBody />
-      </WorkspaceProvider>
-    </PersonalProvider>
+    <TooltipProvider>
+      <Toaster>
+        <PersonalProvider>
+          <WorkspaceProvider>
+            <WorkspaceBody />
+          </WorkspaceProvider>
+        </PersonalProvider>
+      </Toaster>
+    </TooltipProvider>
   );
 }

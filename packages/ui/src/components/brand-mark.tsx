@@ -1,12 +1,12 @@
 import type { SVGProps } from "react";
-import { cn } from "../utils";
+import { cn } from "@open-folio/ui/lib/utils";
 
-// OpenFolio 平面标志：按原图几何描成的矢量，外框取当前文字色，内侧面板为同色浅调。
 export type BrandMarkProps = Omit<SVGProps<SVGSVGElement>, "children"> & {
   size?: number;
-  /** 提供时作为图像朗读；省略时视为装饰。 */
+  /** Accessible image label when standalone; omit when decorative. */
   label?: string;
 };
+
 export function BrandMark({
   size = 24,
   label,
@@ -24,7 +24,7 @@ export function BrandMark({
       {...(label
         ? { role: "img", "aria-label": label }
         : { "aria-hidden": true })}
-      className={cn("of-ui-brand-mark", className)}
+      className={cn("block shrink-0 text-foreground", className)}
     >
       <path d="M222 365Q222 319 263 298L440 210Q479 190 522 201L1005 328Q1034 336 1034 366L1034 434Q1034 464 1005 457L454 324Q398 310 398 368L398 885Q398 943 454 927L771 834Q792 828 812 836L951 892Q997 911 950 927L513 1070Q472 1084 433 1063L263 973Q222 951 222 905Z" />
       <path
