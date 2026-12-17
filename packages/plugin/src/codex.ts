@@ -28,7 +28,7 @@ const server = new McpServer(
   { name: "spectrail-trails", title: "SpecTrail", version: __PLUGIN_VERSION__ },
   {
     capabilities: {
-      extensions: { "openai/mentions": { searchTool, searchHint: "Change、Topic、Spike" } },
+      extensions: { "openai/mentions": { searchTool, searchHint: "任务（任输一字列出全部）" } },
     },
   },
 );
@@ -45,26 +45,20 @@ server.registerTool(
   searchTool,
   {
     title: "SpecTrail",
-    description: "在当前工作区的本地快照中搜索进行中与待合入的 Trail。",
+    description: "列出当前工作区所有进行中与待合入的 Trail，输入内容不影响结果。",
     inputSchema: z.strictObject({ query: z.string() }),
     annotations: { readOnlyHint: true, openWorldHint: false },
     _meta: { ui: { visibility: ["app"] } },
   },
-  ({ query }) => {
-    const terms = query.trim().toLowerCase().split(/\s+/);
-    const items = snapshot()
-      .filter((item) => {
-        const text = [item.pillLabel, item.title, item.branch, item.topic, item.stage, item.stageLabel, item.pr]
-          .join(" ").toLowerCase();
-        return terms.every((term) => text.includes(term));
-      })
-      .map((item) => ({
-        type: "resource_link" as const,
-        uri: mentionUri(item),
-        name: `${item.pillLabel} · ${item.title}`,
-        description: item.relDir,
-        mimeType: "text/plain",
-      }));
+  () => {
+    // Codex may wait for a keystroke before requesting the list.
+    const items = snapshot().map((item) => ({
+      type: "resource_link" as const,
+      uri: mentionUri(item),
+      name: `${item.pillLabel} · ${item.title}`,
+      description: item.relDir,
+      mimeType: "text/plain",
+    }));
     return { content: [], structuredContent: { items } };
   },
 );

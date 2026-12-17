@@ -126,7 +126,7 @@ function writeCodexPlugin() {
   writeJson(join(pluginDir, ".codex-plugin", "plugin.json"), {
     name: PLUGIN_NAME,
     version: rootPkg.version,
-    description: "在输入框搜索并引用当前工作区的 SpecTrail 任务，在对话面板中同步和检查任务。",
+    description: "在输入框选择并引用当前工作区的 SpecTrail 任务，在对话面板中同步和检查任务。",
     interface: { displayName: "SpecTrail", logo: "./assets/logo.svg" },
     mcpServers: "./.mcp.json",
   });
