@@ -8,6 +8,7 @@ import {
   type CodeRepoState,
   type DocRepoState,
   type LoadedStore,
+  type PluginStatusSummary,
   type SpikeState,
   type StoredRecord,
   type SyncDocResult,
@@ -51,6 +52,8 @@ export interface StatusRenderInput {
   pendingMerge: PendingMergeItem[];
   autoMerged: string[];
   cleanupWorktrees: CleanupWorktreeItem[];
+  plugin: PluginStatusSummary | null;
+  pluginStatusLine?: string;
   showRecent: boolean;
   recentMerged?: RecentMergedItem[];
   focusRecord?: FocusRecord;
@@ -263,6 +266,8 @@ export function renderMissingWorkflowOutput(
   exists: boolean,
   errors: string[],
   actions: string[],
+  plugin: PluginStatusSummary | null = null,
+  pluginStatusLine?: string,
 ): CommandOutput {
   const label = exists ? "校验失败" : "缺失";
   const lines = [
@@ -270,6 +275,7 @@ export function renderMissingWorkflowOutput(
     "",
     `- 分支：\`${repoInfo.branch ?? "(detached)"}\`（${formatCodeStateLabel(repoInfo)}）`,
     `- 配置文件：\`${WORKFLOW_REL_PATH}\`（${label}）`,
+    ...(pluginStatusLine ? [`- 插件：${pluginStatusLine}`] : []),
     ...actions.map((a) => `- 待办：${a}`),
   ];
   return {
@@ -288,6 +294,7 @@ export function renderMissingWorkflowOutput(
       pendingMerge: [],
       autoMerged: [],
       cleanupWorktrees: [],
+      plugin,
       focus: null,
       actions,
     },
@@ -298,6 +305,8 @@ export function renderMissingDocOutput(
   repoInfo: CodeRepoInspection,
   workflow: WorkflowConfig,
   actions: string[],
+  plugin: PluginStatusSummary | null = null,
+  pluginStatusLine?: string,
 ): CommandOutput {
   const lines = [
     "# SpecTrail 状态",
@@ -305,6 +314,7 @@ export function renderMissingDocOutput(
     `- 分支：\`${repoInfo.branch ?? "(detached)"}\`（${formatCodeStateLabel(repoInfo)}）`,
     `- 文档仓：\`${DOCS_REL_DIR}\`（未初始化）`,
     `- 业务仓 Specs：\`${workflow.specsPath}\`（查看此目录了解当前业务仓现状）`,
+    ...(pluginStatusLine ? [`- 插件：${pluginStatusLine}`] : []),
     ...actions.map((a) => `- 待办：${a}`),
   ];
   return {
@@ -330,6 +340,7 @@ export function renderMissingDocOutput(
       pendingMerge: [],
       autoMerged: [],
       cleanupWorktrees: [],
+      plugin,
       focus: null,
       actions,
     },
@@ -345,6 +356,8 @@ export function renderStatusOutput(input: StatusRenderInput): CommandOutput {
     pendingMerge,
     autoMerged,
     cleanupWorktrees,
+    plugin,
+    pluginStatusLine,
     showRecent,
     recentMerged,
     focusRecord,
@@ -380,6 +393,9 @@ export function renderStatusOutput(input: StatusRenderInput): CommandOutput {
 
   if (autoMerged.length > 0) {
     lines.push(`- 已自动同步合入状态：${autoMerged.map((id) => `\`${id}\``).join("、")}`);
+  }
+  if (pluginStatusLine) {
+    lines.push(`- 插件：${pluginStatusLine}`);
   }
 
   if (showRecent) {
@@ -441,6 +457,7 @@ export function renderStatusOutput(input: StatusRenderInput): CommandOutput {
     pendingMerge: pendingMerge.map(({ id, pr, prState }) => ({ id, pr, prState })),
     autoMerged,
     cleanupWorktrees,
+    plugin,
     ...(showRecent
       ? {
           recentMerged: recentMerged ?? [],

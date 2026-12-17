@@ -284,6 +284,7 @@ $ cli status token-rotate --recent --json
   ],
   "autoMerged": [],
   "cleanupWorktrees": [],
+  "plugin": null,
   "recentMerged": [
     { "dir": "2026-12-12-fix-auth-2", "id": "fix-auth-2", "title": "修复 Token 刷新并发竞争", "topic": null },
     { "dir": "2026-12-10-fix-auth-1", "id": "fix-auth-1", "title": "补齐登录态失效兜底跳转", "topic": null },
@@ -308,6 +309,16 @@ $ cli status token-rotate --recent --json
   "actions": []
 }
 ```
+
+### `cli plugin`
+```bash
+# 管理本机用户级插件偏好（~/.config/spectrail/config.json）与多宿主（antigravity / codex / claude）安装更新，不触发文档仓同步
+cli plugin status [--json]
+cli plugin install [--hosts <a,b,c>] [--preferred-origin <origin>] [--cli-priority <p1,p2>] [--force] [--json]
+cli plugin disable [--json]
+cli plugin ignore-upstream <version> [--json]
+```
+- 详见 [SpecTrail 任务选择插件 Spec](./plugin/spec.md)。
 
 ### `cli init` / `cli version`
 ```bash

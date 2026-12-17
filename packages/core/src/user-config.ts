@@ -21,7 +21,7 @@ export interface InstalledPluginState {
 export interface UserPluginConfig {
   enabled: boolean;
   hosts: PluginHost[];
-  preferredOrigin: string;
+  preferredOrigin?: string;
   cliPriority?: string[];
   ignoredUpstreamVersion?: string;
   installed?: InstalledPluginState;
@@ -225,7 +225,10 @@ export function validateUserConfig(raw: unknown): { config: UserConfig | null; e
   if (p.enabled && hosts.length === 0) {
     return { config: null, error: "plugin.enabled 为 true 时，plugin.hosts 不能为空。" };
   }
-  if (!isValidOrigin(p.preferredOrigin)) {
+  if (p.enabled && !isValidOrigin(p.preferredOrigin)) {
+    return { config: null, error: "plugin.enabled 为 true 时，plugin.preferredOrigin 必须是非空标识符。" };
+  }
+  if (p.preferredOrigin !== undefined && !isValidOrigin(p.preferredOrigin)) {
     return { config: null, error: "plugin.preferredOrigin 必须是非空标识符。" };
   }
 
@@ -267,7 +270,7 @@ export function validateUserConfig(raw: unknown): { config: UserConfig | null; e
   const pluginCfg: UserPluginConfig = {
     enabled: p.enabled,
     hosts,
-    preferredOrigin: p.preferredOrigin,
+    ...(typeof p.preferredOrigin === "string" ? { preferredOrigin: p.preferredOrigin } : {}),
     ...(cliPriority && cliPriority.length > 0 ? { cliPriority } : {}),
     ...(ignoredUpstreamVersion ? { ignoredUpstreamVersion } : {}),
     ...(inst.value ? { installed: inst.value } : {}),

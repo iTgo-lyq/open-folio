@@ -1,6 +1,6 @@
 {
   "name": "open-folio",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "private": true,
   "type": "module",
   "packageManager": "pnpm@12.4.1",
@@ -8,7 +8,9 @@
     "build:skill": "node scripts/build-skill.mjs",
     "build:plugin": "node scripts/build-plugin.mjs",
     "build:plugin:codex": "node scripts/build-plugin.mjs --codex",
+    "build:plugin:claude": "node scripts/build-plugin.mjs --claude",
     "install:plugin:codex": "node scripts/build-plugin.mjs --codex --install",
+    "install:plugin:claude": "node scripts/build-plugin.mjs --claude --install",
     "install:plugin": "node scripts/build-plugin.mjs --install",
     "release:prepare": "node scripts/release-prepare.mjs",
     "dev:web": "pnpm --filter @open-folio/web dev",

@@ -10,11 +10,22 @@ const DIST_SKILLS_ROOT = join(ROOT, ".agents/skills");
 function walkMd(dir, out = []) {
   if (!existsSync(dir)) return out;
   for (const entry of readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
+    if (entry.isDirectory() && entry.name === "plugin") continue;
     const full = join(dir, entry.name);
     if (entry.isDirectory()) walkMd(full, out);
     else if (entry.name.endsWith(".md")) out.push(full);
   }
   return out;
+}
+
+function dirSizeBytes(dir) {
+  let total = 0;
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    const abs = join(dir, entry.name);
+    if (entry.isDirectory()) total += dirSizeBytes(abs);
+    else if (entry.isFile()) total += statSync(abs).size;
+  }
+  return total;
 }
 
 function listSkillDirs(root) {
@@ -82,9 +93,11 @@ if (distSkillNames.length > 0) {
     distGrandTok += distTok;
     distGrandFiles += distMd.length;
     const cliPath = join(distDir, "cli.mjs");
+    const pluginPath = join(distDir, "plugin");
     const cliInfo = existsSync(cliPath) ? ` | cli.mjs=${(statSync(cliPath).size / 1024).toFixed(1)} KB` : "";
+    const pluginInfo = existsSync(pluginPath) ? ` | plugin=${(dirSizeBytes(pluginPath) / 1024).toFixed(1)} KB` : "";
     console.log(
-      `${skillName.padEnd(28)} ${String(distTok).padStart(4)} tokens (${distMd.length} EN .md, ${zhLeftovers} .zh.md)${cliInfo}`,
+      `${skillName.padEnd(28)} ${String(distTok).padStart(4)} tokens (${distMd.length} EN .md, ${zhLeftovers} .zh.md)${cliInfo}${pluginInfo}`,
     );
   }
   console.log(`DIST TOTAL: ${distGrandTok} tokens (${distGrandFiles} English .md files across ${distSkillNames.length} skills)`);

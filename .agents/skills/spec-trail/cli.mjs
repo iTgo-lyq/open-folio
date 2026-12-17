@@ -669,11 +669,11 @@ function getCommitsInRange(repoRoot, range, options = {}) {
   for (const raw of res.stdout.split("")) {
     const trimmed = raw.trim();
     if (!trimmed) continue;
-    const sep = trimmed.indexOf("");
-    if (sep < 0) continue;
+    const sep2 = trimmed.indexOf("");
+    if (sep2 < 0) continue;
     commits.push({
-      sha: trimmed.slice(0, sep),
-      message: trimmed.slice(sep + 1)
+      sha: trimmed.slice(0, sep2),
+      message: trimmed.slice(sep2 + 1)
     });
   }
   return commits;
@@ -730,10 +730,8 @@ function sleepSync(ms) {
   const view = new Int32Array(buf);
   Atomics.wait(view, 0, 0, ms);
 }
-async function withDocLock(docDir, fn, waitMs = DEFAULT_WAIT_MS) {
-  const gitDir = join2(docDir, ".git");
-  const lockBase = existsSync2(gitDir) ? gitDir : docDir;
-  const lockDir = resolve(join2(lockBase, "spectrail.lock"));
+async function withDirLock(lockDirInput, fn, waitMs = DEFAULT_WAIT_MS, busyMessage = "目标目录正被另一进程占用（获取本地锁超时），请稍后重试。") {
+  const lockDir = resolve(lockDirInput);
   const held = activeLocks.get(lockDir);
   if (held) {
     held.depth += 1;
@@ -743,6 +741,7 @@ async function withDocLock(docDir, fn, waitMs = DEFAULT_WAIT_MS) {
       held.depth -= 1;
     }
   }
+  mkdirSync(resolve(lockDir, ".."), { recursive: true });
   const token = randomBytes(12).toString("hex");
   const deadline = Date.now() + waitMs;
   let acquired = false;
@@ -768,7 +767,7 @@ async function withDocLock(docDir, fn, waitMs = DEFAULT_WAIT_MS) {
         throw new SpecTrailError({
           code: "LOCK_TIMEOUT",
           retryable: true,
-          message: "文档仓 `.spectrail/docs` 正被另一进程占用（获取本地锁超时），请稍后重试。"
+          message: busyMessage
         });
       }
       sleepSync(RETRY_INTERVAL_MS);
@@ -786,6 +785,17 @@ async function withDocLock(docDir, fn, waitMs = DEFAULT_WAIT_MS) {
       }
     }
   }
+}
+async function withDocLock(docDir, fn, waitMs = DEFAULT_WAIT_MS) {
+  const gitDir = join2(docDir, ".git");
+  const lockBase = existsSync2(gitDir) ? gitDir : docDir;
+  const lockDir = resolve(join2(lockBase, "spectrail.lock"));
+  return withDirLock(
+    lockDir,
+    fn,
+    waitMs,
+    "文档仓 `.spectrail/docs` 正被另一进程占用（获取本地锁超时），请稍后重试。"
+  );
 }
 
 // packages/core/src/store.ts
@@ -1979,8 +1989,1022 @@ async function commitAndPushSingleArchiveMerge(docDir, docBranch, relJsonPath, e
   }
 }
 
-// packages/core/src/platform/github.ts
+// packages/core/src/user-config.ts
+import { existsSync as existsSync7, mkdirSync as mkdirSync3, readFileSync as readFileSync4, renameSync as renameSync2, rmSync as rmSync3, writeFileSync as writeFileSync3 } from "node:fs";
+import { homedir } from "node:os";
+import { dirname as dirname2, join as join7, posix, resolve as resolve2 } from "node:path";
+var PLUGIN_HOSTS = ["antigravity", "codex", "claude"];
+var DEFAULT_CLI_REL_PATH = ".agents/skills/spec-trail/cli.mjs";
+var UPSTREAM_ORIGIN = "upstream";
+var SEMVER_RE = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?(?:\+([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?$/;
+var HOST_SET = new Set(PLUGIN_HOSTS);
+function isValidOrigin(value) {
+  return typeof value === "string" && value.trim().length > 0 && !/\s/.test(value);
+}
+function isValidSemver(value) {
+  return typeof value === "string" && SEMVER_RE.test(value);
+}
+function parseSemver(version) {
+  const m = SEMVER_RE.exec(version);
+  if (!m) {
+    throw new SpecTrailError({
+      code: "INVALID_ARGS",
+      message: `非法 SemVer 版本号：${version}`
+    });
+  }
+  return {
+    major: Number(m[1]),
+    minor: Number(m[2]),
+    patch: Number(m[3]),
+    prerelease: m[4] ? m[4].split(".") : []
+  };
+}
+function compareSemver(a, b) {
+  const pa = parseSemver(a);
+  const pb = parseSemver(b);
+  for (const [x, y] of [
+    [pa.major, pb.major],
+    [pa.minor, pb.minor],
+    [pa.patch, pb.patch]
+  ]) {
+    if (x !== y) return x < y ? -1 : 1;
+  }
+  const aPre = pa.prerelease;
+  const bPre = pb.prerelease;
+  if (aPre.length === 0 && bPre.length === 0) return 0;
+  if (aPre.length === 0) return 1;
+  if (bPre.length === 0) return -1;
+  const len = Math.max(aPre.length, bPre.length);
+  for (let i = 0; i < len; i++) {
+    const ai = aPre[i];
+    const bi = bPre[i];
+    if (ai === void 0) return -1;
+    if (bi === void 0) return 1;
+    if (ai === bi) continue;
+    const aNum = /^\d+$/.test(ai);
+    const bNum = /^\d+$/.test(bi);
+    if (aNum && bNum) {
+      const na = Number(ai);
+      const nb = Number(bi);
+      if (na !== nb) return na < nb ? -1 : 1;
+    } else if (aNum !== bNum) {
+      return aNum ? -1 : 1;
+    } else {
+      return ai < bi ? -1 : 1;
+    }
+  }
+  return 0;
+}
+function normalizeSafeRelativePath(value) {
+  return posix.normalize(value.trim().replaceAll("\\", "/"));
+}
+function parsePluginHostList(values, label = "hosts") {
+  if (!Array.isArray(values)) {
+    throw new SpecTrailError({
+      code: "INVALID_ARGS",
+      message: `${label} 必须是字符串数组。`
+    });
+  }
+  const out = [];
+  const seen = /* @__PURE__ */ new Set();
+  for (const item of values) {
+    if (typeof item !== "string" || !HOST_SET.has(item.trim())) {
+      throw new SpecTrailError({
+        code: "INVALID_ARGS",
+        message: `不支持的宿主：${String(item)}（可选：${PLUGIN_HOSTS.join(", ")}）`
+      });
+    }
+    const host = item.trim();
+    if (!seen.has(host)) {
+      seen.add(host);
+      out.push(host);
+    }
+  }
+  return out;
+}
+function getUserConfigPath(overridePath) {
+  if (overridePath && overridePath.trim()) {
+    return resolve2(overridePath.trim());
+  }
+  const envPath = process.env.SPECTRAIL_CONFIG?.trim();
+  if (envPath) {
+    return resolve2(envPath);
+  }
+  const xdg = process.env.XDG_CONFIG_HOME?.trim();
+  const base = xdg ? resolve2(xdg) : join7(homedir(), ".config");
+  return join7(base, "spectrail", "config.json");
+}
+function getUserPluginLockDir(configPath) {
+  return join7(dirname2(getUserConfigPath(configPath)), ".plugin.lock");
+}
+function validateInstalledState(raw) {
+  if (raw === void 0) return {};
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    return { error: "plugin.installed 必须是对象。" };
+  }
+  const obj = raw;
+  if (!isValidOrigin(obj.origin)) return { error: "plugin.installed.origin 必须是非空标识符。" };
+  if (!isValidSemver(obj.version)) return { error: "plugin.installed.version 必须是合法 SemVer。" };
+  if (!isValidSemver(obj.upstreamBaseVersion)) {
+    return { error: "plugin.installed.upstreamBaseVersion 必须是合法 SemVer。" };
+  }
+  if (!Array.isArray(obj.hosts)) return { error: "plugin.installed.hosts 必须是宿主数组。" };
+  let hosts;
+  try {
+    hosts = parsePluginHostList(obj.hosts, "plugin.installed.hosts");
+  } catch (err) {
+    return { error: err.message };
+  }
+  if (typeof obj.updatedAt !== "string" || !obj.updatedAt.trim()) {
+    return { error: "plugin.installed.updatedAt 必须是非空时间字符串。" };
+  }
+  return {
+    value: {
+      origin: obj.origin,
+      version: obj.version,
+      upstreamBaseVersion: obj.upstreamBaseVersion,
+      hosts,
+      updatedAt: obj.updatedAt
+    }
+  };
+}
+function validateUserConfig(raw) {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    return { config: null, error: "配置文件根节点必须是 JSON 对象。" };
+  }
+  const obj = raw;
+  if (obj.schemaVersion !== 1) {
+    return { config: null, error: `不支持的 schemaVersion：${String(obj.schemaVersion)}（期望 1）。` };
+  }
+  if (obj.plugin === void 0) {
+    return { config: { schemaVersion: 1 }, error: null };
+  }
+  if (!obj.plugin || typeof obj.plugin !== "object" || Array.isArray(obj.plugin)) {
+    return { config: null, error: "plugin 字段必须是对象。" };
+  }
+  const p = obj.plugin;
+  if (typeof p.enabled !== "boolean") {
+    return { config: null, error: "plugin.enabled 必须是布尔值。" };
+  }
+  if (!Array.isArray(p.hosts)) {
+    return { config: null, error: "plugin.hosts 必须是数组。" };
+  }
+  let hosts;
+  try {
+    hosts = parsePluginHostList(p.hosts, "plugin.hosts");
+  } catch (err) {
+    return { config: null, error: err.message };
+  }
+  if (p.enabled && hosts.length === 0) {
+    return { config: null, error: "plugin.enabled 为 true 时，plugin.hosts 不能为空。" };
+  }
+  if (p.enabled && !isValidOrigin(p.preferredOrigin)) {
+    return { config: null, error: "plugin.enabled 为 true 时，plugin.preferredOrigin 必须是非空标识符。" };
+  }
+  if (p.preferredOrigin !== void 0 && !isValidOrigin(p.preferredOrigin)) {
+    return { config: null, error: "plugin.preferredOrigin 必须是非空标识符。" };
+  }
+  let cliPriority;
+  if (p.cliPriority !== void 0) {
+    if (!Array.isArray(p.cliPriority)) {
+      return { config: null, error: "plugin.cliPriority 必须是相对路径字符串数组。" };
+    }
+    const seen = /* @__PURE__ */ new Set();
+    cliPriority = [];
+    for (const item of p.cliPriority) {
+      if (!isSafeRelativePath(item)) {
+        return { config: null, error: `plugin.cliPriority 含非法路径：${String(item)}` };
+      }
+      const norm = normalizeSafeRelativePath(item);
+      if (!seen.has(norm)) {
+        seen.add(norm);
+        cliPriority.push(norm);
+      }
+    }
+  }
+  let ignoredUpstreamVersion;
+  if (p.ignoredUpstreamVersion !== void 0) {
+    if (!isValidSemver(p.ignoredUpstreamVersion)) {
+      return {
+        config: null,
+        error: `plugin.ignoredUpstreamVersion 必须是合法 SemVer：${String(p.ignoredUpstreamVersion)}`
+      };
+    }
+    ignoredUpstreamVersion = p.ignoredUpstreamVersion;
+  }
+  const inst = validateInstalledState(p.installed);
+  if (inst.error) {
+    return { config: null, error: inst.error };
+  }
+  const pluginCfg = {
+    enabled: p.enabled,
+    hosts,
+    ...typeof p.preferredOrigin === "string" ? { preferredOrigin: p.preferredOrigin } : {},
+    ...cliPriority && cliPriority.length > 0 ? { cliPriority } : {},
+    ...ignoredUpstreamVersion ? { ignoredUpstreamVersion } : {},
+    ...inst.value ? { installed: inst.value } : {}
+  };
+  return {
+    config: {
+      schemaVersion: 1,
+      plugin: pluginCfg
+    },
+    error: null
+  };
+}
+function readUserConfig(overridePath) {
+  const path = getUserConfigPath(overridePath);
+  if (!existsSync7(path)) {
+    return { exists: false, path, config: null, error: null };
+  }
+  let parsed;
+  try {
+    parsed = JSON.parse(readFileSync4(path, "utf8"));
+  } catch (err) {
+    return {
+      exists: true,
+      path,
+      config: null,
+      error: `JSON 解析失败：${err.message}`
+    };
+  }
+  const { config, error } = validateUserConfig(parsed);
+  return { exists: true, path, config, error };
+}
+function writeUserConfig(config, overridePath) {
+  const { config: validated, error } = validateUserConfig(config);
+  if (!validated || error) {
+    throw new SpecTrailError({
+      code: "CONFIG_ERROR",
+      message: `无法写入用户配置：${error ?? "配置校验失败"}`
+    });
+  }
+  const path = getUserConfigPath(overridePath);
+  mkdirSync3(dirname2(path), { recursive: true });
+  const tmp = `${path}.${process.pid}.${Date.now()}.tmp`;
+  let renamed = false;
+  try {
+    writeFileSync3(tmp, `${JSON.stringify(validated, null, 2)}
+`, "utf8");
+    renameSync2(tmp, path);
+    renamed = true;
+  } finally {
+    if (!renamed) rmSync3(tmp, { force: true });
+  }
+  return path;
+}
+
+// packages/core/src/plugin-install.ts
 import { execFileSync as execFileSync2 } from "node:child_process";
+import { existsSync as existsSync8, mkdirSync as mkdirSync4, readFileSync as readFileSync5, renameSync as renameSync3, rmSync as rmSync4, writeFileSync as writeFileSync4 } from "node:fs";
+import { homedir as homedir2 } from "node:os";
+import { dirname as dirname3, join as join8, resolve as resolve3 } from "node:path";
+var PLUGIN_NAME = "spectrail-trails";
+var CODEX_MARKETPLACE_NAME = "spectrail-local";
+var DEFAULT_CODEX_ENV_VARS = [
+  "CODEX_HOME",
+  "XDG_CONFIG_HOME",
+  "SPECTRAIL_CONFIG",
+  "HTTP_PROXY",
+  "HTTPS_PROXY",
+  "NO_PROXY",
+  "http_proxy",
+  "https_proxy",
+  "no_proxy"
+];
+function dedupeCliPriority(items) {
+  const out = [];
+  const seen = /* @__PURE__ */ new Set();
+  if (Array.isArray(items)) {
+    for (const item of items) {
+      if (!isSafeRelativePath(item)) {
+        throw new SpecTrailError({
+          code: "CONFIG_ERROR",
+          message: `插件 meta.json 的 cliPriority 含非法路径：${String(item)}`
+        });
+      }
+      const norm = normalizeSafeRelativePath(item);
+      if (!seen.has(norm)) {
+        seen.add(norm);
+        out.push(norm);
+      }
+    }
+  }
+  if (!seen.has(DEFAULT_CLI_REL_PATH)) {
+    out.push(DEFAULT_CLI_REL_PATH);
+  }
+  return out;
+}
+function validatePluginMeta(raw) {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    return { meta: null, error: "meta.json 必须是 JSON 对象。" };
+  }
+  const obj = raw;
+  if (obj.schemaVersion !== 1) {
+    return { meta: null, error: `不支持的插件 meta schemaVersion：${String(obj.schemaVersion)}` };
+  }
+  if (typeof obj.name !== "string" || !obj.name.trim()) {
+    return { meta: null, error: "插件 meta.name 必须是非空字符串。" };
+  }
+  if (!isValidOrigin(obj.origin)) {
+    return { meta: null, error: "插件 meta.origin 必须是非空标识符。" };
+  }
+  if (!isValidSemver(obj.version)) {
+    return { meta: null, error: `插件 meta.version 必须是合法 SemVer：${String(obj.version)}` };
+  }
+  if (!isValidSemver(obj.upstreamBaseVersion)) {
+    return {
+      meta: null,
+      error: `插件 meta.upstreamBaseVersion 必须是合法 SemVer：${String(obj.upstreamBaseVersion)}`
+    };
+  }
+  let cliPriority;
+  try {
+    cliPriority = dedupeCliPriority(obj.cliPriority);
+  } catch (err) {
+    return { meta: null, error: err.message };
+  }
+  const extraCodexEnvVars = [];
+  if (obj.extraCodexEnvVars !== void 0) {
+    if (!Array.isArray(obj.extraCodexEnvVars)) {
+      return { meta: null, error: "插件 meta.extraCodexEnvVars 必须是字符串数组。" };
+    }
+    const seen = /* @__PURE__ */ new Set();
+    for (const v of obj.extraCodexEnvVars) {
+      if (typeof v !== "string" || !/^[A-Za-z_][A-Za-z0-9_]*$/.test(v)) {
+        return { meta: null, error: `插件 meta.extraCodexEnvVars 含非法环境变量名：${String(v)}` };
+      }
+      if (!seen.has(v)) {
+        seen.add(v);
+        extraCodexEnvVars.push(v);
+      }
+    }
+  }
+  return {
+    meta: {
+      schemaVersion: 1,
+      name: obj.name.trim(),
+      origin: obj.origin,
+      version: obj.version,
+      upstreamBaseVersion: obj.upstreamBaseVersion,
+      cliPriority,
+      extraCodexEnvVars
+    },
+    error: null
+  };
+}
+function readPluginMeta(filePath) {
+  if (!existsSync8(filePath)) {
+    return { exists: false, meta: null, error: null };
+  }
+  try {
+    const parsed = JSON.parse(readFileSync5(filePath, "utf8"));
+    const { meta, error } = validatePluginMeta(parsed);
+    return { exists: true, meta, error };
+  } catch (err) {
+    return { exists: true, meta: null, error: `读取 ${filePath} 失败：${err.message}` };
+  }
+}
+function getHostInstallDir(host, homeDir = homedir2()) {
+  const home = resolve3(homeDir);
+  if (host === "antigravity") {
+    return join8(home, ".gemini", "config", "plugins", PLUGIN_NAME);
+  }
+  if (host === "codex") {
+    return join8(home, ".local", "share", PLUGIN_NAME, "codex");
+  }
+  return join8(home, ".local", "share", PLUGIN_NAME, "claude");
+}
+function getHostMetaPath(host, homeDir = homedir2()) {
+  const dir = getHostInstallDir(host, homeDir);
+  if (host === "codex") {
+    return join8(dir, "plugins", PLUGIN_NAME, "dist", "meta.json");
+  }
+  return join8(dir, "dist", "meta.json");
+}
+function writeJsonFile(filePath, value) {
+  mkdirSync4(dirname3(filePath), { recursive: true });
+  writeFileSync4(filePath, `${JSON.stringify(value, null, 2)}
+`, "utf8");
+}
+function copyFileContent(src, dst) {
+  mkdirSync4(dirname3(dst), { recursive: true });
+  writeFileSync4(dst, readFileSync5(src));
+}
+function swapIntoPlace(stagedDir, targetDir) {
+  mkdirSync4(dirname3(targetDir), { recursive: true });
+  const backupDir = `${targetDir}.old-${process.pid}-${Date.now()}`;
+  const hadOld = existsSync8(targetDir);
+  if (hadOld) renameSync3(targetDir, backupDir);
+  try {
+    renameSync3(stagedDir, targetDir);
+    if (hadOld) rmSync4(backupDir, { recursive: true, force: true });
+  } catch (err) {
+    if (hadOld && existsSync8(backupDir) && !existsSync8(targetDir)) {
+      renameSync3(backupDir, targetDir);
+    }
+    throw err;
+  }
+}
+function requireBundleFile(bundleDir, rel) {
+  const abs = join8(bundleDir, rel);
+  if (!existsSync8(abs)) {
+    throw new SpecTrailError({
+      code: "NOT_FOUND",
+      message: `内置插件包缺少必要文件：${rel}`
+    });
+  }
+  return abs;
+}
+function defaultRunCodexRegister(installDir) {
+  try {
+    execFileSync2("codex", ["plugin", "marketplace", "add", installDir], {
+      stdio: "pipe",
+      timeout: 15e3
+    });
+    execFileSync2("codex", ["plugin", "add", `${PLUGIN_NAME}@${CODEX_MARKETPLACE_NAME}`], {
+      stdio: "pipe",
+      timeout: 15e3
+    });
+    return { ok: true };
+  } catch (err) {
+    const e = err;
+    const reason = e.code === "ENOENT" ? "未找到 codex 命令" : (typeof e.stderr === "string" ? e.stderr : e.stderr?.toString("utf8") || e.message || "注册失败").trim();
+    return {
+      ok: false,
+      warning: `Codex 插件文件已更新到 ${installDir}，但自动执行 codex 注册失败（${reason}）；请手动运行：codex plugin marketplace add "${installDir}" && codex plugin add ${PLUGIN_NAME}@${CODEX_MARKETPLACE_NAME}`
+    };
+  }
+}
+function mergeClaudeMcpConfig(homeDir, serverAbsPath) {
+  const claudeConfigPath = join8(resolve3(homeDir), ".claude.json");
+  let data = {};
+  if (existsSync8(claudeConfigPath)) {
+    let parsed;
+    try {
+      parsed = JSON.parse(readFileSync5(claudeConfigPath, "utf8"));
+    } catch (err) {
+      throw new SpecTrailError({
+        code: "CONFIG_ERROR",
+        message: `无法解析 ${claudeConfigPath}（已拒绝覆盖，请先修复 JSON 格式）：${err.message}`
+      });
+    }
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      throw new SpecTrailError({
+        code: "CONFIG_ERROR",
+        message: `${claudeConfigPath} 根节点不是 JSON 对象（已拒绝覆盖）。`
+      });
+    }
+    data = { ...parsed };
+  }
+  const existingServers = data.mcpServers;
+  if (existingServers !== void 0 && (!existingServers || typeof existingServers !== "object" || Array.isArray(existingServers))) {
+    throw new SpecTrailError({
+      code: "CONFIG_ERROR",
+      message: `${claudeConfigPath} 的 mcpServers 字段不是对象（已拒绝覆盖）。`
+    });
+  }
+  data.mcpServers = {
+    ...existingServers,
+    spectrail: {
+      type: "stdio",
+      command: "node",
+      args: [serverAbsPath, "--host", "claude"],
+      env: {}
+    }
+  };
+  mkdirSync4(dirname3(claudeConfigPath), { recursive: true });
+  const tmp = `${claudeConfigPath}.${process.pid}.${Date.now()}.tmp`;
+  let renamed = false;
+  try {
+    writeFileSync4(tmp, `${JSON.stringify(data, null, 2)}
+`, "utf8");
+    renameSync3(tmp, claudeConfigPath);
+    renamed = true;
+  } finally {
+    if (!renamed) rmSync4(tmp, { force: true });
+  }
+}
+function installSingleHost(bundleDir, meta, host, options) {
+  const homeDir = options.homeDir ?? homedir2();
+  const targetDir = getHostInstallDir(host, homeDir);
+  const stageDir = join8(dirname3(targetDir), `.${PLUGIN_NAME}.${host}.tmp-${process.pid}-${Date.now()}`);
+  const warnings = [];
+  mkdirSync4(stageDir, { recursive: true });
+  try {
+    if (host === "antigravity") {
+      mkdirSync4(join8(stageDir, "dist"), { recursive: true });
+      mkdirSync4(join8(stageDir, "assets"), { recursive: true });
+      mkdirSync4(join8(stageDir, "rules"), { recursive: true });
+      copyFileContent(requireBundleFile(bundleDir, "server.mjs"), join8(stageDir, "dist", "server.mjs"));
+      copyFileContent(requireBundleFile(bundleDir, "hook.mjs"), join8(stageDir, "dist", "hook.mjs"));
+      copyFileContent(requireBundleFile(bundleDir, "ui.html"), join8(stageDir, "dist", "ui.html"));
+      copyFileContent(requireBundleFile(bundleDir, "logo.svg"), join8(stageDir, "assets", "logo.svg"));
+      copyFileContent(requireBundleFile(bundleDir, "AGENTS.md"), join8(stageDir, "rules", "AGENTS.md"));
+      copyFileContent(requireBundleFile(bundleDir, "README.md"), join8(stageDir, "README.md"));
+      writeJsonFile(join8(stageDir, "dist", "meta.json"), meta);
+      writeJsonFile(join8(stageDir, "plugin.json"), {
+        name: meta.name,
+        displayName: "SpecTrail",
+        version: meta.version,
+        description: "通过右侧 SpecTrail 辅助面板或对话中 @SpecTrail 同步并展示当前仓库进行中与待合入的 SpecTrail（Change / Topic / Spike），支持手动与可见自动刷新、一键确认现状及单选附加为上下文芯片。",
+        logo: "assets/logo.svg",
+        suggestedPrompts: [
+          "@SpecTrail",
+          "@SpecTrail 看看当前进行中的任务",
+          "@SpecTrail 检查当前活跃 Change 与待合入项"
+        ]
+      });
+      writeJsonFile(join8(stageDir, "mcp_config.json"), {
+        mcpServers: {
+          trails: {
+            command: "node",
+            args: ["${PLUGIN_ROOT}/dist/server.mjs", "--host", "antigravity"],
+            tools: {
+              show_active_trails: { eager: true }
+            }
+          }
+        }
+      });
+      writeJsonFile(join8(stageDir, "hooks.json"), {
+        "spectrail-fast-trigger": {
+          SessionStart: [{ type: "command", command: "node ./dist/hook.mjs", timeout: 5 }],
+          PreInvocation: [{ type: "command", command: "node ./dist/hook.mjs", timeout: 5 }],
+          PostInvocation: [{ type: "command", command: "node ./dist/hook.mjs", timeout: 5 }]
+        }
+      });
+      swapIntoPlace(stageDir, targetDir);
+      return { host, installDir: targetDir, warnings };
+    }
+    if (host === "codex") {
+      const pluginDir = join8(stageDir, "plugins", PLUGIN_NAME);
+      mkdirSync4(join8(pluginDir, "dist"), { recursive: true });
+      mkdirSync4(join8(pluginDir, "assets"), { recursive: true });
+      mkdirSync4(join8(pluginDir, ".codex-plugin"), { recursive: true });
+      mkdirSync4(join8(stageDir, ".agents", "plugins"), { recursive: true });
+      copyFileContent(requireBundleFile(bundleDir, "server.mjs"), join8(pluginDir, "dist", "server.mjs"));
+      copyFileContent(requireBundleFile(bundleDir, "ui.html"), join8(pluginDir, "dist", "ui.html"));
+      copyFileContent(requireBundleFile(bundleDir, "logo.svg"), join8(pluginDir, "assets", "logo.svg"));
+      copyFileContent(requireBundleFile(bundleDir, "CODEX.md"), join8(pluginDir, "README.md"));
+      writeJsonFile(join8(pluginDir, "dist", "meta.json"), meta);
+      writeJsonFile(join8(stageDir, ".agents", "plugins", "marketplace.json"), {
+        name: CODEX_MARKETPLACE_NAME,
+        plugins: [
+          {
+            name: PLUGIN_NAME,
+            source: { source: "local", path: `./plugins/${PLUGIN_NAME}` },
+            category: "Productivity"
+          }
+        ]
+      });
+      writeJsonFile(join8(pluginDir, ".codex-plugin", "plugin.json"), {
+        name: PLUGIN_NAME,
+        version: meta.version,
+        description: "在输入框选择并引用当前工作区的 SpecTrail 任务，在对话面板中同步和检查任务。",
+        interface: { displayName: "SpecTrail", logo: "./assets/logo.svg" },
+        mcpServers: "./.mcp.json"
+      });
+      const envVars = [.../* @__PURE__ */ new Set([...DEFAULT_CODEX_ENV_VARS, ...meta.extraCodexEnvVars])];
+      const finalServerPath2 = join8(targetDir, "plugins", PLUGIN_NAME, "dist", "server.mjs");
+      writeJsonFile(join8(pluginDir, ".mcp.json"), {
+        mcpServers: {
+          spectrail: {
+            command: "node",
+            args: [finalServerPath2, "--host", "codex"],
+            env_vars: envVars
+          }
+        }
+      });
+      swapIntoPlace(stageDir, targetDir);
+      const runner = options.runCodexRegister ?? defaultRunCodexRegister;
+      const reg = runner(targetDir);
+      if (!reg.ok && reg.warning) warnings.push(reg.warning);
+      return { host, installDir: targetDir, warnings };
+    }
+    mkdirSync4(join8(stageDir, "dist"), { recursive: true });
+    copyFileContent(requireBundleFile(bundleDir, "server.mjs"), join8(stageDir, "dist", "server.mjs"));
+    writeJsonFile(join8(stageDir, "dist", "meta.json"), meta);
+    const finalServerPath = join8(targetDir, "dist", "server.mjs");
+    mergeClaudeMcpConfig(homeDir, finalServerPath);
+    swapIntoPlace(stageDir, targetDir);
+    return { host, installDir: targetDir, warnings };
+  } catch (err) {
+    rmSync4(stageDir, { recursive: true, force: true });
+    throw err;
+  }
+}
+function installBundledPluginToHosts(bundleDir, meta, hosts, options = {}) {
+  const results = [];
+  for (const host of hosts) {
+    results.push(installSingleHost(bundleDir, meta, host, options));
+  }
+  return results;
+}
+function isHostInstallAligned(host, expected, homeDir) {
+  const res = readPluginMeta(getHostMetaPath(host, homeDir));
+  return Boolean(res.exists && res.meta && res.meta.origin === expected.origin && res.meta.version === expected.version);
+}
+function shouldAutoUpdatePreferred(repoMeta, pluginCfg, homeDir) {
+  const installed = pluginCfg.installed;
+  if (!installed) return true;
+  if (installed.origin === repoMeta.origin) {
+    const cmp = compareSemver(repoMeta.version, installed.version);
+    if (cmp > 0) return true;
+    if (cmp === 0) {
+      return pluginCfg.hosts.some((h) => !isHostInstallAligned(h, repoMeta, homeDir));
+    }
+    return false;
+  }
+  return compareSemver(repoMeta.upstreamBaseVersion, installed.upstreamBaseVersion) >= 0;
+}
+async function reconcilePluginStatus(options) {
+  const configPath = getUserConfigPath(options.configPath);
+  const homeDir = options.homeDir ?? homedir2();
+  const actions = [];
+  if (!options.bundleDir) {
+    return { summary: null, actions };
+  }
+  const metaRes = readPluginMeta(join8(options.bundleDir, "meta.json"));
+  if (!metaRes.exists || !metaRes.meta) {
+    if (metaRes.error) {
+      actions.push(`当前仓库内置插件元信息异常（${metaRes.error}），已跳过插件检查。`);
+      return {
+        summary: { state: "config-error", configPath, error: metaRes.error },
+        actions
+      };
+    }
+    return { summary: null, actions };
+  }
+  const repoMeta = metaRes.meta;
+  const available = {
+    origin: repoMeta.origin,
+    version: repoMeta.version,
+    upstreamBaseVersion: repoMeta.upstreamBaseVersion
+  };
+  const cfgRes = readUserConfig(configPath);
+  if (cfgRes.error) {
+    actions.push(`用户级插件配置异常（${configPath}：${cfgRes.error}），请先手动修复。`);
+    return {
+      summary: { state: "config-error", configPath, available, error: cfgRes.error },
+      actions
+    };
+  }
+  const pluginCfg = cfgRes.config?.plugin;
+  if (!pluginCfg) {
+    actions.push(
+      `尚未配置本机 SpecTrail 插件偏好（不会自动探测宿主）：请先询问用户是否需要安装插件及支持哪些宿主（${PLUGIN_HOSTS.join(" / ")}）；同意后运行 \`cli plugin install --hosts <列表>\`，不需要则运行 \`cli plugin disable\`。`
+    );
+    return {
+      summary: { state: "unconfigured", configPath, available },
+      actions
+    };
+  }
+  if (!pluginCfg.enabled) {
+    return {
+      summary: {
+        state: "disabled",
+        configPath,
+        available,
+        preferredOrigin: pluginCfg.preferredOrigin,
+        installed: pluginCfg.installed
+      },
+      actions
+    };
+  }
+  if (repoMeta.origin === pluginCfg.preferredOrigin) {
+    if (!shouldAutoUpdatePreferred(repoMeta, pluginCfg, homeDir)) {
+      return {
+        summary: {
+          state: "up-to-date",
+          configPath,
+          available,
+          preferredOrigin: pluginCfg.preferredOrigin,
+          installed: pluginCfg.installed,
+          ignoredUpstreamVersion: pluginCfg.ignoredUpstreamVersion
+        },
+        actions
+      };
+    }
+    try {
+      return await withDirLock(
+        getUserPluginLockDir(configPath),
+        () => {
+          const lockedCfgRes = readUserConfig(configPath);
+          if (lockedCfgRes.error || !lockedCfgRes.config?.plugin?.enabled) {
+            return {
+              summary: {
+                state: lockedCfgRes.error ? "config-error" : "disabled",
+                configPath,
+                available,
+                error: lockedCfgRes.error ?? void 0
+              },
+              actions
+            };
+          }
+          const latestCfg = lockedCfgRes.config.plugin;
+          if (repoMeta.origin !== latestCfg.preferredOrigin || !shouldAutoUpdatePreferred(repoMeta, latestCfg, homeDir)) {
+            return {
+              summary: {
+                state: "up-to-date",
+                configPath,
+                available,
+                preferredOrigin: latestCfg.preferredOrigin,
+                installed: latestCfg.installed,
+                ignoredUpstreamVersion: latestCfg.ignoredUpstreamVersion
+              },
+              actions
+            };
+          }
+          const results = installBundledPluginToHosts(options.bundleDir, repoMeta, latestCfg.hosts, {
+            homeDir,
+            runCodexRegister: options.runCodexRegister
+          });
+          const warnings = results.flatMap((r) => r.warnings);
+          const nextInstalled = {
+            origin: repoMeta.origin,
+            version: repoMeta.version,
+            upstreamBaseVersion: repoMeta.upstreamBaseVersion,
+            hosts: [...latestCfg.hosts],
+            updatedAt: (/* @__PURE__ */ new Date()).toISOString()
+          };
+          const nextPlugin = {
+            enabled: true,
+            hosts: [...latestCfg.hosts],
+            preferredOrigin: latestCfg.preferredOrigin,
+            ...latestCfg.cliPriority ? { cliPriority: latestCfg.cliPriority } : {},
+            installed: nextInstalled
+            // Clear ignoredUpstreamVersion whenever an install/update succeeds.
+          };
+          writeUserConfig({ schemaVersion: 1, plugin: nextPlugin }, configPath);
+          for (const w of warnings) actions.push(w);
+          return {
+            summary: {
+              state: "auto-updated",
+              configPath,
+              available,
+              preferredOrigin: nextPlugin.preferredOrigin,
+              installed: nextInstalled,
+              ...warnings.length > 0 ? { warnings } : {}
+            },
+            statusLine: `已自动更新 ${repoMeta.origin}@${repoMeta.version}（宿主：${latestCfg.hosts.join(", ")}；如需立即生效请在宿主重载插件）`,
+            actions
+          };
+        },
+        5e3,
+        "本机 SpecTrail 插件配置正被另一进程更新（获取锁超时），请稍后重试。"
+      );
+    } catch (err) {
+      const msg = err.message || String(err);
+      actions.push(`SpecTrail 插件自动更新失败（${msg}），可修复后运行 \`cli plugin install\` 重试。`);
+      return {
+        summary: {
+          state: "auto-update-failed",
+          configPath,
+          available,
+          preferredOrigin: pluginCfg.preferredOrigin,
+          installed: pluginCfg.installed,
+          ignoredUpstreamVersion: pluginCfg.ignoredUpstreamVersion,
+          error: msg
+        },
+        actions
+      };
+    }
+  }
+  const installed = pluginCfg.installed;
+  if (repoMeta.origin === UPSTREAM_ORIGIN && installed && compareSemver(repoMeta.version, installed.upstreamBaseVersion) > 0) {
+    if (pluginCfg.ignoredUpstreamVersion && compareSemver(repoMeta.version, pluginCfg.ignoredUpstreamVersion) <= 0) {
+      return {
+        summary: {
+          state: "upstream-ignored",
+          configPath,
+          available,
+          preferredOrigin: pluginCfg.preferredOrigin,
+          installed,
+          ignoredUpstreamVersion: pluginCfg.ignoredUpstreamVersion
+        },
+        actions
+      };
+    }
+    actions.push(
+      `当前仓库上游插件版本为 \`${repoMeta.version}\`，高于已装偏好源 \`${installed.origin}@${installed.version}\` 所基于的上游版本 \`${installed.upstreamBaseVersion}\`：请询问用户是否更新（同步下游后更新、运行 \`cli plugin install --force\` 临时切到当前上游版本，或运行 \`cli plugin ignore-upstream ${repoMeta.version}\` 忽略此版本提醒）。`
+    );
+    return {
+      summary: {
+        state: "upstream-ahead",
+        configPath,
+        available,
+        preferredOrigin: pluginCfg.preferredOrigin,
+        installed,
+        ignoredUpstreamVersion: pluginCfg.ignoredUpstreamVersion
+      },
+      actions
+    };
+  }
+  return {
+    summary: {
+      state: "non-preferred",
+      configPath,
+      available,
+      preferredOrigin: pluginCfg.preferredOrigin,
+      installed,
+      ignoredUpstreamVersion: pluginCfg.ignoredUpstreamVersion
+    },
+    actions
+  };
+}
+async function installPluginCommandAction(input) {
+  if (!input.bundleDir) {
+    throw new SpecTrailError({
+      code: "NOT_FOUND",
+      message: "当前仓库未包含内置插件包（缺少 `.agents/skills/spec-trail/plugin/meta.json`），无法安装。"
+    });
+  }
+  const metaRes = readPluginMeta(join8(input.bundleDir, "meta.json"));
+  if (!metaRes.exists || !metaRes.meta) {
+    throw new SpecTrailError({
+      code: metaRes.exists ? "CONFIG_ERROR" : "NOT_FOUND",
+      message: metaRes.error || "当前仓库缺少 `.agents/skills/spec-trail/plugin/meta.json`。"
+    });
+  }
+  const repoMeta = metaRes.meta;
+  const configPath = getUserConfigPath(input.configPath);
+  const homeDir = input.homeDir ?? homedir2();
+  return withDirLock(
+    getUserPluginLockDir(configPath),
+    () => {
+      const cfgRes = readUserConfig(configPath);
+      if (cfgRes.error) {
+        throw new SpecTrailError({
+          code: "CONFIG_ERROR",
+          message: `用户级插件配置损坏（${configPath}）：${cfgRes.error}`
+        });
+      }
+      const existing = cfgRes.config?.plugin;
+      const hosts = input.hosts && input.hosts.length > 0 ? parsePluginHostList(input.hosts) : existing?.hosts ?? [];
+      if (hosts.length === 0) {
+        throw new SpecTrailError({
+          code: "INVALID_ARGS",
+          message: `请通过 --hosts 明确指定要安装的宿主（可选：${PLUGIN_HOSTS.join(", ")}），CLI 不会自动探测宿主。`
+        });
+      }
+      if (input.preferredOrigin !== void 0 && !isValidOrigin(input.preferredOrigin)) {
+        throw new SpecTrailError({
+          code: "INVALID_ARGS",
+          message: `非法 --preferred-origin：${input.preferredOrigin}`
+        });
+      }
+      const nextPreferred = input.preferredOrigin ?? existing?.preferredOrigin ?? repoMeta.origin;
+      if (existing?.enabled && existing.preferredOrigin && repoMeta.origin !== nextPreferred && !input.force) {
+        throw new SpecTrailError({
+          code: "GATE_FAILED",
+          message: `当前偏好源为 \`${existing.preferredOrigin}\`，与本仓库插件源 \`${repoMeta.origin}\` 不一致。如需临时覆盖安装请加 \`--force\`，或同时传 \`--preferred-origin ${repoMeta.origin}\` 切换偏好源。`
+        });
+      }
+      let nextCliPriority = existing?.cliPriority;
+      if (input.cliPriority !== void 0) {
+        const cleaned = [];
+        const seen = /* @__PURE__ */ new Set();
+        for (const p of input.cliPriority) {
+          if (!isSafeRelativePath(p)) {
+            throw new SpecTrailError({
+              code: "INVALID_ARGS",
+              message: `--cli-priority 含非法相对路径：${p}`
+            });
+          }
+          const norm = normalizeSafeRelativePath(p);
+          if (!seen.has(norm)) {
+            seen.add(norm);
+            cleaned.push(norm);
+          }
+        }
+        nextCliPriority = cleaned.length > 0 ? cleaned : void 0;
+      }
+      const results = installBundledPluginToHosts(input.bundleDir, repoMeta, hosts, {
+        homeDir,
+        runCodexRegister: input.runCodexRegister
+      });
+      const warnings = results.flatMap((r) => r.warnings);
+      const installed = {
+        origin: repoMeta.origin,
+        version: repoMeta.version,
+        upstreamBaseVersion: repoMeta.upstreamBaseVersion,
+        hosts,
+        updatedAt: (/* @__PURE__ */ new Date()).toISOString()
+      };
+      const nextConfig = {
+        schemaVersion: 1,
+        plugin: {
+          enabled: true,
+          hosts,
+          preferredOrigin: nextPreferred,
+          ...nextCliPriority ? { cliPriority: nextCliPriority } : {},
+          installed
+          // Always clear ignoredUpstreamVersion on any install/update.
+        }
+      };
+      writeUserConfig(nextConfig, configPath);
+      return {
+        configPath,
+        meta: repoMeta,
+        installed,
+        preferredOrigin: nextPreferred,
+        cliPriority: nextCliPriority,
+        results,
+        warnings
+      };
+    },
+    5e3,
+    "本机 SpecTrail 插件配置正被另一进程占用（获取锁超时），请稍后重试。"
+  );
+}
+async function disablePluginCommandAction(options = {}) {
+  const configPath = getUserConfigPath(options.configPath);
+  return withDirLock(getUserPluginLockDir(configPath), () => {
+    const cfgRes = readUserConfig(configPath);
+    if (cfgRes.error) {
+      throw new SpecTrailError({
+        code: "CONFIG_ERROR",
+        message: `用户级插件配置损坏（${configPath}）：${cfgRes.error}`
+      });
+    }
+    const prev = cfgRes.config?.plugin;
+    const nextConfig = {
+      schemaVersion: 1,
+      plugin: {
+        enabled: false,
+        hosts: [],
+        ...prev?.preferredOrigin ? { preferredOrigin: prev.preferredOrigin } : {},
+        ...prev?.cliPriority ? { cliPriority: prev.cliPriority } : {},
+        ...prev?.installed ? { installed: prev.installed } : {}
+      }
+    };
+    writeUserConfig(nextConfig, configPath);
+    return { configPath };
+  });
+}
+async function ignoreUpstreamCommandAction(version, options = {}) {
+  if (!isValidSemver(version)) {
+    throw new SpecTrailError({
+      code: "INVALID_ARGS",
+      message: `版本号必须是合法 SemVer：${version}`
+    });
+  }
+  const configPath = getUserConfigPath(options.configPath);
+  return withDirLock(getUserPluginLockDir(configPath), () => {
+    const cfgRes = readUserConfig(configPath);
+    if (cfgRes.error) {
+      throw new SpecTrailError({
+        code: "CONFIG_ERROR",
+        message: `用户级插件配置损坏（${configPath}）：${cfgRes.error}`
+      });
+    }
+    const prev = cfgRes.config?.plugin;
+    if (!prev || !prev.enabled) {
+      throw new SpecTrailError({
+        code: "GATE_FAILED",
+        message: "尚未启用 SpecTrail 插件，无需忽略上游版本提醒。"
+      });
+    }
+    writeUserConfig(
+      {
+        schemaVersion: 1,
+        plugin: {
+          ...prev,
+          ignoredUpstreamVersion: version
+        }
+      },
+      configPath
+    );
+    return { configPath, ignoredUpstreamVersion: version };
+  });
+}
+function inspectPluginCommandAction(options) {
+  const configPath = getUserConfigPath(options.configPath);
+  const homeDir = options.homeDir ?? homedir2();
+  const cfgRes = readUserConfig(configPath);
+  const metaRes = options.bundleDir ? readPluginMeta(join8(options.bundleDir, "meta.json")) : { exists: false, meta: null, error: null };
+  const hostStatus = PLUGIN_HOSTS.map((host) => {
+    const installDir = getHostInstallDir(host, homeDir);
+    const hostMeta = readPluginMeta(getHostMetaPath(host, homeDir));
+    return {
+      host,
+      installDir,
+      installedMeta: hostMeta.meta
+    };
+  });
+  return {
+    configPath,
+    configExists: cfgRes.exists,
+    configError: cfgRes.error,
+    config: cfgRes.config?.plugin ?? null,
+    available: metaRes.meta,
+    availableError: metaRes.error,
+    hostStatus
+  };
+}
+
+// packages/core/src/platform/github.ts
+import { execFileSync as execFileSync3 } from "node:child_process";
 function classifyGhError(stderr, errnoCode) {
   if (errnoCode === "ENOENT") return "PLATFORM_ERROR";
   const s = stderr.toLowerCase();
@@ -1997,7 +3021,7 @@ function classifyGhError(stderr, errnoCode) {
 }
 function runGh(args, cwd) {
   try {
-    return execFileSync2("gh", args, {
+    return execFileSync3("gh", args, {
       cwd,
       env: { ...stripGitEnv(process.env), LC_ALL: "C", LANG: "C" },
       encoding: "utf8",
@@ -2097,7 +3121,7 @@ function createDefaultPlatformRegistry() {
 }
 
 // packages/cli/src/commands/change/archive-cancel.ts
-import { join as join8 } from "node:path";
+import { join as join10 } from "node:path";
 
 // packages/cli/src/args.ts
 function parseFlags(argv, spec) {
@@ -2212,21 +3236,21 @@ function assertNoExtraPositionals(parsed, maxAllowed = 0) {
 }
 
 // packages/cli/src/context.ts
-import { chmodSync, existsSync as existsSync7, mkdirSync as mkdirSync3, readFileSync as readFileSync4, writeFileSync as writeFileSync3 } from "node:fs";
-import { basename, dirname as dirname2, join as join7, relative } from "node:path";
+import { chmodSync, existsSync as existsSync9, mkdirSync as mkdirSync5, readFileSync as readFileSync6, writeFileSync as writeFileSync5 } from "node:fs";
+import { basename, dirname as dirname4, join as join9, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 function getCliVersion() {
-  if ("1.1.0") {
-    return "1.1.0";
+  if ("1.2.0") {
+    return "1.2.0";
   }
-  const here = dirname2(fileURLToPath(import.meta.url));
+  const here = dirname4(fileURLToPath(import.meta.url));
   for (const candidate of [
-    join7(here, "version.json"),
-    join7(here, "..", "..", "..", "package.json")
+    join9(here, "version.json"),
+    join9(here, "..", "..", "..", "package.json")
   ]) {
-    if (existsSync7(candidate)) {
+    if (existsSync9(candidate)) {
       try {
-        const parsed = JSON.parse(readFileSync4(candidate, "utf8"));
+        const parsed = JSON.parse(readFileSync6(candidate, "utf8"));
         if (parsed.version) return parsed.version;
       } catch {
       }
@@ -2256,8 +3280,8 @@ function resolvePrimaryWorktreeRoot(repoRoot) {
 function getWorktreePath(repoRoot, dirPrefix, id) {
   const primaryRoot = resolvePrimaryWorktreeRoot(repoRoot);
   const projectName = basename(primaryRoot);
-  const worktreesDir = join7(dirname2(primaryRoot), `${projectName}-worktrees`);
-  const absPath = join7(worktreesDir, `${dirPrefix}-${id}`);
+  const worktreesDir = join9(dirname4(primaryRoot), `${projectName}-worktrees`);
+  const absPath = join9(worktreesDir, `${dirPrefix}-${id}`);
   const relPath = relative(repoRoot, absPath).split("\\").join("/");
   return { absPath, relPath };
 }
@@ -2265,7 +3289,7 @@ async function prepareSyncedWorkspace(cwd, options) {
   const repoRoot = getRepoRoot(cwd);
   const workflow = requireWorkflowConfig(repoRoot);
   const branch = getCurrentBranch(repoRoot);
-  const docDir = join7(repoRoot, DOCS_REL_DIR);
+  const docDir = join9(repoRoot, DOCS_REL_DIR);
   const scopes = [...options.targetScopes ?? []];
   const branchScope = inferBranchScope(branch);
   if (branchScope && !scopes.some((s) => s.raw === branchScope.raw)) {
@@ -2284,8 +3308,8 @@ async function prepareSyncedWorkspace(cwd, options) {
 async function withSyncedWorkspace(cwd, options, fn) {
   const repoRoot = getRepoRoot(cwd);
   const workflow = requireWorkflowConfig(repoRoot);
-  const docDir = join7(repoRoot, DOCS_REL_DIR);
-  if (!existsSync7(join7(docDir, ".git"))) {
+  const docDir = join9(repoRoot, DOCS_REL_DIR);
+  if (!existsSync9(join9(docDir, ".git"))) {
     throw new SpecTrailError({
       code: "DOC_MISSING",
       message: "文档仓 `.spectrail/docs` 尚未初始化，请先运行 `cli init`。",
@@ -2432,10 +3456,10 @@ function assertDocScopesCleanAndPushed(options) {
   });
 }
 function cloneOrSyncDocRepo(targetWorkspaceRoot, workflow) {
-  const docDir = join7(targetWorkspaceRoot, DOCS_REL_DIR);
+  const docDir = join9(targetWorkspaceRoot, DOCS_REL_DIR);
   const { repository, branch } = workflow.documentRepo;
-  if (!existsSync7(join7(docDir, ".git"))) {
-    mkdirSync3(dirname2(docDir), { recursive: true });
+  if (!existsSync9(join9(docDir, ".git"))) {
+    mkdirSync5(dirname4(docDir), { recursive: true });
     runGit(targetWorkspaceRoot, ["clone", "--branch", branch, "--single-branch", repository, docDir]);
     const sha = runGit(docDir, ["rev-parse", "--short", "HEAD"], { allowNonZero: true }).stdout.trim() || "empty";
     return { status: "cloned", headSha: sha };
@@ -2473,24 +3497,24 @@ function buildHookSnippet(hookName) {
 }
 function installGitHooks(repoRoot) {
   const customHooksPath = runGit(repoRoot, ["config", "--get", "core.hooksPath"], { allowNonZero: true }).stdout.trim();
-  const hooksDir = customHooksPath ? customHooksPath.startsWith("/") ? customHooksPath : join7(repoRoot, customHooksPath) : join7(getGitCommonDir(repoRoot), "hooks");
-  mkdirSync3(hooksDir, { recursive: true });
+  const hooksDir = customHooksPath ? customHooksPath.startsWith("/") ? customHooksPath : join9(repoRoot, customHooksPath) : join9(getGitCommonDir(repoRoot), "hooks");
+  mkdirSync5(hooksDir, { recursive: true });
   const installed = [];
   for (const hookName of ["pre-push", "pre-commit"]) {
-    const hookFile = join7(hooksDir, hookName);
+    const hookFile = join9(hooksDir, hookName);
     const snippet = buildHookSnippet(hookName);
-    if (!existsSync7(hookFile)) {
-      writeFileSync3(hookFile, `#!/usr/bin/env sh
+    if (!existsSync9(hookFile)) {
+      writeFileSync5(hookFile, `#!/usr/bin/env sh
 ${snippet}
 `, "utf8");
       chmodSync(hookFile, 493);
       installed.push(hookName);
       continue;
     }
-    const existing = readFileSync4(hookFile, "utf8");
+    const existing = readFileSync6(hookFile, "utf8");
     if (!existing.includes(`hook ${hookName}`)) {
       const separator = existing.endsWith("\n") ? "\n" : "\n\n";
-      writeFileSync3(hookFile, `${existing}${separator}${snippet}
+      writeFileSync5(hookFile, `${existing}${separator}${snippet}
 `, "utf8");
       chmodSync(hookFile, 493);
       installed.push(hookName);
@@ -2752,7 +3776,7 @@ async function changeCancel(argv, runtime) {
       writeJsonClean(rec.absJsonPath, next);
     } else {
       archiveDirName = buildArchiveDirName(ctx.docDir, "changes", id);
-      const destAbs = join8(ctx.docDir, "archive", "changes", archiveDirName);
+      const destAbs = join10(ctx.docDir, "archive", "changes", archiveDirName);
       writeJsonClean(rec.absJsonPath, next);
       moveDir(rec.absDir, destAbs);
     }
@@ -2771,7 +3795,7 @@ async function changeCancel(argv, runtime) {
 }
 
 // packages/cli/src/commands/change/create.ts
-import { join as join9 } from "node:path";
+import { join as join11 } from "node:path";
 function resolveParentAndTopic(store, parentId, requestedTopicId) {
   const parentRec = parentId ? findActiveChange(store, parentId) : void 0;
   if (parentId && !parentRec) {
@@ -2884,8 +3908,8 @@ async function changeCreate(argv, runtime) {
     const baseSha = getLocalRefSha(ctx.repoRoot, `origin/${targetBranch}`) ?? targetRemoteSha;
     createRemoteBranchAtomic(ctx.repoRoot, baseSha, branchName);
     const relDir = `changes/${id}`;
-    const absDir = join9(ctx.docDir, relDir);
-    const absJsonPath = join9(absDir, "change.json");
+    const absDir = join11(ctx.docDir, relDir);
+    const absJsonPath = join11(absDir, "change.json");
     const originalParent = parentRec ? { ...parentRec.state } : null;
     try {
       writeJsonClean(absJsonPath, state);
@@ -2926,8 +3950,8 @@ async function changeCreate(argv, runtime) {
 }
 
 // packages/cli/src/commands/change/handoff-stage.ts
-import { existsSync as existsSync8, mkdirSync as mkdirSync4 } from "node:fs";
-import { dirname as dirname3, relative as relative2 } from "node:path";
+import { existsSync as existsSync10, mkdirSync as mkdirSync6 } from "node:fs";
+import { dirname as dirname5, relative as relative2 } from "node:path";
 function fastForwardEmptyBranchToTarget(worktreeAbsPath, branchName, targetBranch, remoteTargetSha) {
   if (!remoteTargetSha || getDirtyEntries(worktreeAbsPath).length > 0) return false;
   const headSha = getLocalRefSha(worktreeAbsPath, "HEAD");
@@ -2991,13 +4015,13 @@ async function changeHandoff(argv, runtime) {
       actualAbsPath = existingWt;
       actualRelPath = relative2(ctx.repoRoot, existingWt).split("\\").join("/") || ".";
     } else {
-      if (existsSync8(wt.absPath)) {
+      if (existsSync10(wt.absPath)) {
         throw new SpecTrailError({
           code: "ALREADY_EXISTS",
           message: `工作区目录 \`${wt.relPath}\` 已存在但未绑定分支 \`${branchName}\`，请先核实处理。`
         });
       }
-      mkdirSync4(dirname3(wt.absPath), { recursive: true });
+      mkdirSync6(dirname5(wt.absPath), { recursive: true });
       if (localBranchExists(ctx.repoRoot, branchName)) {
         runGit(ctx.repoRoot, ["worktree", "add", wt.absPath, branchName]);
       } else if (remoteBranchSha) {
@@ -3547,8 +4571,8 @@ async function runChange(subcommand, argv, runtime) {
 }
 
 // packages/cli/src/commands/ci.ts
-import { existsSync as existsSync9 } from "node:fs";
-import { join as join10 } from "node:path";
+import { existsSync as existsSync11 } from "node:fs";
+import { join as join12 } from "node:path";
 var SKIP_MARKER = "[skip-spectrail]";
 async function runCi(subcommand, argv, runtime) {
   if (subcommand !== "check-pr") {
@@ -3574,8 +4598,8 @@ async function runCi(subcommand, argv, runtime) {
   }
   const repoRoot = getRepoRoot(runtime.cwd);
   const workflow = requireWorkflowConfig(repoRoot);
-  const docDir = join10(repoRoot, DOCS_REL_DIR);
-  if (!existsSync9(docDir)) {
+  const docDir = join12(repoRoot, DOCS_REL_DIR);
+  if (!existsSync11(docDir)) {
     throw new SpecTrailError({
       code: "DOC_MISSING",
       message: `未找到文档仓目录 \`${DOCS_REL_DIR}\`，请确认 CI 已将独立文档仓检出至该路径。`
@@ -3739,8 +4763,8 @@ async function runDoc(subcommand, argv, runtime) {
 }
 
 // packages/cli/src/commands/hook.ts
-import { readFileSync as readFileSync5 } from "node:fs";
-import { join as join11 } from "node:path";
+import { readFileSync as readFileSync7 } from "node:fs";
+import { join as join13 } from "node:path";
 var SKIP_MARKER2 = "[skip-spectrail]";
 function parsePrePushStdin(raw) {
   const updates = [];
@@ -3770,7 +4794,7 @@ async function runPrePush(argv, runtime) {
   const repoRoot = getRepoRoot(runtime.cwd);
   const workflow = requireWorkflowConfig(repoRoot);
   const currentBranch = getCurrentBranch(repoRoot);
-  const rawStdin = runtime.stdin !== void 0 ? runtime.stdin : process.stdin.isTTY ? "" : readFileSync5(0, "utf8");
+  const rawStdin = runtime.stdin !== void 0 ? runtime.stdin : process.stdin.isTTY ? "" : readFileSync7(0, "utf8");
   const updates = parsePrePushStdin(rawStdin);
   const formalPushes = [];
   const directProtectedPushes = [];
@@ -3826,7 +4850,7 @@ async function runPrePush(argv, runtime) {
     const sc = inferBranchScope(upd.remoteBranch);
     if (sc) targetScopes.push(sc);
   }
-  const docDir = join11(repoRoot, DOCS_REL_DIR);
+  const docDir = join13(repoRoot, DOCS_REL_DIR);
   await syncDocRepo({
     docDir,
     docBranch: workflow.documentRepo.branch,
@@ -3950,9 +4974,171 @@ async function runInit(argv, runtime) {
   };
 }
 
+// packages/cli/src/commands/plugin.ts
+import { existsSync as existsSync12 } from "node:fs";
+import { dirname as dirname6, join as join14, resolve as resolve4, sep } from "node:path";
+function resolveBundledPluginDir(repoRoot) {
+  if (!repoRoot) return null;
+  const normRepo = resolve4(repoRoot);
+  const entry = process.argv[1] ? resolve4(process.argv[1]) : null;
+  if (entry && (entry === normRepo || entry.startsWith(`${normRepo}${sep}`))) {
+    const siblingPlugin = join14(dirname6(entry), "plugin");
+    if (existsSync12(join14(siblingPlugin, "meta.json"))) {
+      return siblingPlugin;
+    }
+  }
+  const defaultPlugin = join14(normRepo, ".agents", "skills", "spec-trail", "plugin");
+  if (existsSync12(join14(defaultPlugin, "meta.json"))) {
+    return defaultPlugin;
+  }
+  return null;
+}
+function tryGetRepoRoot(cwd) {
+  try {
+    return getRepoRoot(cwd);
+  } catch {
+    return null;
+  }
+}
+function splitCsvFlag(raw) {
+  if (raw === void 0) return void 0;
+  return raw.split(",").map((s) => s.trim()).filter(Boolean);
+}
+async function runPlugin(sub, argv, runtime) {
+  if (!sub) {
+    throw new SpecTrailError({
+      code: "INVALID_ARGS",
+      message: "缺少 plugin 子命令（可选：status | install | disable | ignore-upstream）。"
+    });
+  }
+  const repoRoot = tryGetRepoRoot(runtime.cwd);
+  const bundleDir = resolveBundledPluginDir(repoRoot);
+  switch (sub) {
+    case "status": {
+      const parsed = parseFlags(argv, {});
+      assertNoExtraPositionals(parsed, 0);
+      const info = inspectPluginCommandAction({ bundleDir });
+      const lines = ["# SpecTrail 插件状态", ""];
+      lines.push(`- 用户配置：\`${info.configPath}\`（${info.configError ? `异常：${info.configError}` : info.configExists ? "已存在" : "未配置"}）`);
+      if (info.config) {
+        lines.push(`- 启用状态：${info.config.enabled ? "已启用" : "已禁用"}`);
+        if (info.config.enabled) {
+          lines.push(`- 已选宿主：${info.config.hosts.join(", ")}`);
+          lines.push(`- 偏好源：\`${info.config.preferredOrigin}\``);
+        }
+        if (info.config.cliPriority && info.config.cliPriority.length > 0) {
+          lines.push(`- CLI 探测优先级：${info.config.cliPriority.join(" -> ")}`);
+        }
+        if (info.config.installed) {
+          lines.push(
+            `- 已装记录：\`${info.config.installed.origin}@${info.config.installed.version}\`（上游基线 \`${info.config.installed.upstreamBaseVersion}\`，宿主：${info.config.installed.hosts.join(", ")}）`
+          );
+        }
+        if (info.config.ignoredUpstreamVersion) {
+          lines.push(`- 已忽略上游提醒版本：\`${info.config.ignoredUpstreamVersion}\``);
+        }
+      }
+      if (info.available) {
+        lines.push(
+          `- 当前仓库内置插件：\`${info.available.origin}@${info.available.version}\`（上游基线 \`${info.available.upstreamBaseVersion}\`）`
+        );
+      } else if (info.availableError) {
+        lines.push(`- 当前仓库内置插件：异常（${info.availableError}）`);
+      } else {
+        lines.push("- 当前仓库内置插件：无");
+      }
+      lines.push("- 本机各宿主安装快照：");
+      for (const h of info.hostStatus) {
+        const label = h.installedMeta ? `${h.installedMeta.origin}@${h.installedMeta.version}（上游基线 ${h.installedMeta.upstreamBaseVersion}）` : "未安装";
+        lines.push(`  - ${h.host}：${label}`);
+      }
+      return {
+        text: lines.join("\n"),
+        json: { ok: true, ...info }
+      };
+    }
+    case "install": {
+      const parsed = parseFlags(argv, {
+        hosts: { type: "string" },
+        "preferred-origin": { type: "string" },
+        "cli-priority": { type: "string" },
+        force: { type: "boolean" }
+      });
+      assertNoExtraPositionals(parsed, 0);
+      const hostsRaw = splitCsvFlag(getStringFlag(parsed, "hosts"));
+      const hosts = hostsRaw ? parsePluginHostList(hostsRaw, "--hosts") : void 0;
+      const preferredOrigin = getStringFlag(parsed, "preferred-origin");
+      const cliPriority = splitCsvFlag(getStringFlag(parsed, "cli-priority"));
+      const force = getBoolFlag(parsed, "force");
+      const res = await installPluginCommandAction({
+        bundleDir,
+        hosts,
+        preferredOrigin,
+        cliPriority,
+        force
+      });
+      const lines = [
+        `已安装 SpecTrail 插件 \`${res.meta.origin}@${res.meta.version}\`（上游基线 \`${res.meta.upstreamBaseVersion}\`）`,
+        `- 宿主：${res.installed.hosts.join(", ")}`,
+        `- 偏好源：\`${res.preferredOrigin}\``,
+        `- 配置文件：\`${res.configPath}\``,
+        "- 提示：如需立即生效，请在对应宿主中重载或重启 SpecTrail 插件。"
+      ];
+      for (const w of res.warnings) {
+        lines.push(`- 告警：${w}`);
+      }
+      return {
+        text: lines.join("\n"),
+        json: {
+          ok: true,
+          configPath: res.configPath,
+          preferredOrigin: res.preferredOrigin,
+          cliPriority: res.cliPriority ?? null,
+          installed: res.installed,
+          warnings: res.warnings
+        }
+      };
+    }
+    case "disable": {
+      const parsed = parseFlags(argv, {});
+      assertNoExtraPositionals(parsed, 0);
+      const res = await disablePluginCommandAction();
+      return {
+        text: `已禁用本机 SpecTrail 插件自动检查与安装（配置：\`${res.configPath}\`）。如需启用，可运行 \`cli plugin install --hosts ${PLUGIN_HOSTS.join(",")}\`。`,
+        json: { ok: true, configPath: res.configPath, enabled: false }
+      };
+    }
+    case "ignore-upstream": {
+      const parsed = parseFlags(argv, {});
+      assertNoExtraPositionals(parsed, 1);
+      const version = parsed.positionals[0];
+      if (!version) {
+        throw new SpecTrailError({
+          code: "INVALID_ARGS",
+          message: "缺少要忽略的上游版本号，用法：`cli plugin ignore-upstream <version>`。"
+        });
+      }
+      const res = await ignoreUpstreamCommandAction(version);
+      return {
+        text: `已记录忽略上游插件版本 \`${res.ignoredUpstreamVersion}\` 提醒（发生任意插件更新后将自动清空）。`,
+        json: {
+          ok: true,
+          configPath: res.configPath,
+          ignoredUpstreamVersion: res.ignoredUpstreamVersion
+        }
+      };
+    }
+    default:
+      throw new SpecTrailError({
+        code: "INVALID_ARGS",
+        message: `未知 plugin 子命令：${sub}（可选：status | install | disable | ignore-upstream）`
+      });
+  }
+}
+
 // packages/cli/src/commands/spike.ts
-import { existsSync as existsSync10, mkdirSync as mkdirSync5 } from "node:fs";
-import { dirname as dirname4, join as join12 } from "node:path";
+import { existsSync as existsSync13, mkdirSync as mkdirSync7 } from "node:fs";
+import { dirname as dirname7, join as join15 } from "node:path";
 function resolveSpikeId(parsedId, branch) {
   if (parsedId) return parsedId.trim();
   const ent = inferBranchEntity(branch);
@@ -4053,7 +5239,7 @@ async function spikeStart(argv, runtime) {
       });
     }
     const wt = getWorktreePath(ctx.repoRoot, "spike", id);
-    if (existsSync10(wt.absPath)) {
+    if (existsSync13(wt.absPath)) {
       throw new SpecTrailError({
         code: "ALREADY_EXISTS",
         message: `探索工作区目录已存在：\`${wt.relPath}\`，请先确认清理后再启动。`
@@ -4087,7 +5273,7 @@ async function spikeStart(argv, runtime) {
     try {
       createRemoteBranchAtomic(ctx.repoRoot, baseSha, spikeBranch);
       createdRemoteBranch = true;
-      mkdirSync5(dirname4(wt.absPath), { recursive: true });
+      mkdirSync7(dirname7(wt.absPath), { recursive: true });
       runGit(ctx.repoRoot, ["worktree", "add", "-b", spikeBranch, wt.absPath, baseSha]);
       createdWorktree = true;
       runGit(wt.absPath, ["branch", `--set-upstream-to=origin/${spikeBranch}`, spikeBranch], { allowNonZero: true });
@@ -4103,7 +5289,7 @@ async function spikeStart(argv, runtime) {
       throw err;
     }
     const spikeRelDir = `spikes/${id}`;
-    const spikeAbsJson = join12(ctx.docDir, spikeRelDir, "spike.json");
+    const spikeAbsJson = join15(ctx.docDir, spikeRelDir, "spike.json");
     const originalChange = linkedChange ? { ...linkedChange.state } : null;
     const publishScopes = [makeActiveScope("spike", id)];
     const explicitPrefixes = [spikeRelDir];
@@ -4123,7 +5309,7 @@ async function spikeStart(argv, runtime) {
         ctx.workflow.documentRepo.repository
       );
     } catch (err) {
-      removeDir(join12(ctx.docDir, spikeRelDir));
+      removeDir(join15(ctx.docDir, spikeRelDir));
       if (linkedChange && originalChange) {
         try {
           writeJsonClean(linkedChange.absJsonPath, originalChange);
@@ -4284,7 +5470,7 @@ async function spikeArchive(argv, runtime) {
       throw new SpecTrailError({ code: "NOT_FOUND", message: `未找到活跃 Change \`${changeId}\`。` });
     }
     const archiveDirName = buildArchiveDirName(ctx.docDir, "spikes", id);
-    const destAbs = join12(ctx.docDir, "archive", "spikes", archiveDirName);
+    const destAbs = join15(ctx.docDir, "archive", "spikes", archiveDirName);
     const next = {
       ...rec.state,
       status,
@@ -4323,8 +5509,8 @@ async function spikeArchive(argv, runtime) {
 }
 
 // packages/cli/src/commands/status.ts
-import { existsSync as existsSync11 } from "node:fs";
-import { join as join13, relative as relative3 } from "node:path";
+import { existsSync as existsSync14 } from "node:fs";
+import { join as join16, relative as relative3 } from "node:path";
 
 // packages/cli/src/commands/status-render.ts
 var RECENT_LIMIT = 20;
@@ -4501,13 +5687,14 @@ function buildFocusView(focusRecord, store, workflow) {
     }
   };
 }
-function renderMissingWorkflowOutput(repoInfo, exists, errors, actions) {
+function renderMissingWorkflowOutput(repoInfo, exists, errors, actions, plugin = null, pluginStatusLine) {
   const label = exists ? "校验失败" : "缺失";
   const lines = [
     "# SpecTrail 状态",
     "",
     `- 分支：\`${repoInfo.branch ?? "(detached)"}\`（${formatCodeStateLabel(repoInfo)}）`,
     `- 配置文件：\`${WORKFLOW_REL_PATH}\`（${label}）`,
+    ...pluginStatusLine ? [`- 插件：${pluginStatusLine}`] : [],
     ...actions.map((a) => `- 待办：${a}`)
   ];
   return {
@@ -4526,18 +5713,20 @@ function renderMissingWorkflowOutput(repoInfo, exists, errors, actions) {
       pendingMerge: [],
       autoMerged: [],
       cleanupWorktrees: [],
+      plugin,
       focus: null,
       actions
     }
   };
 }
-function renderMissingDocOutput(repoInfo, workflow, actions) {
+function renderMissingDocOutput(repoInfo, workflow, actions, plugin = null, pluginStatusLine) {
   const lines = [
     "# SpecTrail 状态",
     "",
     `- 分支：\`${repoInfo.branch ?? "(detached)"}\`（${formatCodeStateLabel(repoInfo)}）`,
     `- 文档仓：\`${DOCS_REL_DIR}\`（未初始化）`,
     `- 业务仓 Specs：\`${workflow.specsPath}\`（查看此目录了解当前业务仓现状）`,
+    ...pluginStatusLine ? [`- 插件：${pluginStatusLine}`] : [],
     ...actions.map((a) => `- 待办：${a}`)
   ];
   return {
@@ -4563,6 +5752,7 @@ function renderMissingDocOutput(repoInfo, workflow, actions) {
       pendingMerge: [],
       autoMerged: [],
       cleanupWorktrees: [],
+      plugin,
       focus: null,
       actions
     }
@@ -4577,6 +5767,8 @@ function renderStatusOutput(input) {
     pendingMerge,
     autoMerged,
     cleanupWorktrees,
+    plugin,
+    pluginStatusLine,
     showRecent,
     recentMerged,
     focusRecord,
@@ -4607,6 +5799,9 @@ function renderStatusOutput(input) {
   }
   if (autoMerged.length > 0) {
     lines.push(`- 已自动同步合入状态：${autoMerged.map((id) => `\`${id}\``).join("、")}`);
+  }
+  if (pluginStatusLine) {
+    lines.push(`- 插件：${pluginStatusLine}`);
   }
   if (showRecent) {
     const archiveChangesDir = `${DOCS_REL_DIR}/archive/changes`;
@@ -4664,6 +5859,7 @@ function renderStatusOutput(input) {
     pendingMerge: pendingMerge.map(({ id, pr, prState }) => ({ id, pr, prState })),
     autoMerged,
     cleanupWorktrees,
+    plugin,
     ...showRecent ? {
       recentMerged: recentMerged ?? [],
       archiveDir: `${DOCS_REL_DIR}/archive/changes`
@@ -4856,7 +6052,7 @@ function collectCleanupWorktrees(repoRoot, store, pendingMerge) {
     if (!ent || ent.kind !== "change" && ent.kind !== "spike") continue;
     if (erroredEntities.has(`${ent.kind}/${ent.id}`)) continue;
     const plural = ent.kind === "change" ? "changes" : "spikes";
-    if (existsSync11(join13(store.docDir, plural, ent.id))) continue;
+    if (existsSync14(join16(store.docDir, plural, ent.id))) continue;
     const relPath = relative3(repoRoot, wt.path).split("\\").join("/") || ".";
     const current = relPath === ".";
     if (ent.kind === "change") {
@@ -4982,6 +6178,15 @@ function appendSyncAndWorkflowTodos(repoRoot, docDir, repoInfo, docSync, focusRe
     }
   }
 }
+async function runLocalPluginCheck(repoRoot, actions) {
+  if (process.env.SPECTRAIL_SKIP_PLUGIN_CHECK === "1") {
+    return { summary: null };
+  }
+  const bundleDir = resolveBundledPluginDir(repoRoot);
+  const res = await reconcilePluginStatus({ bundleDir });
+  actions.push(...res.actions);
+  return { summary: res.summary, statusLine: res.statusLine };
+}
 async function runStatus(argv, runtime) {
   const parsed = parseFlags(argv, { recent: { type: "boolean" } });
   assertNoExtraPositionals(parsed, 1);
@@ -4995,14 +6200,23 @@ async function runStatus(argv, runtime) {
     actions.push(
       wfResult.exists ? `修复 \`${WORKFLOW_REL_PATH}\` 校验错误：${wfResult.errors.join("；")}。` : `创建 \`${WORKFLOW_REL_PATH}\`（参考 \`${SETUP_GUIDE_PATH2}\`）。`
     );
-    return renderMissingWorkflowOutput(repoInfo, wfResult.exists, wfResult.errors, actions);
+    const pluginRes2 = await runLocalPluginCheck(repoRoot, actions);
+    return renderMissingWorkflowOutput(
+      repoInfo,
+      wfResult.exists,
+      wfResult.errors,
+      actions,
+      pluginRes2.summary,
+      pluginRes2.statusLine
+    );
   }
   const workflow = wfResult.config;
-  const docDir = join13(repoRoot, DOCS_REL_DIR);
-  if (!existsSync11(join13(docDir, ".git"))) {
+  const docDir = join16(repoRoot, DOCS_REL_DIR);
+  if (!existsSync14(join16(docDir, ".git"))) {
     actions.push("运行 `cli init` 初始化 `.spectrail/docs`。");
     appendCodeRepoTodos(actions, repoInfo);
-    return renderMissingDocOutput(repoInfo, workflow, actions);
+    const pluginRes2 = await runLocalPluginCheck(repoRoot, actions);
+    return renderMissingDocOutput(repoInfo, workflow, actions, pluginRes2.summary, pluginRes2.statusLine);
   }
   const targetScopes = collectTargetScopes(docDir, repoInfo.branch, explicitId);
   const docSync = await syncDocRepo({
@@ -5030,6 +6244,7 @@ async function runStatus(argv, runtime) {
   appendSyncAndWorkflowTodos(repoRoot, docDir, repoInfo, docSync, focusRecord, store, workflow, actions);
   const cleanupWorktrees = collectCleanupWorktrees(repoRoot, store, pendingMerge);
   appendCleanupWorktreeTodos(actions, cleanupWorktrees);
+  const pluginRes = await runLocalPluginCheck(repoRoot, actions);
   const recentMerged = showRecent ? collectRecentMerged(store, focusRecord) : void 0;
   return renderStatusOutput({
     repoInfo,
@@ -5039,6 +6254,8 @@ async function runStatus(argv, runtime) {
     pendingMerge,
     autoMerged,
     cleanupWorktrees,
+    plugin: pluginRes.summary,
+    pluginStatusLine: pluginRes.statusLine,
     showRecent,
     recentMerged,
     focusRecord,
@@ -5047,7 +6264,7 @@ async function runStatus(argv, runtime) {
 }
 
 // packages/cli/src/commands/topic.ts
-import { join as join14 } from "node:path";
+import { join as join17 } from "node:path";
 function resolveTopicId(parsedId, branch) {
   if (parsedId) return parsedId.trim();
   const ent = inferBranchEntity(branch);
@@ -5133,11 +6350,11 @@ async function topicCreate(argv, runtime) {
       createdRemoteSha = baseSha;
     }
     const relDir = `topics/${id}`;
-    const absJsonPath = join14(ctx.docDir, relDir, "topic.json");
+    const absJsonPath = join17(ctx.docDir, relDir, "topic.json");
     try {
       writeJsonClean(absJsonPath, state);
     } catch (writeErr) {
-      removeDir(join14(ctx.docDir, relDir));
+      removeDir(join17(ctx.docDir, relDir));
       if (branchName && createdRemoteSha) {
         const rb = deleteRemoteBranchCas(ctx.repoRoot, branchName, createdRemoteSha);
         if (rb.status !== 0) {
@@ -5310,7 +6527,7 @@ async function topicArchive(argv, runtime) {
       }
     }
     const archiveDirName = buildArchiveDirName(ctx.docDir, "topics", id);
-    const destAbs = join14(ctx.docDir, "archive", "topics", archiveDirName);
+    const destAbs = join17(ctx.docDir, "archive", "topics", archiveDirName);
     const next = { ...rec.state, status: "archived" };
     writeJsonClean(rec.absJsonPath, next);
     moveDir(rec.absDir, destAbs);
@@ -5400,7 +6617,7 @@ async function topicCancel(argv, runtime) {
       return { text: lines2.join("\n"), json: { id, mode: "delete", branch: rec.state.branch ?? null } };
     }
     const archiveDirName = buildArchiveDirName(ctx.docDir, "topics", id);
-    const destAbs = join14(ctx.docDir, "archive", "topics", archiveDirName);
+    const destAbs = join17(ctx.docDir, "archive", "topics", archiveDirName);
     const next = { ...rec.state, status: "cancelled", cancelReason: reason };
     writeJsonClean(rec.absJsonPath, next);
     moveDir(rec.absDir, destAbs);
@@ -5445,6 +6662,7 @@ var TOP_HELP = `用法: cli <命令> [子命令] [选项]
   doc      publish
 
 其他:
+  plugin   status | install | disable | ignore-upstream
   version              查看 SpecTrail 版本
   --help               显示此帮助`;
 var HELP_TEXT = {
@@ -5733,6 +6951,55 @@ var HELP_TEXT = {
   --scope <范围>       提交范围：topic/<id> | change/<id|YYYY-MM-DD-<id>> | spike/<id>（可逗号分隔）
   --json               以 JSON 格式输出
   -h, --help           显示帮助`,
+  plugin: `管理本机用户级 SpecTrail 插件偏好（~/.config/spectrail/config.json）与多宿主（antigravity / codex / claude）安装更新。
+
+用法:
+  cli plugin <子命令> [选项]
+
+子命令:
+  status               查看用户级插件偏好、当前仓库内置插件元信息与本机各宿主安装状态
+  install              安装/更新当前仓库内置插件到显式指定的宿主并清空上游版本忽略记录
+  disable              禁用本机插件自动检查与安装（cli status 不再提示）
+  ignore-upstream      记录忽略指定上游版本的超前提醒（发生任意插件更新后自动清空）`,
+  "plugin status": `查看本机用户级插件配置（~/.config/spectrail/config.json）、当前仓库内置插件元信息及各宿主安装状态。
+
+用法:
+  cli plugin status [选项]
+
+选项:
+  --json               以 JSON 格式输出
+  -h, --help           显示帮助`,
+  "plugin install": `将当前仓库内置的 SpecTrail 插件安装或更新到指定宿主（不自动探测宿主；写入 ~/.config/spectrail/config.json 并清空 ignoredUpstreamVersion）。
+
+用法:
+  cli plugin install [--hosts <宿主列表>] [选项]
+
+选项:
+  --hosts <列表>              逗号分隔宿主列表：antigravity,codex,claude（首次必填；后续可省略沿用已配置宿主）
+  --preferred-origin <源>     设置偏好插件源（默认首次取当前仓库插件 origin）
+  --cli-priority <路径列表>   逗号分隔的多 CLI 探测相对路径优先级（默认兜底 .agents/skills/spec-trail/cli.mjs）
+  --force                     跨源覆盖安装时跳过偏好源保护（默认保留原 preferredOrigin）
+  --json                      以 JSON 格式输出
+  -h, --help                  显示帮助`,
+  "plugin disable": `明确禁用本机 SpecTrail 插件自动检查与安装（后续 cli status 将静默跳过插件提示）。
+
+用法:
+  cli plugin disable [选项]
+
+选项:
+  --json               以 JSON 格式输出
+  -h, --help           显示帮助`,
+  "plugin ignore-upstream": `当本机偏好下游插件且某上游仓库版本高于当前下游所基于的 upstreamBaseVersion 时，记录忽略该上游版本提醒（一旦发生任意插件更新将自动清空）。
+
+用法:
+  cli plugin ignore-upstream <version> [选项]
+
+参数:
+  version              必填：合法 SemVer 上游版本号（如 1.2.0）
+
+选项:
+  --json               以 JSON 格式输出
+  -h, --help           显示帮助`,
   hook: `Git hooks 校验入口（由 cli init 自动安装）。
 
 用法:
@@ -5788,7 +7055,7 @@ var HELP_TEXT = {
 };
 
 // packages/cli/src/index.ts
-var GROUP_COMMANDS = /* @__PURE__ */ new Set(["topic", "change", "spike", "doc", "hook", "ci"]);
+var GROUP_COMMANDS = /* @__PURE__ */ new Set(["topic", "change", "spike", "doc", "plugin", "hook", "ci"]);
 function wantsHelp(args) {
   for (const arg of args) {
     if (arg === "--") break;
@@ -5862,6 +7129,9 @@ async function runCli(argv, options = {}) {
         break;
       case "doc":
         output = await runDoc(argv[1], argv.slice(2), runtime);
+        break;
+      case "plugin":
+        output = await runPlugin(argv[1], argv.slice(2), runtime);
         break;
       case "hook":
         output = await runHook(argv[1], argv.slice(2), runtime);
