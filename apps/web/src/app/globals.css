@@ -1,56 +1,68 @@
-:root {
-  font-family: var(--of-font-ui);
-  font-synthesis: none;
-  color: var(--of-text);
-  color-scheme: var(--of-color-scheme);
-  background: var(--of-bg-window);
-}
-* {
-  box-sizing: border-box;
-}
-html,
-body {
-  min-height: 100%;
-}
-body {
-  margin: 0;
-  font-size: 13.5px;
-}
-button,
-input,
-select,
-textarea {
-  font: inherit;
-  color: inherit;
-}
-button,
-a,
-input,
-select,
-textarea {
-  -webkit-tap-highlight-color: transparent;
-}
-button {
-  cursor: pointer;
-  background: none;
-  border: 0;
-}
-button:disabled {
-  cursor: not-allowed;
-}
-a {
-  color: var(--of-accent-text);
-  text-decoration: none;
-}
-:focus-visible {
-  outline: 2px solid var(--of-accent);
-  outline-offset: 3px;
-}
-svg {
-  flex-shrink: 0;
-}
-code,
-kbd,
-pre {
-  font-family: var(--of-font-mono);
+@import "@open-folio/ui/globals.css";
+/* Temporary during T2-T3 migration until Specs & Trails drop legacy .of-ui-* / --of-* */
+@import "@open-folio/ui/styles.css";
+
+@source "../";
+
+@layer base {
+  :root {
+    --bar-h: 52px;
+    font-family: var(--font-sans);
+    font-synthesis: none;
+    color: var(--foreground);
+    background: var(--window);
+  }
+
+  @media (max-width: 760px) {
+    :root {
+      --bar-h: 50px;
+    }
+  }
+
+  html,
+  body {
+    min-height: 100%;
+  }
+
+  body {
+    margin: 0;
+    font-size: 13.5px;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  button,
+  a,
+  input,
+  select,
+  textarea {
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  button:not(:disabled) {
+    cursor: pointer;
+  }
+
+  button:disabled {
+    cursor: not-allowed;
+  }
+
+  a {
+    color: var(--primary-text);
+    text-decoration: none;
+  }
+
+  :focus-visible {
+    outline: 2px solid var(--ring);
+    outline-offset: 2px;
+  }
+
+  svg {
+    flex-shrink: 0;
+  }
+
+  code,
+  kbd,
+  pre {
+    font-family: var(--font-mono);
+  }
 }
