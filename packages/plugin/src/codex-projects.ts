@@ -53,13 +53,15 @@ export async function draftProject(server: McpServer, previewId?: string) {
   if (server.server.getClientCapabilities()?.roots) {
     try {
       const { roots } = await server.server.listRoots({}, { timeout: 1500 });
+      if (!roots.length) return { projects, selected: undefined, unscoped: true };
       if (roots.length === 1) {
         const path = fileURLToPath(roots[0]!.uri);
         return { projects, selected: projects.find((project) => project.path === path) };
       }
     } catch {
-      // No usable local root. Let the user choose a project for this pane.
+      // A failed or unusable scope must not broaden automatic discovery.
     }
+    return { projects, selected: undefined };
   }
-  return { projects, selected: undefined };
+  return { projects, selected: undefined, unscoped: true };
 }
