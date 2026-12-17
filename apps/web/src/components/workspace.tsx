@@ -14,6 +14,7 @@ import { AccountLogin } from "./account-login";
 import { AccountSettings } from "./account-settings";
 import { PersonalProvider, usePersonal } from "./personal-context";
 import { PersonalHome } from "./personal-home";
+import Prototypes from "./prototypes";
 import { DocumentSheet } from "./reading-document";
 import { Shell, type Module } from "./shell";
 import Specs from "./specs";
@@ -61,7 +62,7 @@ function WorkspaceBody() {
   if (q.m === "connections") {
     mod = "connections";
   } else if (
-    (q.m === "specs" || q.m === "trails") &&
+    (q.m === "specs" || q.m === "trails" || q.m === "prototypes") &&
     projectId &&
     personal.connection
   ) {
@@ -74,6 +75,7 @@ function WorkspaceBody() {
       {mod === "connections" && <AccountSettings />}
       {mod === "specs" && <Specs />}
       {mod === "trails" && <Trails />}
+      {mod === "prototypes" && <Prototypes />}
       <DocumentSheet />
     </Shell>
   );
