@@ -6,7 +6,7 @@ import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 import { ErrorCode, McpError } from "@modelcontextprotocol/sdk/types.js";
 import { registerAppResource, registerAppTool, RESOURCE_MIME_TYPE } from "@modelcontextprotocol/ext-apps/server";
 import { z } from "zod/v4";
-import { draftProject, projectId, type Project } from "./codex-projects.js";
+import { projectId, sharedProjects, type Project } from "./codex-projects.js";
 import { CLI_REL_PATH, loadLocalSnapshotItems, runCliStatus, type TrailItem } from "./trails.js";
 
 declare const __PLUGIN_VERSION__: string;
@@ -44,13 +44,11 @@ function mentionUri(item: TrailItem, id = workspaceId) {
 }
 
 // Desktop can route mentions through its shared HOME thread even inside an
-// existing project chat. Never borrow another panel's manual selection.
+// existing project chat. Both surfaces must respect the same host scope.
 async function mentionProjects() {
   if (workspace && workspaceId) return [{ id: workspaceId, path: workspace, name: basename(workspace) }];
   if (!shared) return [];
-  const { projects, selected, unscoped } = await draftProject(server);
-  if (selected) return [selected];
-  return unscoped ? projects : [];
+  return (await sharedProjects(server)).projects;
 }
 
 function projectEntries(projects: Project[]) {
@@ -123,23 +121,23 @@ registerAppResource(server, "SpecTrail", paneUri, { _meta: { ui: { prefersBorder
   }],
 }));
 
-async function paneResult(sync: boolean, previewId?: string) {
+async function paneResult(sync: boolean) {
   if (shared) {
-    const { projects, selected } = await draftProject(server, previewId);
-    const items = selected ? loadLocalSnapshotItems(selected.path).map((item) => ({
+    const { projects, selected } = await sharedProjects(server);
+    const items = projectEntries(projects).map(({ project, label, item }) => ({
       ...item,
-      key: mentionUri(item, selected.id),
-      inspectPrompt: `请先确认当前工作区是 ${selected.path}，若不一致请停止并提醒我。\n${item.inspectPrompt}`,
-    })) : [];
+      key: mentionUri(item, project.id),
+      projectLabel: selected ? undefined : label,
+      pillLabel: `${label} · ${item.pillLabel}`,
+      inspectPrompt: `请先确认当前工作区是 ${project.path}，若不一致请停止并提醒我。\n${item.inspectPrompt}`,
+    }));
     return {
       content: [],
       structuredContent: {
         surface: "pane",
         workspacePath: selected?.path ?? null,
         workspaceName: selected?.name ?? null,
-        workspaceState: selected ? "preview" : "unbound",
-        previewId: selected ? previewId : undefined,
-        knownWorkspaces: selected ? [] : projects,
+        workspaceState: projects.length ? "preview" : "unbound",
         items,
         syncIssue: null,
         autoMerged: [],
@@ -147,8 +145,6 @@ async function paneResult(sync: boolean, previewId?: string) {
       },
     };
   }
-
-  if (previewId) throw new Error("项目会话不支持切换预览，请重新打开面板。");
 
   const hasCli = workspace && existsSync(join(workspace, CLI_REL_PATH));
   const result = workspace && hasCli && sync
@@ -190,9 +186,9 @@ registerAppTool(server, "open_trails_pane", {
 registerAppTool(server, "sync_trails", {
   title: "同步 SpecTrail",
   description: "在项目线程同步文档仓和 PR，可能写回已合入标记。新聊天草稿只读取本地快照。",
-  inputSchema: z.strictObject({ previewId: z.string().regex(/^[a-f0-9]{16}$/).optional() }),
+  inputSchema: z.strictObject({}),
   annotations: { readOnlyHint: false, destructiveHint: false },
   _meta: { ui: { visibility: ["app"] } },
-}, ({ previewId }: { previewId?: string }) => paneResult(true, previewId));
+}, () => paneResult(true));
 
 await server.connect(new StdioServerTransport());
