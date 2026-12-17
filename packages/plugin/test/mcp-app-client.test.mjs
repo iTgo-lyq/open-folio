@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { McpAppClient } from "../src/mcp-app-client.ts";
+import { validateToolArgs } from "../src/mcp-stdio.ts";
 
 function createMsgEvent(source, data) {
   return Object.assign(new Event("message"), { source, data });
@@ -102,6 +103,16 @@ test("McpAppClient completes ui/initialize handshake, handles host RPCs, and dis
   assert.equal(received[0][0], "input");
   assert.equal(client.getHostContext().theme, "light");
 
+  // Null or foreign event.source must be ignored
+  bus.dispatchEvent(
+    createMsgEvent(null, {
+      jsonrpc: "2.0",
+      method: "ui/notifications/host-context-changed",
+      params: { theme: "spoofed" },
+    }),
+  );
+  assert.equal(client.getHostContext().theme, "light");
+
   // Host-initiated teardown responds {} and closes client
   bus.dispatchEvent(
     createMsgEvent(hostWin, {
@@ -112,4 +123,11 @@ test("McpAppClient completes ui/initialize handshake, handles host RPCs, and dis
     }),
   );
   assert.deepEqual(sent.at(-1), { jsonrpc: "2.0", id: 100, result: {} });
+});
+
+test("validateToolArgs rejects Object.prototype keys under additionalProperties: false", () => {
+  const strictEmpty = { type: "object", properties: {}, additionalProperties: false };
+  assert.equal(validateToolArgs({}, strictEmpty), null);
+  assert.match(validateToolArgs({ toString: "x" }, strictEmpty), /未声明的参数/);
+  assert.match(validateToolArgs({ constructor: "x" }, strictEmpty), /未声明的参数/);
 });

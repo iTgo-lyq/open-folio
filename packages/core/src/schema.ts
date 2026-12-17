@@ -61,7 +61,7 @@ export function isValidBranchName(value: unknown): value is string {
 }
 
 export function isSafeRelativePath(value: unknown): value is string {
-  if (!isNonEmptyString(value)) return false;
+  if (!isNonEmptyString(value) || value !== value.trim()) return false;
   if (value.startsWith("/") || value.includes("\\") || /^[a-zA-Z]:/.test(value)) return false;
   const parts = value.split("/");
   if (parts.some((p) => p === "" || p === "." || p === "..")) return false;

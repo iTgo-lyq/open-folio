@@ -4,7 +4,7 @@ import { createRequire as __createRequire } from 'node:module'; const require = 
 import { createHash } from "node:crypto";
 import { existsSync as existsSync3, mkdirSync as mkdirSync2, renameSync as renameSync2, rmSync as rmSync2, statSync, writeFileSync as writeFileSync2 } from "node:fs";
 import { homedir as homedir2 } from "node:os";
-import { basename, dirname as dirname3, join as join3, resolve as resolve2 } from "node:path";
+import { basename, dirname as dirname3, join as join3, resolve as resolve3 } from "node:path";
 import { fileURLToPath as fileURLToPath2 } from "node:url";
 
 // packages/plugin/src/mcp-stdio.ts
@@ -39,18 +39,18 @@ function validateToolArgs(args, schema) {
   const props = schema.properties ?? {};
   if (schema.additionalProperties === false) {
     for (const key of Object.keys(args)) {
-      if (!(key in props)) {
+      if (!Object.hasOwn(props, key)) {
         return `不接受未声明的参数：${key}`;
       }
     }
   }
   for (const req of schema.required ?? []) {
-    if (!(req in args) || args[req] === void 0) {
+    if (!Object.hasOwn(args, req) || args[req] === void 0) {
       return `缺少必填参数：${req}`;
     }
   }
   for (const [key, propSchema] of Object.entries(props)) {
-    if (!(key in args) || args[key] === void 0) continue;
+    if (!Object.hasOwn(args, key) || args[key] === void 0) continue;
     const expectedType = propSchema.type;
     if (expectedType === "string" && typeof args[key] !== "string") {
       return `参数 ${key} 必须是字符串。`;
@@ -144,7 +144,7 @@ var McpStdioServer = class {
       switch (method) {
         case "initialize": {
           const requestedVersion = typeof params.protocolVersion === "string" ? params.protocolVersion : "";
-          const protocolVersion = SUPPORTED_PROTOCOL_VERSIONS.includes(requestedVersion) ? requestedVersion : "2025-03-26";
+          const protocolVersion = SUPPORTED_PROTOCOL_VERSIONS.includes(requestedVersion) ? requestedVersion : SUPPORTED_PROTOCOL_VERSIONS[0];
           this.clientCapabilities = isPlainObject(params.capabilities) ? params.capabilities : {};
           result = {
             protocolVersion,
@@ -324,7 +324,7 @@ var McpStdioServer = class {
 // packages/plugin/src/trails.ts
 import { execFile } from "node:child_process";
 import { existsSync as existsSync2, readdirSync, readFileSync as readFileSync2 } from "node:fs";
-import { dirname as dirname2, join as join2 } from "node:path";
+import { dirname as dirname2, join as join2, resolve as resolve2, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 
@@ -365,7 +365,7 @@ function isNonEmptyString(value) {
   return typeof value === "string" && value.trim().length > 0;
 }
 function isSafeRelativePath(value) {
-  if (!isNonEmptyString(value)) return false;
+  if (!isNonEmptyString(value) || value !== value.trim()) return false;
   if (value.startsWith("/") || value.includes("\\") || /^[a-zA-Z]:/.test(value)) return false;
   const parts = value.split("/");
   if (parts.some((p) => p === "" || p === "." || p === "..")) return false;
@@ -378,7 +378,7 @@ import { homedir } from "node:os";
 import { dirname, join, posix, resolve } from "node:path";
 var PLUGIN_HOSTS = ["antigravity", "codex", "claude"];
 var DEFAULT_CLI_REL_PATH = ".agents/skills/spec-trail/cli.mjs";
-var SEMVER_RE = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?(?:\+([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?$/;
+var SEMVER_RE = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-((?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*)(?:\.(?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*))*))?(?:\+([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?$/;
 var HOST_SET = new Set(PLUGIN_HOSTS);
 function isValidOrigin(value) {
   return typeof value === "string" && value.trim().length > 0 && !/\s/.test(value);
@@ -599,8 +599,10 @@ function getPrimaryCliRelPath() {
   return getCliCandidates()[0] ?? DEFAULT_CLI_REL_PATH;
 }
 function resolveRepoCliPath(workspacePath) {
+  const rootAbs = resolve2(workspacePath);
   for (const relPath of getCliCandidates()) {
-    const absPath = join2(workspacePath, relPath);
+    const absPath = resolve2(rootAbs, relPath);
+    if (!absPath.startsWith(`${rootAbs}${sep}`)) continue;
     if (existsSync2(absPath)) {
       return { relPath, absPath };
     }
@@ -911,7 +913,7 @@ function loadLocalSnapshotItems(workspacePath, status) {
 // packages/plugin/src/antigravity.ts
 var __filename = fileURLToPath2(import.meta.url);
 var __dirname = dirname3(__filename);
-var PLUGIN_ROOT = process.env.PLUGIN_ROOT || resolve2(__dirname, "..");
+var PLUGIN_ROOT = process.env.PLUGIN_ROOT || resolve3(__dirname, "..");
 var PLUGIN_DATA = process.env.PLUGIN_DATA || join3(homedir2(), ".gemini", "antigravity", "plugin_data", "spectrail-trails");
 var PREFETCH_DIR = join3(PLUGIN_DATA, "prefetch");
 var SESSIONS_FILE = join3(PLUGIN_DATA, "sessions.json");
@@ -925,7 +927,7 @@ function isSpecTrailRepo(dirPath) {
   }
 }
 function findSpecTrailRootUpwards(startDir) {
-  let cur = resolve2(startDir);
+  let cur = resolve3(startDir);
   for (let i = 0; i < 10; i++) {
     if (isSpecTrailRepo(cur)) return cur;
     const parent = dirname3(cur);
@@ -950,7 +952,7 @@ async function getClientRootPaths(mcpServer) {
     const out = [];
     for (const root of res.roots ?? []) {
       const fsPath = uriToFsPath(root.uri);
-      if (fsPath) out.push(resolve2(fsPath));
+      if (fsPath) out.push(resolve3(fsPath));
     }
     return out;
   } catch {
@@ -964,7 +966,7 @@ function normalizeFsCandidate(raw) {
     return uriToFsPath(trimmed);
   }
   if (trimmed.startsWith("/") || trimmed.startsWith("~")) {
-    return resolve2(trimmed.replace(/^~(?=\/|$)/, homedir2()));
+    return resolve3(trimmed.replace(/^~(?=\/|$)/, homedir2()));
   }
   return null;
 }
@@ -1013,7 +1015,7 @@ function saveSessionWorkspace(conversationId, workspacePath, isSpecTrail) {
   try {
     mkdirSync2(PLUGIN_DATA, { recursive: true });
     const sessions = readSessionsMap();
-    const normalized = resolve2(workspacePath);
+    const normalized = resolve3(workspacePath);
     const prev = sessions[conversationId];
     const now = Date.now();
     if (prev && prev.workspacePath === normalized && Boolean(prev.isSpecTrail ?? true) === isSpecTrail && now - (prev.updatedAt ?? 0) < 3e4) {
@@ -1085,7 +1087,7 @@ async function resolveWorkspace(mcpServer, explicitPath, extra) {
       if (existsSync3(rec.workspacePath)) {
         return {
           workspacePath: null,
-          nonSpecTrailWorkspace: resolve2(rec.workspacePath),
+          nonSpecTrailWorkspace: resolve3(rec.workspacePath),
           conversationId
         };
       }
@@ -1109,7 +1111,7 @@ async function resolveWorkspace(mcpServer, explicitPath, extra) {
   return { workspacePath: null, nonSpecTrailWorkspace: null, conversationId };
 }
 function getPrefetchPaths(workspacePath) {
-  const hash = createHash("sha256").update(resolve2(workspacePath)).digest("hex").slice(0, 16);
+  const hash = createHash("sha256").update(resolve3(workspacePath)).digest("hex").slice(0, 16);
   return {
     cacheFile: join3(PREFETCH_DIR, `${hash}.json`),
     lockFile: join3(PREFETCH_DIR, `${hash}.lock`)

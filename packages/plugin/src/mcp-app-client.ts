@@ -112,7 +112,7 @@ export class McpAppClient {
 
   private handleMessage(event: MessageEvent): void {
     const targetWin = this.options.targetWindow ?? (typeof window !== "undefined" ? window.parent : undefined);
-    if (targetWin && event.source && event.source !== targetWin) return;
+    if (targetWin && event.source !== targetWin) return;
     const msg = event.data as Record<string, unknown> | null;
     if (!msg || typeof msg !== "object" || msg.jsonrpc !== "2.0") return;
 
@@ -169,8 +169,10 @@ export class McpAppClient {
     const emitSize = () => {
       const root = document.documentElement;
       const body = document.body;
-      const width = Math.ceil(Math.max(root.scrollWidth, body?.scrollWidth ?? 0));
-      const height = Math.ceil(Math.max(root.scrollHeight, body?.scrollHeight ?? 0));
+      const target = body ?? root;
+      const rect = target.getBoundingClientRect();
+      const width = Math.ceil(Math.max(rect.width, target.scrollWidth));
+      const height = Math.ceil(rect.height);
       const key = `${width}x${height}`;
       if (key === this.lastSize || height <= 0) return;
       this.lastSize = key;

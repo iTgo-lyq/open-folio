@@ -1265,10 +1265,7 @@ test("bundled skill plugin distribution, cli plugin commands, and cli status upd
 
   const f = createFixture();
   try {
-    f.writeWorkflow();
-    assert.equal(f.cli(["init"]).status, 0);
-
-    // Copy real built plugin bundle into fixture repo with downstream meta
+    // Copy real built plugin bundle into fixture repo BEFORE workflow/init to verify all 3 status return paths!
     const repoPluginDir = join(f.codeRepo, ".agents/skills/spec-trail/plugin");
     cpSync(builtPluginDir, repoPluginDir, { recursive: true });
     const setRepoPluginMeta = (overrides) => {
@@ -1276,6 +1273,19 @@ test("bundled skill plugin distribution, cli plugin commands, and cli status upd
       writeFileSync(join(repoPluginDir, "meta.json"), JSON.stringify({ ...base, ...overrides }, null, 2) + "\n", "utf8");
     };
     setRepoPluginMeta({ origin: "internal", version: "1.0.0", upstreamBaseVersion: "1.1.0" });
+
+    // Early return path 1: missing workflow.json still runs local plugin check
+    const sMissingWf = JSON.parse(f.cli(["status", "--json"]).stdout);
+    assert.equal(sMissingWf.workflow.valid, false);
+    assert.equal(sMissingWf.plugin.state, "unconfigured");
+
+    // Early return path 2: missing .spectrail/docs still runs local plugin check
+    f.writeWorkflow();
+    const sMissingDoc = JSON.parse(f.cli(["status", "--json"]).stdout);
+    assert.equal(sMissingDoc.doc.state, "missing");
+    assert.equal(sMissingDoc.plugin.state, "unconfigured");
+
+    assert.equal(f.cli(["init"]).status, 0);
 
     // 1. First cli status -> unconfigured prompt (no auto-probing, does not touch user config)
     const s0 = JSON.parse(f.cli(["status", "--json"]).stdout);
@@ -1293,10 +1303,13 @@ test("bundled skill plugin distribution, cli plugin commands, and cli status upd
     const sDisabled = JSON.parse(f.cli(["status", "--json"]).stdout);
     assert.equal(sDisabled.plugin.state, "disabled");
 
-    // 3. cli plugin install requires explicit --hosts on first install
+    // 3. cli plugin install requires explicit --hosts on first install and rejects empty --hosts ""
     const noHosts = f.cli(["plugin", "install", "--json"]);
     assert.equal(noHosts.status, 1);
     assert.equal(JSON.parse(noHosts.stdout).error.code, "INVALID_ARGS");
+    const emptyHosts = f.cli(["plugin", "install", "--hosts", "", "--json"]);
+    assert.equal(emptyHosts.status, 1);
+    assert.equal(JSON.parse(emptyHosts.stdout).error.code, "INVALID_ARGS");
 
     // Install to claude + antigravity
     const instRes = f.cli([
@@ -1341,6 +1354,12 @@ test("bundled skill plugin distribution, cli plugin commands, and cli status upd
     const stPlugin = JSON.parse(f.cli(["plugin", "status", "--json"]).stdout);
     assert.equal(stPlugin.config.ignoredUpstreamVersion, undefined);
     assert.equal(stPlugin.config.installed.version, "1.2.0");
+
+    // 8. Corrupted user config reports config-error in cli status without overwriting
+    writeFileSync(f.userConfigPath, "{ corrupted", "utf8");
+    const sCorrupt = JSON.parse(f.cli(["status", "--json"]).stdout);
+    assert.equal(sCorrupt.plugin.state, "config-error");
+    assert.equal(readFileSync(f.userConfigPath, "utf8"), "{ corrupted");
   } finally {
     f.cleanup();
   }

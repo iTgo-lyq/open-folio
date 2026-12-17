@@ -79,7 +79,7 @@ function isValidBranchName(value) {
   return true;
 }
 function isSafeRelativePath(value) {
-  if (!isNonEmptyString(value)) return false;
+  if (!isNonEmptyString(value) || value !== value.trim()) return false;
   if (value.startsWith("/") || value.includes("\\") || /^[a-zA-Z]:/.test(value)) return false;
   const parts = value.split("/");
   if (parts.some((p) => p === "" || p === "." || p === "..")) return false;
@@ -1996,7 +1996,7 @@ import { dirname as dirname2, join as join7, posix, resolve as resolve2 } from "
 var PLUGIN_HOSTS = ["antigravity", "codex", "claude"];
 var DEFAULT_CLI_REL_PATH = ".agents/skills/spec-trail/cli.mjs";
 var UPSTREAM_ORIGIN = "upstream";
-var SEMVER_RE = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?(?:\+([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?$/;
+var SEMVER_RE = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-((?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*)(?:\.(?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*))*))?(?:\+([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?$/;
 var HOST_SET = new Set(PLUGIN_HOSTS);
 function isValidOrigin(value) {
   return typeof value === "string" && value.trim().length > 0 && !/\s/.test(value);
@@ -2436,7 +2436,7 @@ function defaultRunCodexRegister(installDir) {
     };
   }
 }
-function mergeClaudeMcpConfig(homeDir, serverAbsPath) {
+function readAndValidateClaudeConfig(homeDir) {
   const claudeConfigPath = join8(resolve3(homeDir), ".claude.json");
   let data = {};
   if (existsSync8(claudeConfigPath)) {
@@ -2464,6 +2464,11 @@ function mergeClaudeMcpConfig(homeDir, serverAbsPath) {
       message: `${claudeConfigPath} 的 mcpServers 字段不是对象（已拒绝覆盖）。`
     });
   }
+  return { claudeConfigPath, data };
+}
+function mergeClaudeMcpConfig(homeDir, serverAbsPath) {
+  const { claudeConfigPath, data } = readAndValidateClaudeConfig(homeDir);
+  const existingServers = data.mcpServers;
   data.mcpServers = {
     ...existingServers,
     spectrail: {
@@ -2585,8 +2590,9 @@ function installSingleHost(bundleDir, meta, host, options) {
     copyFileContent(requireBundleFile(bundleDir, "server.mjs"), join8(stageDir, "dist", "server.mjs"));
     writeJsonFile(join8(stageDir, "dist", "meta.json"), meta);
     const finalServerPath = join8(targetDir, "dist", "server.mjs");
-    mergeClaudeMcpConfig(homeDir, finalServerPath);
+    readAndValidateClaudeConfig(homeDir);
     swapIntoPlace(stageDir, targetDir);
+    mergeClaudeMcpConfig(homeDir, finalServerPath);
     return { host, installDir: targetDir, warnings };
   } catch (err) {
     rmSync4(stageDir, { recursive: true, force: true });
@@ -2594,6 +2600,10 @@ function installSingleHost(bundleDir, meta, host, options) {
   }
 }
 function installBundledPluginToHosts(bundleDir, meta, hosts, options = {}) {
+  const homeDir = options.homeDir ?? homedir2();
+  if (hosts.includes("claude")) {
+    readAndValidateClaudeConfig(homeDir);
+  }
   const results = [];
   for (const host of hosts) {
     results.push(installSingleHost(bundleDir, meta, host, options));
@@ -2690,19 +2700,54 @@ async function reconcilePluginStatus(options) {
         getUserPluginLockDir(configPath),
         () => {
           const lockedCfgRes = readUserConfig(configPath);
-          if (lockedCfgRes.error || !lockedCfgRes.config?.plugin?.enabled) {
+          if (lockedCfgRes.error) {
+            actions.push(`用户级插件配置异常（${configPath}：${lockedCfgRes.error}），请先手动修复。`);
             return {
               summary: {
-                state: lockedCfgRes.error ? "config-error" : "disabled",
+                state: "config-error",
                 configPath,
                 available,
-                error: lockedCfgRes.error ?? void 0
+                error: lockedCfgRes.error
               },
               actions
             };
           }
-          const latestCfg = lockedCfgRes.config.plugin;
-          if (repoMeta.origin !== latestCfg.preferredOrigin || !shouldAutoUpdatePreferred(repoMeta, latestCfg, homeDir)) {
+          const latestCfg = lockedCfgRes.config?.plugin;
+          if (!latestCfg) {
+            actions.push(
+              `尚未配置本机 SpecTrail 插件偏好（不会自动探测宿主）：请先询问用户是否需要安装插件及支持哪些宿主（${PLUGIN_HOSTS.join(" / ")}）；同意后运行 \`cli plugin install --hosts <列表>\`，不需要则运行 \`cli plugin disable\`。`
+            );
+            return {
+              summary: { state: "unconfigured", configPath, available },
+              actions
+            };
+          }
+          if (!latestCfg.enabled) {
+            return {
+              summary: {
+                state: "disabled",
+                configPath,
+                available,
+                preferredOrigin: latestCfg.preferredOrigin,
+                installed: latestCfg.installed
+              },
+              actions
+            };
+          }
+          if (repoMeta.origin !== latestCfg.preferredOrigin) {
+            return {
+              summary: {
+                state: "non-preferred",
+                configPath,
+                available,
+                preferredOrigin: latestCfg.preferredOrigin,
+                installed: latestCfg.installed,
+                ignoredUpstreamVersion: latestCfg.ignoredUpstreamVersion
+              },
+              actions
+            };
+          }
+          if (!shouldAutoUpdatePreferred(repoMeta, latestCfg, homeDir)) {
             return {
               summary: {
                 state: "up-to-date",
@@ -2854,10 +2899,10 @@ async function installPluginCommandAction(input) {
         });
       }
       const nextPreferred = input.preferredOrigin ?? existing?.preferredOrigin ?? repoMeta.origin;
-      if (existing?.enabled && existing.preferredOrigin && repoMeta.origin !== nextPreferred && !input.force) {
+      if (repoMeta.origin !== nextPreferred && !input.force) {
         throw new SpecTrailError({
           code: "GATE_FAILED",
-          message: `当前偏好源为 \`${existing.preferredOrigin}\`，与本仓库插件源 \`${repoMeta.origin}\` 不一致。如需临时覆盖安装请加 \`--force\`，或同时传 \`--preferred-origin ${repoMeta.origin}\` 切换偏好源。`
+          message: `当前偏好源为 \`${nextPreferred}\`，与本仓库插件源 \`${repoMeta.origin}\` 不一致。如需临时覆盖安装请加 \`--force\`，或同时传 \`--preferred-origin ${repoMeta.origin}\` 切换偏好源。`
         });
       }
       let nextCliPriority = existing?.cliPriority;
@@ -4975,12 +5020,19 @@ async function runInit(argv, runtime) {
 }
 
 // packages/cli/src/commands/plugin.ts
-import { existsSync as existsSync12 } from "node:fs";
+import { existsSync as existsSync12, realpathSync } from "node:fs";
 import { dirname as dirname6, join as join14, resolve as resolve4, sep } from "node:path";
+function canonicalPath(p) {
+  try {
+    return realpathSync(p);
+  } catch {
+    return resolve4(p);
+  }
+}
 function resolveBundledPluginDir(repoRoot) {
   if (!repoRoot) return null;
-  const normRepo = resolve4(repoRoot);
-  const entry = process.argv[1] ? resolve4(process.argv[1]) : null;
+  const normRepo = canonicalPath(repoRoot);
+  const entry = process.argv[1] ? canonicalPath(process.argv[1]) : null;
   if (entry && (entry === normRepo || entry.startsWith(`${normRepo}${sep}`))) {
     const siblingPlugin = join14(dirname6(entry), "plugin");
     if (existsSync12(join14(siblingPlugin, "meta.json"))) {
@@ -5065,7 +5117,14 @@ async function runPlugin(sub, argv, runtime) {
         force: { type: "boolean" }
       });
       assertNoExtraPositionals(parsed, 0);
-      const hostsRaw = splitCsvFlag(getStringFlag(parsed, "hosts"));
+      const hostsFlag = getStringFlag(parsed, "hosts");
+      const hostsRaw = splitCsvFlag(hostsFlag);
+      if (hostsFlag !== void 0 && (!hostsRaw || hostsRaw.length === 0)) {
+        throw new SpecTrailError({
+          code: "INVALID_ARGS",
+          message: `--hosts 不能为空（可选：${PLUGIN_HOSTS.join(", ")}）。`
+        });
+      }
       const hosts = hostsRaw ? parsePluginHostList(hostsRaw, "--hosts") : void 0;
       const preferredOrigin = getStringFlag(parsed, "preferred-origin");
       const cliPriority = splitCsvFlag(getStringFlag(parsed, "cli-priority"));

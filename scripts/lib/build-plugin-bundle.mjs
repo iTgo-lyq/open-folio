@@ -1,4 +1,4 @@
-import { copyFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
@@ -6,9 +6,21 @@ import { build } from "esbuild";
 const LIB_DIR = dirname(fileURLToPath(import.meta.url));
 const DEFAULT_ROOT = resolve(LIB_DIR, "..", "..");
 const SEMVER_RE =
-  /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?(?:\+([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?$/;
+  /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-((?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*)(?:\.(?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*))*))?(?:\+([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?$/;
 
 const DEFAULT_CLI_REL_PATH = ".agents/skills/spec-trail/cli.mjs";
+
+function isStrictSafeRelativePath(value) {
+  if (typeof value !== "string" || value.length === 0 || value !== value.trim()) return false;
+  if (value.startsWith("/") || value.includes("\\") || /^[a-zA-Z]:/.test(value)) return false;
+  const parts = value.split("/");
+  return !parts.some((p) => p === "" || p === "." || p === "..");
+}
+
+function copyFileContent(src, dst) {
+  mkdirSync(dirname(dst), { recursive: true });
+  writeFileSync(dst, readFileSync(src));
+}
 
 export function resolveDistributionMeta(rootPkg) {
   if (typeof rootPkg?.version !== "string" || !SEMVER_RE.test(rootPkg.version)) {
@@ -43,13 +55,12 @@ export function resolveDistributionMeta(rootPkg) {
   const seenCli = new Set();
   if (Array.isArray(spectrail.cliPriority)) {
     for (const item of spectrail.cliPriority) {
-      if (typeof item !== "string" || !item.trim() || item.startsWith("/") || item.includes("..")) {
+      if (!isStrictSafeRelativePath(item)) {
         throw new Error(`Invalid spectrail.cliPriority entry: ${String(item)}`);
       }
-      const norm = item.trim().replaceAll("\\", "/");
-      if (!seenCli.has(norm)) {
-        seenCli.add(norm);
-        cliPriority.push(norm);
+      if (!seenCli.has(item)) {
+        seenCli.add(item);
+        cliPriority.push(item);
       }
     }
   }
@@ -144,10 +155,10 @@ export async function buildUnifiedPluginBundle({ root = DEFAULT_ROOT, outDir, ro
   const uiHtml = template.replace("/*__INLINE_SCRIPT__*/", () => safeScript);
   writeFileSync(join(outDir, "ui.html"), uiHtml, "utf8");
 
-  copyFileSync(join(pluginPkgDir, "assets", "logo.svg"), join(outDir, "logo.svg"));
-  copyFileSync(join(pluginPkgDir, "rules", "AGENTS.md"), join(outDir, "AGENTS.md"));
-  copyFileSync(join(pluginPkgDir, "README.md"), join(outDir, "README.md"));
-  copyFileSync(join(pluginPkgDir, "CODEX.md"), join(outDir, "CODEX.md"));
+  copyFileContent(join(pluginPkgDir, "assets", "logo.svg"), join(outDir, "logo.svg"));
+  copyFileContent(join(pluginPkgDir, "rules", "AGENTS.md"), join(outDir, "AGENTS.md"));
+  copyFileContent(join(pluginPkgDir, "README.md"), join(outDir, "README.md"));
+  copyFileContent(join(pluginPkgDir, "CODEX.md"), join(outDir, "CODEX.md"));
   writeFileSync(join(outDir, "meta.json"), `${JSON.stringify(meta, null, 2)}\n`, "utf8");
 
   return { meta, outDir };
