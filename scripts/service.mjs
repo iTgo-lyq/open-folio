@@ -5,11 +5,13 @@ import { openSync, closeSync } from "node:fs";
 import {
   access,
   mkdir,
+  open,
   readFile,
   rename,
   unlink,
   writeFile,
 } from "node:fs/promises";
+import { createConnection } from "node:net";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { resolveServiceConfig } from "./lib/service-config.mjs";
@@ -23,6 +25,7 @@ const STOP_SIGTERM_MS = 10_000;
 const STOP_SIGKILL_MS = 5_000;
 const HEALTH_TIMEOUT_MS = 30_000;
 const POLL_INTERVAL_MS = 200;
+const TAIL_LOG_MAX_BYTES = 256 * 1024;
 
 function sleep(ms) {
   return new Promise((r) => setTimeout(r, ms));
@@ -43,7 +46,10 @@ async function isManagedNextProcess(pid) {
   try {
     const cmdline = await readFile(`/proc/${pid}/cmdline`, "utf8");
     const text = cmdline.replace(/\0/g, " ");
-    return text.includes("next") || text.includes("node");
+    return (
+      text.includes("next-server") ||
+      (text.includes("next") && text.includes("start"))
+    );
   } catch {
     // Non-Linux or unreadable /proc: fall back to PID liveness
     return isProcessAlive(pid);
@@ -55,7 +61,7 @@ function sendSignal(pid, signal) {
     process.kill(-pid, signal);
     return;
   } catch (err) {
-    if (err?.code === "ESRCH") return;
+    if (err?.code !== "ESRCH" && err?.code !== "EPERM") throw err;
   }
   try {
     process.kill(pid, signal);
@@ -121,13 +127,56 @@ async function probeAll(urls) {
   return true;
 }
 
+async function isPortAccepting(host, port) {
+  return new Promise((resolvePromise) => {
+    const socket = createConnection({ host, port });
+    let done = false;
+    const finish = (accepted) => {
+      if (done) return;
+      done = true;
+      socket.destroy();
+      resolvePromise(accepted);
+    };
+    socket.setTimeout(500);
+    socket.once("connect", () => finish(true));
+    socket.once("timeout", () => finish(false));
+    socket.once("error", () => finish(false));
+  });
+}
+
+async function assertPortAvailable(cfg) {
+  for (const rawUrl of cfg.probeUrls) {
+    const u = new URL(rawUrl);
+    const targetHost = u.hostname.replace(/^\[|\]$/g, "");
+    if (await isPortAccepting(targetHost, cfg.port)) {
+      throw new Error(
+        `Port ${cfg.port} is already in use (${targetHost}:${cfg.port}). Stop the existing process or set OPENFOLIO_PORT.`,
+      );
+    }
+  }
+}
+
 async function tailLog(logFile, lines = 40) {
+  let fh;
   try {
-    const text = await readFile(logFile, "utf8");
+    fh = await open(logFile, "r");
+    const info = await fh.stat();
+    const length = Math.min(info.size, TAIL_LOG_MAX_BYTES);
+    if (length === 0) return "";
+    const offset = info.size - length;
+    const buf = Buffer.allocUnsafe(length);
+    const { bytesRead } = await fh.read(buf, 0, length, offset);
+    let text = buf.subarray(0, bytesRead).toString("utf8");
+    if (offset > 0) {
+      const firstNewline = text.indexOf("\n");
+      if (firstNewline >= 0) text = text.slice(firstNewline + 1);
+    }
     const list = text.split(/\r?\n/);
     return list.slice(Math.max(0, list.length - lines)).join("\n").trim();
   } catch {
     return "";
+  } finally {
+    await fh?.close().catch(() => {});
   }
 }
 
@@ -238,6 +287,7 @@ async function stopService(cfg) {
 async function startInSlot(slot, cfg) {
   await ensureSlotBuilt(slot);
   await access(nextBin);
+  await assertPortAvailable(cfg);
   await mkdir(cfg.serviceDir, { recursive: true, mode: 0o700 });
 
   const buildDir = slotBuildDir(slot);
@@ -399,11 +449,16 @@ async function cmdLogs(cfg, lines) {
 
 function parseArgs(argv) {
   const [command = "status", ...rest] = argv;
+  if (command === "-h" || command === "--help") {
+    return { command: "help", noBuild: false, lines: 80 };
+  }
   let noBuild = false;
   let lines = 80;
   for (let i = 0; i < rest.length; i++) {
     const arg = rest[i];
-    if (arg === "--no-build") {
+    if (arg === "--") {
+      continue;
+    } else if (arg === "--no-build") {
       noBuild = true;
     } else if (arg === "--lines") {
       const val = Number(rest[++i]);

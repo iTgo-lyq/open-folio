@@ -597,6 +597,9 @@ export class SnapshotStore {
         });
         docStatus = "refreshed";
       } catch (e) {
+        if (context.signal.aborted) {
+          throw e;
+        }
         if (
           e instanceof AppError &&
           ["TOKEN_INVALID", "IDENTITY_CHANGED"].includes(e.code)

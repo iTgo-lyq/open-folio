@@ -273,11 +273,46 @@ describe("Shared SnapshotStore & decoupled Git performance", () => {
       );
       assert.equal(r3.snapshot.specRelatedTrails["billing"]?.length, 1);
 
+      // 3b. Second incremental commit by third collaborator: verify exact collaborator ordering parity with cold full scan
+      await writeFile(
+        join(docWork, "changes/perf-opt/plan.md"),
+        "# 计划\n\nT1\n",
+      );
+      await git(docWork, ["add", "."]);
+      await git(docWork, ["commit", "-m", "doc c3 third collaborator"], {
+        GIT_AUTHOR_NAME: "赵六",
+        GIT_AUTHOR_EMAIL: "4004+zhaoliu@users.noreply.github.com",
+        GIT_AUTHOR_DATE: "2026-10-03T12:00:00Z",
+      });
+      await git(docWork, ["push", "origin", "main"]);
+
+      const r3b = await store.refresh(project, limits, {
+        signal: new AbortController().signal,
+        beforePublish: async () => {},
+        resolvePullRequests: async () => prMap,
+      });
+      const coldFull = await lastDocReader.readTrailHistory(
+        r3b.snapshot.documentStorage.commit!,
+        null,
+        {
+          repository: "https://github.com/org/app-docs.git",
+          branch: "main",
+        },
+      );
+      assert.deepEqual(
+        r3b.snapshot.changes[0]?.collaborators,
+        coldFull.entries["changes/perf-opt"]?.collaborators,
+      );
+      assert.deepEqual(
+        r3b.snapshot.changes[0]?.collaborators.map((a) => a.login),
+        ["zhangsan", "zhaoliu", "lisi"],
+      );
+
       // Verify trail-history.json persisted on disk matches docCommit
       const histFile = JSON.parse(
         await readFile(join(store.directory(), "trail-history.json"), "utf8"),
       ) as { commit: string; entries: Record<string, unknown> };
-      assert.equal(histFile.commit, r3.snapshot.documentStorage.commit);
+      assert.equal(histFile.commit, r3b.snapshot.documentStorage.commit);
 
       // 4. Force-push rewrite on doc repo: MUST fall back to full scan and reflect rewritten author
       await git(docWork, ["checkout", "--orphan", "rewritten"]);
@@ -473,6 +508,30 @@ describe("Shared SnapshotStore & decoupled Git performance", () => {
       const wbAfter = await storeA.workbench();
       assert.equal(wbAfter.refresh.errorCode, undefined);
       assert.equal(wbAfter.refresh.error, undefined);
+
+      // Aborted signal during openDocuments MUST throw rather than falling into preserved-denied
+      const abortCtrl = new AbortController();
+      const storeAbort = new SnapshotStore(
+        cacheRoot,
+        (dir) => {
+          const reader = new GitReader(dir, `file://${codeRemote}`);
+          reader.openDocuments = async () => {
+            abortCtrl.abort();
+            throw new AppError("GIT_READ_FAILED", "Git 读取已取消。", 503);
+          };
+          return reader;
+        },
+        "shared-repo-key",
+      );
+      await assert.rejects(
+        () =>
+          storeAbort.refresh(project, DEFAULT_LIMITS, {
+            signal: abortCtrl.signal,
+            beforePublish: async () => {},
+          }),
+        (err: unknown) =>
+          err instanceof AppError && err.code === "GIT_READ_FAILED",
+      );
     } finally {
       await rm(root, { recursive: true, force: true });
     }

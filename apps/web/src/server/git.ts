@@ -197,7 +197,6 @@ export class GitReader {
   ) => Promise<{
     reader: GitReader;
     repositoryKey: string;
-    reauthorize?: () => Promise<void>;
   }>;
   private initialization?: Promise<void>;
 
@@ -561,12 +560,10 @@ export class GitReader {
 
   async fetchBranch(
     branch: string,
-    options?: AbortSignal | { shallow?: boolean; signal?: AbortSignal },
+    options?: { shallow?: boolean; signal?: AbortSignal },
   ): Promise<string> {
-    const shallow =
-      options && !(options instanceof AbortSignal) ? Boolean(options.shallow) : false;
-    const signal =
-      options instanceof AbortSignal ? options : options?.signal;
+    const shallow = Boolean(options?.shallow);
+    const signal = options?.signal;
     await this.initialize(signal);
     const fetchArgs = ["fetch", "--no-tags", "--prune"];
     if (shallow) fetchArgs.push("--depth=1");
@@ -958,11 +955,14 @@ export class GitReader {
       for (const [bucket, change] of delta) {
         const existing = entries[bucket];
         if (existing) {
+          // Insert newer delta authors first, then previous collaborators, so non-creator
+          // recency order matches a cold full newest->oldest `git log` traversal exactly.
           const merged = new Map<string, TrailAuthor>();
-          for (const author of existing.collaborators) {
-            merged.set(authorKeyOf(author), author);
-          }
           for (const [k, author] of change.authors) {
+            if (!merged.has(k)) merged.set(k, author);
+          }
+          for (const author of existing.collaborators) {
+            const k = authorKeyOf(author);
             if (!merged.has(k)) merged.set(k, author);
           }
           entries[bucket] = {
