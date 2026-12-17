@@ -38,7 +38,7 @@ export async function runDoc(subcommand: string | undefined, argv: string[], run
         } else if (getDirtyEntries(ctx.docDir).length > 0) {
           throw new SpecTrailError({
             code: "INVALID_ARGS",
-            message: "在主工作区存在未提交文档改动时，必须显式传入 `--scope <topic|change|spike>/<id>`。",
+            message: "在主工作区存在未提交文档改动时，必须显式传入 `--scope <topic|change|spike>/<id>` 或 `--scope prototypes`。",
           });
         }
       }
@@ -49,6 +49,7 @@ export async function runDoc(subcommand: string | undefined, argv: string[], run
         docRepository: ctx.workflow.documentRepo.repository,
         scopes,
         message,
+        maxTrailSizeMb: ctx.workflow.maxTrailSizeMb,
       });
 
       if (!result.committed && !result.pushed) {

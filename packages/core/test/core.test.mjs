@@ -1,14 +1,17 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, mkdirSync, rmSync } from "node:fs";
+import { mkdtempSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import {
   PlatformRegistry,
+  checkTrailSizeLimit,
   detectWaitGraphCycle,
   formatBeijingDate,
   stripGitEnv,
   validateChange,
+  validatePrototypesConfig,
+  validatePrototypesFiles,
   validateSpike,
   validateTopic,
   validateWorkflow,
@@ -237,5 +240,136 @@ test("withDocLock supports re-entrancy and releases cleanly", async () => {
     assert.equal(value, 42);
   } finally {
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("prototypes.json schema, file validation, and workflow maxTrailSizeMb enforce invariants", () => {
+  assert.deepEqual(
+    validateWorkflow({
+      schemaVersion: 2,
+      integrationBranch: "develop",
+      releaseBranch: "master",
+      openfolioUrl: "https://folio.example.com",
+      specsPath: "docs/project/specs",
+      maxTrailSizeMb: 30,
+      documentRepo: { repository: "git@github.com:org/docs.git", branch: "main" },
+    }),
+    [],
+  );
+  assert.ok(
+    validateWorkflow({
+      schemaVersion: 2,
+      integrationBranch: "develop",
+      releaseBranch: "master",
+      openfolioUrl: "https://folio.example.com",
+      specsPath: "docs/project/specs",
+      maxTrailSizeMb: 0,
+      documentRepo: { repository: "git@github.com:org/docs.git", branch: "main" },
+    }).some((e) => e.includes("maxTrailSizeMb")),
+  );
+
+  const validCfg = {
+    schemaVersion: 2,
+    nodes: [
+      {
+        id: "checkout",
+        title: "结算模块",
+        children: [
+          {
+            id: "checkout-default",
+            title: "默认态",
+            type: "html",
+            source: { kind: "change", id: "pay-flow" },
+            viewports: { pc: "proto/index.html", mobile: "proto/index.html" },
+          },
+          {
+            id: "checkout-external",
+            title: "外链参考",
+            type: "image",
+            source: { kind: "url" },
+            viewports: { pc: "https://example.com/mock.png" },
+          },
+        ],
+      },
+    ],
+  };
+  assert.deepEqual(validatePrototypesConfig(validCfg), []);
+
+  // Rejects duplicate IDs, mixed group/leaf, traversal path, credentialed URL
+  const invalidIssues = validatePrototypesConfig({
+    schemaVersion: 2,
+    nodes: [
+      {
+        id: "dup",
+        title: "A",
+        children: [
+          {
+            id: "dup",
+            title: "B",
+            type: "html",
+            source: { kind: "change", id: "pay-flow" },
+            viewports: { pc: "../escape.html" },
+          },
+          {
+            id: "mixed",
+            title: "Mixed",
+            children: [],
+            type: "image",
+            source: { kind: "url" },
+            viewports: { pc: "https://user:pass@example.com/a.png" },
+          },
+          {
+            id: "cred-url",
+            title: "Cred",
+            type: "html",
+            source: { kind: "url" },
+            viewports: { pc: "https://user:pass@example.com/index.html" },
+          },
+        ],
+      },
+    ],
+  });
+  assert.ok(invalidIssues.some((e) => e.includes("重复")));
+  assert.ok(invalidIssues.some((e) => e.includes("互斥")));
+  assert.ok(invalidIssues.some((e) => e.includes("相对文件路径")));
+  assert.ok(invalidIssues.some((e) => e.includes("凭据")));
+
+  // Local file existence: accepts regular file, rejects dir & symlink, enforces Trail size limit
+  const docDir = mkdtempSync(join(tmpdir(), "spectrail-proto-"));
+  try {
+    mkdirSync(join(docDir, "changes/pay-flow/proto"), { recursive: true });
+    writeFileSync(join(docDir, "changes/pay-flow/proto/index.html"), "<h1>OK</h1>", "utf8");
+    symlinkSync(join(docDir, "changes/pay-flow/proto/index.html"), join(docDir, "changes/pay-flow/proto/link.html"));
+
+    assert.deepEqual(validatePrototypesFiles(docDir, validCfg), []);
+
+    const dirAndLinkIssues = validatePrototypesFiles(docDir, {
+      schemaVersion: 2,
+      nodes: [
+        {
+          id: "bad-dir",
+          title: "Dir",
+          type: "html",
+          source: { kind: "change", id: "pay-flow" },
+          viewports: { pc: "proto" },
+        },
+        {
+          id: "bad-link",
+          title: "Link",
+          type: "html",
+          source: { kind: "change", id: "pay-flow" },
+          viewports: { pc: "proto/link.html" },
+        },
+      ],
+    });
+    assert.ok(dirAndLinkIssues.some((e) => e.includes("禁止指向目录")));
+    assert.ok(dirAndLinkIssues.some((e) => e.includes("符号链接")));
+
+    writeFileSync(join(docDir, "changes/pay-flow/big.bin"), Buffer.alloc(600_000, 1));
+    const over = checkTrailSizeLimit(docDir, "changes/pay-flow", 0.5);
+    assert.equal(over.ok, false);
+    assert.equal(over.topFiles[0].relPath, "big.bin");
+  } finally {
+    rmSync(docDir, { recursive: true, force: true });
   }
 });

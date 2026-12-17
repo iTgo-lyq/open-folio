@@ -1,6 +1,7 @@
 export * from "./types.ts";
 export * from "./errors.ts";
 export * from "./schema.ts";
+export * from "./prototypes.ts";
 export * from "./git.ts";
 export * from "./lock.ts";
 export * from "./store.ts";

@@ -1,16 +1,20 @@
 import { existsSync, mkdirSync } from "node:fs";
 import { dirname, relative } from "node:path";
 import {
+  DEFAULT_MAX_TRAIL_SIZE_MB,
   DOCS_REL_DIR,
+  PROTOTYPES_FILENAME,
   SpecTrailError,
   assertActiveIdAvailable,
   assertDirectChildrenClosed,
   assertNoRelatedDirtyScopes,
   assertStoreHealthy,
+  checkTrailSizeLimit,
   fetchBranch,
   findActiveChange,
   findArchivedChanges,
   findWorktreeForBranch,
+  formatByteSize,
   getDirtyEntries,
   getLocalRefSha,
   hasNonJsonTrailTrace,
@@ -18,13 +22,16 @@ import {
   loadStore,
   localBranchExists,
   moveAndPublishTrail,
+  planPrototypeIdRewrite,
   pruneEmptyKeys,
   resolveChangeTargetBranch,
   runGit,
+  validatePrototypesFiles,
   writeJsonClean,
   type ChangeStage,
   type ChangeState,
   type DocScope,
+  type ExtraFileRewrite,
   type LoadedStore,
   type StoredRecord,
 } from "@open-folio/core";
@@ -221,8 +228,57 @@ async function unarchiveChange(
   const unarchiveScope = makeActiveScope("change", id);
   const toRelDir = `changes/${id}`;
   const commitMessage = `${id}: unarchive back to ${toStage}`;
+
+  // Pre-validate prototypes.json legality, dirty state, target files, and Trail size BEFORE mutating PR!
+  const protoPlan = planPrototypeIdRewrite(ctx.docDir, "change", rec.dirName, id);
+  const extraFileRewrites: ExtraFileRewrite[] =
+    protoPlan.changed && protoPlan.originalContent !== undefined && protoPlan.nextContent !== undefined
+      ? [{ relPath: PROTOTYPES_FILENAME, originalContent: protoPlan.originalContent, nextContent: protoPlan.nextContent }]
+      : [];
+  if (protoPlan.changed) {
+    if (getDirtyEntries(ctx.docDir).some((e) => e.path === PROTOTYPES_FILENAME)) {
+      throw new SpecTrailError({
+        code: "GATE_FAILED",
+        message: `检测到 \`${DOCS_REL_DIR}/${PROTOTYPES_FILENAME}\` 存在未提交本地改动，请先发布或清理后再执行解归档。`,
+        nextCommand: 'cli doc publish --scope prototypes -m "docs: update prototypes"',
+      });
+    }
+    if (protoPlan.nextConfig) {
+      const virtualMoves = new Map([[rec.relDir, toRelDir]]);
+      const fileIssues = validatePrototypesFiles(ctx.docDir, protoPlan.nextConfig, { virtualMoves });
+      if (fileIssues.length > 0) {
+        throw new SpecTrailError({
+          code: "GATE_FAILED",
+          message: `解归档前校验 \`${PROTOTYPES_FILENAME}\` 失败，已中止（未修改 PR 状态）：\n${fileIssues.map((e) => `  - ${e}`).join("\n")}`,
+        });
+      }
+    }
+  }
+
+  const maxTrailSizeMb = ctx.workflow.maxTrailSizeMb ?? DEFAULT_MAX_TRAIL_SIZE_MB;
+  const sizeCheck = checkTrailSizeLimit(ctx.docDir, rec.relDir, maxTrailSizeMb);
+  if (!sizeCheck.ok) {
+    const topLines = sizeCheck.topFiles.map(
+      (f) => `  - ${DOCS_REL_DIR}/${rec.relDir}/${f.relPath}（${formatByteSize(f.bytes)}）`,
+    );
+    throw new SpecTrailError({
+      code: "GATE_FAILED",
+      message: [
+        `Trail 目录 \`${DOCS_REL_DIR}/${rec.relDir}\` 总体积为 ${formatByteSize(sizeCheck.totalBytes)}，超过上限 ${maxTrailSizeMb} MB，已中止解归档。`,
+        ...(topLines.length > 0 ? ["占用最大的文件：", ...topLines] : []),
+      ].join("\n"),
+    });
+  }
+
+  const checkScopes: DocScope[] = [
+    unarchiveScope,
+    ...(protoPlan.changed
+      ? [{ kind: "prototypes" as const, target: "prototypes", id: "prototypes", explicitArchive: false, raw: "prototypes" }]
+      : []),
+  ];
+  const checkPrefixes = [rec.relDir, toRelDir, ...(protoPlan.changed ? [PROTOTYPES_FILENAME] : [])];
   // P0-14: Check related dirty scopes BEFORE touching PR or moving directories!
-  assertNoRelatedDirtyScopes(ctx.docDir, [unarchiveScope], commitMessage, [rec.relDir, toRelDir]);
+  assertNoRelatedDirtyScopes(ctx.docDir, checkScopes, commitMessage, checkPrefixes);
 
   const prState = await runtime.platform.getPrState(prUrl, { cwd: ctx.repoRoot });
   if (prState.state === "MERGED") {
@@ -255,16 +311,30 @@ async function unarchiveChange(
     originalState: { ...rec.state },
     nextState: restored,
     commitMessage,
+    maxTrailSizeMb: ctx.workflow.maxTrailSizeMb,
+    extraFileRewrites,
   });
 
   const trailDir = `${DOCS_REL_DIR}/${toRelDir}`;
+  const lines = [
+    `已解归档并回流 Change \`${id}\`：\`archive\` -> \`${toStage}\``,
+    `- PR：${prState.state === "OPEN" ? `已转回草稿（${prUrl}）` : `${prUrl}（当前 ${prState.state}）`}`,
+    `- Trail 目录：\`${trailDir}\``,
+  ];
+  if (protoPlan.changed) {
+    lines.push(`- 已同步还原 \`${PROTOTYPES_FILENAME}\` 中 ${protoPlan.count} 处引用为 \`${id}\``);
+  }
   return {
-    text: [
-      `已解归档并回流 Change \`${id}\`：\`archive\` -> \`${toStage}\``,
-      `- PR：${prState.state === "OPEN" ? `已转回草稿（${prUrl}）` : `${prUrl}（当前 ${prState.state}）`}`,
-      `- Trail 目录：\`${trailDir}\``,
-    ].join("\n"),
-    json: { change: restored, from: "archive", to: toStage, unarchived: true, pr: prUrl, trailDir },
+    text: lines.join("\n"),
+    json: {
+      change: restored,
+      from: "archive",
+      to: toStage,
+      unarchived: true,
+      pr: prUrl,
+      trailDir,
+      prototypesRewritten: protoPlan.count,
+    },
   };
 }
 
