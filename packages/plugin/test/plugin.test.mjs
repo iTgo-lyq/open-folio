@@ -62,12 +62,17 @@ test("Codex marketplace launches the correct bundle without pinning the thread c
   const manifest = json(join(codex, ".codex-plugin/plugin.json"));
   assert.equal(manifest.interface.displayName, "SpecTrail");
   const { spectrail } = json(join(codex, manifest.mcpServers)).mcpServers;
-  assert.deepEqual(spectrail, { command: "node", args: [join(codex, "dist/server.mjs")] });
+  assert.equal(spectrail.command, "node");
+  assert.deepEqual(spectrail.args, [join(codex, "dist/server.mjs")]);
+  assert.equal(spectrail.cwd, undefined);
+  assert.equal(spectrail.env, undefined);
+  assert.ok(spectrail.env_vars.includes("HTTPS_PROXY"));
   assert.equal(existsSync(join(codex, "hooks.json")), false);
 });
 
 test("Codex mentions are local, searchable and resolvable, including reused archive IDs", async (t) => {
   const root = fixture("登录改造");
+  write(join(root, ".spectrail/docs/spikes/old/spike.json"), { id: "old", status: "settled" });
   write(join(root, ".agents/skills/spec-trail/cli.mjs"), 'import fs from "node:fs"; fs.writeFileSync("called", "")');
   const client = await connect(t, join(root, ".agents/skills"));
   assert.equal(client.getServerCapabilities().extensions["openai/mentions"].searchTool, "search_trails");
@@ -84,7 +89,7 @@ test("Codex mentions are local, searchable and resolvable, including reused arch
   for (const item of pending) {
     const { contents } = await client.readResource({ uri: item.uri });
     assert.ok(contents[0].text.includes(item.description));
-    assert.match(contents[0].text, /检查|待合入/);
+    assert.match(contents[0].text, /待合入/);
   }
   rmSync(join(root, pending[0].description), { recursive: true });
   await assert.rejects(client.readResource({ uri: pending[0].uri }), /失效/);
@@ -119,6 +124,76 @@ test("Antigravity retains both UI resources, binding, aux_pane and hooks", async
     assert.ok(contents[0].text.includes(`data-surface="${surface}"`));
   }
   assert.ok(existsSync(join(antigravity, "dist/hook.mjs")));
-  const result = await client.callTool({name: "show_active_trails", arguments: {workspacePath: root}});
+  const result = await client.callTool({ name: "show_active_trails", arguments: { workspacePath: root } });
   assert.equal(result.structuredContent.items.length, 5);
+});
+
+test("Codex exposes one thread UI, accepts empty arguments and rejects workspace overrides", async (t) => {
+  const root = fixture("thread");
+  const client = await connect(t, root);
+  const { tools } = await client.listTools();
+  assert.deepEqual(tools.map((tool) => tool.name).sort(), ["open_trails_pane", "search_trails", "sync_trails"]);
+  const pane = tools.find((tool) => tool.name === "open_trails_pane");
+  assert.deepEqual(pane._meta["openai/ui"].entrypoints, [{ type: "thread" }]);
+  assert.ok(!tools.find((tool) => tool.name === "sync_trails").annotations?.readOnlyHint);
+  assert.deepEqual((await client.listResources()).resources.map((r) => r.uri), ["ui://spectrail/pane.html"]);
+  const { contents } = await client.readResource({ uri: pane._meta.ui.resourceUri });
+  assert.equal(contents[0].mimeType, "text/html;profile=mcp-app");
+  assert.match(contents[0].text, /data-surface="pane"/);
+  assert.doesNotMatch(contents[0].text, /com\.google\.antigravity/);
+  for (const name of ["open_trails_pane", "sync_trails"]) {
+    const { structuredContent: result } = await client.callTool({ name, arguments: {} });
+    assert.equal(result.workspacePath, root);
+    assert.equal(result.items.length, 5);
+    assert.equal(new Set(result.items.map((item) => item.key)).size, 5);
+    assert.equal(result.syncing, false);
+    assert.match(result.syncIssue.title, /未找到 SpecTrail CLI/);
+    const rejected = await client.callTool({ name, arguments: { workspacePath: tmp } });
+    assert.equal(rejected.isError, true);
+  }
+
+  const unrelated = await connect(t, tmp);
+  const { structuredContent } = await unrelated.callTool({ name: "open_trails_pane", arguments: {} });
+  assert.equal(structuredContent.workspaceState, "not_spectrail");
+  assert.deepEqual(structuredContent.items, []);
+});
+
+test("pane first paints locally, then reconciles actual CLI JSON and keeps offline data", async (t) => {
+  const root = fixture("sync");
+  const cli = join(root, ".agents/skills/spec-trail/cli.mjs");
+  const status = {
+    active: { topics: ["ui"], changes: [{ id: "auth", stage: "execute" }], spikes: [{ id: "zoom" }] },
+    pendingMerge: [{ id: "fix", pr: "https://example.org/pr/12", prState: "MISMATCH" }],
+    autoMerged: ["done"],
+  };
+  write(cli, `
+    import fs from "node:fs";
+    fs.writeFileSync("args", JSON.stringify(process.argv.slice(2)));
+    console.log(JSON.stringify(${JSON.stringify(status)}));
+  `);
+  const client = await connect(t, root);
+  const first = await client.callTool({ name: "open_trails_pane", arguments: {} });
+  assert.equal(first.structuredContent.syncing, true);
+  assert.equal(existsSync(join(root, "args")), false);
+  const sync = async () => (await client.callTool({ name: "sync_trails", arguments: {} })).structuredContent;
+  const result = await sync();
+  assert.deepEqual(JSON.parse(readFileSync(join(root, "args"), "utf8")), ["status", "--json"]);
+  assert.equal(result.syncIssue, null);
+  assert.equal(result.syncing, false);
+  assert.deepEqual(result.autoMerged, ["done"]);
+  assert.deepEqual(result.items.map((item) => item.id), ["auth", "fix", "ui", "zoom"]);
+  assert.match(result.items[1].relDir, /2026-12-12-fix$/);
+  assert.match(result.items[1].prState, /不一致/);
+  assert.equal(result.items[1].inspectButtonLabel, "检查合入");
+  assert.equal(result.items[0].inspectButtonLabel, "确认现状");
+
+  write(cli, 'console.log(JSON.stringify({doc: {state:"unknown",offlineError:"offline"},pendingMerge:[]}))');
+  const offline = await sync();
+  assert.match(offline.syncIssue.detail, /offline/);
+  assert.equal(offline.items.length, 5);
+
+  write(cli, 'console.error("sync failed"); process.exit(1)');
+  const failed = await sync();
+  assert.match(failed.syncIssue.detail, /sync failed/);
+  assert.equal(failed.items.length, 5);
 });

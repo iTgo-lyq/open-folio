@@ -1,11 +1,12 @@
 import { createHash } from "node:crypto";
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { McpServer, ResourceTemplate } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { ErrorCode, McpError } from "@modelcontextprotocol/sdk/types.js";
-import { loadLocalSnapshotItems, type TrailItem } from "./trails.js";
+import { registerAppResource, registerAppTool, RESOURCE_MIME_TYPE } from "@modelcontextprotocol/ext-apps/server";
 import { z } from "zod/v4";
+import { CLI_REL_PATH, loadLocalSnapshotItems, runCliStatus, type TrailItem } from "./trails.js";
 
 declare const __PLUGIN_VERSION__: string;
 
@@ -53,7 +54,7 @@ server.registerTool(
     const terms = query.trim().toLowerCase().split(/\s+/);
     const items = snapshot()
       .filter((item) => {
-        const text = [item.pillLabel, item.title, item.branch, item.topic, item.stage, item.pr]
+        const text = [item.pillLabel, item.title, item.branch, item.topic, item.stage, item.stageLabel, item.pr]
           .join(" ").toLowerCase();
         return terms.every((term) => text.includes(term));
       })
@@ -78,5 +79,60 @@ server.registerResource(
     return { contents: [{ uri: uri.href, mimeType: "text/plain", text: item.attachContextText }] };
   },
 );
+
+const paneUri = "ui://spectrail/pane.html";
+registerAppResource(server, "SpecTrail", paneUri, { _meta: { ui: { prefersBorder: false } } }, () => ({
+  contents: [{
+    uri: paneUri,
+    mimeType: RESOURCE_MIME_TYPE,
+    text: readFileSync(new URL("./pane.html", import.meta.url), "utf8"),
+  }],
+}));
+
+async function paneResult(sync: boolean) {
+  const hasCli = workspace && existsSync(join(workspace, CLI_REL_PATH));
+  const result = workspace && hasCli && sync
+    ? await runCliStatus(workspace)
+    : {
+        items: snapshot(),
+        autoMerged: [],
+        syncIssue: workspace && !hasCli ? {
+          severity: "error",
+          title: "未找到 SpecTrail CLI，仅展示本地快照",
+          detail: `缺少 ${CLI_REL_PATH}，请确认当前仓库已接入 SpecTrail。`,
+        } : null,
+      };
+  return {
+    content: [],
+    structuredContent: {
+      ...result,
+      surface: "pane",
+      workspacePath: workspace,
+      workspaceName: basename(workspace ?? process.cwd()),
+      workspaceState: workspace ? "ready" : "not_spectrail",
+      items: result.items.map((item) => ({ ...item, key: mentionUri(item) })),
+      syncing: Boolean(hasCli && !sync),
+    },
+  };
+}
+
+registerAppTool(server, "open_trails_pane", {
+  title: "SpecTrail",
+  description: "在当前对话的侧面板查看进行中和待合入的任务。",
+  inputSchema: z.strictObject({}),
+  annotations: { readOnlyHint: true, openWorldHint: false },
+  _meta: {
+    ui: { resourceUri: paneUri, visibility: ["app"] },
+    "openai/ui": { entrypoints: [{ type: "thread" }] },
+  },
+}, () => paneResult(false));
+
+registerAppTool(server, "sync_trails", {
+  title: "同步 SpecTrail",
+  description: "运行当前工作区的 status --json，同步文档仓与 PR，可能写回已合入标记。",
+  inputSchema: z.strictObject({}),
+  annotations: { readOnlyHint: false, destructiveHint: false },
+  _meta: { ui: { visibility: ["app"] } },
+}, () => paneResult(true));
 
 await server.connect(new StdioServerTransport());

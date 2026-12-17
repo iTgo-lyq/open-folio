@@ -58,7 +58,7 @@ mkdirSync(join(pluginDir, "assets"), { recursive: true });
 if (!codex) mkdirSync(join(stagedDir, "rules"), { recursive: true });
 
 try {
-  // 1. Bundle stdio MCP server (ESM, self-contained)
+  // Bundle stdio MCP server (ESM, self-contained)
   await build({
     entryPoints: [join(PLUGIN_PKG_DIR, "src", codex ? "codex.ts" : "server.ts")],
     outfile: join(pluginDir, "dist", "server.mjs"),
@@ -76,6 +76,7 @@ try {
     },
   });
 
+  await buildClient();
   copyFileSync(join(PLUGIN_PKG_DIR, "assets", "logo.svg"), join(pluginDir, "assets", "logo.svg"));
   if (codex) {
     writeCodexPlugin();
@@ -125,7 +126,7 @@ function writeCodexPlugin() {
   writeJson(join(pluginDir, ".codex-plugin", "plugin.json"), {
     name: PLUGIN_NAME,
     version: rootPkg.version,
-    description: "在当前工作区搜索并引用 SpecTrail 任务。",
+    description: "在输入框搜索并引用当前工作区的 SpecTrail 任务，在对话面板中同步和检查任务。",
     interface: { displayName: "SpecTrail", logo: "./assets/logo.svg" },
     mcpServers: "./.mcp.json",
   });
@@ -135,25 +136,17 @@ function writeCodexPlugin() {
   const server = join(root, "plugins", PLUGIN_NAME, "dist", "server.mjs");
   writeJson(join(pluginDir, ".mcp.json"), {
     mcpServers: {
-      spectrail: { command: "node", args: [server] },
+      spectrail: {
+        command: "node",
+        args: [server],
+        // Pass names only. Git and gh may need the SSH host's proxy to sync.
+        env_vars: ["HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "no_proxy"],
+      },
     },
   });
 }
 
-async function buildAntigravity() {
-  // 2. Bundle PreInvocation fast-path & prefetch hook (zero external deps)
-  await build({
-    entryPoints: [join(PLUGIN_PKG_DIR, "src", "hook.ts")],
-    outfile: join(stagedDir, "dist", "hook.mjs"),
-    bundle: true,
-    platform: "node",
-    format: "esm",
-    target: "node20",
-    charset: "utf8",
-    legalComments: "none",
-  });
-
-  // 3. Bundle browser client (IIFE) and inline into single-file inline.html
+async function buildClient() {
   const clientRes = await build({
     entryPoints: [join(PLUGIN_PKG_DIR, "src", "client.ts")],
     bundle: true,
@@ -165,6 +158,7 @@ async function buildAntigravity() {
     legalComments: "none",
     minify: true,
     define: {
+      __CODEX__: JSON.stringify(codex),
       __PLUGIN_VERSION__: JSON.stringify(rootPkg.version),
     },
   });
@@ -172,13 +166,28 @@ async function buildAntigravity() {
   const clientCode = clientRes.outputFiles[0].text;
   const template = readFileSync(join(PLUGIN_PKG_DIR, "src", "template.html"), "utf8");
   const safeScript = clientCode.replace(/<\/script/gi, "<\\/script");
-  const inlineHtml = template.replace("/*__INLINE_SCRIPT__*/", () => safeScript);
-  writeFileSync(join(stagedDir, "dist", "inline.html"), inlineHtml, "utf8");
+  const html = template.replace("/*__INLINE_SCRIPT__*/", () => safeScript);
+  writeFileSync(join(pluginDir, "dist", codex ? "pane.html" : "inline.html"),
+    codex ? html.replace("<html ", '<html data-surface="pane" ') : html, "utf8");
+}
+
+async function buildAntigravity() {
+  // Only Antigravity consumes the prefetch and session hooks.
+  await build({
+    entryPoints: [join(PLUGIN_PKG_DIR, "src", "hook.ts")],
+    outfile: join(stagedDir, "dist", "hook.mjs"),
+    bundle: true,
+    platform: "node",
+    format: "esm",
+    target: "node20",
+    charset: "utf8",
+    legalComments: "none",
+  });
 
   copyFileSync(join(PLUGIN_PKG_DIR, "rules", "AGENTS.md"), join(stagedDir, "rules", "AGENTS.md"));
   copyFileSync(join(PLUGIN_PKG_DIR, "README.md"), join(stagedDir, "README.md"));
 
-  // 4. Emit plugin.json & mcp_config.json
+  // Emit plugin.json & mcp_config.json
   const pluginManifest = {
     name: PLUGIN_NAME,
     displayName: "SpecTrail",

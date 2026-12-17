@@ -4,6 +4,7 @@ import {
   applyHostStyleVariables,
 } from "@modelcontextprotocol/ext-apps";
 
+declare const __CODEX__: boolean;
 declare const __PLUGIN_VERSION__: string | undefined;
 const PLUGIN_VERSION = typeof __PLUGIN_VERSION__ === "string" ? __PLUGIN_VERSION__ : "0.0.0";
 const VISIBLE_REFRESH_COOLDOWN_MS = 3_000;
@@ -119,7 +120,24 @@ function escapeHtml(value: string): string {
     .replaceAll("'", "&#39;");
 }
 
-const app = new App({ name: "SpecTrail", version: PLUGIN_VERSION }, {});
+const app = new App(
+  { name: "SpecTrail", version: PLUGIN_VERSION },
+  __CODEX__ ? { availableDisplayModes: ["fullscreen"] } : {},
+);
+
+// The host can restore an existing attachment before the first tool result,
+// or clear it from the composer without any click in the pane.
+let restoredText: string | undefined;
+function restoreModelContext(ctx: Record<string, unknown> | undefined): void {
+  if (!__CODEX__ || !ctx || !("openai/modelContext" in ctx)) return;
+  const context = ctx["openai/modelContext"] as { content?: Array<{ type: string; text?: string }> } | null;
+  const text = context?.content?.find((block) => block.type === "text")?.text;
+  if (!state.payload) {
+    restoredText = text;
+    return;
+  }
+  state.attachedKey = state.payload.items.find((item) => item.attachContextText === text)?.key ?? null;
+}
 
 app.ontoolinput = ({ arguments: args }) => {
   const argPath =
@@ -148,16 +166,13 @@ function syncTrails(options: { reason: "initial" | "manual" | "visible"; force: 
     }
   }
 
-  const targetWorkspace =
-    state.surface === "inline"
-      ? explicitWorkspacePath ?? state.payload?.workspacePath ?? null
+  const toolArgs: Record<string, unknown> = {};
+  if (!__CODEX__) {
+    const targetWorkspace = state.surface === "inline"
+      ? explicitWorkspacePath ?? state.payload?.workspacePath
       : explicitWorkspacePath;
-
-  const toolArgs: Record<string, unknown> = {
-    forceFresh: options.reason !== "initial",
-  };
-  if (targetWorkspace) {
-    toolArgs.workspacePath = targetWorkspace;
+    toolArgs.forceFresh = options.reason !== "initial";
+    if (targetWorkspace) toolArgs.workspacePath = targetWorkspace;
   }
 
   state.syncingRemote = true;
@@ -170,16 +185,14 @@ function syncTrails(options: { reason: "initial" | "manual" | "visible"; force: 
         name: "sync_trails",
         arguments: toolArgs,
       });
-      if (res?.structuredContent && typeof res.structuredContent === "object") {
-        const next = res.structuredContent as unknown as InlinePayload;
-        state.payload = {
-          ...next,
-          surface: state.surface,
-        };
-        const keys = new Set((next.items ?? []).map((i) => i.key));
-        if (state.attachedKey && !keys.has(state.attachedKey)) {
-          state.attachedKey = null;
-        }
+      if (res.isError || !res.structuredContent) {
+        const detail = res.content.find((block) => block.type === "text");
+        throw new Error(detail?.text || "同步工具未返回任务数据。");
+      }
+      const next = res.structuredContent as unknown as InlinePayload;
+      state.payload = { ...next, surface: state.surface };
+      if (state.attachedKey && !next.items.some((item) => item.key === state.attachedKey)) {
+        state.attachedKey = null;
       }
       lastSyncFinishedAtMs = Date.now();
     } catch (err) {
@@ -204,8 +217,11 @@ app.ontoolresult = (result) => {
       document.documentElement.dataset.surface = incoming.surface;
     }
     state.payload = incoming;
-    const keys = new Set((state.payload.items ?? []).map((i) => i.key));
-    if (state.attachedKey && !keys.has(state.attachedKey)) {
+    if (__CODEX__ && restoredText) {
+      state.attachedKey = incoming.items.find((item) => item.attachContextText === restoredText)?.key ?? null;
+      restoredText = undefined;
+    }
+    if (state.attachedKey && !incoming.items.some((item) => item.key === state.attachedKey)) {
       state.attachedKey = null;
     }
     if (state.payload.syncing && state.caps.serverTools) {
@@ -223,6 +239,10 @@ app.ontoolcancelled = () => {
 };
 
 app.onhostcontextchanged = (ctx) => {
+  if (__CODEX__ && "openai/modelContext" in ctx) {
+    restoreModelContext(ctx);
+    render();
+  }
   if (ctx?.theme) applyDocumentTheme(ctx.theme);
   if (ctx?.styles?.variables) applyHostStyleVariables(ctx.styles.variables);
 };
@@ -263,7 +283,7 @@ async function bindWorkspace(workspacePath: string): Promise<void> {
 }
 
 async function toggleAttachSingle(item: TrailItem): Promise<void> {
-  if (!state.caps.updateModelContext) return;
+  if (!state.caps.updateModelContext || state.attachingKey) return;
   const isUnselecting = state.attachedKey === item.key;
   const nextKey = isUnselecting ? null : item.key;
 
@@ -278,11 +298,9 @@ async function toggleAttachSingle(item: TrailItem): Promise<void> {
             {
               type: "text",
               text: item.attachContextText,
-              _meta: {
-                "com.google.antigravity/ui": {
-                  label: item.pillLabel,
-                },
-              },
+              _meta: __CODEX__
+                ? { "openai/title": item.pillLabel }
+                : { "com.google.antigravity/ui": { label: item.pillLabel } },
             },
           ]
         : [],
@@ -489,6 +507,8 @@ function render(): void {
   if (payload?.workspaceName) metaParts.push(payload.workspaceName);
   if (payload && payload.workspacePath) metaParts.push(`${items.length} 项`);
 
+  if (__CODEX__ && payload?.syncing && !state.caps.serverTools) metaParts.push("仅本地快照");
+
   const heading = state.surface === "pane" ? "SpecTrail" : "进行中的 SpecTrail";
   const showRefreshBtn = state.caps.serverTools;
 
@@ -639,6 +659,7 @@ async function init(): Promise<void> {
   if (ctx?.theme) applyDocumentTheme(ctx.theme);
   if (ctx?.styles?.variables) applyHostStyleVariables(ctx.styles.variables);
 
+  restoreModelContext(ctx);
   const hostCaps = app.getHostCapabilities();
   state.caps = {
     updateModelContext: Boolean(hostCaps?.updateModelContext),

@@ -9,3 +9,17 @@
 在已接入 SpecTrail 的远端项目里新开对话，输入 `@`，选择 **SpecTrail**，按标题、ID、类型、阶段、分支或 PR 搜索。选择任务后继续编辑草稿。空查询列出当前工作区本地文档仓的进行中任务和待合入 Change。搜索与引用读取不会运行 CLI 或发送消息，引用失效后请重新选择。每个工作树独立定位，查找遇到 Git 根目录即停止。
 
 入口展示由桌面宿主决定。只有支持 [OpenAI MCP Extensions](https://github.com/openai/mcp-extensions/blob/main/docs/spec.md#composer-at-mentions) 的宿主能提供动态选择。工作区未初始化时，先在目标仓库运行 `node .agents/skills/spec-trail/cli.mjs init`，再重开对话。
+
+## 打开会话面板
+
+在对话的侧面板菜单选择 **SpecTrail**。面板先读取本地快照，随后调用当前仓库的 `node .agents/skills/spec-trail/cli.mjs status --json`。可点击「刷新」或切回面板同步。请只在信任的仓库中使用。该命令会同步文档仓，并可在 PR 已合入时将对应状态写回远端文档仓。
+
+- 「确认现状」与「检查合入」向当前对话发送指令。
+- 「@ 附加」选择一项作为上下文，再次点击取消。直接在输入框移除后也会更新面板。
+- 宿主缺少对应能力时隐藏该操作。同步失败时显示原因，保留本地快照。搜索和面板均不会从其他项目补全数据。
+
+## 排查入口
+
+在开发机运行 `codex plugin list` 检查插件是否启用。在远程对话使用 `/mcp` 检查 `spectrail`。若 MCP 已连接且宿主未显示动态搜索或会话面板，需核对当前客户端对 SSH 线程的 [动态引用](https://github.com/openai/mcp-extensions/blob/main/docs/spec.md#composer-at-mentions) 与 [Thread 入口](https://github.com/openai/mcp-extensions/blob/main/docs/spec.md#thread-entrypoint) 的支持。Codex 版没有内联卡片、斜杠命令或绑定 Hook。
+
+卸载可运行 `codex plugin remove spectrail-trails@spectrail-local`。如需取消本地市场注册，运行 `codex plugin marketplace remove spectrail-local`。
