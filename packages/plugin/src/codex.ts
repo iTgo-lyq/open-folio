@@ -6,7 +6,7 @@ import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 import { ErrorCode, McpError } from "@modelcontextprotocol/sdk/types.js";
 import { registerAppResource, registerAppTool, RESOURCE_MIME_TYPE } from "@modelcontextprotocol/ext-apps/server";
 import { z } from "zod/v4";
-import { draftProject, projectId } from "./codex-projects.js";
+import { draftProject, projectId, type Project } from "./codex-projects.js";
 import { CLI_REL_PATH, loadLocalSnapshotItems, runCliStatus, type TrailItem } from "./trails.js";
 
 declare const __PLUGIN_VERSION__: string;
@@ -30,7 +30,7 @@ const server = new McpServer(
   { name: "spectrail-trails", title: "SpecTrail", version: __PLUGIN_VERSION__ },
   {
     capabilities: {
-      extensions: { "openai/mentions": { searchTool, searchHint: "任务（任输一字列出全部）" } },
+      extensions: { "openai/mentions": { searchTool, searchHint: "项目名，未匹配时列出全部任务" } },
     },
   },
 );
@@ -53,6 +53,25 @@ async function mentionProjects() {
   return unscoped ? projects : [];
 }
 
+function projectEntries(projects: Project[]) {
+  return projects.flatMap((project) => {
+    const duplicate = projects.some((p) => p.name === project.name && p.id !== project.id);
+    const label = duplicate ? project.path : project.name;
+    return loadLocalSnapshotItems(project.path).map((item) => ({ project, label, item }));
+  });
+}
+
+function searchEntries(projects: Project[], query: string) {
+  const needle = query.trim().toLowerCase();
+  if (!needle || projects.length < 2) return projectEntries(projects);
+
+  // Read matching projects first. A project with no local tasks should not
+  // leave the composer empty when the other projects have candidates.
+  const matches = (project: Project) => project.name.toLowerCase().includes(needle);
+  const entries = projectEntries(projects.filter(matches));
+  return entries.length ? entries : projectEntries(projects.filter((project) => !matches(project)));
+}
+
 function mentionOrder(item: TrailItem) {
   if (item.kind === "change") return item.group === "active" ? 0 : 1;
   return item.kind === "topic" ? 2 : 3;
@@ -62,18 +81,13 @@ server.registerTool(
   searchTool,
   {
     title: "SpecTrail",
-    description: "列出进行中与待合入的 Trail。共享输入框按受信项目标注来源，不按关键词过滤。",
+    description: "按项目名查找进行中和待合入的任务。没有匹配时列出全部可用任务。",
     inputSchema: z.strictObject({ query: z.string() }),
     annotations: { readOnlyHint: true, openWorldHint: false },
     _meta: { ui: { visibility: ["app"] } },
   },
-  async () => {
-    const projects = await mentionProjects();
-    const entries = projects.flatMap((project) => {
-      const duplicate = projects.some((p) => p.name === project.name && p.id !== project.id);
-      const label = duplicate ? project.path : project.name;
-      return loadLocalSnapshotItems(project.path).map((item) => ({ project, label, item }));
-    });
+  async ({ query }: { query: string }) => {
+    const entries = searchEntries(await mentionProjects(), query);
     entries.sort((a, b) => mentionOrder(a.item) - mentionOrder(b.item));
     const items = entries.map(({ project, label, item }) => ({
       type: "resource_link" as const,

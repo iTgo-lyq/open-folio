@@ -318,6 +318,30 @@ test("draft auto-preview needs one exact trusted local MCP root", async (t) => {
   assert.equal((await panel(client)).workspaceState, "unbound");
 });
 
+test("shared mentions match project names only and fall back to every available task", async (t) => {
+  const { env, trust } = draftHome("query-home");
+  const a = fixture("Open-Folio");
+  const b = fixture("folio-文档");
+  const c = fixture("other");
+  const empty = join(tmp, "no-tasks");
+  write(join(empty, ".spectrail/workflow.json"), {});
+  write(join(c, ".spectrail/docs/changes/auth/change.json"), {
+    id: "auth", title: "Open-Folio 任务", status: "active",
+  });
+  trust(c, b, empty, a);
+  const client = await connect(t, env.HOME, codex, { env });
+  const all = await search(client);
+  assert.equal(all.length, 15);
+  for (const query of ["   ", "unrelated", "no-tasks", "auth"]) {
+    assert.deepEqual(await search(client, query), all);
+  }
+  const open = await search(client, "  OPEN-f  ");
+  assert.deepEqual(open, all.filter((item) => item.name.startsWith("Open-Folio · ")));
+  assert.deepEqual(await search(client, "文档"), all.filter((item) => item.name.startsWith("folio-文档 · ")));
+  assert.deepEqual(await search(client, "FoLIo"), all.filter((item) => !item.name.startsWith("other · ")));
+  assert.ok((await client.readResource({ uri: open[0].uri })).contents[0].text.includes(a));
+});
+
 test("shared mentions disambiguate same-name checkouts and preserve exact links", async (t) => {
   const { env, trust } = draftHome("same-name-home");
   const a = fixture("checkout-a/repo");
@@ -325,6 +349,7 @@ test("shared mentions disambiguate same-name checkouts and preserve exact links"
   trust(a, b);
   const client = await connect(t, env.HOME, codex, { env });
   const links = await search(client, "y");
+  assert.deepEqual(await search(client, "REPO"), links);
   assert.equal(new Set(links.map((item) => item.uri)).size, 10);
   assert.ok(links[0].name.startsWith(a + " · "));
   assert.ok(links[1].name.startsWith(b + " · "));
