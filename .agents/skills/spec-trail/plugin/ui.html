@@ -1,0 +1,1291 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>SpecTrail</title>
+    <style>
+      :root {
+        --bg: var(--color-background-primary, #ffffff);
+        --bg-sub: var(--color-background-secondary, #f7f8fa);
+        --bg-hover: var(--color-background-tertiary, #f0f2f6);
+        --fg: var(--color-text-primary, #171a1f);
+        --fg-muted: var(--color-text-secondary, #5b6472);
+        --fg-subtle: var(--color-text-tertiary, #8892a0);
+        --border: var(--color-border-primary, #e4e7ee);
+        --border-sub: var(--color-border-secondary, #eef0f5);
+        --accent: var(--color-text-info, #1a66e8);
+        --accent-bg: var(--color-background-info, #ebf2ff);
+        --accent-border: var(--color-border-info, #a8c7fa);
+        --success: var(--color-text-success, #127848);
+        --success-bg: var(--color-background-success, #e8f6ee);
+        --warning: var(--color-text-warning, #9a5b00);
+        --warning-bg: var(--color-background-warning, #fef4e2);
+        --warning-border: var(--color-border-warning, #f0c97a);
+        --danger: var(--color-text-danger, #b92b27);
+        --danger-bg: var(--color-background-danger, #fdeeee);
+        --danger-border: var(--color-border-danger, #f2b4b2);
+        --solid-bg: var(--color-background-inverse, #1d1d1b);
+        --solid-fg: var(--color-text-inverse, #ffffff);
+        --font: var(--font-sans, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif);
+      }
+
+      :root[data-theme="dark"] {
+        --bg: var(--color-background-primary, #16181d);
+        --bg-sub: var(--color-background-secondary, #1d2128);
+        --bg-hover: var(--color-background-tertiary, #262c35);
+        --fg: var(--color-text-primary, #eef1f6);
+        --fg-muted: var(--color-text-secondary, #a2adbd);
+        --fg-subtle: var(--color-text-tertiary, #748091);
+        --border: var(--color-border-primary, #2c333e);
+        --border-sub: var(--color-border-secondary, #232933);
+        --accent: var(--color-text-info, #7cb2ff);
+        --accent-bg: var(--color-background-info, rgba(66, 133, 244, 0.16));
+        --accent-border: var(--color-border-info, rgba(124, 178, 255, 0.42));
+        --success: var(--color-text-success, #5bd396);
+        --success-bg: var(--color-background-success, rgba(46, 174, 112, 0.16));
+        --warning: var(--color-text-warning, #f6bd60);
+        --warning-bg: var(--color-background-warning, rgba(246, 189, 96, 0.14));
+        --warning-border: var(--color-border-warning, rgba(246, 189, 96, 0.36));
+        --danger: var(--color-text-danger, #ff8a85);
+        --danger-bg: var(--color-background-danger, rgba(255, 100, 100, 0.14));
+        --danger-border: var(--color-border-danger, rgba(255, 138, 133, 0.36));
+        --solid-bg: var(--color-background-inverse, #eef1f6);
+        --solid-fg: var(--color-text-inverse, #16181d);
+      }
+
+      * {
+        box-sizing: border-box;
+      }
+
+      html,
+      body {
+        margin: 0;
+        padding: 0;
+        background: transparent;
+        color: var(--fg);
+        font-family: var(--font);
+        font-size: 13px;
+        line-height: 1.45;
+        -webkit-font-smoothing: antialiased;
+      }
+
+      .card {
+        border: 1px solid var(--border);
+        border-radius: 10px;
+        background: var(--bg);
+        overflow: hidden;
+      }
+
+      :root[data-surface="pane"],
+      :root[data-surface="pane"] body,
+      :root[data-surface="pane"] #app {
+        height: 100%;
+        background: var(--bg);
+      }
+
+      :root[data-surface="pane"] .card {
+        height: 100%;
+        border: none;
+        border-radius: 0;
+        display: flex;
+        flex-direction: column;
+      }
+
+      :root[data-surface="pane"] .head,
+      :root[data-surface="pane"] .banner {
+        flex-shrink: 0;
+      }
+
+      :root[data-surface="pane"] .head {
+        padding: 10px 12px;
+      }
+
+      :root[data-surface="pane"] .body {
+        flex: 1;
+        min-height: 0;
+        overflow-y: auto;
+      }
+
+      .head {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        padding: 8px 12px;
+        background: var(--bg-sub);
+        border-bottom: 1px solid var(--border-sub);
+      }
+
+      .head-left {
+        display: flex;
+        align-items: center;
+        gap: 7px;
+        min-width: 0;
+      }
+
+      .brand-mark {
+        width: 15px;
+        height: 15px;
+        flex-shrink: 0;
+        color: var(--fg);
+      }
+
+      .head-title {
+        font-size: 12.5px;
+        font-weight: 600;
+        color: var(--fg);
+        white-space: nowrap;
+      }
+
+      .head-right {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        min-width: 0;
+      }
+
+      .head-sync {
+        font-size: 11px;
+        color: var(--fg-muted);
+        white-space: nowrap;
+      }
+
+      .head-note {
+        font-size: 11px;
+        color: var(--success);
+        background: var(--success-bg);
+        padding: 1px 6px;
+        border-radius: 999px;
+        white-space: nowrap;
+      }
+
+      .head-meta {
+        font-size: 11.5px;
+        color: var(--fg-subtle);
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+
+      .btn-refresh {
+        height: 24px;
+        padding: 0 7px;
+        border-radius: 6px;
+        border: 1px solid var(--border);
+        background: var(--bg);
+        color: var(--fg-muted);
+        font-family: inherit;
+        font-size: 11.5px;
+        font-weight: 500;
+        display: inline-flex;
+        align-items: center;
+        gap: 4px;
+        cursor: pointer;
+        flex-shrink: 0;
+        transition: background 120ms ease, color 120ms ease, border-color 120ms ease, opacity 120ms ease;
+      }
+
+      .btn-refresh:hover:not(:disabled) {
+        background: var(--bg-hover);
+        color: var(--fg);
+      }
+
+      .btn-refresh:disabled {
+        opacity: 0.72;
+        cursor: default;
+      }
+
+      .refresh-icon {
+        flex-shrink: 0;
+      }
+
+      .btn-refresh.is-syncing .refresh-icon {
+        animation: st-spin 0.9s linear infinite;
+      }
+
+      @keyframes st-spin {
+        from {
+          transform: rotate(0deg);
+        }
+        to {
+          transform: rotate(360deg);
+        }
+      }
+
+      .banner {
+        padding: 9px 12px;
+        border-bottom: 1px solid var(--border-sub);
+        display: flex;
+        flex-direction: column;
+        gap: 3px;
+      }
+
+      .banner-error {
+        background: var(--danger-bg);
+        color: var(--danger);
+        border-bottom-color: var(--danger-border);
+      }
+
+      .banner-warning {
+        background: var(--warning-bg);
+        color: var(--warning);
+        border-bottom-color: var(--warning-border);
+      }
+
+      .banner-title {
+        font-size: 12px;
+        font-weight: 600;
+      }
+
+      .banner-detail {
+        font-size: 12px;
+        line-height: 1.45;
+        word-break: break-word;
+      }
+
+      .banner-cmd {
+        font-size: 11.5px;
+        margin-top: 2px;
+      }
+
+      .banner-cmd code {
+        font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+        padding: 1px 5px;
+        border-radius: 4px;
+        background: rgba(0, 0, 0, 0.06);
+      }
+
+      .body {
+        display: flex;
+        flex-direction: column;
+      }
+
+      .project-heading {
+        position: sticky;
+        top: 0;
+        z-index: 1;
+        margin: 0;
+        padding: 8px 12px;
+        background: var(--bg);
+        border-bottom: 1px solid var(--border-sub);
+        font-size: 12px;
+        font-weight: 600;
+        overflow-wrap: anywhere;
+      }
+
+      .row {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+        padding: 10px 12px 10px 10px;
+        border-left: 2px solid transparent;
+        border-bottom: 1px solid var(--border-sub);
+        transition: background 120ms ease, border-color 120ms ease;
+      }
+
+      .row:last-child {
+        border-bottom: none;
+      }
+
+      .row:hover {
+        background: var(--bg-sub);
+      }
+
+      .row.is-attached {
+        border-left-color: var(--accent);
+      }
+
+      .row-main {
+        min-width: 0;
+        flex: 1;
+        display: flex;
+        flex-direction: column;
+        gap: 3px;
+      }
+
+      .row-title-line {
+        display: flex;
+        align-items: center;
+        flex-wrap: wrap;
+        gap: 6px;
+        min-width: 0;
+      }
+
+      .pill {
+        display: inline-flex;
+        align-items: center;
+        padding: 1px 6px;
+        border-radius: 4px;
+        font-size: 11px;
+        font-weight: 600;
+        white-space: nowrap;
+        flex-shrink: 0;
+      }
+
+      .pill-change {
+        background: var(--success-bg);
+        color: var(--success);
+      }
+
+      .pill-topic {
+        background: var(--accent-bg);
+        color: var(--accent);
+      }
+
+      .pill-spike {
+        background: var(--bg-hover);
+        color: var(--fg-muted);
+      }
+
+      .pill-warning {
+        background: var(--warning-bg);
+        color: var(--warning);
+      }
+
+      .row-title {
+        font-size: 13px;
+        font-weight: 600;
+        color: var(--fg);
+        word-break: break-word;
+      }
+
+      .row-id {
+        font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+        font-size: 11.5px;
+        color: var(--fg-subtle);
+      }
+
+      .row-sub {
+        font-size: 11.5px;
+        color: var(--fg-muted);
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+
+      .row-actions {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        flex-shrink: 0;
+      }
+
+      .btn {
+        height: 28px;
+        padding: 0 10px;
+        border-radius: 6px;
+        font-size: 12px;
+        font-weight: 500;
+        font-family: inherit;
+        white-space: nowrap;
+        cursor: pointer;
+        border: 1px solid transparent;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        transition: background 120ms ease, border-color 120ms ease, color 120ms ease, opacity 120ms ease;
+      }
+
+      .btn:disabled {
+        opacity: 0.7;
+        cursor: default;
+      }
+
+      .btn-ghost {
+        background: transparent;
+        border-color: var(--border);
+        color: var(--fg-muted);
+      }
+
+      .btn-ghost:hover:not(:disabled) {
+        background: var(--bg-hover);
+        color: var(--fg);
+      }
+
+      .btn-attached {
+        background: var(--accent-bg);
+        border-color: var(--accent-border);
+        color: var(--accent);
+      }
+
+      .btn-attached:hover:not(:disabled) {
+        opacity: 0.9;
+      }
+
+      .btn-solid {
+        background: var(--solid-bg);
+        border-color: var(--solid-bg);
+        color: var(--solid-fg);
+      }
+
+      .btn-solid:hover:not(:disabled) {
+        opacity: 0.88;
+      }
+
+      .btn-sent {
+        background: var(--success-bg);
+        border-color: transparent;
+        color: var(--success);
+      }
+
+      .empty {
+        padding: 18px 14px;
+        text-align: center;
+        font-size: 12.5px;
+        color: var(--fg-muted);
+      }
+
+      .preview-bar {
+        display: flex;
+        flex-shrink: 0;
+        align-items: center;
+        gap: 8px;
+        padding: 7px 12px;
+        border-bottom: 1px solid var(--border-sub);
+      }
+
+      .preview-bar .head-meta {
+        flex: 1;
+      }
+
+      .setup {
+        padding: 16px 14px;
+        display: flex;
+        flex-direction: column;
+        gap: 10px;
+      }
+
+      .setup-title {
+        font-size: 13px;
+        font-weight: 600;
+        color: var(--fg);
+      }
+
+      .setup-desc {
+        font-size: 12px;
+        color: var(--fg-muted);
+        line-height: 1.5;
+      }
+
+      .setup-desc code {
+        font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+        font-size: 11.5px;
+        padding: 1px 4px;
+        border-radius: 4px;
+        background: var(--bg-hover);
+      }
+
+      .setup-choices {
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+      }
+
+      .choice-btn {
+        width: 100%;
+        text-align: left;
+        padding: 8px 10px;
+        border-radius: 8px;
+        border: 1px solid var(--border);
+        background: var(--bg-sub);
+        color: var(--fg);
+        font-family: inherit;
+        cursor: pointer;
+        display: flex;
+        flex-direction: column;
+        gap: 2px;
+        transition: background 120ms ease, border-color 120ms ease;
+      }
+
+      .choice-btn:hover:not(:disabled) {
+        background: var(--bg-hover);
+        border-color: var(--accent-border);
+      }
+
+      .choice-btn:disabled {
+        opacity: 0.65;
+        cursor: default;
+      }
+
+      .choice-name {
+        font-size: 12.5px;
+        font-weight: 600;
+        color: var(--fg);
+      }
+
+      .choice-path {
+        font-size: 11px;
+        color: var(--fg-subtle);
+        font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+
+      .setup-form {
+        display: flex;
+        gap: 6px;
+        align-items: center;
+      }
+
+      .setup-input {
+        flex: 1;
+        min-width: 0;
+        height: 28px;
+        padding: 0 9px;
+        border-radius: 6px;
+        border: 1px solid var(--border);
+        background: var(--bg);
+        color: var(--fg);
+        font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+        font-size: 11.5px;
+        outline: none;
+      }
+
+      .setup-input:focus {
+        border-color: var(--accent-border);
+      }
+
+      @media (max-width: 460px) {
+        .row {
+          flex-direction: column;
+          align-items: stretch;
+          gap: 8px;
+        }
+        .row-actions {
+          justify-content: flex-end;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <div id="app">
+      <div class="card">
+        <div class="empty">正在读取进行中的 SpecTrail…</div>
+      </div>
+    </div>
+    <script>
+      (function () {
+        function showFatal(prefix, detail) {
+          var root = document.getElementById("app");
+          if (!root) return;
+          root.innerHTML =
+            '<div class="card"><div class="banner banner-error"><div class="banner-title">' +
+            prefix +
+            '</div><div class="banner-detail">' +
+            String(detail) +
+            "</div></div></div>";
+        }
+        window.addEventListener("error", function (e) {
+          showFatal("脚本错误", (e && (e.message || (e.error && e.error.stack))) || "unknown");
+        });
+        window.addEventListener("unhandledrejection", function (e) {
+          var r = e && e.reason;
+          showFatal("异步错误", (r && (r.stack || r.message)) || r || "unknown");
+        });
+      })();
+    </script>
+    <script>
+"use strict";
+(() => {
+  // packages/plugin/src/mcp-app-client.ts
+  var APP_PROTOCOL_VERSION = "2026-01-26";
+  function applyDocumentTheme(theme) {
+    if (typeof document === "undefined") return;
+    document.documentElement.setAttribute("data-theme", theme);
+    document.documentElement.style.colorScheme = theme;
+  }
+  function applyHostStyleVariables(variables, root = typeof document !== "undefined" ? document.documentElement : void 0) {
+    if (!root) return;
+    for (const [key, value] of Object.entries(variables)) {
+      if (value !== void 0) {
+        root.style.setProperty(key, value);
+      }
+    }
+  }
+  var McpAppClient = class {
+    appInfo;
+    appCapabilities;
+    options;
+    hostCapabilities;
+    hostContext;
+    nextId = 0;
+    pending = /* @__PURE__ */ new Map();
+    listener = null;
+    resizeObserver = null;
+    lastSize = "";
+    ontoolinput = null;
+    ontoolresult = null;
+    ontoolcancelled = null;
+    onhostcontextchanged = null;
+    constructor(appInfo, appCapabilities = {}, options = {}) {
+      this.appInfo = appInfo;
+      this.appCapabilities = appCapabilities;
+      this.options = options;
+    }
+    getTargetWindow() {
+      if (this.options.targetWindow) return this.options.targetWindow;
+      if (typeof window !== "undefined" && window.parent) return window.parent;
+      throw new Error("MCP App host window is unavailable.");
+    }
+    getListenTarget() {
+      if (this.options.listenTarget) return this.options.listenTarget;
+      if (typeof window !== "undefined") return window;
+      throw new Error("Window event target is unavailable.");
+    }
+    post(message) {
+      this.getTargetWindow().postMessage(message, "*");
+    }
+    request(method, params) {
+      const id = ++this.nextId;
+      const timeoutMs = this.options.requestTimeoutMs ?? 3e4;
+      return new Promise((resolvePromise, rejectPromise) => {
+        const timer = setTimeout(() => {
+          this.pending.delete(id);
+          rejectPromise(new Error(`Host request ${method} timed out.`));
+        }, timeoutMs);
+        this.pending.set(id, { resolve: resolvePromise, reject: rejectPromise, timer });
+        this.post({ jsonrpc: "2.0", id, method, params });
+      });
+    }
+    notify(method, params = {}) {
+      this.post({ jsonrpc: "2.0", method, params });
+    }
+    handleMessage(event) {
+      const targetWin = this.options.targetWindow ?? (typeof window !== "undefined" ? window.parent : void 0);
+      if (targetWin && event.source && event.source !== targetWin) return;
+      const msg = event.data;
+      if (!msg || typeof msg !== "object" || msg.jsonrpc !== "2.0") return;
+      if (!msg.method && typeof msg.id === "number") {
+        const entry = this.pending.get(msg.id);
+        if (!entry) return;
+        this.pending.delete(msg.id);
+        clearTimeout(entry.timer);
+        const errObj = msg.error;
+        if (errObj) {
+          entry.reject(new Error(errObj.message || `Host RPC error ${errObj.code ?? -1}`));
+        } else {
+          entry.resolve(msg.result);
+        }
+        return;
+      }
+      const method = typeof msg.method === "string" ? msg.method : "";
+      const params = msg.params && typeof msg.params === "object" ? msg.params : {};
+      if (method && msg.id !== void 0 && msg.id !== null) {
+        if (method === "ping" || method === "ui/resource-teardown") {
+          this.post({ jsonrpc: "2.0", id: msg.id, result: {} });
+          if (method === "ui/resource-teardown") {
+            this.close();
+          }
+        } else {
+          this.post({
+            jsonrpc: "2.0",
+            id: msg.id,
+            error: { code: -32601, message: `Method not found: ${method}` }
+          });
+        }
+        return;
+      }
+      if (method === "ui/notifications/tool-input") {
+        this.ontoolinput?.(params);
+      } else if (method === "ui/notifications/tool-result") {
+        this.ontoolresult?.(params);
+      } else if (method === "ui/notifications/tool-cancelled") {
+        this.ontoolcancelled?.(params);
+      } else if (method === "ui/notifications/host-context-changed") {
+        this.hostContext = { ...this.hostContext ?? {}, ...params };
+        this.onhostcontextchanged?.(params);
+      }
+    }
+    setupAutoResize() {
+      if (typeof document === "undefined" || typeof ResizeObserver === "undefined") return;
+      const emitSize = () => {
+        const root = document.documentElement;
+        const body = document.body;
+        const width = Math.ceil(Math.max(root.scrollWidth, body?.scrollWidth ?? 0));
+        const height = Math.ceil(Math.max(root.scrollHeight, body?.scrollHeight ?? 0));
+        const key = `${width}x${height}`;
+        if (key === this.lastSize || height <= 0) return;
+        this.lastSize = key;
+        this.notify("ui/notifications/size-changed", { width, height });
+      };
+      this.resizeObserver = new ResizeObserver(emitSize);
+      this.resizeObserver.observe(document.documentElement);
+      if (document.body) this.resizeObserver.observe(document.body);
+      emitSize();
+    }
+    async connect() {
+      if (!this.listener) {
+        this.listener = (event) => this.handleMessage(event);
+        this.getListenTarget().addEventListener("message", this.listener);
+      }
+      const res = await this.request("ui/initialize", {
+        appInfo: this.appInfo,
+        appCapabilities: this.appCapabilities,
+        protocolVersion: APP_PROTOCOL_VERSION
+      });
+      this.hostCapabilities = res?.hostCapabilities ?? {};
+      this.hostContext = res?.hostContext ?? {};
+      this.notify("ui/notifications/initialized", {});
+      if (this.options.autoResize) {
+        this.setupAutoResize();
+      }
+    }
+    getHostCapabilities() {
+      return this.hostCapabilities;
+    }
+    getHostContext() {
+      return this.hostContext;
+    }
+    async callServerTool(params) {
+      const res = await this.request("tools/call", params);
+      return res ?? { content: [] };
+    }
+    async updateModelContext(params) {
+      await this.request("ui/update-model-context", params);
+    }
+    async sendMessage(params) {
+      const res = await this.request("ui/message", params);
+      return res ?? {};
+    }
+    close() {
+      if (this.resizeObserver) {
+        this.resizeObserver.disconnect();
+        this.resizeObserver = null;
+      }
+      if (this.listener) {
+        this.getListenTarget().removeEventListener("message", this.listener);
+        this.listener = null;
+      }
+      for (const [, p] of this.pending) {
+        clearTimeout(p.timer);
+        p.reject(new Error("MCP App client closed"));
+      }
+      this.pending.clear();
+    }
+  };
+
+  // packages/plugin/src/client.ts
+  var PLUGIN_VERSION = true ? "1.2.0" : "0.0.0";
+  var IS_CODEX = document.documentElement.dataset.host === "codex";
+  var VISIBLE_REFRESH_COOLDOWN_MS = 3e3;
+  function detectInitialSurface() {
+    return document.documentElement.dataset.surface === "pane" ? "pane" : "inline";
+  }
+  var state = {
+    surface: detectInitialSurface(),
+    loading: true,
+    syncingRemote: false,
+    bindingPath: null,
+    manualPathInput: "",
+    payload: null,
+    attachedKey: null,
+    attachingKey: null,
+    sendingKey: null,
+    sentKey: null,
+    inlineError: null,
+    caps: {
+      updateModelContext: false,
+      message: false,
+      serverTools: false
+    }
+  };
+  var sentResetTimer = null;
+  var explicitWorkspacePath = null;
+  var initialResultReceived = false;
+  var initialSyncStarted = false;
+  var syncInFlight = null;
+  var lastSyncFinishedAtMs = 0;
+  function escapeHtml(value) {
+    return value.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&quot;").replaceAll("'", "&#39;");
+  }
+  var app = new McpAppClient(
+    { name: "SpecTrail", version: PLUGIN_VERSION },
+    IS_CODEX ? { availableDisplayModes: ["fullscreen"] } : {},
+    { autoResize: state.surface === "inline" }
+  );
+  var restoredText;
+  function restoreModelContext(ctx) {
+    if (!IS_CODEX || !ctx || !("openai/modelContext" in ctx)) return;
+    const context = ctx["openai/modelContext"];
+    const text = context?.content?.find((block) => block.type === "text")?.text;
+    if (!state.payload) {
+      restoredText = text;
+      return;
+    }
+    state.attachedKey = state.payload.items.find((item) => item.attachContextText === text)?.key ?? null;
+  }
+  app.ontoolinput = ({ arguments: args }) => {
+    const argPath = args && typeof args === "object" && typeof args.workspacePath === "string" && args.workspacePath.trim() ? args.workspacePath.trim() : null;
+    explicitWorkspacePath = argPath;
+    state.loading = true;
+    state.inlineError = null;
+    render();
+  };
+  function syncTrails(options) {
+    if (!state.caps.serverTools) return Promise.resolve();
+    if (IS_CODEX && (state.attachingKey || state.sendingKey)) return Promise.resolve();
+    if (syncInFlight || state.bindingPath) return syncInFlight ?? Promise.resolve();
+    if (options.reason === "initial") {
+      if (initialSyncStarted) return Promise.resolve();
+      initialSyncStarted = true;
+    }
+    if (!options.force) {
+      if (!initialResultReceived) return Promise.resolve();
+      if (Date.now() - lastSyncFinishedAtMs < VISIBLE_REFRESH_COOLDOWN_MS) {
+        return Promise.resolve();
+      }
+    }
+    const toolArgs = {};
+    const preview = IS_CODEX && state.payload?.workspaceState === "preview";
+    if (!IS_CODEX) {
+      const targetWorkspace = state.surface === "inline" ? explicitWorkspacePath ?? state.payload?.workspacePath : explicitWorkspacePath;
+      toolArgs.forceFresh = options.reason !== "initial";
+      if (targetWorkspace) toolArgs.workspacePath = targetWorkspace;
+    }
+    state.syncingRemote = true;
+    state.inlineError = null;
+    render();
+    syncInFlight = (async () => {
+      try {
+        const res = await app.callServerTool({
+          name: "sync_trails",
+          arguments: toolArgs
+        });
+        if (res.isError || !res.structuredContent) {
+          const detail = res.content.find((block) => block.type === "text");
+          throw new Error(detail?.text || "同步工具未返回任务数据。");
+        }
+        const next = res.structuredContent;
+        if (state.attachedKey && !next.items.some((item) => item.key === state.attachedKey)) {
+          if (preview && state.caps.updateModelContext) {
+            try {
+              await app.updateModelContext({ content: [] });
+            } catch {
+              state.inlineError = "请在输入框中手动移除之前附加的任务。";
+            }
+          }
+          state.attachedKey = null;
+        }
+        state.payload = { ...next, surface: state.surface };
+        lastSyncFinishedAtMs = Date.now();
+      } catch (err) {
+        const action = preview || state.payload?.workspaceState === "unbound" ? "加载项目" : "远端同步";
+        state.inlineError = `${action}失败：${err instanceof Error ? err.message : String(err)}`;
+      } finally {
+        state.syncingRemote = false;
+        syncInFlight = null;
+        render();
+      }
+    })();
+    return syncInFlight;
+  }
+  app.ontoolresult = (result) => {
+    state.loading = false;
+    initialResultReceived = true;
+    if (result?.structuredContent && typeof result.structuredContent === "object") {
+      const incoming = result.structuredContent;
+      if (incoming.surface === "pane" || incoming.surface === "inline") {
+        state.surface = incoming.surface;
+        document.documentElement.dataset.surface = incoming.surface;
+      }
+      state.payload = incoming;
+      if (IS_CODEX && restoredText) {
+        state.attachedKey = incoming.items.find((item) => item.attachContextText === restoredText)?.key ?? null;
+        restoredText = void 0;
+      }
+      if (state.attachedKey && !incoming.items.some((item) => item.key === state.attachedKey)) {
+        state.attachedKey = null;
+      }
+      if (state.payload.syncing && state.caps.serverTools) {
+        void syncTrails({ reason: "initial", force: true });
+      } else if (!state.payload.syncing) {
+        lastSyncFinishedAtMs = Date.now();
+      }
+    }
+    render();
+  };
+  app.ontoolcancelled = () => {
+    state.loading = false;
+    render();
+  };
+  app.onhostcontextchanged = (ctx) => {
+    if (IS_CODEX && "openai/modelContext" in ctx) {
+      restoreModelContext(ctx);
+      render();
+    }
+    if (ctx?.theme) applyDocumentTheme(ctx.theme);
+    if (ctx?.styles?.variables) applyHostStyleVariables(ctx.styles.variables);
+  };
+  async function bindWorkspace(workspacePath) {
+    const trimmed = workspacePath.trim();
+    if (!trimmed || !state.caps.serverTools || state.bindingPath) return;
+    state.bindingPath = trimmed;
+    state.syncingRemote = true;
+    state.inlineError = null;
+    render();
+    try {
+      const res = await app.callServerTool({
+        name: "bind_workspace",
+        arguments: { workspacePath: trimmed }
+      });
+      if (res?.structuredContent && typeof res.structuredContent === "object") {
+        const next = res.structuredContent;
+        state.payload = {
+          ...next,
+          surface: state.surface
+        };
+        if (next.workspacePath) {
+          explicitWorkspacePath = next.workspacePath;
+          state.manualPathInput = "";
+        }
+        lastSyncFinishedAtMs = Date.now();
+      }
+    } catch (err) {
+      state.inlineError = `绑定仓库失败：${err instanceof Error ? err.message : String(err)}`;
+    } finally {
+      state.bindingPath = null;
+      state.syncingRemote = false;
+      render();
+    }
+  }
+  async function toggleAttachSingle(item) {
+    if (!state.caps.updateModelContext || state.attachingKey) return;
+    const isUnselecting = state.attachedKey === item.key;
+    const nextKey = isUnselecting ? null : item.key;
+    state.attachingKey = item.key;
+    state.inlineError = null;
+    render();
+    try {
+      await app.updateModelContext({
+        content: nextKey ? [
+          {
+            type: "text",
+            text: item.attachContextText,
+            _meta: IS_CODEX ? { "openai/title": item.pillLabel } : { "com.google.antigravity/ui": { label: item.pillLabel } }
+          }
+        ] : []
+      });
+      state.attachedKey = nextKey;
+    } catch (err) {
+      state.inlineError = `附加失败：${err instanceof Error ? err.message : String(err)}`;
+    } finally {
+      state.attachingKey = null;
+      render();
+    }
+  }
+  async function sendInspectMessage(item) {
+    if (!state.caps.message) return;
+    state.sendingKey = item.key;
+    state.inlineError = null;
+    render();
+    try {
+      const res = await app.sendMessage({
+        role: "user",
+        content: [
+          {
+            type: "text",
+            text: item.inspectPrompt
+          }
+        ]
+      });
+      if (res?.isError) {
+        state.inlineError = "发送指令失败，请重试。";
+      } else {
+        state.sentKey = item.key;
+        if (sentResetTimer) clearTimeout(sentResetTimer);
+        sentResetTimer = setTimeout(() => {
+          if (state.sentKey === item.key) {
+            state.sentKey = null;
+            render();
+          }
+        }, 1500);
+      }
+    } catch (err) {
+      state.inlineError = `发送失败：${err instanceof Error ? err.message : String(err)}`;
+    } finally {
+      state.sendingKey = null;
+      render();
+    }
+  }
+  function getBadgeInfo(item) {
+    if (item.group === "pending_merge") {
+      return { text: "Change · 待合入", cls: "pill-warning" };
+    }
+    if (item.kind === "change") {
+      return { text: `Change · ${item.stageLabel}`, cls: "pill-change" };
+    }
+    if (item.kind === "topic") {
+      return { text: "Topic", cls: "pill-topic" };
+    }
+    return { text: "Spike", cls: "pill-spike" };
+  }
+  function renderRow(item) {
+    const isAttached = state.attachedKey === item.key;
+    const isAttaching = state.attachingKey === item.key;
+    const isSending = state.sendingKey === item.key;
+    const isSent = state.sentKey === item.key;
+    const badge = getBadgeInfo(item);
+    const refreshing = IS_CODEX && state.payload?.workspaceState === "preview" && state.syncingRemote;
+    const subParts = [];
+    if (item.branch) subParts.push(`分支 ${item.branch}`);
+    if (item.topic) subParts.push(`Topic ${item.topic}`);
+    if (item.parent) subParts.push(`父项 ${item.parent}`);
+    if (item.prState) subParts.push(item.prState);
+    if (subParts.length === 0 && item.milestone) subParts.push(item.milestone);
+    return `
+    <div class="row ${isAttached ? "is-attached" : ""}" data-key="${escapeHtml(item.key)}">
+      <div class="row-main">
+        <div class="row-title-line">
+          <span class="pill ${badge.cls}">${escapeHtml(badge.text)}</span>
+          <span class="row-title" title="${escapeHtml(item.title)}">${escapeHtml(item.title)}</span>
+          <span class="row-id">${escapeHtml(item.id)}</span>
+        </div>
+        ${subParts.length > 0 ? `<div class="row-sub" title="${escapeHtml(subParts.join(" · "))}">${escapeHtml(
+      subParts.join(" · ")
+    )}</div>` : ""}
+      </div>
+      <div class="row-actions">
+        ${state.caps.updateModelContext ? `<button
+                type="button"
+                class="btn ${isAttached ? "btn-attached" : "btn-ghost"}"
+                data-action="attach"
+                data-key="${escapeHtml(item.key)}"
+                ${isAttaching || refreshing ? "disabled" : ""}
+                title="${isAttached ? "点击取消附加" : "作为单选上下文芯片附加到下一条消息"}"
+              >${isAttaching ? "处理中…" : isAttached ? "✓ 已附加" : "@ 附加"}</button>` : ""}
+        ${state.caps.message ? `<button
+                type="button"
+                class="btn ${isSent ? "btn-sent" : "btn-solid"}"
+                data-action="inspect"
+                data-key="${escapeHtml(item.key)}"
+                ${isSending || isSent || refreshing ? "disabled" : ""}
+                title="让 Agent 阅读文档并确认此项现状"
+              >${isSending ? "发送中…" : isSent ? "✓ 已发送" : escapeHtml(item.inspectButtonLabel)}</button>` : ""}
+      </div>
+    </div>
+  `;
+  }
+  function renderRows(items) {
+    return items.map((item, index) => {
+      const label = item.projectLabel;
+      const heading = IS_CODEX && label && label !== items[index - 1]?.projectLabel ? `<h2 class="project-heading">${escapeHtml(label)}</h2>` : "";
+      return heading + renderRow(item);
+    }).join("");
+  }
+  function renderEmptyBody(payload) {
+    if (state.loading && !payload) {
+      return `<div class="empty">正在读取进行中的 SpecTrail…</div>`;
+    }
+    if (payload?.workspaceState === "not_spectrail") {
+      const repoLabel = payload.workspaceName ? `「${escapeHtml(payload.workspaceName)}」` : "";
+      return `
+      <div class="setup">
+        <div class="setup-title">当前仓库${repoLabel}未接入 SpecTrail</div>
+        <div class="setup-desc">未在当前工作区检测到 <code>.spectrail</code> 配置。切换到已接入 SpecTrail 的仓库后会自动展示。</div>
+      </div>
+    `;
+    }
+    if (payload?.workspaceState === "unbound") {
+      if (IS_CODEX) {
+        return `<div class="setup">
+        <div class="setup-title">暂无可显示的受信 SpecTrail 项目</div>
+        <div class="setup-desc">请在已接入的项目中发送首条消息，再重新打开面板。</div>
+      </div>`;
+      }
+      const known = payload.knownWorkspaces ?? [];
+      const description = "在当前对话发送任意消息后会自动绑定对应仓库并支持刷新" + (known.length ? "；或直接选择最近会话使用过的仓库立即绑定：" : "；也可输入本地仓库绝对路径立即绑定：");
+      return `
+      <div class="setup">
+        <div class="setup-title">等待关联当前对话仓库</div>
+        <div class="setup-desc">${description}</div>
+        ${known.length > 0 ? `<div class="setup-choices">
+                ${known.map(
+        (ws) => `<button
+                      type="button"
+                      class="choice-btn"
+                      data-action="bind-workspace"
+                      data-path="${escapeHtml(ws.path)}"
+                      ${state.bindingPath || state.syncingRemote ? "disabled" : ""}
+                      title="${escapeHtml(ws.path)}"
+                    >
+                      <span class="choice-name">${escapeHtml(ws.name)}</span>
+                      <span class="choice-path">${escapeHtml(ws.path)}</span>
+                    </button>`
+      ).join("")}
+              </div>` : ""}
+        ${state.caps.serverTools ? `<form class="setup-form" id="bind-form">
+                <input
+                  type="text"
+                  class="setup-input"
+                  id="bind-path-input"
+                  placeholder="输入 SpecTrail 仓库路径，如 /path/to/repo"
+                  value="${escapeHtml(state.manualPathInput)}"
+                  ${state.bindingPath ? "disabled" : ""}
+                />
+                <button type="submit" class="btn btn-solid" ${state.bindingPath ? "disabled" : ""}>${state.bindingPath ? "绑定中…" : "绑定"}</button>
+              </form>` : ""}
+      </div>
+    `;
+    }
+    return `<div class="empty">${payload?.syncIssue ? "请先解决上述问题后再点击刷新。" : "当前没有进行中或待合入的 Trail。"}</div>`;
+  }
+  function render() {
+    const root = document.getElementById("app");
+    if (!root) return;
+    const payload = state.payload;
+    const items = payload?.items ?? [];
+    const syncIssue = payload?.syncIssue ?? null;
+    const autoMerged = payload?.autoMerged ?? [];
+    const preview = IS_CODEX && payload?.workspaceState === "preview";
+    const scrollTop = preview ? root.querySelector(".body")?.scrollTop : 0;
+    const metaParts = [];
+    if (payload?.workspaceName) metaParts.push(payload.workspaceName);
+    if (preview && !payload?.workspacePath) metaParts.push("全部项目", "本地快照");
+    if (payload?.workspacePath || preview) metaParts.push(`${items.length} 项`);
+    if (IS_CODEX && payload?.syncing && !state.caps.serverTools) metaParts.push("仅本地快照");
+    const heading = state.surface === "pane" ? "SpecTrail" : "进行中的 SpecTrail";
+    const showRefreshBtn = state.caps.serverTools;
+    const localOnly = preview || IS_CODEX && payload?.workspaceState === "unbound";
+    const refreshTitle = localOnly ? "刷新本地快照" : "同步远端文档仓与待合入 PR 状态";
+    const busy = state.syncingRemote || IS_CODEX && (state.attachingKey || state.sendingKey);
+    root.innerHTML = `
+    <div class="card">
+      <header class="head">
+        <div class="head-left">
+          <svg class="brand-mark" viewBox="173 182 911 911" width="15" height="15" fill="currentColor" aria-hidden="true">
+            <path d="M222 365Q222 319 263 298L440 210Q479 190 522 201L1005 328Q1034 336 1034 366L1034 434Q1034 464 1005 457L454 324Q398 310 398 368L398 885Q398 943 454 927L771 834Q792 828 812 836L951 892Q997 911 950 927L513 1070Q472 1084 433 1063L263 973Q222 951 222 905Z"/>
+            <path d="M733 467Q733 443 756 449L1010 517Q1035 524 1035 550L1035 852Q1035 878 1011 868L755 769Q733 761 733 737Z" fill-opacity="0.42"/>
+          </svg>
+          <span class="head-title">${heading}</span>
+        </div>
+        <div class="head-right">
+          ${autoMerged.length > 0 ? `<span class="head-note">已自动归档合入 ${autoMerged.length} 项</span>` : ""}
+          ${metaParts.length > 0 ? `<span class="head-meta" title="${escapeHtml(payload?.workspacePath ?? "")}">${escapeHtml(metaParts.join(" · "))}</span>` : ""}
+          ${showRefreshBtn ? `<button
+                  type="button"
+                  class="btn-refresh ${state.syncingRemote ? "is-syncing" : ""}"
+                  data-action="refresh"
+                  ${busy ? "disabled" : ""}
+                  title="${refreshTitle}"
+                  aria-label="刷新 SpecTrail 状态"
+                >
+                  <svg class="refresh-icon" viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M13.5 8a5.5 5.5 0 1 1-1.35-3.62" />
+                    <path d="M13.5 2.75v2.6h-2.6" />
+                  </svg>
+                  ${state.surface === "pane" ? `<span>${state.syncingRemote ? "同步中" : "刷新"}</span>` : ""}
+                </button>` : state.syncingRemote ? `<span class="head-sync">同步远端中…</span>` : ""}
+        </div>
+      </header>
+
+      ${preview && payload?.workspacePath ? `<div class="preview-bar">
+        <span class="head-sync">本地快照</span>
+        <span class="head-meta" title="${escapeHtml(payload.workspacePath)}">${escapeHtml(payload.workspacePath)}</span>
+      </div>` : ""}
+      ${syncIssue ? `<div class="banner banner-${syncIssue.severity}">
+              <div class="banner-title">${escapeHtml(syncIssue.title)}</div>
+              <div class="banner-detail">${escapeHtml(syncIssue.detail)}</div>
+              ${syncIssue.nextCommand ? `<div class="banner-cmd">建议命令：<code>${escapeHtml(syncIssue.nextCommand)}</code></div>` : ""}
+            </div>` : ""}
+
+      ${state.inlineError ? `<div class="banner banner-error">
+              <div class="banner-detail">${escapeHtml(state.inlineError)}</div>
+            </div>` : ""}
+
+      <div class="body">
+        ${items.length === 0 ? renderEmptyBody(payload) : renderRows(items)}
+      </div>
+    </div>
+  `;
+    if (scrollTop) root.querySelector(".body")?.scrollTo(0, scrollTop);
+    bindEvents();
+  }
+  function bindEvents() {
+    const items = state.payload?.items ?? [];
+    const byKey = new Map(items.map((item) => [item.key, item]));
+    document.querySelectorAll("[data-action]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const action = btn.dataset.action;
+        if (action === "refresh") {
+          void syncTrails({ reason: "manual", force: true });
+          return;
+        }
+        if (action === "bind-workspace") {
+          const path = btn.dataset.path || "";
+          if (path) void bindWorkspace(path);
+          return;
+        }
+        const key = btn.dataset.key || "";
+        const item = byKey.get(key);
+        if (!item) return;
+        if (action === "attach") {
+          void toggleAttachSingle(item);
+        } else if (action === "inspect") {
+          void sendInspectMessage(item);
+        }
+      });
+    });
+    const input = document.getElementById("bind-path-input");
+    if (input) {
+      input.addEventListener("input", () => {
+        state.manualPathInput = input.value;
+      });
+    }
+    const form = document.getElementById("bind-form");
+    if (form) {
+      form.addEventListener("submit", (e) => {
+        e.preventDefault();
+        if (input) state.manualPathInput = input.value;
+        if (state.manualPathInput.trim()) {
+          void bindWorkspace(state.manualPathInput);
+        }
+      });
+    }
+  }
+  function bindVisibilityRefresh() {
+    document.addEventListener("visibilitychange", () => {
+      if (document.visibilityState === "visible" && state.surface === "pane") {
+        void syncTrails({ reason: "visible", force: false });
+      }
+    });
+    window.addEventListener("pageshow", (event) => {
+      if (event.persisted && state.surface === "pane") {
+        void syncTrails({ reason: "visible", force: false });
+      }
+    });
+  }
+  async function init() {
+    bindVisibilityRefresh();
+    render();
+    try {
+      await app.connect();
+    } catch (err) {
+      state.loading = false;
+      state.inlineError = `初始化失败：${err instanceof Error ? err.message : String(err)}`;
+      render();
+      return;
+    }
+    const ctx = app.getHostContext();
+    if (ctx?.theme) applyDocumentTheme(ctx.theme);
+    if (ctx?.styles?.variables) applyHostStyleVariables(ctx.styles.variables);
+    restoreModelContext(ctx);
+    const hostCaps = app.getHostCapabilities();
+    state.caps = {
+      updateModelContext: Boolean(hostCaps?.updateModelContext),
+      message: Boolean(hostCaps?.message),
+      serverTools: Boolean(hostCaps?.serverTools)
+    };
+    if (state.payload?.syncing && state.caps.serverTools) {
+      void syncTrails({ reason: "initial", force: true });
+    }
+    render();
+  }
+  void init();
+})();
+
+    </script>
+  </body>
+</html>

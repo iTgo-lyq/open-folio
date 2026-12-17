@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { SpecTrailError } from "./errors.ts";
@@ -205,6 +205,12 @@ function writeJsonFile(filePath: string, value: unknown): void {
   writeFileSync(filePath, `${JSON.stringify(value, null, 2)}\n`, "utf8");
 }
 
+// Use read+write instead of copyFileSync to avoid Linux 5.4 overlayfs copy_file_range hangs on small plugin files.
+function copyFileContent(src: string, dst: string): void {
+  mkdirSync(dirname(dst), { recursive: true });
+  writeFileSync(dst, readFileSync(src));
+}
+
 function swapIntoPlace(stagedDir: string, targetDir: string): void {
   mkdirSync(dirname(targetDir), { recursive: true });
   const backupDir = `${targetDir}.old-${process.pid}-${Date.now()}`;
@@ -327,12 +333,12 @@ function installSingleHost(
       mkdirSync(join(stageDir, "assets"), { recursive: true });
       mkdirSync(join(stageDir, "rules"), { recursive: true });
 
-      copyFileSync(requireBundleFile(bundleDir, "server.mjs"), join(stageDir, "dist", "server.mjs"));
-      copyFileSync(requireBundleFile(bundleDir, "hook.mjs"), join(stageDir, "dist", "hook.mjs"));
-      copyFileSync(requireBundleFile(bundleDir, "ui.html"), join(stageDir, "dist", "ui.html"));
-      copyFileSync(requireBundleFile(bundleDir, "logo.svg"), join(stageDir, "assets", "logo.svg"));
-      copyFileSync(requireBundleFile(bundleDir, "AGENTS.md"), join(stageDir, "rules", "AGENTS.md"));
-      copyFileSync(requireBundleFile(bundleDir, "README.md"), join(stageDir, "README.md"));
+      copyFileContent(requireBundleFile(bundleDir, "server.mjs"), join(stageDir, "dist", "server.mjs"));
+      copyFileContent(requireBundleFile(bundleDir, "hook.mjs"), join(stageDir, "dist", "hook.mjs"));
+      copyFileContent(requireBundleFile(bundleDir, "ui.html"), join(stageDir, "dist", "ui.html"));
+      copyFileContent(requireBundleFile(bundleDir, "logo.svg"), join(stageDir, "assets", "logo.svg"));
+      copyFileContent(requireBundleFile(bundleDir, "AGENTS.md"), join(stageDir, "rules", "AGENTS.md"));
+      copyFileContent(requireBundleFile(bundleDir, "README.md"), join(stageDir, "README.md"));
       writeJsonFile(join(stageDir, "dist", "meta.json"), meta);
 
       writeJsonFile(join(stageDir, "plugin.json"), {
@@ -377,10 +383,10 @@ function installSingleHost(
       mkdirSync(join(pluginDir, ".codex-plugin"), { recursive: true });
       mkdirSync(join(stageDir, ".agents", "plugins"), { recursive: true });
 
-      copyFileSync(requireBundleFile(bundleDir, "server.mjs"), join(pluginDir, "dist", "server.mjs"));
-      copyFileSync(requireBundleFile(bundleDir, "ui.html"), join(pluginDir, "dist", "ui.html"));
-      copyFileSync(requireBundleFile(bundleDir, "logo.svg"), join(pluginDir, "assets", "logo.svg"));
-      copyFileSync(requireBundleFile(bundleDir, "CODEX.md"), join(pluginDir, "README.md"));
+      copyFileContent(requireBundleFile(bundleDir, "server.mjs"), join(pluginDir, "dist", "server.mjs"));
+      copyFileContent(requireBundleFile(bundleDir, "ui.html"), join(pluginDir, "dist", "ui.html"));
+      copyFileContent(requireBundleFile(bundleDir, "logo.svg"), join(pluginDir, "assets", "logo.svg"));
+      copyFileContent(requireBundleFile(bundleDir, "CODEX.md"), join(pluginDir, "README.md"));
       writeJsonFile(join(pluginDir, "dist", "meta.json"), meta);
 
       writeJsonFile(join(stageDir, ".agents", "plugins", "marketplace.json"), {
@@ -421,7 +427,7 @@ function installSingleHost(
 
     // Claude Code CLI (`--host claude` MCP resources)
     mkdirSync(join(stageDir, "dist"), { recursive: true });
-    copyFileSync(requireBundleFile(bundleDir, "server.mjs"), join(stageDir, "dist", "server.mjs"));
+    copyFileContent(requireBundleFile(bundleDir, "server.mjs"), join(stageDir, "dist", "server.mjs"));
     writeJsonFile(join(stageDir, "dist", "meta.json"), meta);
     const finalServerPath = join(targetDir, "dist", "server.mjs");
     // Validate & update ~/.claude.json BEFORE swapping or right alongside it so corrupted JSON aborts cleanly.
@@ -771,7 +777,8 @@ export async function installPluginCommandAction(input: InstallPluginCommandInpu
 
       const nextPreferred = input.preferredOrigin ?? existing?.preferredOrigin ?? repoMeta.origin;
       if (
-        existing?.preferredOrigin &&
+        existing?.enabled &&
+        existing.preferredOrigin &&
         repoMeta.origin !== nextPreferred &&
         !input.force
       ) {
@@ -859,7 +866,7 @@ export async function disablePluginCommandAction(options: { configPath?: string 
       plugin: {
         enabled: false,
         hosts: [],
-        preferredOrigin: prev?.preferredOrigin ?? UPSTREAM_ORIGIN,
+        ...(prev?.preferredOrigin ? { preferredOrigin: prev.preferredOrigin } : {}),
         ...(prev?.cliPriority ? { cliPriority: prev.cliPriority } : {}),
         ...(prev?.installed ? { installed: prev.installed } : {}),
       },
