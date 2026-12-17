@@ -131,7 +131,7 @@ export function DocumentImage({
       </DialogTrigger>
       <DialogContent
         showCloseButton={false}
-        className="of-lightbox inset-0 top-0 left-0 h-dvh max-h-none w-screen max-w-none translate-x-0 translate-y-0 gap-0 overflow-hidden rounded-none bg-transparent p-0 shadow-none data-closed:zoom-out-100 data-open:zoom-in-100"
+        className="of-lightbox of-glass h-[min(82dvh,780px)] max-h-[calc(100dvh-2.5rem)] w-[min(1120px,calc(100vw-2.5rem))] max-w-none gap-0 overflow-hidden rounded-3xl bg-glass p-0 shadow-[inset_0_1px_0_var(--glass-edge),inset_0_0_0_0.5px_var(--glass-line),var(--elevation-pop)] max-[760px]:h-[min(84dvh,640px)] max-[760px]:w-[calc(100vw-1.5rem)] max-[760px]:rounded-2xl"
         aria-describedby={undefined}
       >
         <DialogTitle className="sr-only">{alt || "图片预览"}</DialogTitle>
@@ -139,7 +139,9 @@ export function DocumentImage({
           plugins={[Inline, Zoom]}
           slides={[{ src, alt }]}
           carousel={{ finite: true, preload: 0 }}
-          styles={{ container: { touchAction: "none" } }}
+          styles={{
+            container: { touchAction: "none", backgroundColor: "transparent" },
+          }}
           zoom={{ maxZoomPixelRatio: 4, scrollToZoom: true }}
           labels={{ "Zoom in": "放大", "Zoom out": "缩小" }}
           render={{
