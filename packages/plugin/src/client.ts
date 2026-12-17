@@ -4,6 +4,7 @@ import {
   applyHostStyleVariables,
 } from "@modelcontextprotocol/ext-apps";
 
+declare const __CODEX__: boolean;
 declare const __PLUGIN_VERSION__: string | undefined;
 const PLUGIN_VERSION = typeof __PLUGIN_VERSION__ === "string" ? __PLUGIN_VERSION__ : "0.0.0";
 const VISIBLE_REFRESH_COOLDOWN_MS = 3_000;
@@ -21,6 +22,7 @@ interface SyncIssue {
 
 interface TrailItem {
   key: string;
+  projectLabel?: string;
   kind: TrailKind;
   group: TrailGroup;
   id: string;
@@ -41,7 +43,7 @@ interface TrailItem {
   inspectButtonLabel: string;
 }
 
-type WorkspaceState = "ready" | "unbound" | "not_spectrail";
+type WorkspaceState = "ready" | "preview" | "unbound" | "not_spectrail";
 
 interface KnownWorkspaceOption {
   path: string;
@@ -119,7 +121,24 @@ function escapeHtml(value: string): string {
     .replaceAll("'", "&#39;");
 }
 
-const app = new App({ name: "SpecTrail", version: PLUGIN_VERSION }, {});
+const app = new App(
+  { name: "SpecTrail", version: PLUGIN_VERSION },
+  __CODEX__ ? { availableDisplayModes: ["fullscreen"] } : {},
+);
+
+// The host can restore an existing attachment before the first tool result,
+// or clear it from the composer without any click in the pane.
+let restoredText: string | undefined;
+function restoreModelContext(ctx: Record<string, unknown> | undefined): void {
+  if (!__CODEX__ || !ctx || !("openai/modelContext" in ctx)) return;
+  const context = ctx["openai/modelContext"] as { content?: Array<{ type: string; text?: string }> } | null;
+  const text = context?.content?.find((block) => block.type === "text")?.text;
+  if (!state.payload) {
+    restoredText = text;
+    return;
+  }
+  state.attachedKey = state.payload.items.find((item) => item.attachContextText === text)?.key ?? null;
+}
 
 app.ontoolinput = ({ arguments: args }) => {
   const argPath =
@@ -132,8 +151,12 @@ app.ontoolinput = ({ arguments: args }) => {
   render();
 };
 
-function syncTrails(options: { reason: "initial" | "manual" | "visible"; force: boolean }): Promise<void> {
+function syncTrails(options: {
+  reason: "initial" | "manual" | "visible";
+  force: boolean;
+}): Promise<void> {
   if (!state.caps.serverTools) return Promise.resolve();
+  if (__CODEX__ && (state.attachingKey || state.sendingKey)) return Promise.resolve();
   if (syncInFlight || state.bindingPath) return syncInFlight ?? Promise.resolve();
 
   if (options.reason === "initial") {
@@ -148,16 +171,14 @@ function syncTrails(options: { reason: "initial" | "manual" | "visible"; force: 
     }
   }
 
-  const targetWorkspace =
-    state.surface === "inline"
-      ? explicitWorkspacePath ?? state.payload?.workspacePath ?? null
+  const toolArgs: Record<string, unknown> = {};
+  const preview = __CODEX__ && state.payload?.workspaceState === "preview";
+  if (!__CODEX__) {
+    const targetWorkspace = state.surface === "inline"
+      ? explicitWorkspacePath ?? state.payload?.workspacePath
       : explicitWorkspacePath;
-
-  const toolArgs: Record<string, unknown> = {
-    forceFresh: options.reason !== "initial",
-  };
-  if (targetWorkspace) {
-    toolArgs.workspacePath = targetWorkspace;
+    toolArgs.forceFresh = options.reason !== "initial";
+    if (targetWorkspace) toolArgs.workspacePath = targetWorkspace;
   }
 
   state.syncingRemote = true;
@@ -170,20 +191,26 @@ function syncTrails(options: { reason: "initial" | "manual" | "visible"; force: 
         name: "sync_trails",
         arguments: toolArgs,
       });
-      if (res?.structuredContent && typeof res.structuredContent === "object") {
-        const next = res.structuredContent as unknown as InlinePayload;
-        state.payload = {
-          ...next,
-          surface: state.surface,
-        };
-        const keys = new Set((next.items ?? []).map((i) => i.key));
-        if (state.attachedKey && !keys.has(state.attachedKey)) {
-          state.attachedKey = null;
-        }
+      if (res.isError || !res.structuredContent) {
+        const detail = res.content.find((block) => block.type === "text");
+        throw new Error(detail?.text || "同步工具未返回任务数据。");
       }
+      const next = res.structuredContent as unknown as InlinePayload;
+      if (state.attachedKey && !next.items.some((item) => item.key === state.attachedKey)) {
+        if (preview && state.caps.updateModelContext) {
+          try {
+            await app.updateModelContext({ content: [] });
+          } catch {
+            state.inlineError = "请在输入框中手动移除之前附加的任务。";
+          }
+        }
+        state.attachedKey = null;
+      }
+      state.payload = { ...next, surface: state.surface };
       lastSyncFinishedAtMs = Date.now();
     } catch (err) {
-      state.inlineError = `远端同步失败：${err instanceof Error ? err.message : String(err)}`;
+      const action = preview || state.payload?.workspaceState === "unbound" ? "加载项目" : "远端同步";
+      state.inlineError = `${action}失败：${err instanceof Error ? err.message : String(err)}`;
     } finally {
       state.syncingRemote = false;
       syncInFlight = null;
@@ -204,8 +231,11 @@ app.ontoolresult = (result) => {
       document.documentElement.dataset.surface = incoming.surface;
     }
     state.payload = incoming;
-    const keys = new Set((state.payload.items ?? []).map((i) => i.key));
-    if (state.attachedKey && !keys.has(state.attachedKey)) {
+    if (__CODEX__ && restoredText) {
+      state.attachedKey = incoming.items.find((item) => item.attachContextText === restoredText)?.key ?? null;
+      restoredText = undefined;
+    }
+    if (state.attachedKey && !incoming.items.some((item) => item.key === state.attachedKey)) {
       state.attachedKey = null;
     }
     if (state.payload.syncing && state.caps.serverTools) {
@@ -223,6 +253,10 @@ app.ontoolcancelled = () => {
 };
 
 app.onhostcontextchanged = (ctx) => {
+  if (__CODEX__ && "openai/modelContext" in ctx) {
+    restoreModelContext(ctx);
+    render();
+  }
   if (ctx?.theme) applyDocumentTheme(ctx.theme);
   if (ctx?.styles?.variables) applyHostStyleVariables(ctx.styles.variables);
 };
@@ -263,7 +297,7 @@ async function bindWorkspace(workspacePath: string): Promise<void> {
 }
 
 async function toggleAttachSingle(item: TrailItem): Promise<void> {
-  if (!state.caps.updateModelContext) return;
+  if (!state.caps.updateModelContext || state.attachingKey) return;
   const isUnselecting = state.attachedKey === item.key;
   const nextKey = isUnselecting ? null : item.key;
 
@@ -278,11 +312,9 @@ async function toggleAttachSingle(item: TrailItem): Promise<void> {
             {
               type: "text",
               text: item.attachContextText,
-              _meta: {
-                "com.google.antigravity/ui": {
-                  label: item.pillLabel,
-                },
-              },
+              _meta: __CODEX__
+                ? { "openai/title": item.pillLabel }
+                : { "com.google.antigravity/ui": { label: item.pillLabel } },
             },
           ]
         : [],
@@ -352,6 +384,7 @@ function renderRow(item: TrailItem): string {
   const isSending = state.sendingKey === item.key;
   const isSent = state.sentKey === item.key;
   const badge = getBadgeInfo(item);
+  const refreshing = __CODEX__ && state.payload?.workspaceState === "preview" && state.syncingRemote;
 
   const subParts: string[] = [];
   if (item.branch) subParts.push(`分支 ${item.branch}`);
@@ -384,7 +417,7 @@ function renderRow(item: TrailItem): string {
                 class="btn ${isAttached ? "btn-attached" : "btn-ghost"}"
                 data-action="attach"
                 data-key="${escapeHtml(item.key)}"
-                ${isAttaching ? "disabled" : ""}
+                ${isAttaching || refreshing ? "disabled" : ""}
                 title="${isAttached ? "点击取消附加" : "作为单选上下文芯片附加到下一条消息"}"
               >${isAttaching ? "处理中…" : isAttached ? "✓ 已附加" : "@ 附加"}</button>`
             : ""
@@ -396,7 +429,7 @@ function renderRow(item: TrailItem): string {
                 class="btn ${isSent ? "btn-sent" : "btn-solid"}"
                 data-action="inspect"
                 data-key="${escapeHtml(item.key)}"
-                ${isSending || isSent ? "disabled" : ""}
+                ${isSending || isSent || refreshing ? "disabled" : ""}
                 title="让 Agent 阅读文档并确认此项现状"
               >${isSending ? "发送中…" : isSent ? "✓ 已发送" : escapeHtml(item.inspectButtonLabel)}</button>`
             : ""
@@ -404,6 +437,16 @@ function renderRow(item: TrailItem): string {
       </div>
     </div>
   `;
+}
+
+function renderRows(items: TrailItem[]): string {
+  return items.map((item, index) => {
+    const label = item.projectLabel;
+    const heading = __CODEX__ && label && label !== items[index - 1]?.projectLabel
+      ? `<h2 class="project-heading">${escapeHtml(label)}</h2>`
+      : "";
+    return heading + renderRow(item);
+  }).join("");
 }
 
 function renderEmptyBody(payload: InlinePayload | null): string {
@@ -422,13 +465,19 @@ function renderEmptyBody(payload: InlinePayload | null): string {
   }
 
   if (payload?.workspaceState === "unbound") {
+    if (__CODEX__) {
+      return `<div class="setup">
+        <div class="setup-title">暂无可显示的受信 SpecTrail 项目</div>
+        <div class="setup-desc">请在已接入的项目中发送首条消息，再重新打开面板。</div>
+      </div>`;
+    }
     const known = payload.knownWorkspaces ?? [];
+    const description = "在当前对话发送任意消息后会自动绑定对应仓库并支持刷新" +
+      (known.length ? "；或直接选择最近会话使用过的仓库立即绑定：" : "；也可输入本地仓库绝对路径立即绑定：");
     return `
       <div class="setup">
         <div class="setup-title">等待关联当前对话仓库</div>
-        <div class="setup-desc">在当前对话发送任意消息后会自动绑定对应仓库并支持刷新${
-          known.length > 0 ? "；或直接选择最近会话使用过的仓库立即绑定：" : "；也可输入本地仓库绝对路径立即绑定："
-        }</div>
+        <div class="setup-desc">${description}</div>
         ${
           known.length > 0
             ? `<div class="setup-choices">
@@ -439,7 +488,7 @@ function renderEmptyBody(payload: InlinePayload | null): string {
                       class="choice-btn"
                       data-action="bind-workspace"
                       data-path="${escapeHtml(ws.path)}"
-                      ${state.bindingPath ? "disabled" : ""}
+                      ${state.bindingPath || state.syncingRemote ? "disabled" : ""}
                       title="${escapeHtml(ws.path)}"
                     >
                       <span class="choice-name">${escapeHtml(ws.name)}</span>
@@ -484,13 +533,22 @@ function render(): void {
   const items = payload?.items ?? [];
   const syncIssue = payload?.syncIssue ?? null;
   const autoMerged = payload?.autoMerged ?? [];
+  const preview = __CODEX__ && payload?.workspaceState === "preview";
+  // Updating an attachment rebuilds the list. Keep the visible project in view.
+  const scrollTop = preview ? root.querySelector(".body")?.scrollTop : 0;
 
   const metaParts: string[] = [];
   if (payload?.workspaceName) metaParts.push(payload.workspaceName);
-  if (payload && payload.workspacePath) metaParts.push(`${items.length} 项`);
+  if (preview && !payload?.workspacePath) metaParts.push("全部项目", "本地快照");
+  if (payload?.workspacePath || preview) metaParts.push(`${items.length} 项`);
+
+  if (__CODEX__ && payload?.syncing && !state.caps.serverTools) metaParts.push("仅本地快照");
 
   const heading = state.surface === "pane" ? "SpecTrail" : "进行中的 SpecTrail";
   const showRefreshBtn = state.caps.serverTools;
+  const localOnly = preview || (__CODEX__ && payload?.workspaceState === "unbound");
+  const refreshTitle = localOnly ? "刷新本地快照" : "同步远端文档仓与待合入 PR 状态";
+  const busy = state.syncingRemote || (__CODEX__ && (state.attachingKey || state.sendingKey));
 
   root.innerHTML = `
     <div class="card">
@@ -515,8 +573,8 @@ function render(): void {
                   type="button"
                   class="btn-refresh ${state.syncingRemote ? "is-syncing" : ""}"
                   data-action="refresh"
-                  ${state.syncingRemote ? "disabled" : ""}
-                  title="同步远端文档仓与待合入 PR 状态"
+                  ${busy ? "disabled" : ""}
+                  title="${refreshTitle}"
                   aria-label="刷新 SpecTrail 状态"
                 >
                   <svg class="refresh-icon" viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -532,6 +590,10 @@ function render(): void {
         </div>
       </header>
 
+      ${preview && payload?.workspacePath ? `<div class="preview-bar">
+        <span class="head-sync">本地快照</span>
+        <span class="head-meta" title="${escapeHtml(payload.workspacePath)}">${escapeHtml(payload.workspacePath)}</span>
+      </div>` : ""}
       ${
         syncIssue
           ? `<div class="banner banner-${syncIssue.severity}">
@@ -555,11 +617,12 @@ function render(): void {
       }
 
       <div class="body">
-        ${items.length === 0 ? renderEmptyBody(payload) : items.map(renderRow).join("")}
+        ${items.length === 0 ? renderEmptyBody(payload) : renderRows(items)}
       </div>
     </div>
   `;
 
+  if (scrollTop) root.querySelector(".body")?.scrollTo(0, scrollTop);
   bindEvents();
 }
 
@@ -639,6 +702,7 @@ async function init(): Promise<void> {
   if (ctx?.theme) applyDocumentTheme(ctx.theme);
   if (ctx?.styles?.variables) applyHostStyleVariables(ctx.styles.variables);
 
+  restoreModelContext(ctx);
   const hostCaps = app.getHostCapabilities();
   state.caps = {
     updateModelContext: Boolean(hostCaps?.updateModelContext),
