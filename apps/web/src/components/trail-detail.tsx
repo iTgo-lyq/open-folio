@@ -1,5 +1,5 @@
 "use client";
-import { useMemo } from "react";
+import { useMemo, useRef } from "react";
 import {
   ArrowUpRight,
   CheckCircle2,
@@ -42,6 +42,7 @@ import {
 import { findTrail, resolveLatestById } from "@/lib/trails-view";
 import { useDocument, useWorkspace } from "./context";
 import { DocumentImage, Empty } from "./document";
+import { OverflowTooltip } from "./overflow-tooltip";
 import { Reader } from "./reader";
 import { ReadingDocument } from "./reading-document";
 import { ToolbarSlot } from "./toolbar-slot";
@@ -185,6 +186,40 @@ function safeEmbedUrl(input: string | undefined): string | undefined {
   }
 }
 
+function PaneDocButton({
+  relPath,
+  active,
+  className,
+  onSelect,
+}: {
+  relPath: string;
+  active: boolean;
+  className: string;
+  onSelect: () => void;
+}) {
+  const textRef = useRef<HTMLSpanElement>(null);
+  return (
+    <OverflowTooltip
+      label={relPath}
+      textRef={textRef}
+      render={
+        <button
+          type="button"
+          data-nav-item=""
+          className={className}
+          aria-current={active ? "page" : undefined}
+          onClick={onSelect}
+        >
+          <FileText size={15} aria-hidden="true" />
+          <span ref={textRef} className="min-w-0 flex-1 truncate">
+            {relPath}
+          </span>
+        </button>
+      }
+    />
+  );
+}
+
 export function TrailDetail({ trailRef }: { trailRef: string }) {
   const { data, q, nav, openTrail, readUrl } = useWorkspace();
   const trail = useMemo(() => findTrail(data, trailRef), [data, trailRef]);
@@ -325,20 +360,14 @@ export function TrailDetail({ trailRef }: { trailRef: string }) {
         )}
         {trail.documents.map((doc) => (
           <li key={doc.relPath}>
-            <button
-              type="button"
-              data-nav-item=""
+            <PaneDocButton
+              relPath={doc.relPath}
+              active={activeDocKey === doc.relPath}
               className={paneButtonClass(activeDocKey === doc.relPath)}
-              aria-current={activeDocKey === doc.relPath ? "page" : undefined}
-              onClick={() =>
+              onSelect={() =>
                 nav({ tdoc: doc.relPath, anchor: null, raw: null })
               }
-            >
-              <FileText size={15} aria-hidden="true" />
-              <span className="truncate" title={doc.relPath}>
-                {doc.relPath}
-              </span>
-            </button>
+            />
           </li>
         ))}
         {trail.assets.length > 0 && (
