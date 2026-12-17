@@ -3,8 +3,8 @@ import { readFileSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, isAbsolute, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { parse } from "smol-toml";
+import type { McpStdioServer } from "./mcp-stdio.ts";
 
 export function projectId(path: string) {
   return createHash("sha256").update(path).digest("hex").slice(0, 16);
@@ -30,8 +30,15 @@ function trustedProjects(): Project[] {
 
   const projects: Project[] = [];
   for (const [path, entry] of Object.entries(config.projects ?? {})) {
-    if (!isAbsolute(path) || !entry || typeof entry !== "object" ||
-        !("trust_level" in entry) || entry.trust_level !== "trusted") continue;
+    if (
+      !isAbsolute(path) ||
+      !entry ||
+      typeof entry !== "object" ||
+      !("trust_level" in entry) ||
+      entry.trust_level !== "trusted"
+    ) {
+      continue;
+    }
     try {
       const marker = join(path, ".spectrail", "workflow.json");
       if (realpathSync(path) !== path || realpathSync(marker) !== marker || !statSync(marker).isFile()) continue;
@@ -43,11 +50,11 @@ function trustedProjects(): Project[] {
   return projects.sort((a, b) => a.name.localeCompare(b.name) || a.path.localeCompare(b.path));
 }
 
-export async function sharedProjects(server: McpServer): Promise<{ projects: Project[]; selected?: Project }> {
+export async function sharedProjects(server: McpStdioServer): Promise<{ projects: Project[]; selected?: Project }> {
   const projects = trustedProjects();
-  if (!server.server.getClientCapabilities()?.roots) return { projects };
+  if (!server.getClientCapabilities()?.roots) return { projects };
   try {
-    const { roots } = await server.server.listRoots({}, { timeout: 1500 });
+    const { roots } = await server.listRoots({ timeout: 1500 });
     if (!roots.length) return { projects };
     if (roots.length === 1) {
       const path = fileURLToPath(roots[0]!.uri);

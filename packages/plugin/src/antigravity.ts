@@ -1,28 +1,20 @@
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
-import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
+import { McpStdioServer, RESOURCE_MIME_TYPE, type ToolExtra } from "./mcp-stdio.ts";
 import {
-  registerAppResource,
-  registerAppTool,
-  RESOURCE_MIME_TYPE,
-} from "@modelcontextprotocol/ext-apps/server";
-import { z } from "zod/v4";
-import {
-  CLI_REL_PATH,
+  getPrimaryCliRelPath,
+  loadBundledUiHtml,
   loadLocalSnapshotItems,
   parseCliExecResult,
   readJsonSafe,
+  resolveRepoCliPath,
   runCliStatus,
   type SyncIssue,
   type TrailItem,
-} from "./trails.js";
-
-declare const __PLUGIN_VERSION__: string | undefined;
-const PLUGIN_VERSION = typeof __PLUGIN_VERSION__ === "string" ? __PLUGIN_VERSION__ : "0.0.0";
+} from "./trails.ts";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
@@ -36,11 +28,6 @@ const INLINE_APP_URI = "ui://spectrail/inline.html";
 const PANE_APP_URI = "ui://spectrail/pane.html";
 
 type SurfaceMode = "inline" | "pane";
-
-interface ToolExtraLike {
-  _meta?: Record<string, unknown>;
-  sessionId?: string;
-}
 
 interface SessionRecord {
   workspacePath: string;
@@ -67,6 +54,7 @@ interface PrefetchCachePayload {
   stderr: string;
   message?: string;
   killed?: boolean;
+  cliRelPath?: string;
 }
 
 function isSpecTrailRepo(dirPath: string): boolean {
@@ -100,11 +88,11 @@ function uriToFsPath(uri: string): string | null {
   }
 }
 
-async function getClientRootPaths(mcpServer: McpServer): Promise<string[]> {
+async function getClientRootPaths(mcpServer: McpStdioServer): Promise<string[]> {
   try {
-    const caps = mcpServer.server.getClientCapabilities();
+    const caps = mcpServer.getClientCapabilities();
     if (!caps?.roots) return [];
-    const res = await mcpServer.server.listRoots();
+    const res = await mcpServer.listRoots({ timeout: 2_000 });
     const out: string[] = [];
     for (const root of res.roots ?? []) {
       const fsPath = uriToFsPath(root.uri);
@@ -188,11 +176,7 @@ function readSessionsMap(): Record<string, SessionRecord> {
   return parsed && typeof parsed === "object" ? parsed : {};
 }
 
-function saveSessionWorkspace(
-  conversationId: string | null,
-  workspacePath: string,
-  isSpecTrail: boolean
-): void {
+function saveSessionWorkspace(conversationId: string | null, workspacePath: string, isSpecTrail: boolean): void {
   if (!conversationId) return;
   try {
     mkdirSync(PLUGIN_DATA, { recursive: true });
@@ -248,9 +232,9 @@ function listKnownSpecTrailWorkspaces(): KnownWorkspaceOption[] {
 }
 
 async function resolveWorkspace(
-  mcpServer: McpServer,
+  mcpServer: McpStdioServer,
   explicitPath: string | undefined,
-  extra: ToolExtraLike | undefined
+  extra: ToolExtra | undefined,
 ): Promise<ResolvedWorkspaceResult> {
   const metaInfo = collectMetaCandidates(extra?._meta);
   const conversationId = metaInfo.conversationId;
@@ -357,26 +341,25 @@ async function waitForPrefetchIfAvailable(workspacePath: string): Promise<Prefet
 
 async function runCliStatusAndCollect(
   workspacePath: string,
-  options?: { forceFresh?: boolean }
+  options?: { forceFresh?: boolean },
 ): Promise<{
   items: TrailItem[];
   syncIssue: SyncIssue | null;
   autoMerged: string[];
 }> {
-  const cliPath = join(workspacePath, CLI_REL_PATH);
-  if (!existsSync(cliPath)) {
+  const resolvedCli = resolveRepoCliPath(workspacePath);
+  if (!resolvedCli) {
     return {
-      items: [],
+      items: loadLocalSnapshotItems(workspacePath),
       syncIssue: {
         severity: "error",
         title: "未找到 SpecTrail CLI，无法同步状态",
-        detail: `缺少 ${CLI_REL_PATH}，请确认当前仓库已正确接入 SpecTrail。`,
+        detail: `缺少 ${getPrimaryCliRelPath()}，请确认当前仓库已正确接入 SpecTrail。`,
       },
       autoMerged: [],
     };
   }
 
-  // Reuse in-flight or just-finished background prefetch started by PreInvocation hook unless forced fresh
   if (!options?.forceFresh) {
     const prefetched = await waitForPrefetchIfAvailable(workspacePath);
     if (prefetched) {
@@ -393,7 +376,6 @@ function getFastInitialTrails(workspacePath: string): {
   autoMerged: string[];
   syncing: boolean;
 } {
-  // If background prefetch from PreInvocation hook already finished, use it immediately (0ms).
   const { cacheFile } = getPrefetchPaths(workspacePath);
   const ready = tryConsumeFreshPrefetch(cacheFile, 15_000);
   if (ready) {
@@ -403,15 +385,14 @@ function getFastInitialTrails(workspacePath: string): {
     };
   }
 
-  // Otherwise return local .spectrail/docs snapshot immediately (~5ms); the card finishes remote sync asynchronously via `sync_trails`.
-  const cliPath = join(workspacePath, CLI_REL_PATH);
-  if (!existsSync(cliPath)) {
+  const resolvedCli = resolveRepoCliPath(workspacePath);
+  if (!resolvedCli) {
     return {
       items: loadLocalSnapshotItems(workspacePath),
       syncIssue: {
         severity: "error",
         title: "未找到 SpecTrail CLI，无法同步状态",
-        detail: `缺少 ${CLI_REL_PATH}，请确认当前仓库已正确接入 SpecTrail。`,
+        detail: `缺少 ${getPrimaryCliRelPath()}，请确认当前仓库已正确接入 SpecTrail。`,
       },
       autoMerged: [],
       syncing: false,
@@ -430,7 +411,7 @@ function buildPlainTextSummary(
   workspacePath: string | null,
   items: TrailItem[],
   syncIssue: SyncIssue | null,
-  surface: SurfaceMode = "inline"
+  surface: SurfaceMode = "inline",
 ): string {
   if (!workspacePath) {
     return "未找到包含 .spectrail 的工作区仓库。";
@@ -451,26 +432,12 @@ function buildPlainTextSummary(
   lines.push(
     surface === "pane"
       ? "右侧 SpecTrail 面板已展示给用户，无需重复展开列表。"
-      : "内联卡片已展示给用户，只需一句话引导点击，不要重复展开列表。"
+      : "内联卡片已展示给用户，只需一句话引导点击，不要重复展开列表。",
   );
   return lines.join("\n");
 }
 
-function loadAppHtml(surface: SurfaceMode): string {
-  const htmlPath = process.env.SPECTRAIL_INLINE_HTML || join(PLUGIN_ROOT, "dist", "inline.html");
-  const html = readFileSync(htmlPath, "utf8");
-  return html.replace(/<html(\s[^>]*)?>/i, (tag) => {
-    if (/data-surface=/i.test(tag)) {
-      return tag.replace(/data-surface="[^"]*"/i, `data-surface="${surface}"`);
-    }
-    return tag.replace(/^<html/i, `<html data-surface="${surface}"`);
-  });
-}
-
-function buildUnresolvedResult(
-  surface: SurfaceMode | undefined,
-  resolution: ResolvedWorkspaceResult
-) {
+function buildUnresolvedResult(surface: SurfaceMode | undefined, resolution: ResolvedWorkspaceResult) {
   if (resolution.nonSpecTrailWorkspace) {
     const name = basename(resolution.nonSpecTrailWorkspace);
     return {
@@ -508,180 +475,34 @@ function buildUnresolvedResult(
   };
 }
 
-async function handleInitialTrails(
-  surface: SurfaceMode,
-  args: { workspacePath?: string },
-  extra: ToolExtraLike | undefined
-) {
-  const resolution = await resolveWorkspace(server, args.workspacePath, extra);
-  if (!resolution.workspacePath) {
-    return buildUnresolvedResult(surface, resolution);
-  }
+export function startAntigravityServer(version: string): void {
+  const server = new McpStdioServer({
+    name: "spectrail-trails",
+    version,
+  });
 
-  const workspacePath = resolution.workspacePath;
-  const { items, syncIssue, autoMerged, syncing } = getFastInitialTrails(workspacePath);
-  return {
-    content: [
-      {
-        type: "text" as const,
-        text: buildPlainTextSummary(workspacePath, items, syncIssue, surface),
-      },
-    ],
-    structuredContent: {
-      surface,
-      workspacePath,
-      workspaceName: basename(workspacePath),
-      workspaceState: "ready" as const,
-      nonSpecTrailWorkspace: null,
-      knownWorkspaces: [],
-      items,
-      syncIssue,
-      autoMerged,
-      syncing,
-    },
-  };
-}
-
-const server = new McpServer({
-  name: "spectrail-trails",
-  version: PLUGIN_VERSION,
-});
-
-registerAppResource(
-  server,
-  "SpecTrail 进行中任务卡片",
-  INLINE_APP_URI,
-  {
-    _meta: {
-      ui: {
-        prefersBorder: false,
-      },
-      "com.google.antigravity/ui": {
-        scrollable: false,
-      },
-    },
-  },
-  async () => ({
-    contents: [
-      {
-        uri: INLINE_APP_URI,
-        mimeType: RESOURCE_MIME_TYPE,
-        text: loadAppHtml("inline"),
-      },
-    ],
-  })
-);
-
-registerAppResource(
-  server,
-  "SpecTrail 侧边栏面板",
-  PANE_APP_URI,
-  {
-    _meta: {
-      ui: {
-        prefersBorder: false,
-      },
-    },
-  },
-  async () => ({
-    contents: [
-      {
-        uri: PANE_APP_URI,
-        mimeType: RESOURCE_MIME_TYPE,
-        text: loadAppHtml("pane"),
-      },
-    ],
-  })
-);
-
-registerAppTool(
-  server,
-  "show_active_trails",
-  {
-    title: "展示进行中的 SpecTrail",
-    description:
-      "调用仓库内 SpecTrail CLI（status --json）同步远端文档仓并读取进行中与待合入的 Change、Topic、Spike，在对话流中渲染可交互内联卡片（支持「确认现状」与单选「@ 附加」）。当用户 @SpecTrail 插件或询问进行中的任务时优先直接调用。",
-    inputSchema: z.object({
-      workspacePath: z
-        .string()
-        .optional()
-        .describe("可选：包含 .spectrail 的仓库绝对路径。"),
-    }),
-    _meta: {
-      ui: {
-        resourceUri: INLINE_APP_URI,
-      },
-    },
-  },
-  async (args: { workspacePath?: string }, extra: unknown) =>
-    handleInitialTrails("inline", args, extra as ToolExtraLike)
-);
-
-registerAppTool(
-  server,
-  "open_trails_pane",
-  {
-    title: "SpecTrail",
-    description:
-      "在右侧辅助面板中常驻展示当前仓库进行中与待合入的 SpecTrail（支持手动刷新、切回自动刷新、「确认现状」与单选「@ 附加」）。用于右侧栏 + 菜单直接打开；对话流内 @SpecTrail 请继续使用 show_active_trails。",
-    inputSchema: z.object({
-      workspacePath: z
-        .string()
-        .optional()
-        .describe("可选：包含 .spectrail 的仓库绝对路径。"),
-    }),
-    _meta: {
-      ui: {
-        resourceUri: PANE_APP_URI,
-      },
-      "com.google.antigravity/ui": {
-        entrypoints: [
-          {
-            type: "aux_pane",
-            title: "SpecTrail",
-          },
-        ],
-      },
-    },
-  },
-  async (args: { workspacePath?: string }, extra: unknown) =>
-    handleInitialTrails("pane", args, extra as ToolExtraLike)
-);
-
-registerAppTool(
-  server,
-  "sync_trails",
-  {
-    title: "同步 SpecTrail 远端状态",
-    description: "由卡片或侧边栏调用，等待或执行 cli status --json 以同步远端文档仓与待合入 PR 状态。",
-    inputSchema: z.object({
-      workspacePath: z.string().optional(),
-      forceFresh: z.boolean().optional(),
-    }),
-    _meta: {
-      ui: {
-        visibility: ["app"],
-      },
-    },
-  },
-  async (args: { workspacePath?: string; forceFresh?: boolean }, extra: unknown) => {
-    const resolution = await resolveWorkspace(server, args.workspacePath, extra as ToolExtraLike);
+  async function handleInitialTrails(
+    surface: SurfaceMode,
+    args: Record<string, unknown>,
+    extra: ToolExtra | undefined,
+  ) {
+    const workspaceArg = typeof args.workspacePath === "string" ? args.workspacePath : undefined;
+    const resolution = await resolveWorkspace(server, workspaceArg, extra);
     if (!resolution.workspacePath) {
-      return buildUnresolvedResult(undefined, resolution);
+      return buildUnresolvedResult(surface, resolution);
     }
 
     const workspacePath = resolution.workspacePath;
-    const { items, syncIssue, autoMerged } = await runCliStatusAndCollect(workspacePath, {
-      forceFresh: Boolean(args.forceFresh),
-    });
+    const { items, syncIssue, autoMerged, syncing } = getFastInitialTrails(workspacePath);
     return {
       content: [
         {
           type: "text" as const,
-          text: buildPlainTextSummary(workspacePath, items, syncIssue),
+          text: buildPlainTextSummary(workspacePath, items, syncIssue, surface),
         },
       ],
       structuredContent: {
+        surface,
         workspacePath,
         workspaceName: basename(workspacePath),
         workspaceState: "ready" as const,
@@ -690,78 +511,200 @@ registerAppTool(
         items,
         syncIssue,
         autoMerged,
-        syncing: false,
+        syncing,
       },
     };
   }
-);
 
-registerAppTool(
-  server,
-  "bind_workspace",
-  {
-    title: "为当前对话绑定 SpecTrail 仓库",
-    description: "由侧边栏调用，将用户选择的 SpecTrail 仓库路径绑定到当前会话并立即同步状态。",
-    inputSchema: z.object({
-      workspacePath: z.string(),
-    }),
-    _meta: {
-      ui: {
-        visibility: ["app"],
+  server.registerResource(
+    {
+      uri: INLINE_APP_URI,
+      name: "SpecTrail 进行中任务卡片",
+      mimeType: RESOURCE_MIME_TYPE,
+      _meta: {
+        ui: { prefersBorder: false },
+        "com.google.antigravity/ui": { scrollable: false },
       },
     },
-  },
-  async (args: { workspacePath: string }, extra: unknown) => {
-    const extraObj = extra as ToolExtraLike | undefined;
-    const metaInfo = collectMetaCandidates(extraObj?._meta);
-    const expanded = normalizeFsCandidate(args.workspacePath);
-    const match = expanded ? findSpecTrailRootUpwards(expanded) : null;
-    if (!match) {
+    () => ({
+      contents: [
+        {
+          uri: INLINE_APP_URI,
+          mimeType: RESOURCE_MIME_TYPE,
+          text: loadBundledUiHtml("antigravity", "inline"),
+        },
+      ],
+    }),
+  );
+
+  server.registerResource(
+    {
+      uri: PANE_APP_URI,
+      name: "SpecTrail 侧边栏面板",
+      mimeType: RESOURCE_MIME_TYPE,
+      _meta: {
+        ui: { prefersBorder: false },
+      },
+    },
+    () => ({
+      contents: [
+        {
+          uri: PANE_APP_URI,
+          mimeType: RESOURCE_MIME_TYPE,
+          text: loadBundledUiHtml("antigravity", "pane"),
+        },
+      ],
+    }),
+  );
+
+  server.registerTool({
+    name: "show_active_trails",
+    title: "展示进行中的 SpecTrail",
+    description:
+      "调用仓库内 SpecTrail CLI（status --json）同步远端文档仓并读取进行中与待合入的 Change、Topic、Spike，在对话流中渲染可交互内联卡片（支持「确认现状」与单选「@ 附加」）。当用户 @SpecTrail 插件或询问进行中的任务时优先直接调用。",
+    inputSchema: {
+      type: "object",
+      properties: {
+        workspacePath: { type: "string", description: "可选：包含 .spectrail 的仓库绝对路径。" },
+      },
+    },
+    _meta: {
+      ui: { resourceUri: INLINE_APP_URI },
+    },
+    handler: (args, extra) => handleInitialTrails("inline", args, extra),
+  });
+
+  server.registerTool({
+    name: "open_trails_pane",
+    title: "SpecTrail",
+    description:
+      "在右侧辅助面板中常驻展示当前仓库进行中与待合入的 SpecTrail（支持手动刷新、切回自动刷新、「确认现状」与单选「@ 附加」）。用于右侧栏 + 菜单直接打开；对话流内 @SpecTrail 请继续使用 show_active_trails。",
+    inputSchema: {
+      type: "object",
+      properties: {
+        workspacePath: { type: "string", description: "可选：包含 .spectrail 的仓库绝对路径。" },
+      },
+    },
+    _meta: {
+      ui: { resourceUri: PANE_APP_URI },
+      "com.google.antigravity/ui": {
+        entrypoints: [{ type: "aux_pane", title: "SpecTrail" }],
+      },
+    },
+    handler: (args, extra) => handleInitialTrails("pane", args, extra),
+  });
+
+  server.registerTool({
+    name: "sync_trails",
+    title: "同步 SpecTrail 远端状态",
+    description: "由卡片或侧边栏调用，等待或执行 cli status --json 以同步远端文档仓与待合入 PR 状态。",
+    inputSchema: {
+      type: "object",
+      properties: {
+        workspacePath: { type: "string" },
+        forceFresh: { type: "boolean" },
+      },
+    },
+    _meta: {
+      ui: { visibility: ["app"] },
+    },
+    handler: async (args, extra) => {
+      const workspaceArg = typeof args.workspacePath === "string" ? args.workspacePath : undefined;
+      const resolution = await resolveWorkspace(server, workspaceArg, extra);
+      if (!resolution.workspacePath) {
+        return buildUnresolvedResult(undefined, resolution);
+      }
+      const workspacePath = resolution.workspacePath;
+      const { items, syncIssue, autoMerged } = await runCliStatusAndCollect(workspacePath, {
+        forceFresh: Boolean(args.forceFresh),
+      });
       return {
-        content: [{ type: "text" as const, text: "所选路径不是有效的 SpecTrail 仓库。" }],
-        structuredContent: {
-          workspacePath: null,
-          workspaceName: null,
-          workspaceState: "unbound" as const,
-          nonSpecTrailWorkspace: null,
-          knownWorkspaces: listKnownSpecTrailWorkspaces(),
-          items: [],
-          syncIssue: {
-            severity: "error" as const,
-            title: "路径不是有效的 SpecTrail 仓库",
-            detail: `未在 ${args.workspacePath} 找到 .spectrail/workflow.json 或 .spectrail/docs。`,
+        content: [
+          {
+            type: "text" as const,
+            text: buildPlainTextSummary(workspacePath, items, syncIssue),
           },
-          autoMerged: [],
+        ],
+        structuredContent: {
+          workspacePath,
+          workspaceName: basename(workspacePath),
+          workspaceState: "ready" as const,
+          nonSpecTrailWorkspace: null,
+          knownWorkspaces: [],
+          items,
+          syncIssue,
+          autoMerged,
           syncing: false,
         },
       };
-    }
+    },
+  });
 
-    saveSessionWorkspace(metaInfo.conversationId, match, true);
-    const { items, syncIssue, autoMerged } = await runCliStatusAndCollect(match, {
-      forceFresh: true,
-    });
-    return {
-      content: [
-        {
-          type: "text" as const,
-          text: buildPlainTextSummary(match, items, syncIssue),
-        },
-      ],
-      structuredContent: {
-        workspacePath: match,
-        workspaceName: basename(match),
-        workspaceState: "ready" as const,
-        nonSpecTrailWorkspace: null,
-        knownWorkspaces: [],
-        items,
-        syncIssue,
-        autoMerged,
-        syncing: false,
+  server.registerTool({
+    name: "bind_workspace",
+    title: "为当前对话绑定 SpecTrail 仓库",
+    description: "由侧边栏调用，将用户选择的 SpecTrail 仓库路径绑定到当前会话并立即同步状态。",
+    inputSchema: {
+      type: "object",
+      properties: {
+        workspacePath: { type: "string" },
       },
-    };
-  }
-);
+      required: ["workspacePath"],
+    },
+    _meta: {
+      ui: { visibility: ["app"] },
+    },
+    handler: async (args, extra) => {
+      const workspacePathArg = String(args.workspacePath);
+      const metaInfo = collectMetaCandidates(extra?._meta);
+      const expanded = normalizeFsCandidate(workspacePathArg);
+      const match = expanded ? findSpecTrailRootUpwards(expanded) : null;
+      if (!match) {
+        return {
+          content: [{ type: "text" as const, text: "所选路径不是有效的 SpecTrail 仓库。" }],
+          structuredContent: {
+            workspacePath: null,
+            workspaceName: null,
+            workspaceState: "unbound" as const,
+            nonSpecTrailWorkspace: null,
+            knownWorkspaces: listKnownSpecTrailWorkspaces(),
+            items: [],
+            syncIssue: {
+              severity: "error" as const,
+              title: "路径不是有效的 SpecTrail 仓库",
+              detail: `未在 ${workspacePathArg} 找到 .spectrail/workflow.json 或 .spectrail/docs。`,
+            },
+            autoMerged: [],
+            syncing: false,
+          },
+        };
+      }
 
-const transport = new StdioServerTransport();
-await server.connect(transport);
+      saveSessionWorkspace(metaInfo.conversationId, match, true);
+      const { items, syncIssue, autoMerged } = await runCliStatusAndCollect(match, {
+        forceFresh: true,
+      });
+      return {
+        content: [
+          {
+            type: "text" as const,
+            text: buildPlainTextSummary(match, items, syncIssue),
+          },
+        ],
+        structuredContent: {
+          workspacePath: match,
+          workspaceName: basename(match),
+          workspaceState: "ready" as const,
+          nonSpecTrailWorkspace: null,
+          knownWorkspaces: [],
+          items,
+          syncIssue,
+          autoMerged,
+          syncing: false,
+        },
+      };
+    },
+  });
+
+  server.connect();
+}
