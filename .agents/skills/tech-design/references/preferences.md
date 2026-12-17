@@ -10,3 +10,8 @@ This file maintains **concrete engineering and implementation preferences** only
 ## Edge Cases & Error Handling
 
 - **Eliminate or fail honestly on extreme edge cases; avoid speculative fallbacks**: Prefer eliminating extreme edge cases via upstream design; when unavoidable, fail honestly with clear observability rather than adding silent workarounds. Add special adaptation or fallback logic only for mission-critical core business paths where failure carries a high cost.
+
+## Testing & Mocking
+
+- **Persist tests sparingly; keep routine logic checks temporary**: Commit only three categories of long-lived tests to the repository—regressions for real issues caught during acceptance or in production, cross-module core business flows, and high-business-value edge cases. Do not persist routine logic checks in the repo by default; write temporary checks in a workspace scratch directory during development for self-verification only.
+- **Prefer system-level mocking over business-code hooks**: When mocking external dependencies or isolating environments, prefer system/external approaches such as proxies, network interception, or local stub servers; avoid adding test hooks or mock branches into business code unless strictly necessary.

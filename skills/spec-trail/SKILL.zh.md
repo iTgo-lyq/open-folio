@@ -21,6 +21,7 @@ description: 研发工作流，管控 Topic (长期项目)、Change（讨论 -> 
 - **独立 worktree**：Change（`cli change handoff`）与 Spike（`cli spike start`）须在同级 `<项目名>-worktrees/<change|spike>-<id>` 独立 worktree 推进（优先用绑定工具，如 Claude Code `EnterWorktree`、Codex `codex_app__attach_worktree`；缺 `.env`/`.env.local` 复用主工作区）。各 worktree 有独立 `.spectrail/docs/`，移交后统一在对应 worktree 读写并用 `cli doc publish` 发布。新建与移交无需询问。
 - **先同步查重**：接手或查现状前先同步文档仓并核对代码仓 Specs 与活跃项（需查近期已合入时用 `cli status --recent`）；目标已被覆盖或属已有 `Topic` 时先问复用或挂载；若发现近期持续对同一模块做多轮改进/修复，主动询问用户是否新建 `Topic` 梳理背景与长期目标，并将近期相关（含已归档）Change 一并关联。
 - **单事实源与边界**：状态只记在 `*.json`，不在 Markdown 记状态表、勾选或 Q&A；正文按复杂度伸缩，省空章节、不建占位文件。`discuss` 不改正式代码；`dependsOn` 仅记前置交付依赖（可并行开发与部分验收，但前置 PR 均须合入交付为 `merged` 后方可 `archive`）。
+- **独立 subagent 与外部 Agent 优先**：迭代流程中，凡各 Skill 建议派发独立 subagent（如方案评审、代码评审、黑盒验收等）时，**若用户有外部领域 Agent 推荐或指定，优先按用户提示执行**。
 - **收尾与授权底线**：`Spike` 归档（转正/废弃）与 Change PR 合入后均按 `cli status` 提示清理分支/worktree；`Topic` 达里程碑且无活跃/待合入子项后归档（有专属分支时清分支）；`archive/` 默认只读（仅允许 CLI 维护合入状态、补关联 `topic` 与解归档回流）。创建 PR ≠ 合入、推荐/沉默 ≠ 确认；合入 PR、发版、取消（删/留）与清理分支/worktree（先核无未推代码/文档改动与进程占用，经确认后再删；若当前对话已绑定该 worktree，删前先解绑切回主工作区，如 Claude Code `ExitWorktree`、Codex `codex_app__remove_attachment` 配 `attachment_type: "worktree"`）均须用户明确确认。
 
 ### 路径分流与分支合流
@@ -37,14 +38,14 @@ description: 研发工作流，管控 Topic (长期项目)、Change（讨论 -> 
 
 1. **讨论（`discuss`）**：不预设提问上限，先查清可验证事实再问实质取舍（必要时派生 `Spike`）。
 2. **执行（`execute`）**：在独立 worktree（`change/<id>`）按 Plan 推进并保持提交可运行；形成可比较提交后尽早建 Draft PR 并**立即登记 PR 链接到文档仓**。
-3. **验收（`accept`）**：完成验证后等待人工验收（用户可显式免除），打回或需修复时自然回到 `execute` / `discuss`，追加 Plan 并按需调整需求与技术方案。
+3. **验收（`accept`）**：开发完成、提请人工验收前须先完成自我检查（可并发派发独立 subagent 推进），主动结合环境与业务仓库已有的配套 Skill（如验收、各领域 Code Review、真实环境/E2E Skill 等），将结论与证据统一归口到验收入口文档后再交人验收（用户可显式免除）。发现问题或被打回时回到 `execute` / `discuss`，按需追加 Plan、调整文档并对受影响项复验。
 4. **归档（`archive`）**：验收与 Specs 同步通过后**先归档再合入 PR**（移入 `archive/changes/`、发布文档仓并将 PR 自动转为非草稿；合入后由 `cli status` 自动更新为 `merged` 并提示清理 worktree/分支）。
 
 ## Trail 资料约定
 
 以下文件名仅为默认推荐；**若业务仓库或其 Skill 另有文档载体与组织约定（如飞书文档、Wiki 等），优先遵守业务约定，不必重复照抄**。但无论细节存放在何处，对应 **Trail 目录下必须保留清晰痕迹或链接指向**，确保换人接手或回溯归档时顺藤摸瓜即可找齐上下文：
 
-- **Change Trail**：`change.json`（CLI 维护）；默认产出 `requirement.md`（目标、范围与验收边界）、`technical.md`（核心方案、取舍与风险）、`plan.md`（实施步骤或子项拆分），执行与验收过程按需记录 `execution.md`（实际范围、验证命令与结果、遗留项）、`review.md`（评审问题与复验结论）、`research.md`，配图放 `assets/`。
+- **Change Trail**：`change.json`（CLI 维护）；默认产出 `requirement.md`（目标、范围与验收边界）、`technical.md`（核心方案、取舍与风险）、`plan.md`（实施步骤或子项拆分）；自检与验收结论统一以 `acceptance.md` 为默认入口（汇总实际改动范围、实测验证证据、代码评审结论与遗留项；内容较多时按专项主动拆分为独立子文件，主入口仅留摘要与相对链接）；另按需放 `research.md` 与 `assets/`（截图/附件）。
 - **Topic Trail**：`topic.json`（CLI 维护）；默认按需补充 `overview.md`（总体目标、规划与里程碑进展）及 `assets/`。
 - **Spike Trail**：`spike.json`（CLI 维护）；默认按需记录 `notes.md`（探索过程与结论），原型截图统一放 `assets/`。
 
