@@ -1,7 +1,7 @@
 import "server-only";
 import { AUTO_REFRESH_MS, type Limits } from "../lib/model.ts";
 import { limitsFor, readConfig } from "./config.ts";
-import { AppError, publicError } from "./errors.ts";
+import { AppError, isCallerScopedError, publicError } from "./errors.ts";
 import { repositories, type Repositories } from "./repositories.ts";
 import type { DiscoveredRepository } from "./discovery.ts";
 
@@ -10,18 +10,18 @@ const ACTIVE_GRACE_MS = 2 * AUTO_REFRESH_MS;
 const CONCURRENCY = 2;
 
 const state = globalThis as typeof globalThis & {
-  folioRepositoryActivityV2?: Map<string, Map<string, number>>;
-  folioBackgroundRefreshV2?: RepositoryRefresher;
+  folioRepositoryActivityV3?: Map<string, Map<string, number>>;
+  folioBackgroundRefreshV3?: RepositoryRefresher;
 };
 
 const activityFor = (root: string) => {
-  const roots = (state.folioRepositoryActivityV2 ??= new Map());
+  const roots = (state.folioRepositoryActivityV3 ??= new Map());
   if (!roots.has(root)) roots.set(root, new Map());
   return roots.get(root)!;
 };
 
-const targetKey = (workspace: string, repository: string, branch: string) =>
-  JSON.stringify([workspace, repository, branch]);
+const targetKey = (repository: string, branch: string) =>
+  JSON.stringify([repository, branch]);
 
 type RefreshOptions = {
   now?: () => number;
@@ -31,18 +31,18 @@ type RefreshOptions = {
 
 export function noteRepositoryActivity(
   root: string,
-  workspace: string,
   repository: string,
   branch: string,
   now = Date.now(),
 ) {
-  activityFor(root).set(targetKey(workspace, repository, branch), now);
+  activityFor(root).set(targetKey(repository, branch), now);
 }
 
 export class RepositoryRefresher {
   private repos: Repositories;
   private options: RefreshOptions;
   private completed = new Map<string, number>();
+  private preferredWorkspace = new Map<string, string>();
   private running?: Promise<void>;
   private timer?: ReturnType<typeof setTimeout>;
   private started = false;
@@ -101,13 +101,14 @@ export class RepositoryRefresher {
 
   private async collect() {
     const bindings = await this.repos.sessions.repositoryBindings();
-    const targets: {
-      binding: (typeof bindings)[number];
-      repository: DiscoveredRepository;
-      id: string;
-    }[] = [];
+    type Binding = (typeof bindings)[number];
+    type Candidate = { binding: Binding; repository: DiscoveredRepository };
+    const grouped = new Map<
+      string,
+      { id: string; candidates: Candidate[]; seenWorkspaces: Set<string> }
+    >();
     const activity = activityFor(this.repos.root);
-    const known = new Set<string>();
+
     for (const binding of bindings) {
       if (this.controller.signal.aborted) return;
       try {
@@ -121,29 +122,36 @@ export class RepositoryRefresher {
           ) {
             continue;
           }
-          const id = targetKey(
-            binding.workspaceId,
-            repository.key,
-            repository.integrationBranch,
-          );
-          if (known.has(id)) continue;
-          known.add(id);
-          targets.push({ binding, repository, id });
+          const id = targetKey(repository.key, repository.integrationBranch);
+          let target = grouped.get(id);
+          if (!target) {
+            target = { id, candidates: [], seenWorkspaces: new Set() };
+            grouped.set(id, target);
+          }
+          if (!target.seenWorkspaces.has(binding.workspaceId)) {
+            target.seenWorkspaces.add(binding.workspaceId);
+            target.candidates.push({ binding, repository });
+          }
         }
       } catch (error) {
         this.report(error);
       }
     }
-    for (const map of [this.completed, activity]) {
-      for (const id of map.keys()) if (!known.has(id)) map.delete(id);
+
+    for (const map of [this.completed, activity, this.preferredWorkspace]) {
+      for (const id of map.keys()) if (!grouped.has(id)) map.delete(id);
     }
+
+    const targets = [...grouped.values()];
     if (!targets.length || this.controller.signal.aborted) return;
+
     const limits = await (this.options.limits?.() ??
       readConfig().then(limitsFor));
+
     let index = 0;
     const worker = async () => {
       while (!this.controller.signal.aborted && index < targets.length) {
-        const { binding, repository, id } = targets[index++];
+        const { id, candidates } = targets[index++];
         const now = this.now();
         const age = now - (activity.get(id) ?? -Infinity);
         const interval =
@@ -156,30 +164,69 @@ export class RepositoryRefresher {
         ) {
           continue;
         }
+
+        const preferred = this.preferredWorkspace.get(id);
+        const ordered = preferred
+          ? [
+              ...candidates.filter((c) => c.binding.workspaceId === preferred),
+              ...candidates.filter((c) => c.binding.workspaceId !== preferred),
+            ]
+          : candidates;
+
+        let lastError: unknown;
+        let succeededWithCode = false;
+
         try {
-          await this.repos.readShared(
-            binding.accountId,
-            binding.workspaceId,
-            repository.key,
-            repository.repository,
-            repository.integrationBranch,
-            (ctx) => ctx.refresh(limits, true),
-            this.controller.signal,
-          );
-        } catch (error) {
-          if (
-            !(
-              error instanceof AppError &&
-              error.code === "REPOSITORY_NOT_TRACKED"
-            )
-          ) {
-            this.report(error);
+          for (const { binding, repository } of ordered) {
+            if (this.controller.signal.aborted) break;
+            try {
+              const outcome = await this.repos.readShared(
+                binding.accountId,
+                binding.workspaceId,
+                repository.key,
+                repository.repository,
+                repository.integrationBranch,
+                (ctx) => ctx.refresh(limits, true),
+                this.controller.signal,
+              );
+              succeededWithCode = true;
+              if (outcome.docStatus === "refreshed") {
+                this.preferredWorkspace.set(id, binding.workspaceId);
+                lastError = undefined;
+                break;
+              }
+              // Clear stale preference if this binding could not refresh documents
+              if (this.preferredWorkspace.get(id) === binding.workspaceId) {
+                this.preferredWorkspace.delete(id);
+              }
+            } catch (error) {
+              if (this.preferredWorkspace.get(id) === binding.workspaceId) {
+                this.preferredWorkspace.delete(id);
+              }
+              if (isCallerScopedError(error)) {
+                if (
+                  !(
+                    error instanceof AppError &&
+                    error.code === "REPOSITORY_NOT_TRACKED"
+                  )
+                ) {
+                  lastError = error;
+                }
+                continue;
+              }
+              lastError = error;
+              break;
+            }
+          }
+          if (!succeededWithCode && lastError !== undefined) {
+            this.report(lastError);
           }
         } finally {
           this.completed.set(id, this.now());
         }
       }
     };
+
     await Promise.all(
       Array.from({ length: Math.min(CONCURRENCY, targets.length) }, () =>
         worker(),
@@ -189,9 +236,9 @@ export class RepositoryRefresher {
 }
 
 export function startBackgroundRefresh() {
-  if (!state.folioBackgroundRefreshV2) {
-    state.folioBackgroundRefreshV2 = new RepositoryRefresher(repositories());
-    state.folioBackgroundRefreshV2.start();
+  if (!state.folioBackgroundRefreshV3) {
+    state.folioBackgroundRefreshV3 = new RepositoryRefresher(repositories());
+    state.folioBackgroundRefreshV3.start();
   }
-  return state.folioBackgroundRefreshV2;
+  return state.folioBackgroundRefreshV3;
 }

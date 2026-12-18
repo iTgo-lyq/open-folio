@@ -1,6 +1,8 @@
 node_modules/
 dist/
 .next/
+.next-service-*/
+tsconfig.service-*.json
 next-env.d.ts
 *.tsbuildinfo
 .spectrail/docs/

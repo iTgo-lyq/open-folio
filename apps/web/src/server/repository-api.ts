@@ -76,11 +76,10 @@ export async function repositoryResponse(
           }
           noteRepositoryActivity(
             service.root,
-            ctx.lease.workspaceId,
             key,
             ctx.project.integrationBranch,
           );
-          const refreshed = await ctx.refresh(
+          const { snapshot: refreshed } = await ctx.refresh(
             limits ?? limitsFor(await readConfig()),
             q.get("automatic") === "1",
           );
@@ -97,7 +96,6 @@ export async function repositoryResponse(
         if (segments.length === 1 && segments[0] === "workbench") {
           noteRepositoryActivity(
             service.root,
-            ctx.lease.workspaceId,
             key,
             ctx.project.integrationBranch,
           );
