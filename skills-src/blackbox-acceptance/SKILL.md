@@ -9,7 +9,7 @@ After coding, dispatch a fresh, empty-context independent subagent to verify key
 
 ## 1. Dispatching the Independent Acceptance Subagent
 
-- **Independent parallel dispatch**: Spawn a fresh, empty-context independent subagent following [references/acceptance-guide.md](references/acceptance-guide.md) to execute live checks and produce `acceptance.html` (may run in parallel with white-box `code-review`).
+- **Independent parallel dispatch**: For `initial`, spawn a fresh, empty-context independent subagent following [references/acceptance-guide.md](references/acceptance-guide.md) to execute live checks and produce `acceptance.html` (may run in parallel with white-box `code-review`).
 - **Minimal clean dispatch prompt** (pass only mode, intent, requirement/Spec paths, change scope, and output path—**never include implementer justifications or claims like "already tested and working"**):
 
 ```text
@@ -21,7 +21,7 @@ Context & scope: <one-sentence goal, relevant requirement.md / Specs paths if pr
 ## 2. Fixing Defects & Mandatory Re-Verification
 
 - The acceptance subagent emits only verification evidence, media captures, and reports without modifying production code; the primary agent fixes any reported functional, UX, or UI defects at their root cause.
-- **Mandatory post-change re-verification**: Whenever code changes again after verification, re-dispatch `re-verify` scoped to affected items and refresh `acceptance.html`—never hand off a stale report or weaken criteria to force a pass.
+- **Mandatory post-change re-verification**: Whenever code changes again after verification, run `re-verify` scoped to affected items and refresh `acceptance.html`—never hand off a stale report or weaken criteria. Prefer continuing the original acceptance subagent when supported.
 - If the subagent proposes persisting a high-business-value regression case from a real production bug or escaped defect, ask the user for confirmation before committing it.
 
 ## 3. Output Path & SpecTrail Handoff

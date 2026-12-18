@@ -9,7 +9,7 @@ description: 开发完成后的黑盒自我验收与 Oat UI HTML 验收报告生
 
 ## 1. 派发独立验收 subagent
 
-- **独立派发与并发**：默认启动全新空白上下文的独立 subagent，严格按 [references/acceptance-guide.zh.md](references/acceptance-guide.zh.md) 执行实测并产出报告（可与白盒 `code-review` 并发推进）。
+- **独立派发与并发**：首轮 `initial` 启动全新空白上下文的独立 subagent，严格按 [references/acceptance-guide.zh.md](references/acceptance-guide.zh.md) 执行实测并产出报告（可与白盒 `code-review` 并发推进）。
 - **极简干净派发模板**（只传模式、目标、需求/Spec 路径、改动范围与产出路径，**严禁夹带主 Agent 的实现辩护或「已自测通过」等预期结论**）：
 
 ```text
@@ -21,7 +21,7 @@ description: 开发完成后的黑盒自我验收与 Oat UI HTML 验收报告生
 ## 2. 缺陷修复与改后必复验
 
 - 独立验收 subagent 仅产出验证证据、媒体附件与报告，不修改业务代码；若发现功能、体验或 UI 瑕疵，由主 Agent 定位修复根因。
-- **改后必复验**：验收后只要代码再发生改动，必须按改动范围重新派发 `re-verify` 复验受影响项并同步更新 `acceptance.html`，严禁拿改前旧报告交差或通过放宽标准凑通过。
+- **改后必复验**：验收后只要代码再发生改动，必须按改动范围执行 `re-verify` 复验受影响项并更新 `acceptance.html`，严禁拿旧报告交差或放宽标准。宿主支持时优先续接原验收 subagent。
 - 若验收 subagent 提议将真实线上问题或漏测的高价值回归 Case 沉淀入库，须先向用户确认再落盘。
 
 ## 3. 交付路径与 SpecTrail 衔接

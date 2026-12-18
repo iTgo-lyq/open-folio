@@ -10,7 +10,7 @@ Before committing or requesting human acceptance, audit the actual diff and affe
 ## 1. Trigger Boundaries & Isolation
 
 - **Scope**: Run independent white-box review before commit or merge for any substantive change to logic, contracts, data models, auth/security boundaries, or cross-module behavior (exempt: tiny copy-only tweaks, pure mechanical formatting, and throwaway exploratory Spikes).
-- **No inline self-review**: The implementing agent must never review inline; always dispatch a fresh, empty-context independent subagent. If an isolated subagent cannot be started, stop and report that review did not run rather than falling back inline.
+- **No inline self-review**: The implementing agent must never review inline; always use an isolated independent subagent (fresh on `initial`). If an isolated subagent cannot be started, stop and report that review did not run rather than falling back inline.
 - **Cadence during acceptance tweaks & rework**: Do not re-dispatch the full reviewer suite on every minor acceptance tweak—(1) **skip review** for copy tweaks, minor styling adjustments, trivial parameters, or obvious single-point fixes that do not touch architecture boundaries, shared contracts, data models, auth/security, or core state flows; (2) for substantive rework confined to one domain, **dispatch only the affected reviewer(s) on the rework diff**; (3) during multi-turn interactive polish with the user, avoid reviewing every intermediate step—if accumulated edits become substantive, run **one consolidated catch-up review** across affected domains once settled, before commit or archival.
 
 ## 2. Multi-Domain Parallel Dispatch
@@ -31,6 +31,6 @@ Context & scope: <one-sentence goal, relevant requirement.md / technical.md / Sp
 - **Cross-check with black-box acceptance**: Compare reviewers' `Verification Focus` items against live black-box acceptance checks, running targeted follow-up checks for any uncovered high-risk runtime paths.
 - **Bounded re-verification (max 2 `No-Go` rounds)**:
   - Do not commit while any evidence-backed `P0`/`P1` finding remains unresolved (deferral, commentary, or unilateral downgrade does not close it; a recorded human risk decision does).
-  - After fixes, dispatch `verification` mode only to the affected reviewer(s) (auditing unresolved findings, their fixes, and direct regressions without restarting open-ended discovery).
+  - After fixes, run `verification` only on affected reviewer(s) (prefer continuing the original subagent when supported)—auditing only unresolved findings, fixes, and direct regressions.
   - Stop automated loops and request human adjudication after **2 consecutive `No-Go` rounds**.
 - **SpecTrail handoff**: When the repo uses SpecTrail with an active Change Trail, consolidate white-box review outcomes into the unified entry `acceptance.md`—inline brief verdicts directly, or split lengthy/multi-reviewer findings into dedicated sub-files (e.g., `review.md`, `review-frontend.md`) with summary and relative links in `acceptance.md` (create no empty file when clean).
