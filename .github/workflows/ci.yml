@@ -38,14 +38,17 @@ jobs:
       - name: Typecheck
         run: pnpm typecheck
 
+      - name: Build UI and Web workbench
+        run: pnpm ui:build && pnpm build:web
+
       - name: Build skill bundle and run tests
         run: pnpm test
 
       - name: Verify skill distribution has no drift
         run: |
-          if [ -n "$(git status --porcelain -- .agents/skills/spec-trail)" ]; then
-            echo "::error::.agents/skills/spec-trail/ is out of date. Run 'pnpm build:skill' and commit the updated bundle."
-            git status --short -- .agents/skills/spec-trail
+          if [ -n "$(git status --porcelain -- .agents/skills)" ]; then
+            echo "::error::.agents/skills/ is out of date. Run 'pnpm build:skill' and commit the updated bundle."
+            git status --short -- .agents/skills
             exit 1
           fi
 

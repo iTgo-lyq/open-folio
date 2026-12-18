@@ -1,6 +1,6 @@
 # SpecTrail CLI 帮助输出设计（`--help`）
 
-本文件定义顶层、各命令组与全部 22 个子命令的 `--help` 输出文本，与 [cli-io.zh.md](./cli-io.zh.md) 及 [SKILL.zh.md](../skill/SKILL.zh.md) 保持逐字一致。
+本文件定义顶层、各命令组与全部 32 个子命令的 `--help` 输出文本，与 [cli-io.zh.md](./cli-io.zh.md) 及 [SKILL.zh.md](../../../../skills-src/spec-trail/SKILL.zh.md) 保持逐字一致。
 
 ---
 
@@ -17,11 +17,14 @@ $ cli --help
 
 状态与 Git/PR:
   topic    create | update | register-pr | archive | cancel
-  change   create | update | handoff | stage | register-pr | archive | cancel
+  change   create | update | rename | handoff | stage | register-pr | archive | cancel
   spike    start | update | archive
   doc      publish
+  media    upload | update | list | info
+  share    link
 
 其他:
+  plugin   status | install | disable | ignore-upstream
   version              查看 SpecTrail 版本
   --help               显示此帮助
 ```
@@ -33,7 +36,7 @@ $ cli --help
 ```text
 $ cli status --help
 
-定位 .spectrail/docs 与业务仓 Specs，自动快进同步远端文档仓、轻量 fetch 代码仓当前与目标分支（均不做自动 rebase）、核查已归档待合入 Change 的 PR 状态（已合入时自动翻为 merged 并推送），并输出活跃项树与聚焦状态。
+定位 .spectrail/docs 与业务仓 Specs，自动快进同步远端文档仓、轻量 fetch 代码仓当前与目标分支（均不做自动 rebase）、核查已归档待合入 Change 的 PR 状态（已合入时自动翻为 merged 并推送）、扫描已终结的本地残留 worktree 并输出活跃项树与聚焦状态。
 
 用法:
   cli status [id] [选项]
@@ -198,14 +201,15 @@ $ cli change --help
 子命令:
   create               在 discuss 阶段创建 Change 并在远端建好 change/<id> 分支
   update               编辑活跃 Change 元数据与关联关系
+  rename               在业务分支无变更且未被引用时重命名 Change ID 与 change/<id> 分支
   handoff              为 change/<id> 创建/复用本地同级 worktree 并初始化文档仓
-  stage                在 discuss / execute / accept 之间推进、回流或解归档回流
+  stage                在 discuss / execute / accept 之间推进、回流、切换 substage 或解归档回流
   register-pr          登记或更新 Change 的 PR URL
   archive              校验 accept 阶段、工作区干净已推、关联 Spike 与 PR，归档发布并将 PR 转为非草稿
-  cancel               取消 Change（删除记录或归档留存）
+  cancel               取消 Change（删除记录并清理未变更空分支，或归档留存）
 
 说明:
-  在 change/<id> 工作区运行时，除 create 外各子命令的 --id 均可省略。
+  在 change/<id> 工作区运行时，除 create / rename 外各子命令的 --id 均可省略。
 ```
 
 ```text
@@ -252,9 +256,25 @@ $ cli change update --help
 ```
 
 ```text
+$ cli change rename --help
+
+重命名活跃 Change 的 id 与 change/<id> 分支（可选同步改标题）：仅允许在业务分支无变更（无 PR/previousPrs、无绑定 worktree、相对目标分支无独有提交）且 ID 未被其他 Change（parent/dependsOn/children）、Spike 或 prototypes.json 引用时执行；先做全量离线与文档仓预检，再 CAS 建新远端分支、原子迁移并发布文档仓（含同步活跃父项 children），最后 CAS 清理旧空分支。
+
+用法:
+  cli change rename --id <old-id> --to <new-id> [选项]
+
+选项:
+  --id <old-id>        必填：当前活跃 Change id
+  --to <new-id>        必填：新小写 kebab-case Change id
+  --title <文本>       可选：同步更新标题
+  --json               以 JSON 格式输出
+  -h, --help           显示帮助
+```
+
+```text
 $ cli change handoff --help
 
-进入开发时为 change/<id> 创建/复用本地同级 worktree（../<项目名>-worktrees/change-<id>）并初始化其 .spectrail/docs（前置要求当前文档仓干净且已推送远端；若分支尚无独有提交则自动快进对齐最新目标分支）。
+进入开发时为 change/<id> 创建/复用本地同级 worktree（../<项目名>-worktrees/change-<id>）并初始化其 .spectrail/docs（前置要求目标及关联文档范围干净且已推送远端，不阻塞无关未提交讨论；若分支尚无独有提交则自动快进对齐最新目标分支）。
 
 用法:
   cli change handoff [--id <id>] [选项]
@@ -268,20 +288,23 @@ $ cli change handoff --help
 ```text
 $ cli change stage --help
 
-在 discuss、execute、accept 之间推进或回流阶段。
+在 discuss、execute、accept 之间推进或回流阶段，或切换轻量子状态 substage（Agent 主理中）。
 
 用法:
-  cli change stage [--id <id>] --to <discuss|execute|accept> [选项]
+  cli change stage [--id <id>] [--to <discuss|execute|accept>] [--substage <agent|none>] [选项]
 
 说明:
+  - --to 与 --substage 至少传入一个；跨阶段切换且未显式传 --substage 时自动清除 substage
+  - 凡涉及 substage 设置或清除（含 --substage agent|none 或跨阶段自动清除），自动仅提交并推送该 Change 的 change.json（不影响同目录未发布草稿）
   - discuss -> execute：校验已通过 handoff 绑定独立 worktree、且 Trail 目录下存在至少一份非空过程资料或外部文档留痕（不强制固定文件名；不阻塞并行开发）
   - execute -> accept：父 Change 要求全部直接子 Change 为 merged 或 cancelled
   - accept -> execute/discuss：验收打回或修复时自然回流
-  - archive -> execute/discuss：按末尾 -<id> 匹配唯一 status === "archived" 记录，要求无同名活跃项且平台 PR 未合入；先将 PR 转回草稿，再移回 changes/<id>/、恢复 active 并发布文档仓
+  - archive -> execute/discuss：必须显式传 --to；按末尾 -<id> 匹配唯一 status === "archived" 记录，要求无同名活跃项且平台 PR 未合入；先将 PR 转回草稿，再移回 changes/<id>/、恢复 active 并发布文档仓
 
 选项:
   --id <id>            Change id（在 change/<id> 工作区可省略）
-  --to <阶段>          必填：discuss | execute | accept
+  --to <阶段>          目标阶段：discuss | execute | accept（传 --substage 时可省略）
+  --substage <值>      子状态：agent（标记 Agent 主理中）| none（清除子状态）
   --json               以 JSON 格式输出
   -h, --help           显示帮助
 ```
@@ -318,14 +341,14 @@ $ cli change archive --help
 ```text
 $ cli change cancel --help
 
-取消 Change（无活跃或待合入子项、无活跃关联 Spike、未被其他活跃项 dependsOn 引用；自动从父 children 摘除自身）：删除记录或按北京时间（UTC+8）日期移入 archive/changes/ 留存。
+取消 Change（无活跃或待合入子项、无活跃关联 Spike、未被其他活跃项 dependsOn 引用；自动从父 children 摘除自身）：删除记录或按北京时间（UTC+8）日期移入 archive/changes/ 留存。当 --mode delete 且活跃 Change 业务分支无任何变更（无 PR/worktree/独有提交）时，自动原子发布文档仓删除并 CAS 清理空分支。
 
 用法:
   cli change cancel [--id <id>] --mode <delete|keep> [选项]
 
 选项:
   --id <id>            Change id（在 change/<id> 工作区可省略）
-  --mode <值>          必填：delete（未合入业务仓代码且已登记 PR 含 previousPrs 均已关闭时直接删除）| keep（归档留存）
+  --mode <值>          必填：delete（未合入业务仓代码且已登记 PR 含 previousPrs 均已关闭时直接删除；分支无变更时同步清理空分支并发布）| keep（归档留存）
   --reason <文本>      --mode keep 时必填：取消原因（写入 cancelReason）
   --json               以 JSON 格式输出
   -h, --help           显示帮助
@@ -355,7 +378,7 @@ $ cli spike --help
 ```text
 $ cli spike start --help
 
-切出探索分支 spike/<id> 与同级 worktree（../<项目名>-worktrees/spike-<id>）：前置要求当前文档仓干净且已推送；校验不与活跃项重名且本地/远端无同名 spike/<id> 历史分支；先建分支与 worktree，再写 spike.json（及同步更新关联 Change 的 spikes，不建占位正文）并自动提交推送远端，最后初始化探索工作区文档仓（任一步失败自动清理与条件回滚）。
+切出探索分支 spike/<id> 与同级 worktree（../<项目名>-worktrees/spike-<id>）：前置要求目标及关联文档范围无未提交改动且文档仓无未推送提交（不阻塞无关未提交讨论）；校验不与活跃项重名且本地/远端无同名 spike/<id> 历史分支；先建分支与 worktree，再写 spike.json（及同步更新关联 Change 的 spikes，不建占位正文）并自动提交推送远端，最后初始化探索工作区文档仓（任一步失败自动清理与条件回滚）。
 
 用法:
   cli spike start --id <id> --title <文本> [选项]
@@ -427,7 +450,7 @@ $ cli doc --help
 ```text
 $ cli doc publish --help
 
-带本地目录锁定向暂存、校验对应 JSON Schema、提交并推送 .spectrail/docs 至远端（绝不强推）。
+带本地目录锁定向暂存、校验对应 JSON Schema（含 prototypes.json 目标文件、单 Trail 体积上限与媒体静态资源门禁）、提交并推送 .spectrail/docs 至远端（绝不强推）。
 
 用法:
   cli doc publish [选项]
@@ -435,12 +458,215 @@ $ cli doc publish --help
 说明:
   - 在 change/<id>、spike/<id>、topic/<id> 工作区自动推导 --scope；在主工作区须显式传 --scope
   - 不隐含夹带其他 scope；若检测到关联对象存在未提交改动则直接拒绝，须在 --scope 用逗号显式合并发布
+  - 若 workflow.json 已配置 mediaStorage，默认拦截新增/修改的二进制图片、视频、音频文件（放行 .svg、纯移动与删除操作），引导改用 cli media upload 并替换文档引用；若本地凭据缺失，须先向用户确认再决定补 .env 或传 --allow-media
   - 并发遇非快进拒推（或本地已有分叉未推提交）时自动 fetch + rebase（最多重试 3 次）并重跑校验；有真实文件冲突则 rebase --abort 中止
   - 有未提交改动时必传 -m/--message；工作区干净仅存在未推提交时可省略 -m 直接推送
 
 选项:
   -m, --message <文本> 提交说明（有未提交改动时必填）
-  --scope <范围>       提交范围：topic/<id> | change/<id|YYYY-MM-DD-<id>> | spike/<id>（可逗号分隔）
+  --scope <范围>       提交范围：topic/<id> | change/<id|YYYY-MM-DD-<id>> | spike/<id> | prototypes（可逗号分隔）
+  --allow-media        显式跳过本次媒体静态资源拦截检查（凭据缺失时须先经用户确认）
+  --json               以 JSON 格式输出
+  -h, --help           显示帮助
+```
+
+---
+
+## 5.2. `media` 命令组
+
+```text
+$ cli media --help
+
+管理对象存储媒体素材（按 <仓库>/<kind>/<YYYY-MM-DD>-<id>/<trail内路径> 自动隔离存储，自动读取主工作区 .env 凭据）。
+
+用法:
+  cli media <子命令> [选项]
+
+子命令:
+  upload               上传一个或多个媒体文件（默认防覆盖、公网回读校验，可选 --rm 删除本地源文件）
+  update               显式覆盖更新已有媒体对象并做公网回读校验
+  list                 按当前 Trail 或指定前缀列举已上传媒体对象
+  info                 查询单个媒体对象的公开 URL 与元数据
+```
+
+```text
+$ cli media upload --help
+
+上传一个或多个媒体文件到仓库配置的对象存储（默认防覆盖，遇同名对象报 ALREADY_EXISTS 并提示改用 update）。
+
+用法:
+  cli media upload <file...> [选项]
+
+说明:
+  - 自动从主工作区加载凭据（process.env > .env.local > .env）；任意 worktree 均无需重复复制 .env
+  - 传入 .spectrail/docs/<trail>/... 路径时自动识别所属 Trail 与相对路径；传入外部文件时按当前分支或 --scope 落到 assets/<文件名>
+  - 每个文件上传并经公开链接回读校验成功后，若指定 --rm 才删除对应本地源文件
+  - 若本地凭据缺失或非法，命令将报错并要求先向用户确认，禁止 Agent 擅自绕过
+
+选项:
+  --scope <范围>       可选：目标 Trail（change/<id> | topic/<id> | spike/<id>，支持已归档目录名）
+  --path <相对路径>    可选：单文件上传时自定义 Trail 内相对路径（如 assets/demo.png）
+  --rm                 上传并公开校验通过后自动删除本地源文件
+  --json               以 JSON 格式输出
+  -h, --help           显示帮助
+```
+
+```text
+$ cli media update --help
+
+显式覆盖更新对象存储中的媒体文件并做公网回读校验。
+
+用法:
+  cli media update <file> [选项]
+
+选项:
+  --scope <范围>       可选：目标 Trail（与 --key 互斥）
+  --path <相对路径>    可选：自定义 Trail 内相对路径（与 --key 互斥）
+  --key <对象键>       可选：直接指定完整对象路径（与 --scope/--path 互斥）
+  --rm                 更新并公开校验通过后自动删除本地源文件
+  --json               以 JSON 格式输出
+  -h, --help           显示帮助
+```
+
+```text
+$ cli media list --help
+
+列举当前 Trail 或指定前缀下已上传的媒体对象与公开 URL。
+
+用法:
+  cli media list [选项]
+
+选项:
+  --scope <范围>       可选：按指定 Trail 列举（与 --prefix 互斥；省略时按当前分支推导，主分支默认列仓库前缀）
+  --prefix <前缀>      可选：按自定义对象前缀列举（与 --scope 互斥）
+  --json               以 JSON 格式输出
+  -h, --help           显示帮助
+```
+
+```text
+$ cli media info --help
+
+查询单个媒体对象的公开 URL、大小、类型与 ETag。
+
+用法:
+  cli media info <path|key> [选项]
+
+选项:
+  --scope <范围>       可选：当参数为 Trail 内相对路径时指定所属 Trail（省略时自动推导）
+  --json               以 JSON 格式输出
+  -h, --help           显示帮助
+```
+
+---
+
+## 5.3. `share` 命令组
+
+```text
+$ cli share --help
+
+离线构造 OpenFolio 匿名只读分享链接（网页与 Agent 文本入口），无需连接 OpenFolio 服务端或同步文档仓。
+
+用法:
+  cli share <子命令> [选项]
+
+子命令:
+  link                 生成指定或当前分支对应 Trail 的网页与 Agent 文本分享链接
+```
+
+```text
+$ cli share link --help
+
+离线生成指定 Topic / Change / Spike 的 OpenFolio 网页与 Agent 文本分享链接（基于 .spectrail/workflow.json 的 openfolioUrl 与 origin 远端地址）。
+
+用法:
+  cli share link [选项]
+
+选项:
+  --id <id>            可选：Trail 标识（支持活跃 <id> 与归档 YYYY-MM-DD-<id>；在 change/topic/spike 分支下可省略）
+  --kind <类型>        可选：change | topic | spike（省略时按当前分支或本地文档仓唯一匹配推导）
+  --doc <文件名>       可选：定位 Trail 第一层文档文件名（如 requirement.md、acceptance.html）
+  --json               以 JSON 格式输出
+  -h, --help           显示帮助
+
+示例:
+  cli share link
+  cli share link --id token-rotate --kind change --doc requirement.md
+```
+
+---
+
+## 5.5. `plugin` 命令组
+
+```text
+$ cli plugin --help
+
+管理本机用户级 SpecTrail 插件偏好（~/.config/spectrail/config.json）与多宿主（antigravity / codex）安装更新。
+
+用法:
+  cli plugin <子命令> [选项]
+
+子命令:
+  status               查看用户级插件偏好、当前仓库内置插件元信息与本机各宿主安装状态
+  install              安装/更新当前仓库内置插件到显式指定的宿主并清空上游版本忽略记录
+  disable              禁用本机插件自动检查与安装（cli status 不再提示）
+  ignore-upstream      记录忽略指定上游版本的超前提醒（发生任意插件更新后自动清空）
+```
+
+```text
+$ cli plugin status --help
+
+查看本机用户级插件配置（~/.config/spectrail/config.json）、当前仓库内置插件元信息及各宿主安装状态。
+
+用法:
+  cli plugin status [选项]
+
+选项:
+  --json               以 JSON 格式输出
+  -h, --help           显示帮助
+```
+
+```text
+$ cli plugin install --help
+
+将当前仓库内置的 SpecTrail 插件安装或更新到指定宿主（不自动探测宿主；写入 ~/.config/spectrail/config.json 并清空 ignoredUpstreamVersion）。
+
+用法:
+  cli plugin install [--hosts <宿主列表>] [选项]
+
+选项:
+  --hosts <列表>              逗号分隔宿主列表：antigravity,codex（首次必填；后续可省略沿用已配置宿主）
+  --preferred-origin <源>     设置偏好插件源（默认首次取当前仓库插件 origin）
+  --cli-priority <路径列表>   逗号分隔的多 CLI 探测相对路径优先级（默认兜底 .agents/skills/spec-trail/cli.mjs）
+  --force                     跨源覆盖安装时跳过偏好源保护（默认保留原 preferredOrigin）
+  --json                      以 JSON 格式输出
+  -h, --help                  显示帮助
+```
+
+```text
+$ cli plugin disable --help
+
+明确禁用本机 SpecTrail 插件自动检查与安装（后续 cli status 将静默跳过插件提示）。
+
+用法:
+  cli plugin disable [选项]
+
+选项:
+  --json               以 JSON 格式输出
+  -h, --help           显示帮助
+```
+
+```text
+$ cli plugin ignore-upstream --help
+
+当本机偏好下游插件且某上游仓库版本高于当前下游所基于的 upstreamBaseVersion 时，记录忽略该上游版本提醒（一旦发生任意插件更新将自动清空）。
+
+用法:
+  cli plugin ignore-upstream <version> [选项]
+
+参数:
+  version              必填：合法 SemVer 上游版本号（如 1.2.0）
+
+选项:
   --json               以 JSON 格式输出
   -h, --help           显示帮助
 ```

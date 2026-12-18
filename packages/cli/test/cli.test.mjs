@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import test from "node:test";
@@ -28,6 +28,8 @@ function git(cwd, args, extraEnv = {}) {
 /** Creates an isolated sandbox with bare code remote, bare doc remote, primary clone on develop, and fake `gh` shim. */
 function createFixture() {
   const baseDir = mkdtempSync(join(tmpdir(), "spectrail-e2e-"));
+  const homeDir = join(baseDir, "home");
+  const userConfigPath = join(baseDir, "user-config.json");
   const binDir = join(baseDir, "bin");
   const prStateFile = join(baseDir, "gh-prs.json");
   const prLogFile = join(baseDir, "gh-log.jsonl");
@@ -35,6 +37,7 @@ function createFixture() {
   const docRemote = join(baseDir, "doc-remote.git");
   const codeRepo = join(baseDir, "my-app");
 
+  mkdirSync(homeDir, { recursive: true });
   mkdirSync(binDir, { recursive: true });
   writeFileSync(prStateFile, JSON.stringify({}), "utf8");
   writeFileSync(prLogFile, "", "utf8");
@@ -157,6 +160,8 @@ process.exit(1);
     const cwd = opts.cwd ?? codeRepo;
     const env = {
       ...process.env,
+      HOME: homeDir,
+      SPECTRAIL_CONFIG: userConfigPath,
       PATH: `${binDir}:${process.env.PATH ?? ""}`,
       FAKE_GH_STATE: prStateFile,
       FAKE_GH_LOG: prLogFile,
@@ -186,7 +191,7 @@ process.exit(1);
 
   const cleanup = () => rmSync(baseDir, { recursive: true, force: true });
 
-  return { baseDir, codeRepo, codeRemote, docRemote, writeWorkflow, setPr, getPr, getGhLog, cli, cleanup };
+  return { baseDir, homeDir, userConfigPath, codeRepo, codeRemote, docRemote, writeWorkflow, setPr, getPr, getGhLog, cli, cleanup };
 }
 
 test("help hides hook/ci and version matches root package.json", () => {
@@ -210,10 +215,10 @@ test("help hides hook/ci and version matches root package.json", () => {
     assert.equal(ver.status, 0);
     assert.equal(ver.stdout.trim(), rootPkg.version);
 
-    // Verify ALL 29 `--help` blocks in docs/project/specs/spec-trail/cli-help.zh.md match bundled cli.mjs byte-for-byte!
+    // Verify ALL 42 `--help` blocks in docs/project/specs/spec-trail/cli-help.zh.md match bundled cli.mjs byte-for-byte!
     const helpDoc = readFileSync(join(ROOT, "docs/project/specs/spec-trail/cli-help.zh.md"), "utf8");
     const blocks = [...helpDoc.matchAll(/```text\n\$ cli ([^\n]+)\n\n([\s\S]*?)\n```/g)];
-    assert.equal(blocks.length, 29);
+    assert.equal(blocks.length, 42);
     for (const [, cmd, expected] of blocks) {
       const res = f.cli(cmd.split(/\s+/));
       assert.equal(res.status, 0, `cli ${cmd} failed`);
@@ -369,16 +374,48 @@ test("full Change lifecycle, dependsOn at archive, unarchive rework, and status 
     assert.equal(depArch.status, 0);
     assert.equal(f.getPr(depPr).isDraft, false);
 
-    // Status shows dep-base under pendingMerge while OPEN
+    // Status shows dep-base under pendingMerge while OPEN and does NOT prompt worktree cleanup yet
     const sPending = f.cli(["status", "--json"]);
-    assert.equal(JSON.parse(sPending.stdout).pendingMerge[0].id, "dep-base");
+    const sPendingJson = JSON.parse(sPending.stdout);
+    assert.equal(sPendingJson.pendingMerge[0].id, "dep-base");
+    assert.deepEqual(sPendingJson.cleanupWorktrees, []);
 
-    // Flip depPr to MERGED -> `cli status` auto-flips change.json to merged and pushes!
+    // Flip depPr to MERGED -> `cli status` auto-flips change.json to merged, pushes, and surfaces stale depWt!
     f.setPr(depPr, "MERGED", false);
     const sMerged = f.cli(["status", "--json"]);
     const sMergedJson = JSON.parse(sMerged.stdout);
     assert.deepEqual(sMergedJson.autoMerged, ["dep-base"]);
     assert.equal(sMergedJson.pendingMerge.length, 0);
+    assert.deepEqual(sMergedJson.cleanupWorktrees, [
+      {
+        kind: "change",
+        id: "dep-base",
+        status: "merged",
+        branch: "change/dep-base",
+        worktree: "../my-app-worktrees/change-dep-base",
+        current: false,
+      },
+    ]);
+    assert.ok(sMergedJson.actions.some((a) => a.includes("dep-base") && a.includes("待清理本地 worktree")));
+
+    // Running `cli status` INSIDE the stale worktree itself reports current: true, worktree: "." and unbind guidance
+    const sMergedInWt = JSON.parse(f.cli(["status", "--json"], { cwd: depWt }).stdout);
+    assert.deepEqual(sMergedInWt.cleanupWorktrees, [
+      {
+        kind: "change",
+        id: "dep-base",
+        status: "merged",
+        branch: "change/dep-base",
+        worktree: ".",
+        current: true,
+      },
+    ]);
+    assert.ok(sMergedInWt.actions.some((a) => a.includes("先解绑/切回主工作区")));
+
+    // Once the worktree is removed, cleanup reminder disappears cleanly
+    git(f.codeRepo, ["worktree", "remove", "--force", depWt]);
+    const sAfterCleanup = JSON.parse(f.cli(["status", "--json"]).stdout);
+    assert.deepEqual(sAfterCleanup.cleanupWorktrees, []);
 
     // Now archive feat-main succeeds!
     f.setPr(prNew, "OPEN", true);
@@ -988,6 +1025,826 @@ test("regression: real installed hooks, P0-8 rename bypass, P0-10 missing remote
     const nfJson = JSON.parse(nfRes.stdout);
     assert.equal(nfJson.error.code, "NOT_FOUND");
     assert.equal(nfJson.error.retryable, false);
+  } finally {
+    f.cleanup();
+  }
+});
+
+test("scoped handoff & spike start ignore unrelated/sibling dirty docs while blocking target/ancestor/coupled dirty & unpushed commits", () => {
+  const f = createFixture();
+  try {
+    f.writeWorkflow();
+    assert.equal(f.cli(["init"]).status, 0);
+    const docDir = join(f.codeRepo, ".spectrail/docs");
+
+    // Set up clean Topic + clean Parent + clean Sibling A + clean Sibling B
+    assert.equal(f.cli(["topic", "create", "--id", "t-shared", "--title", "Shared", "--milestone", "M"]).status, 0);
+    assert.equal(f.cli(["doc", "publish", "--scope", "topic/t-shared", "-m", "topic"]).status, 0);
+    assert.equal(f.cli(["change", "create", "--id", "parent-s", "--title", "Parent", "--topic", "t-shared"]).status, 0);
+    assert.equal(f.cli(["doc", "publish", "--scope", "change/parent-s", "-m", "parent"]).status, 0);
+    assert.equal(f.cli(["change", "create", "--id", "sib-a", "--title", "Sib A", "--parent", "parent-s"]).status, 0);
+    assert.equal(f.cli(["change", "create", "--id", "sib-b", "--title", "Sib B", "--parent", "parent-s"]).status, 0);
+    assert.equal(
+      f.cli(["doc", "publish", "--scope", "change/parent-s,change/sib-a,change/sib-b", "-m", "siblings"]).status,
+      0,
+    );
+
+    // Parallel sessions leave dirty uncommitted docs in Sibling B (same Parent/Topic) and an unrelated Change
+    assert.equal(f.cli(["change", "create", "--id", "unrelated-wip", "--title", "Unrelated"]).status, 0);
+    writeFileSync(join(docDir, "changes/sib-b/requirement.md"), "# Sib B draft\n", "utf8");
+
+    // 1. Clean Sibling A handoff succeeds despite dirty Sibling B (no Topic/Parent hub explosion) and dirty unrelated-wip!
+    const hoA = f.cli(["change", "handoff", "--id", "sib-a"]);
+    assert.equal(hoA.status, 0, hoA.stderr);
+
+    // 2. Spike on clean Sibling A & Spike on clean Topic both succeed without committing unrelated dirty docs!
+    const spA = f.cli(["spike", "start", "--id", "sp-a", "--title", "Spike A", "--change", "sib-a"]);
+    assert.equal(spA.status, 0, spA.stderr);
+    const spTopic = f.cli(["spike", "start", "--id", "sp-topic", "--title", "Spike Topic", "--topic", "t-shared"]);
+    assert.equal(spTopic.status, 0, spTopic.stderr);
+    // Unrelated dirty files must still be uncommitted in primary doc repo
+    const dirtyAfterSpikes = git(docDir, ["status", "--porcelain"]);
+    assert.match(dirtyAfterSpikes, /unrelated-wip/);
+    assert.match(dirtyAfterSpikes, /sib-b\/requirement\.md/);
+
+    // 3. Spike on clean Parent with dirty direct child `sib-b` MUST fail fast BEFORE creating remote branch/worktree!
+    const spParentBlocked = f.cli(["spike", "start", "--id", "sp-blocked", "--title", "Blocked", "--change", "parent-s", "--json"]);
+    assert.equal(spParentBlocked.status, 1);
+    const spParentErr = JSON.parse(spParentBlocked.stdout);
+    assert.equal(spParentErr.error.code, "DOC_DIRTY");
+    assert.match(spParentErr.error.message, /change\/sib-b/);
+    assert.equal(existsSync(join(f.baseDir, "my-app-worktrees/spike-sp-blocked")), false);
+    assert.equal(git(f.codeRepo, ["ls-remote", "--heads", "origin", "spike/sp-blocked"]), "");
+
+    // 4. Dirty ancestor Topic blocks handoff of Sibling A
+    writeFileSync(join(docDir, "topics/t-shared/overview.md"), "# Draft\n", "utf8");
+    const hoBlockedTopic = f.cli(["change", "handoff", "--id", "sib-a", "--json"]);
+    assert.equal(hoBlockedTopic.status, 1);
+    assert.equal(JSON.parse(hoBlockedTopic.stdout).error.code, "DOC_DIRTY");
+    assert.match(JSON.parse(hoBlockedTopic.stdout).error.message, /topic\/t-shared/);
+    rmSync(join(docDir, "topics/t-shared/overview.md"));
+
+    // 5. Unpushed local commit on Sibling B does NOT block handoff of Sibling A, but DOES block `spike start` (ahead > 0)!
+    git(docDir, ["add", "changes/sib-b/requirement.md"]);
+    git(docDir, ["commit", "-m", "local unpushed sib-b"]);
+    const hoAWithUnrelatedAhead = f.cli(["change", "handoff", "--id", "sib-a"]);
+    assert.equal(hoAWithUnrelatedAhead.status, 0, hoAWithUnrelatedAhead.stderr);
+
+    const spBlockedAhead = f.cli(["spike", "start", "--id", "sp-ahead", "--title", "Ahead", "--json"]);
+    assert.equal(spBlockedAhead.status, 1);
+    const spAheadErr = JSON.parse(spBlockedAhead.stdout);
+    assert.equal(spAheadErr.error.code, "DOC_DIRTY");
+    assert.match(spAheadErr.error.nextCommand, /cli doc publish --scope change\/sib-b/);
+
+    // 6. Unpushed local commit on Sibling A itself blocks handoff AND emits an executable nextCommand even with dirty unrelated-wip!
+    writeFileSync(join(docDir, "changes/sib-a/requirement.md"), "# Sib A req\n", "utf8");
+    git(docDir, ["add", "changes/sib-a/requirement.md"]);
+    git(docDir, ["commit", "-m", "local unpushed sib-a"]);
+    const hoBlockedAhead = f.cli(["change", "handoff", "--id", "sib-a", "--json"]);
+    assert.equal(hoBlockedAhead.status, 1);
+    const hoAheadErr = JSON.parse(hoBlockedAhead.stdout);
+    assert.equal(hoAheadErr.error.code, "DOC_DIRTY");
+    assert.equal(hoAheadErr.error.nextCommand, "cli doc publish --scope change/sib-a");
+
+    // Running the emitted nextCommand pushes cleanly without committing dirty unrelated-wip, unblocking handoff!
+    const execNext = f.cli(["doc", "publish", "--scope", "change/sib-a"]);
+    assert.equal(execNext.status, 0, execNext.stderr);
+    assert.match(git(docDir, ["status", "--porcelain"]), /unrelated-wip/);
+    assert.equal(f.cli(["change", "handoff", "--id", "sib-a"]).status, 0);
+  } finally {
+    f.cleanup();
+  }
+});
+
+test("cli status cleanupWorktrees covers cancelled Change, archived Spike, and guards against reused IDs, pendingMerge, and corrupted JSON", () => {
+  const f = createFixture();
+  try {
+    f.writeWorkflow();
+    assert.equal(f.cli(["init"]).status, 0);
+    const docDir = join(f.codeRepo, ".spectrail/docs");
+
+    // 1. Cancelled (--mode keep) Change with lingering worktree -> surfaced in cleanupWorktrees
+    assert.equal(f.cli(["change", "create", "--id", "drop-me", "--title", "Drop Me"]).status, 0);
+    assert.equal(f.cli(["doc", "publish", "--scope", "change/drop-me", "-m", "drop-me"]).status, 0);
+    assert.equal(f.cli(["change", "handoff", "--id", "drop-me"]).status, 0);
+    assert.equal(
+      f.cli(["change", "cancel", "--id", "drop-me", "--mode", "keep", "--reason", "superseded"]).status,
+      0,
+    );
+    assert.equal(f.cli(["doc", "publish", "--scope", "change/drop-me", "-m", "cancel drop-me"]).status, 0);
+
+    // 2. Archived Spike with lingering worktree -> surfaced in cleanupWorktrees
+    assert.equal(f.cli(["spike", "start", "--id", "sp-old", "--title", "Old Spike"]).status, 0);
+    const spWt = join(f.baseDir, "my-app-worktrees/spike-sp-old");
+    assert.equal(
+      f.cli(["spike", "archive", "--status", "settled", "--summary", "done"], { cwd: spWt }).status,
+      0,
+    );
+    assert.equal(f.cli(["doc", "publish", "-m", "archive sp-old"], { cwd: spWt }).status, 0);
+
+    const sClean = JSON.parse(f.cli(["status", "--json"]).stdout);
+    assert.deepEqual(
+      sClean.cleanupWorktrees.map((item) => ({ kind: item.kind, id: item.id, status: item.status })),
+      [
+        { kind: "change", id: "drop-me", status: "cancelled" },
+        { kind: "spike", id: "sp-old", status: "settled" },
+      ],
+    );
+    assert.ok(sClean.actions.some((a) => a.includes("Change `drop-me` 已取消")));
+    assert.ok(sClean.actions.some((a) => a.includes("Spike `sp-old` 已归档")));
+
+    // 3. Guard: if an archived ID is reused by a newer active Change (or raw active dir / corrupted JSON), NEVER prompt cleanup!
+    mkdirSync(join(docDir, "archive/changes/2026-11-01-reuse-id"), { recursive: true });
+    writeFileSync(
+      join(docDir, "archive/changes/2026-11-01-reuse-id/change.json"),
+      JSON.stringify(
+        {
+          schemaVersion: 2,
+          id: "reuse-id",
+          title: "Old Merged",
+          branch: "change/reuse-id",
+          stage: "archive",
+          status: "merged",
+          pr: "https://github.com/org/repo/pull/10",
+        },
+        null,
+        2,
+      ) + "\n",
+      "utf8",
+    );
+    assert.equal(f.cli(["doc", "publish", "--scope", "change/2026-11-01-reuse-id", "-m", "old merged"]).status, 0);
+    assert.equal(f.cli(["change", "create", "--id", "reuse-id", "--title", "New Active"]).status, 0);
+    assert.equal(f.cli(["doc", "publish", "--scope", "change/reuse-id", "-m", "new active"]).status, 0);
+    assert.equal(f.cli(["change", "handoff", "--id", "reuse-id"]).status, 0);
+
+    const sReused = JSON.parse(f.cli(["status", "--json"]).stdout);
+    assert.equal(sReused.cleanupWorktrees.some((item) => item.id === "reuse-id"), false);
+
+    // Corrupt the active reuse-id change.json -> store.errors + active dir guard still MUST prevent false-positive cleanup!
+    writeFileSync(join(docDir, "changes/reuse-id/change.json"), "{ invalid json", "utf8");
+    const sCorruptActive = JSON.parse(f.cli(["status", "--json"]).stdout);
+    assert.equal(sCorruptActive.cleanupWorktrees.some((item) => item.id === "reuse-id"), false);
+    // Also test corrupted newer archive JSON when active dir is absent
+    rmSync(join(docDir, "changes/reuse-id"), { recursive: true, force: true });
+    mkdirSync(join(docDir, "archive/changes/2026-12-16-reuse-id"), { recursive: true });
+    writeFileSync(join(docDir, "archive/changes/2026-12-16-reuse-id/change.json"), "{ invalid json", "utf8");
+    const sCorruptArchive = JSON.parse(f.cli(["status", "--json"]).stdout);
+    assert.equal(sCorruptArchive.cleanupWorktrees.some((item) => item.id === "reuse-id"), false);
+    rmSync(join(docDir, "archive/changes/2026-12-16-reuse-id"), { recursive: true, force: true });
+
+    // 4. Guard: when a Change has BOTH an older merged archive AND a newer `status: "archived"` (pending merge), NEVER prompt cleanup!
+    const pendingPr = "https://github.com/org/repo/pull/11";
+    f.setPr(pendingPr, "OPEN", false);
+    mkdirSync(join(docDir, "archive/changes/2026-12-17-reuse-id"), { recursive: true });
+    writeFileSync(
+      join(docDir, "archive/changes/2026-12-17-reuse-id/change.json"),
+      JSON.stringify(
+        {
+          schemaVersion: 2,
+          id: "reuse-id",
+          title: "Pending Merge",
+          branch: "change/reuse-id",
+          stage: "archive",
+          status: "archived",
+          pr: pendingPr,
+        },
+        null,
+        2,
+      ) + "\n",
+      "utf8",
+    );
+    git(docDir, ["add", "-A", "--", "changes/reuse-id", "archive/changes/2026-12-17-reuse-id"]);
+    git(docDir, ["commit", "-m", "archive reuse-id pending merge"]);
+    git(docDir, ["push", "origin", "main"]);
+    const sPendingReuse = JSON.parse(f.cli(["status", "--json"]).stdout);
+    assert.equal(sPendingReuse.pendingMerge.some((p) => p.id === "reuse-id"), true);
+    assert.equal(sPendingReuse.cleanupWorktrees.some((item) => item.id === "reuse-id"), false);
+
+    // 5. Guard: MERGED_LOCAL (push fails after local merge commit) stays in pendingMerge and MUST NOT appear in cleanupWorktrees!
+    const savedDocUrl = git(docDir, ["remote", "get-url", "origin"]);
+    git(docDir, ["remote", "set-url", "--push", "origin", "/nonexistent/push-target.git"]);
+    f.setPr(pendingPr, "MERGED", false);
+    const sMergedLocal = JSON.parse(f.cli(["status", "--json"]).stdout);
+    assert.equal(
+      sMergedLocal.pendingMerge.some((p) => p.id === "reuse-id" && p.prState === "MERGED_LOCAL"),
+      true,
+    );
+    assert.equal(sMergedLocal.cleanupWorktrees.some((item) => item.id === "reuse-id"), false);
+    git(docDir, ["remote", "set-url", "--push", "origin", savedDocUrl]);
+  } finally {
+    f.cleanup();
+  }
+});
+
+test("bundled skill plugin distribution, cli plugin commands, and cli status update/ignore state machine", async () => {
+  const { resolveDistributionMeta } = await import("../../../scripts/lib/build-plugin-bundle.mjs");
+  // Downstream fork MUST explicitly declare upstreamBaseVersion
+  assert.throws(
+    () => resolveDistributionMeta({ version: "1.2.0", spectrail: { origin: "internal" } }),
+    /upstreamBaseVersion/,
+  );
+  const dsMeta = resolveDistributionMeta({
+    version: "1.2.0",
+    spectrail: { origin: "internal", upstreamBaseVersion: "1.1.0" },
+  });
+  assert.equal(dsMeta.origin, "internal");
+  assert.equal(dsMeta.upstreamBaseVersion, "1.1.0");
+
+  // Verify `.agents/skills/spec-trail/plugin/` built cleanly with zero zod/ajv and compact unminified size
+  const builtPluginDir = join(ROOT, ".agents/skills/spec-trail/plugin");
+  assert.equal(existsSync(join(builtPluginDir, "meta.json")), true);
+  const serverCode = readFileSync(join(builtPluginDir, "server.mjs"), "utf8");
+  const uiCode = readFileSync(join(builtPluginDir, "ui.html"), "utf8");
+  assert.equal(serverCode.includes("zod"), false);
+  assert.equal(uiCode.includes("zod"), false);
+  const totalBytes =
+    statSync(join(builtPluginDir, "server.mjs")).size +
+    statSync(join(builtPluginDir, "ui.html")).size +
+    statSync(join(builtPluginDir, "hook.mjs")).size;
+  assert.ok(totalBytes < 200 * 1024, `expected unified plugin < 200KB, got ${(totalBytes / 1024).toFixed(1)}KB`);
+
+  const f = createFixture();
+  try {
+    // Copy real built plugin bundle into fixture repo BEFORE workflow/init to verify all 3 status return paths!
+    const repoPluginDir = join(f.codeRepo, ".agents/skills/spec-trail/plugin");
+    cpSync(builtPluginDir, repoPluginDir, { recursive: true });
+    const setRepoPluginMeta = (overrides) => {
+      const base = JSON.parse(readFileSync(join(repoPluginDir, "meta.json"), "utf8"));
+      writeFileSync(join(repoPluginDir, "meta.json"), JSON.stringify({ ...base, ...overrides }, null, 2) + "\n", "utf8");
+    };
+    setRepoPluginMeta({ origin: "internal", version: "1.0.0", upstreamBaseVersion: "1.1.0" });
+
+    // Early return path 1: missing workflow.json still runs local plugin check
+    const sMissingWf = JSON.parse(f.cli(["status", "--json"]).stdout);
+    assert.equal(sMissingWf.workflow.valid, false);
+    assert.equal(sMissingWf.plugin.state, "unconfigured");
+
+    // Early return path 2: missing .spectrail/docs still runs local plugin check
+    f.writeWorkflow();
+    const sMissingDoc = JSON.parse(f.cli(["status", "--json"]).stdout);
+    assert.equal(sMissingDoc.doc.state, "missing");
+    assert.equal(sMissingDoc.plugin.state, "unconfigured");
+
+    assert.equal(f.cli(["init"]).status, 0);
+
+    // 1. First cli status -> unconfigured prompt (no auto-probing, does not touch user config)
+    const s0 = JSON.parse(f.cli(["status", "--json"]).stdout);
+    assert.equal(s0.plugin.state, "unconfigured");
+    assert.equal(existsSync(f.userConfigPath), false);
+    assert.ok(s0.actions.some((a) => a.includes("不会自动探测宿主")));
+
+    // SPECTRAIL_SKIP_PLUGIN_CHECK=1 completely bypasses plugin check
+    const sSkip = JSON.parse(f.cli(["status", "--json"], { env: { SPECTRAIL_SKIP_PLUGIN_CHECK: "1" } }).stdout);
+    assert.equal(sSkip.plugin, null);
+
+    // 2. cli plugin disable -> silent on subsequent cli status
+    const disableRes = f.cli(["plugin", "disable", "--json"]);
+    assert.equal(disableRes.status, 0);
+    const sDisabled = JSON.parse(f.cli(["status", "--json"]).stdout);
+    assert.equal(sDisabled.plugin.state, "disabled");
+
+    // 3. cli plugin install requires explicit --hosts on first install and rejects empty --hosts ""
+    const noHosts = f.cli(["plugin", "install", "--json"]);
+    assert.equal(noHosts.status, 1);
+    assert.equal(JSON.parse(noHosts.stdout).error.code, "INVALID_ARGS");
+    const emptyHosts = f.cli(["plugin", "install", "--hosts", "", "--json"]);
+    assert.equal(emptyHosts.status, 1);
+    assert.equal(JSON.parse(emptyHosts.stdout).error.code, "INVALID_ARGS");
+
+    // Install to antigravity
+    const instRes = f.cli([
+      "plugin",
+      "install",
+      "--hosts",
+      "antigravity",
+      "--cli-priority",
+      ".agents/skills/spec-trail-internal/cli.mjs,.agents/skills/spec-trail/cli.mjs",
+      "--json",
+    ]);
+    assert.equal(instRes.status, 0, instRes.stderr || instRes.stdout);
+    const agMcp = JSON.parse(readFileSync(join(f.homeDir, ".gemini/config/plugins/spectrail-trails/mcp_config.json"), "utf8"));
+    assert.deepEqual(agMcp.mcpServers.trails.args, ["${PLUGIN_ROOT}/dist/server.mjs", "--host", "antigravity"]);
+
+    // 4. Preferred origin newer version -> cli status auto-updates!
+    setRepoPluginMeta({ origin: "internal", version: "1.1.0", upstreamBaseVersion: "1.1.0" });
+    const sAuto = JSON.parse(f.cli(["status", "--json"]).stdout);
+    assert.equal(sAuto.plugin.state, "auto-updated");
+    assert.equal(sAuto.plugin.installed.version, "1.1.0");
+
+    // 5. Upstream repo ahead of installed upstreamBaseVersion -> reminder
+    setRepoPluginMeta({ origin: "upstream", version: "1.2.0", upstreamBaseVersion: "1.2.0" });
+    const sAhead = JSON.parse(f.cli(["status", "--json"]).stdout);
+    assert.equal(sAhead.plugin.state, "upstream-ahead");
+    assert.ok(sAhead.actions.some((a) => a.includes("ignore-upstream 1.2.0")));
+
+    // 6. cli plugin ignore-upstream 1.2.0 -> silent; newer 1.3.0 -> reminds again
+    assert.equal(f.cli(["plugin", "ignore-upstream", "1.2.0", "--json"]).status, 0);
+    const sIgnored = JSON.parse(f.cli(["status", "--json"]).stdout);
+    assert.equal(sIgnored.plugin.state, "upstream-ignored");
+
+    setRepoPluginMeta({ origin: "upstream", version: "1.3.0", upstreamBaseVersion: "1.3.0" });
+    const sAhead13 = JSON.parse(f.cli(["status", "--json"]).stdout);
+    assert.equal(sAhead13.plugin.state, "upstream-ahead");
+
+    // 7. Preferred origin auto-updates to 1.2.0 -> clears ignoredUpstreamVersion
+    setRepoPluginMeta({ origin: "internal", version: "1.2.0", upstreamBaseVersion: "1.2.0" });
+    const sCleared = JSON.parse(f.cli(["status", "--json"]).stdout);
+    assert.equal(sCleared.plugin.state, "auto-updated");
+    const stPlugin = JSON.parse(f.cli(["plugin", "status", "--json"]).stdout);
+    assert.equal(stPlugin.config.ignoredUpstreamVersion, undefined);
+    assert.equal(stPlugin.config.installed.version, "1.2.0");
+
+    // 8. Corrupted user config reports config-error in cli status without overwriting
+    writeFileSync(f.userConfigPath, "{ corrupted", "utf8");
+    const sCorrupt = JSON.parse(f.cli(["status", "--json"]).stdout);
+    assert.equal(sCorrupt.plugin.state, "config-error");
+    assert.equal(readFileSync(f.userConfigPath, "utf8"), "{ corrupted");
+  } finally {
+    f.cleanup();
+  }
+});
+
+test("prototypes.json publish, size gate, archive/unarchive/spike rewrite, and cancel delete guard", () => {
+  const f = createFixture();
+  try {
+    // 1. Write workflow, init, create change `proto-flow` + publish + handoff + add prototype HTML & publish with --scope change/proto-flow,prototypes
+    f.writeWorkflow();
+    assert.equal(f.cli(["init", "--json"]).status, 0);
+    assert.equal(f.cli(["change", "create", "--id", "proto-flow", "--title", "Prototype Flow", "--json"]).status, 0);
+    assert.equal(
+      f.cli(["doc", "publish", "--scope", "change/proto-flow", "-m", "create proto-flow", "--json"]).status,
+      0,
+    );
+    const ho = JSON.parse(f.cli(["change", "handoff", "--id", "proto-flow", "--json"]).stdout);
+    const wtDir = resolve(f.codeRepo, ho.worktree);
+    const wtDoc = join(wtDir, ".spectrail/docs");
+
+    mkdirSync(join(wtDoc, "changes/proto-flow/proto"), { recursive: true });
+    writeFileSync(join(wtDoc, "changes/proto-flow/requirement.md"), "# Prototype Flow\n", "utf8");
+    writeFileSync(join(wtDoc, "changes/proto-flow/proto/index.html"), "<h1>Prototype</h1>", "utf8");
+
+    const protoJsonPath = join(wtDoc, "prototypes.json");
+    // Missing target file must fail publish
+    writeFileSync(
+      protoJsonPath,
+      JSON.stringify({
+        schemaVersion: 2,
+        nodes: [
+          {
+            id: "flow-home",
+            title: "首页",
+            type: "html",
+            source: { kind: "change", id: "proto-flow" },
+            viewports: { pc: "proto/missing.html" },
+          },
+        ],
+      }),
+      "utf8",
+    );
+    const badPub = f.cli(["doc", "publish", "--scope", "change/proto-flow,prototypes", "-m", "bad proto", "--json"], { cwd: wtDir });
+    assert.equal(badPub.status, 1);
+    assert.equal(JSON.parse(badPub.stdout).error.code, "GATE_FAILED");
+
+    // Fix target path -> publish succeeds
+    writeFileSync(
+      protoJsonPath,
+      JSON.stringify(
+        {
+          schemaVersion: 2,
+          nodes: [
+            {
+              id: "flow-group",
+              title: "流程分组",
+              children: [
+                {
+                  id: "flow-home",
+                  title: "首页",
+                  type: "html",
+                  source: { kind: "change", id: "proto-flow" },
+                  viewports: { pc: "proto/index.html" },
+                },
+              ],
+            },
+          ],
+        },
+        null,
+        2,
+      ),
+      "utf8",
+    );
+    const okPub = f.cli(["doc", "publish", "--scope", "change/proto-flow,prototypes", "-m", "add proto", "--json"], { cwd: wtDir });
+    assert.equal(okPub.status, 0, okPub.stderr || okPub.stdout);
+
+    // 2. Unrelated WIP edit in prototypes.json & unrelated WIP prototype deletion must NOT block another independent change
+    assert.equal(f.cli(["change", "create", "--id", "other-ch", "--title", "Other Change", "--json"]).status, 0);
+    writeFileSync(join(f.codeRepo, ".spectrail/docs/changes/other-ch/requirement.md"), "# Other\n", "utf8");
+    writeFileSync(join(f.codeRepo, ".spectrail/docs/prototypes.json"), "{ invalid wip json", "utf8");
+    rmSync(join(f.codeRepo, ".spectrail/docs/changes/proto-flow/proto/index.html"));
+    const otherPub = f.cli(["doc", "publish", "--scope", "change/other-ch", "-m", "other change doc", "--json"]);
+    assert.equal(otherPub.status, 0, otherPub.stderr || otherPub.stdout);
+    // Restore clean prototypes.json and proto-flow file in primary repo
+    git(join(f.codeRepo, ".spectrail/docs"), ["checkout", "--", "prototypes.json", "changes/proto-flow/proto/index.html"]);
+
+    // 3. Trail size limit in workflow.json blocks oversized Trail publish
+    const wfPath = join(wtDir, ".spectrail/workflow.json");
+    const wfRaw = readFileSync(wfPath, "utf8");
+    const wf = JSON.parse(wfRaw);
+    writeFileSync(wfPath, JSON.stringify({ ...wf, maxTrailSizeMb: 0.1 }, null, 2) + "\n", "utf8");
+    writeFileSync(join(wtDoc, "changes/proto-flow/huge.bin"), Buffer.alloc(150_000, 1));
+    const overPub = f.cli(["doc", "publish", "--scope", "change/proto-flow", "-m", "oversize", "--json"], { cwd: wtDir });
+    assert.equal(overPub.status, 1);
+    assert.ok(JSON.parse(overPub.stdout).error.message.includes("huge.bin"));
+    rmSync(join(wtDoc, "changes/proto-flow/huge.bin"));
+    writeFileSync(wfPath, wfRaw, "utf8");
+
+    // 4. change cancel --mode delete is blocked while referenced in prototypes.json
+    const delBlocked = f.cli(["change", "cancel", "--id", "proto-flow", "--mode", "delete", "--json"], { cwd: wtDir });
+    assert.equal(delBlocked.status, 1);
+    assert.ok(JSON.parse(delBlocked.stdout).error.message.includes("flow-home"));
+
+    // 5. Advance to accept, register PR, push code, archive -> auto-rewrites prototypes.json to YYYY-MM-DD-proto-flow
+    assert.equal(f.cli(["change", "stage", "--to", "execute", "--json"], { cwd: wtDir }).status, 0);
+    assert.equal(f.cli(["change", "stage", "--to", "accept", "--json"], { cwd: wtDir }).status, 0);
+    const prUrl = "https://github.com/org/my-app/pull/501";
+    f.setPr(prUrl, "OPEN", true, { headBranch: "change/proto-flow", baseBranch: "develop" });
+    assert.equal(f.cli(["change", "register-pr", "--url", prUrl, "--json"], { cwd: wtDir }).status, 0);
+    assert.equal(f.cli(["doc", "publish", "-m", "accept + pr", "--json"], { cwd: wtDir }).status, 0);
+    writeFileSync(join(wtDir, "feature.txt"), "ok\n", "utf8");
+    git(wtDir, ["add", "feature.txt"]);
+    git(wtDir, ["commit", "-m", "feat: proto"]);
+    git(wtDir, ["push", "-u", "origin", "change/proto-flow"]);
+
+    const archRes = f.cli(["change", "archive", "--json"], { cwd: wtDir });
+    assert.equal(archRes.status, 0, archRes.stderr || archRes.stdout);
+    const archPayload = JSON.parse(archRes.stdout);
+    assert.equal(archPayload.prototypesRewritten, 1);
+    const afterArchProto = JSON.parse(readFileSync(protoJsonPath, "utf8"));
+    const archivedSourceId = afterArchProto.nodes[0].children[0].source.id;
+    assert.match(archivedSourceId, /^\d{4}-\d{2}-\d{2}-proto-flow$/);
+
+    // 6. Unarchive back to execute -> symmetrically rewrites YYYY-MM-DD-proto-flow back to proto-flow
+    const unarchRes = f.cli(["change", "stage", "--id", "proto-flow", "--to", "execute", "--json"], { cwd: wtDir });
+    assert.equal(unarchRes.status, 0, unarchRes.stderr || unarchRes.stdout);
+    assert.equal(JSON.parse(unarchRes.stdout).prototypesRewritten, 1);
+    const afterUnarchProto = JSON.parse(readFileSync(protoJsonPath, "utf8"));
+    assert.equal(afterUnarchProto.nodes[0].children[0].source.id, "proto-flow");
+
+    // 7. Spike archive rewrites spike ref locally, and omitting prototypes scope is caught by related dirty check
+    const spStart = JSON.parse(f.cli(["spike", "start", "--id", "ui-exp", "--title", "UI Exp", "--json"]).stdout);
+    const spWt = resolve(f.codeRepo, spStart.worktree);
+    const spDoc = join(spWt, ".spectrail/docs");
+    mkdirSync(join(spDoc, "spikes/ui-exp/assets"), { recursive: true });
+    writeFileSync(join(spDoc, "spikes/ui-exp/assets/shot.png"), Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]));
+    const spProto = JSON.parse(readFileSync(join(spDoc, "prototypes.json"), "utf8"));
+    spProto.nodes.push({
+      id: "ui-shot",
+      title: "探索截图",
+      type: "image",
+      source: { kind: "spike", id: "ui-exp" },
+      viewports: { pc: "assets/shot.png" },
+    });
+    writeFileSync(join(spDoc, "prototypes.json"), JSON.stringify(spProto, null, 2), "utf8");
+    assert.equal(
+      f.cli(["doc", "publish", "--scope", "spike/ui-exp,prototypes", "-m", "add spike proto", "--json"], { cwd: spWt }).status,
+      0,
+    );
+
+    const spArchText = f.cli(["spike", "archive", "--status", "settled", "--summary", "done"], { cwd: spWt });
+    assert.equal(spArchText.status, 0, spArchText.stderr || spArchText.stdout);
+    assert.ok(spArchText.stdout.includes("--scope spike/ui-exp,prototypes"), spArchText.stdout);
+    // Publishing spike alone without prototypes must be blocked by diff-based relation edge
+    const halfPub = f.cli(["doc", "publish", "--scope", "spike/ui-exp", "-m", "half", "--json"], { cwd: spWt });
+    assert.equal(halfPub.status, 1);
+    assert.ok(JSON.parse(halfPub.stdout).error.message.includes("prototypes"));
+    // Publishing both together with the printed scope succeeds and leaves zero dirty files
+    const bothPub = f.cli(["doc", "publish", "--scope", "spike/ui-exp,prototypes", "-m", "archive spike + proto", "--json"], {
+      cwd: spWt,
+    });
+    assert.equal(bothPub.status, 0, bothPub.stderr || bothPub.stdout);
+    assert.equal(git(spDoc, ["status", "--porcelain"]), "");
+  } finally {
+    f.cleanup();
+  }
+});
+
+test("cli share link and default share hints in create/status work offline and degrade gracefully on local remotes", () => {
+  const f = createFixture();
+  try {
+    f.writeWorkflow();
+    assert.equal(f.cli(["init", "--json"]).status, 0);
+
+    // Seed a change & spike while origin is still local bare remote
+    const chLocal = f.cli(["change", "create", "--id", "share-demo", "--title", "Share Demo", "--json"]);
+    assert.equal(chLocal.status, 0, chLocal.stderr || chLocal.stdout);
+    // Local file remote gracefully omits share link instead of failing
+    assert.equal(JSON.parse(chLocal.stdout).share, undefined);
+
+    // Explicitly running `cli share link` on a local bare remote returns CONFIG_ERROR
+    const localShareErr = f.cli(["share", "link", "--id", "share-demo", "--kind", "change", "--json"]);
+    assert.equal(localShareErr.status, 1);
+    assert.equal(JSON.parse(localShareErr.stdout).error.code, "CONFIG_ERROR");
+
+    // Handoff to change/share-demo worktree so we can verify branch-based inference
+    assert.equal(f.cli(["doc", "publish", "--scope", "change/share-demo", "-m", "seed", "--json"]).status, 0);
+    const handoffRes = f.cli(["change", "handoff", "--id", "share-demo", "--json"]);
+    assert.equal(handoffRes.status, 0, handoffRes.stderr || handoffRes.stdout);
+    const handoff = JSON.parse(handoffRes.stdout);
+    const wtDir = resolve(f.codeRepo, handoff.worktree);
+
+    // Switch origin to a GitHub SSH remote (worktree shares repo config with primary repo)
+    git(f.codeRepo, ["remote", "set-url", "origin", "git@github.com:org/my-app.git"]);
+
+    // 1. Offline `cli share link` inside change/<id> worktree infers both id and kind automatically
+    const inferredShare = f.cli(["share", "link", "--doc", "requirement.md", "--json"], { cwd: wtDir });
+    assert.equal(inferredShare.status, 0, inferredShare.stderr || inferredShare.stdout);
+    const inferredJson = JSON.parse(inferredShare.stdout);
+    assert.equal(inferredJson.kind, "change");
+    assert.equal(inferredJson.trail, "share-demo");
+    assert.equal(inferredJson.repository, "https://github.com/org/my-app");
+    assert.equal(
+      inferredJson.webUrl,
+      "https://folio.example.com/share?repository=https%3A%2F%2Fgithub.com%2Forg%2Fmy-app&kind=change&trail=share-demo&integrationBranch=develop&tdoc=requirement.md",
+    );
+    assert.equal(
+      inferredJson.agentUrl,
+      "https://folio.example.com/share/agent?repository=https%3A%2F%2Fgithub.com%2Forg%2Fmy-app&kind=change&trail=share-demo&integrationBranch=develop&document=requirement.md",
+    );
+
+    // Plain-text output renders web & agent URLs cleanly
+    const plainShare = f.cli(["share", "link", "--id", "share-demo"], { cwd: f.codeRepo });
+    assert.equal(plainShare.status, 0, plainShare.stderr || plainShare.stdout);
+    assert.ok(plainShare.stdout.includes("网页链接：https://folio.example.com/share?"));
+    assert.ok(plainShare.stdout.includes("Agent 文本：https://folio.example.com/share/agent?"));
+
+    // Rejects invalid --doc containing slashes or traversal
+    const badDoc = f.cli(["share", "link", "--id", "share-demo", "--doc", "../secret.md", "--json"]);
+    assert.equal(badDoc.status, 1);
+    assert.equal(JSON.parse(badDoc.stdout).error.code, "INVALID_ARGS");
+
+    // On develop without --id fails with INVALID_ARGS
+    const missingId = f.cli(["share", "link", "--json"]);
+    assert.equal(missingId.status, 1);
+    assert.equal(JSON.parse(missingId.stdout).error.code, "INVALID_ARGS");
+
+    // 2. `topic create` (default no-branch) prints default share link in both text and JSON
+    const topicRes = f.cli([
+      "topic",
+      "create",
+      "--id",
+      "share-topic",
+      "--title",
+      "Share Topic",
+      "--milestone",
+      "Done",
+    ]);
+    assert.equal(topicRes.status, 0, topicRes.stderr || topicRes.stdout);
+    assert.ok(topicRes.stdout.includes("分享链接：https://folio.example.com/share?"));
+    assert.ok(topicRes.stdout.includes("kind=topic&trail=share-topic"));
+
+    // 3. `status <id>` outputs share link in both text and JSON
+    const stText = f.cli(["status", "share-demo"]);
+    assert.equal(stText.status, 0, stText.stderr || stText.stdout);
+    assert.ok(stText.stdout.includes("分享链接：https://folio.example.com/share?"));
+    assert.ok(stText.stdout.includes("kind=change&trail=share-demo"));
+
+    const stJson = JSON.parse(f.cli(["status", "share-topic", "--json"]).stdout);
+    assert.equal(
+      stJson.focus.share.webUrl,
+      "https://folio.example.com/share?repository=https%3A%2F%2Fgithub.com%2Forg%2Fmy-app&kind=topic&trail=share-topic&integrationBranch=develop",
+    );
+  } finally {
+    f.cleanup();
+  }
+});
+
+test("change substage lifecycle: set, clear, auto-clear on stage/archive/cancel, and status output", () => {
+  const f = createFixture();
+  try {
+    f.writeWorkflow();
+    assert.equal(f.cli(["init", "--json"]).status, 0);
+
+    assert.equal(f.cli(["change", "create", "--id", "agent-flow", "--title", "Agent Flow"]).status, 0);
+    writeFileSync(join(f.codeRepo, ".spectrail/docs/changes/agent-flow/requirement.md"), "# Req\n", "utf8");
+
+    // Toggle substage on in discuss -> auto-publishes ONLY change.json without committing untracked requirement.md
+    const setRes = f.cli(["change", "stage", "--id", "agent-flow", "--substage", "agent", "--json"]);
+    assert.equal(setRes.status, 0, setRes.stderr || setRes.stdout);
+    const setJson = JSON.parse(setRes.stdout);
+    assert.equal(setJson.changed, true);
+    assert.equal(setJson.published, true);
+    assert.equal(setJson.substage, "agent");
+    assert.equal(setJson.change.substage, "agent");
+    const docStatusAfterSet = git(join(f.codeRepo, ".spectrail/docs"), ["status", "--porcelain"]);
+    assert.ok(docStatusAfterSet.includes("changes/agent-flow/requirement.md"), docStatusAfterSet);
+    assert.ok(!docStatusAfterSet.includes("changes/agent-flow/change.json"), docStatusAfterSet);
+
+    // Idempotent repeat
+    const noopRes = f.cli(["change", "stage", "--id", "agent-flow", "--substage", "agent", "--json"]);
+    assert.equal(noopRes.status, 0);
+    assert.equal(JSON.parse(noopRes.stdout).changed, false);
+
+    // Status reflects Agent 主理中 in both text and JSON
+    const stText = f.cli(["status", "agent-flow"]);
+    assert.equal(stText.status, 0);
+    assert.ok(stText.stdout.includes("discuss · Agent 主理中"), stText.stdout);
+    assert.ok(stText.stdout.includes("子状态：`Agent 主理中`"), stText.stdout);
+    const stJson = JSON.parse(f.cli(["status", "agent-flow", "--json"]).stdout);
+    assert.equal(stJson.focus.substage, "agent");
+    assert.equal(stJson.active.changes.find((c) => c.id === "agent-flow").substage, "agent");
+
+    // Publish, handoff, then transition to execute WITHOUT --substage -> auto-clears substage
+    assert.equal(f.cli(["doc", "publish", "--scope", "change/agent-flow", "-m", "publish"]).status, 0);
+    const handoff = JSON.parse(f.cli(["change", "handoff", "--id", "agent-flow", "--json"]).stdout);
+    const wtDir = resolve(f.codeRepo, handoff.worktree);
+
+    const execRes = f.cli(["change", "stage", "--to", "execute", "--json"], { cwd: wtDir });
+    assert.equal(execRes.status, 0, execRes.stderr || execRes.stdout);
+    const execJson = JSON.parse(execRes.stdout);
+    assert.equal(execJson.substage, null);
+    assert.equal(execJson.published, true);
+    assert.equal(execJson.change.substage, undefined);
+
+    // Transition to accept WITH --substage agent, then clear with --substage none (both auto-push)
+    const accAgent = f.cli(["change", "stage", "--to", "accept", "--substage", "agent", "--json"], { cwd: wtDir });
+    assert.equal(accAgent.status, 0, accAgent.stderr || accAgent.stdout);
+    assert.equal(JSON.parse(accAgent.stdout).change.substage, "agent");
+    assert.equal(JSON.parse(accAgent.stdout).published, true);
+
+    const cleared = f.cli(["change", "stage", "--substage", "none", "--json"], { cwd: wtDir });
+    assert.equal(cleared.status, 0, cleared.stderr || cleared.stdout);
+    assert.equal(JSON.parse(cleared.stdout).change.substage, undefined);
+    assert.equal(JSON.parse(cleared.stdout).published, true);
+
+    // Re-set agent before archive -> archive MUST strip substage so archive JSON stays schema-valid
+    assert.equal(f.cli(["change", "stage", "--substage", "agent", "--json"], { cwd: wtDir }).status, 0);
+    const pr = "https://github.com/org/repo/pull/201";
+    f.setPr(pr, "OPEN", true);
+    assert.equal(f.cli(["change", "register-pr", "--url", pr], { cwd: wtDir }).status, 0);
+    assert.equal(f.cli(["doc", "publish", "--scope", "change/agent-flow", "-m", "ready"], { cwd: wtDir }).status, 0);
+    writeFileSync(join(wtDir, "feature.txt"), "ok\n", "utf8");
+    git(wtDir, ["add", "feature.txt"]);
+    git(wtDir, ["commit", "-m", "feat"]);
+    git(wtDir, ["push", "-u", "origin", "change/agent-flow"]);
+
+    const archRes = f.cli(["change", "archive", "--json"], { cwd: wtDir });
+    assert.equal(archRes.status, 0, archRes.stderr || archRes.stdout);
+    assert.equal(JSON.parse(archRes.stdout).change.substage, undefined);
+
+    // Setting substage alone on archived Change fails with GATE_FAILED; nonexistent fails with NOT_FOUND
+    const archSubErr = f.cli(["change", "stage", "--id", "agent-flow", "--substage", "agent", "--json"], { cwd: wtDir });
+    assert.equal(archSubErr.status, 1);
+    assert.equal(JSON.parse(archSubErr.stdout).error.code, "GATE_FAILED");
+
+    const missingSubErr = f.cli(["change", "stage", "--id", "no-such-change", "--substage", "agent", "--json"]);
+    assert.equal(missingSubErr.status, 1);
+    assert.equal(JSON.parse(missingSubErr.stdout).error.code, "NOT_FOUND");
+
+    // Cancel --mode keep strips substage so archived cancelled change.json remains schema-valid
+    assert.equal(f.cli(["change", "create", "--id", "cancel-sub", "--title", "Cancel Sub"]).status, 0);
+    assert.equal(f.cli(["change", "stage", "--id", "cancel-sub", "--substage", "agent"]).status, 0);
+    const keepRes = f.cli(["change", "cancel", "--id", "cancel-sub", "--mode", "keep", "--reason", "dropped", "--json"]);
+    assert.equal(keepRes.status, 0, keepRes.stderr || keepRes.stdout);
+    const keepJson = JSON.parse(keepRes.stdout);
+    assert.equal(keepJson.change.substage, undefined);
+    assert.equal(f.cli(["doc", "publish", "--scope", "change/cancel-sub", "-m", "cancel sub"]).status, 0);
+  } finally {
+    f.cleanup();
+  }
+});
+
+test("change rename and untouched cancel --mode delete handle parent children, branch cleanup, and all safety gates", () => {
+  const f = createFixture();
+  try {
+    f.writeWorkflow();
+    assert.equal(f.cli(["init", "--json"]).status, 0);
+
+    // 1. Published standalone Change rename -> migrates Trail, updates remote branch, cleans old branch
+    assert.equal(f.cli(["change", "create", "--id", "draft-old", "--title", "Old Title"]).status, 0);
+    writeFileSync(join(f.codeRepo, ".spectrail/docs/changes/draft-old/requirement.md"), "# Initial Outline\n", "utf8");
+    assert.equal(f.cli(["doc", "publish", "--scope", "change/draft-old", "-m", "outline"]).status, 0);
+
+    const renameOk = f.cli(["change", "rename", "--id", "draft-old", "--to", "draft-new", "--title", "New Title", "--json"]);
+    assert.equal(renameOk.status, 0, renameOk.stderr || renameOk.stdout);
+    const renameJson = JSON.parse(renameOk.stdout);
+    assert.equal(renameJson.newId, "draft-new");
+    assert.equal(renameJson.change.branch, "change/draft-new");
+    assert.equal(renameJson.change.title, "New Title");
+    assert.ok(!existsSync(join(f.codeRepo, ".spectrail/docs/changes/draft-old")));
+    assert.ok(existsSync(join(f.codeRepo, ".spectrail/docs/changes/draft-new/requirement.md")));
+    assert.equal(git(f.codeRepo, ["ls-remote", "--heads", "origin", "refs/heads/change/draft-old"]), "");
+    assert.ok(git(f.codeRepo, ["ls-remote", "--heads", "origin", "refs/heads/change/draft-new"]).length > 0);
+    assert.equal(git(join(f.codeRepo, ".spectrail/docs"), ["status", "--porcelain"]), "");
+
+    // 2. Immediate rename & delete of a brand-new unpublished child Change (parent dirty ONLY from child add)
+    assert.equal(f.cli(["change", "create", "--id", "parent-p", "--title", "Parent"]).status, 0);
+    assert.equal(f.cli(["doc", "publish", "--scope", "change/parent-p", "-m", "parent"]).status, 0);
+    assert.equal(f.cli(["change", "create", "--id", "child-a", "--title", "Child A", "--parent", "parent-p"]).status, 0);
+
+    // Parent has uncommitted children add; immediate rename must succeed without deadlocking
+    const childRename = f.cli(["change", "rename", "--id", "child-a", "--to", "child-b", "--json"]);
+    assert.equal(childRename.status, 0, childRename.stderr || childRename.stdout);
+    assert.equal(JSON.parse(childRename.stdout).parentUpdated, "parent-p");
+    const parentAfterRename = JSON.parse(
+      readFileSync(join(f.codeRepo, ".spectrail/docs/changes/parent-p/change.json"), "utf8"),
+    );
+    assert.deepEqual(parentAfterRename.children, ["child-b"]);
+    assert.equal(git(f.codeRepo, ["ls-remote", "--heads", "origin", "refs/heads/change/child-a"]), "");
+    assert.ok(git(f.codeRepo, ["ls-remote", "--heads", "origin", "refs/heads/change/child-b"]).length > 0);
+
+    // 3. Untouched published Change cancel --mode delete -> deletes Trail, updates parent, publishes, & deletes remote branch
+    const delChild = f.cli(["change", "cancel", "--id", "child-b", "--mode", "delete", "--json"]);
+    assert.equal(delChild.status, 0, delChild.stderr || delChild.stdout);
+    const delChildJson = JSON.parse(delChild.stdout);
+    assert.equal(delChildJson.branchDeleted, true);
+    assert.equal(delChildJson.published, true);
+    assert.ok(!existsSync(join(f.codeRepo, ".spectrail/docs/changes/child-b")));
+    assert.equal(git(f.codeRepo, ["ls-remote", "--heads", "origin", "refs/heads/change/child-b"]), "");
+    const parentAfterDel = JSON.parse(
+      readFileSync(join(f.codeRepo, ".spectrail/docs/changes/parent-p/change.json"), "utf8"),
+    );
+    assert.equal(parentAfterDel.children, undefined);
+
+    // 4. Brand-new unpublished local draft cancel --mode delete -> cleans local Trail & remote branch without unnecessary push
+    assert.equal(f.cli(["change", "create", "--id", "ephemeral-draft", "--title", "Ephemeral", "--parent", "parent-p"]).status, 0);
+    const delEphemeral = f.cli(["change", "cancel", "--id", "ephemeral-draft", "--mode", "delete", "--json"]);
+    assert.equal(delEphemeral.status, 0, delEphemeral.stderr || delEphemeral.stdout);
+    const delEphJson = JSON.parse(delEphemeral.stdout);
+    assert.equal(delEphJson.branchDeleted, true);
+    assert.equal(delEphJson.published, false);
+    assert.ok(!existsSync(join(f.codeRepo, ".spectrail/docs/changes/ephemeral-draft")));
+    assert.equal(git(f.codeRepo, ["ls-remote", "--heads", "origin", "refs/heads/change/ephemeral-draft"]), "");
+    assert.equal(git(join(f.codeRepo, ".spectrail/docs"), ["status", "--porcelain"]), "");
+
+    // 5. Rename safety gates: blocked when referenced by dependsOn, Spike, worktree, or unique commits
+    assert.equal(f.cli(["change", "create", "--id", "dep-holder", "--title", "Dep", "--depends-on", "draft-new"]).status, 0);
+    assert.equal(f.cli(["doc", "publish", "--scope", "change/dep-holder", "-m", "dep"]).status, 0);
+    const refBlocked = f.cli(["change", "rename", "--id", "draft-new", "--to", "draft-renamed", "--json"]);
+    assert.equal(refBlocked.status, 1);
+    assert.equal(JSON.parse(refBlocked.stdout).error.code, "GATE_FAILED");
+    assert.equal(git(f.codeRepo, ["ls-remote", "--heads", "origin", "refs/heads/change/draft-renamed"]), "");
+
+    // Clear dependency, then handoff (creates worktree) -> rename blocked & cancel --mode delete must NOT delete branch
+    assert.equal(f.cli(["change", "update", "--id", "dep-holder", "--depends-on", ""]).status, 0);
+    assert.equal(f.cli(["doc", "publish", "--scope", "change/dep-holder", "-m", "clear dep"]).status, 0);
+    const ho = JSON.parse(f.cli(["change", "handoff", "--id", "draft-new", "--json"]).stdout);
+    const wtDir = resolve(f.codeRepo, ho.worktree);
+
+    const wtBlocked = f.cli(["change", "rename", "--id", "draft-new", "--to", "draft-renamed", "--json"]);
+    assert.equal(wtBlocked.status, 1);
+    assert.match(JSON.parse(wtBlocked.stdout).error.message, /工作区/);
+
+    // Commit code on branch -> cancel --mode delete keeps Path B (does NOT auto-delete branch)
+    writeFileSync(join(wtDir, "work.txt"), "dirty\n", "utf8");
+    git(wtDir, ["add", "work.txt"]);
+    git(wtDir, ["commit", "-m", "wip"]);
+    git(wtDir, ["push", "-u", "origin", "change/draft-new"]);
+
+    const delTouched = f.cli(["change", "cancel", "--id", "draft-new", "--mode", "delete", "--json"]);
+    assert.equal(delTouched.status, 0, delTouched.stderr || delTouched.stdout);
+    assert.equal(JSON.parse(delTouched.stdout).branchDeleted, false);
+    assert.ok(git(f.codeRepo, ["ls-remote", "--heads", "origin", "refs/heads/change/draft-new"]).length > 0);
+    assert.equal(f.cli(["doc", "publish", "--scope", "change/draft-new", "-m", "drop draft-new"]).status, 0);
+
+    // 6. Clean-parent hub isolation (CR-001): sibling dirty doc does NOT block child rename or delete
+    assert.equal(f.cli(["change", "create", "--id", "sib-a", "--title", "Sib A", "--parent", "parent-p"]).status, 0);
+    assert.equal(f.cli(["change", "create", "--id", "sib-b", "--title", "Sib B", "--parent", "parent-p"]).status, 0);
+    assert.equal(
+      f.cli(["doc", "publish", "--scope", "change/parent-p,change/sib-a,change/sib-b", "-m", "siblings"]).status,
+      0,
+    );
+    writeFileSync(join(f.codeRepo, ".spectrail/docs/changes/sib-b/requirement.md"), "# Uncommitted sibling\n", "utf8");
+
+    const sibRename = f.cli(["change", "rename", "--id", "sib-a", "--to", "sib-a2", "--json"]);
+    assert.equal(sibRename.status, 0, sibRename.stderr || sibRename.stdout);
+    assert.ok(existsSync(join(f.codeRepo, ".spectrail/docs/changes/sib-b/requirement.md")));
+
+    const sibDel = f.cli(["change", "cancel", "--id", "sib-a2", "--mode", "delete", "--json"]);
+    assert.equal(sibDel.status, 0, sibDel.stderr || sibDel.stdout);
+    assert.equal(JSON.parse(sibDel.stdout).branchDeleted, true);
+    assert.equal(JSON.parse(sibDel.stdout).published, true);
+    assert.ok(existsSync(join(f.codeRepo, ".spectrail/docs/changes/sib-b/requirement.md")));
+
+    // 7. Purely local unpublished child under unpublished / multi-child parent can be deleted cleanly (CR-003)
+    assert.equal(f.cli(["change", "create", "--id", "unpub-p", "--title", "Unpub Parent"]).status, 0);
+    assert.equal(f.cli(["change", "create", "--id", "unpub-c1", "--title", "C1", "--parent", "unpub-p"]).status, 0);
+    assert.equal(f.cli(["change", "create", "--id", "unpub-c2", "--title", "C2", "--parent", "unpub-p"]).status, 0);
+    const delUnpubC1 = f.cli(["change", "cancel", "--id", "unpub-c1", "--mode", "delete", "--json"]);
+    assert.equal(delUnpubC1.status, 0, delUnpubC1.stderr || delUnpubC1.stdout);
+    assert.equal(JSON.parse(delUnpubC1.stdout).branchDeleted, true);
+    assert.equal(JSON.parse(delUnpubC1.stdout).published, false);
+    assert.equal(git(f.codeRepo, ["ls-remote", "--heads", "origin", "refs/heads/change/unpub-c1"]), "");
+    const unpubParentJson = JSON.parse(
+      readFileSync(join(f.codeRepo, ".spectrail/docs/changes/unpub-p/change.json"), "utf8"),
+    );
+    assert.deepEqual(unpubParentJson.children, ["unpub-c2"]);
+
+    // 8. cancel --mode delete falls back safely to Path B when upstream target branch is absent (CR-002)
+    git(f.codeRepo, ["push", "--no-verify", "origin", ":refs/heads/change/unpub-p"]);
+    const delMissingTarget = f.cli(["change", "cancel", "--id", "unpub-c2", "--mode", "delete", "--json"]);
+    assert.equal(delMissingTarget.status, 0, delMissingTarget.stderr || delMissingTarget.stdout);
+    assert.equal(JSON.parse(delMissingTarget.stdout).branchDeleted, false);
+    assert.ok(!existsSync(join(f.codeRepo, ".spectrail/docs/changes/unpub-c2")));
+    assert.ok(git(f.codeRepo, ["ls-remote", "--heads", "origin", "refs/heads/change/unpub-c2"]).length > 0);
   } finally {
     f.cleanup();
   }

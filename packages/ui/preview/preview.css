@@ -1,0 +1,18 @@
+@import "../src/styles/globals.css";
+@import "./showcase/preview-states.css";
+
+@source "./";
+
+html {
+  scroll-behavior: smooth;
+  scroll-padding-top: 68px;
+}
+
+body {
+  margin: 0;
+  background: var(--window);
+  color: var(--foreground);
+  font-family: var(--font-sans);
+  font-size: 13.5px;
+  -webkit-font-smoothing: antialiased;
+}

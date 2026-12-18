@@ -4,7 +4,7 @@
 所有命令默认输出紧凑中文纯文本（加 `--json` 输出单个 JSON 对象），错误诊断输出到 stderr；所有输出路径统一使用相对路径（如 `.spectrail/docs/...`、`../project-worktrees/...`）。
 所有命令均以当前工作目录（`cwd`）所在 Git 仓库工作区为操作目标。
 退出码：`0` 成功，`1` 参数错误、前置校验失败、同步冲突或网络/权限异常，`2` 主动作完成但有清理遗留。
-顶层、各命令组与全部 22 个子命令的 `--help` 文案见 [cli-help.zh.md](./cli-help.zh.md)。
+顶层、各命令组与全部 31 个子命令的 `--help` 文案见 [cli-help.zh.md](./cli-help.zh.md)。
 
 ```jsonc
 // 任意命令加 --json 且失败（非 0 退出码）时，stderr/stdout 统一返回稳定结构化错误体（默认纯文本输出不变）
@@ -22,7 +22,7 @@
 
 ## 全局前置：自动同步远端文档仓
 
-除 `version`、`--help`、`hook pre-commit`、`ci check-pr`（纯离线门禁）以及 `hook pre-push` 仅推 `spike/*` 或纯删除远端分支外，**所有命令执行前都会加本地目录锁（串行化同一 `.spectrail/docs` 的同步与写操作）自动 `fetch` 并尝试快进同步 `.spectrail/docs/`**。目标 Trail 检测范围包括当前工作区分支对应项、命令显式传入的 `--id`/`--scope` 及其上游父项（`parent` / `topic`）：
+除 `version`、`--help`、`share link`、`plugin`、`hook pre-commit`、`ci check-pr`（纯离线命令）以及 `hook pre-push` 仅推 `spike/*` 或纯删除远端分支外，**所有命令执行前都会加本地目录锁（串行化同一 `.spectrail/docs` 的同步与写操作）自动 `fetch` 并尝试快进同步 `.spectrail/docs/`**。目标 Trail 检测范围包括当前工作区分支对应项、命令显式传入的 `--id`/`--scope` 及其上游父项（`parent` / `topic`）：
 
 ```bash
 # 情况 A：远端无更新，或可干净快进且未触及当前目标 Trail（含上游父项）-> 静默快进后继续执行命令
@@ -71,6 +71,7 @@
 #       5) 聚焦的 Change 处于 execute 阶段、代码分支相对目标分支已有可比较的实际提交差异、且尚未登记 PR（提醒 cli change register-pr）
 #       6) 存在已归档但 PR 已关闭未合入的 Change
 #       7) 启用独立分支的活跃 Topic 远端 topic/<id> 缺失（提醒从最新集成分支恢复），或已有已合入批次 PR 且 topic/<id> 落后于集成分支（提醒先回同步再开下一批）
+#       8) 本地仍挂着已终结项（`merged`/`cancelled` Change 或已归档 `settled`/`dropped` Spike）的非主 worktree，且不存在同名活跃项/活跃目录、同名待合入 `archived` / `pendingMerge` 项或同名损坏 JSON（`store.errors`），提醒经用户确认后清理（当前正处于该 worktree 内运行时标记 `current: true`、`worktree: "."` 并提醒先解绑/切回主工作区）
 
 # 场景 1：正常开发态（聚焦 Change，主仓库与文档仓均已同步，已登记 PR -> 无待办行；默认不输出「近期已合入」）
 # 说明：
@@ -93,6 +94,7 @@ $ cli status
   - Change `key-store`（PR：https://github.com/org/repo/pull/98）
 - 当前聚焦：Change `token-rotate`（阶段：`execute`，Topic：`auth-v2`，父 Change：`token-core`，目标分支：`change/token-core`，PR：https://github.com/org/repo/pull/101）
 - Trail 目录：`.spectrail/docs/changes/token-rotate`（查看此目录了解当前进展；上游 Trail：`.spectrail/docs/changes/token-core`、`.spectrail/docs/topics/auth-v2`）
+- 分享链接：https://folio.example.com/share?repository=https%3A%2F%2Fgithub.com%2Forg%2Frepo&kind=change&trail=token-rotate&integrationBranch=develop（当 `origin` 为可规整托管地址时输出，否则省略）
 
 # 显式传 --recent 时，在「已归档待合入」之后附带「近期已合入（最近 20 条）」与归档目录提示：
 $ cli status --recent
@@ -162,6 +164,7 @@ $ cli status token-rotate
   - Change `fix-login`（discuss）
 - 当前聚焦：Change `token-rotate`（阶段：`execute`，Topic：`auth-v2`，父 Change：`token-core`，目标分支：`change/token-core`，PR：https://github.com/org/repo/pull/101）
 - Trail 目录：`.spectrail/docs/changes/token-rotate`（查看此目录了解当前进展；上游 Trail：`.spectrail/docs/changes/token-core`、`.spectrail/docs/topics/auth-v2`）
+- 分享链接：https://folio.example.com/share?repository=https%3A%2F%2Fgithub.com%2Forg%2Frepo&kind=change&trail=token-rotate&integrationBranch=develop（当 `origin` 为可规整托管地址时输出，否则省略）
 
 # 3b) 聚焦 Spike（当前在 spike/ui-mock 分支，或执行 `cli status ui-mock`）
 $ cli status ui-mock
@@ -282,6 +285,8 @@ $ cli status token-rotate --recent --json
     { "id": "key-store", "pr": "https://github.com/org/repo/pull/98", "prState": "OPEN" }
   ],
   "autoMerged": [],
+  "cleanupWorktrees": [],
+  "plugin": null,
   "recentMerged": [
     { "dir": "2026-12-12-fix-auth-2", "id": "fix-auth-2", "title": "修复 Token 刷新并发竞争", "topic": null },
     { "dir": "2026-12-10-fix-auth-1", "id": "fix-auth-1", "title": "补齐登录态失效兜底跳转", "topic": null },
@@ -301,11 +306,25 @@ $ cli status token-rotate --recent --json
       ".spectrail/docs/changes/token-core",
       ".spectrail/docs/topics/auth-v2"
     ],
-    "pr": "https://github.com/org/repo/pull/101"
+    "pr": "https://github.com/org/repo/pull/101",
+    "share": {
+      "webUrl": "https://folio.example.com/share?repository=https%3A%2F%2Fgithub.com%2Forg%2Frepo&kind=change&trail=token-rotate&integrationBranch=develop",
+      "agentUrl": "https://folio.example.com/share/agent?repository=https%3A%2F%2Fgithub.com%2Forg%2Frepo&kind=change&trail=token-rotate&integrationBranch=develop"
+    }
   },
   "actions": []
 }
 ```
+
+### `cli plugin`
+```bash
+# 管理本机用户级插件偏好（~/.config/spectrail/config.json）与多宿主（antigravity / codex）安装更新，不触发文档仓同步
+cli plugin status [--json]
+cli plugin install [--hosts <a,b,c>] [--preferred-origin <origin>] [--cli-priority <p1,p2>] [--force] [--json]
+cli plugin disable [--json]
+cli plugin ignore-upstream <version> [--json]
+```
+- 详见 [SpecTrail 任务选择插件 Spec](./plugin/spec.md)。
 
 ### `cli init` / `cli version`
 ```bash
@@ -363,6 +382,7 @@ $ cli topic create \
 - 分支：无（沿用集成分支 `develop`）
 - 里程碑：登录相关线上故障连续两周归零且关键路径补齐单测
 - Trail 目录：`.spectrail/docs/topics/login-stability`
+- 分享链接：https://folio.example.com/share?repository=https%3A%2F%2Fgithub.com%2Forg%2Frepo&kind=topic&trail=login-stability&integrationBranch=develop（`origin` 有效时输出；可用 `cli share link` 获取或指定文档）
 
 # 可选：启用专属集成分支 topic/<id>
 $ cli topic create \
@@ -451,6 +471,7 @@ $ cli change create \
 - 归属：Topic `auth-v2` / 父 Change `token-core`
 - 分支：`change/token-rotate`（已建远端 `origin/change/token-rotate`，目标分支：`change/token-core`）
 - Trail 目录：`.spectrail/docs/changes/token-rotate`
+- 分享链接：https://folio.example.com/share?repository=https%3A%2F%2Fgithub.com%2Forg%2Frepo&kind=change&trail=token-rotate&integrationBranch=develop（`origin` 有效时输出；可用 `cli share link` 获取或指定文档）
 ```
 
 ### `cli change update`
@@ -487,10 +508,24 @@ $ cli change update \
 - 归档 Trail：`.spectrail/docs/archive/changes/2026-12-12-fix-auth-2`
 ```
 
+### `cli change rename`
+```bash
+# 仅允许对活跃 Change 在业务仓库分支无任何变更（无 PR/previousPrs、无绑定 worktree、相对目标分支无独有提交）
+# 且 ID 未被其他 Change（parent/dependsOn/children）、Spike 或 prototypes.json 引用时执行；
+# 先做离线全校验、文档仓健康/体积/脏范围预检，再 CAS 建新远端分支、通过 moveAndPublishTrail 原子迁移发布文档仓
+# （若挂在活跃父 Change 下同步更新父 children），最后 CAS 清理旧空分支
+$ cli change rename --id draft-old --to draft-new --title '调整后的标题'
+
+已重命名 Change `draft-old` -> `draft-new`
+- 标题：调整后的标题
+- 分支：`change/draft-old` -> `change/draft-new`（已切换远端分支并清理旧空分支，目标分支：`develop`）
+- Trail 目录：`.spectrail/docs/changes/draft-new`（已自动发布文档仓）
+```
+
 ### `cli change handoff`
 ```bash
 # 进入开发时创建/复用本地同级 worktree（../<项目名>-worktrees/change-<id>）并初始化其 .spectrail/docs
-# 前置：当前工作区 .spectrail/docs 必须干净（无未提交改动）且已全部推送远端（否则退出码 1 并给出发布命令）
+# 前置：目标及关联文档范围（自身、上游 parent/topic 及直接关联项）干净且已推送远端，不阻塞无关未提交讨论或无关未推提交（否则退出码 1 并给出可直接执行的发布命令）
 # 说明：若 change/<id> 尚无独有提交且远端目标分支已推进，自动将 change/<id> 快进对齐最新目标分支
 $ cli change handoff --id token-rotate
 
@@ -502,10 +537,20 @@ $ cli change handoff --id token-rotate
 
 ### `cli change stage`
 ```bash
-# 阶段流转：discuss -> execute（校验已通过 handoff 绑定独立 worktree、且 Trail 目录下存在至少一份非空的过程资料或外部文档留痕；不因 dependsOn 未合入而阻塞并行开发）
+# 阶段流转与轻量子状态 substage（--to 与 --substage 至少传一个；跨阶段切换未显式传 --substage 时自动清除 substage）：
+# 1) discuss -> execute（校验已通过 handoff 绑定独立 worktree、且 Trail 目录下存在至少一份非空的过程资料或外部文档留痕；不因 dependsOn 未合入而阻塞并行开发）
 $ cli change stage --id token-rotate --to execute
 
 已推进 Change `token-rotate`：`discuss` -> `execute`
+
+# 2) 仅切换轻量子状态（高强度自主推进任务前标记，交还人工时清除；涉及 substage 变更时自动仅提交推送 change.json，不影响同目录未发布草稿）
+$ cli change stage --id token-rotate --substage agent
+
+已更新 Change `token-rotate`（阶段：`execute`）：标记为 `Agent 主理中`（已同步推送至 `main@<sha>`）
+
+$ cli change stage --id token-rotate --substage none
+
+已更新 Change `token-rotate`（阶段：`execute`）：已清除 `Agent 主理中`（已同步推送至 `main@<sha>`）
 ```
 
 ```bash
@@ -520,7 +565,7 @@ $ cli change stage --id token-rotate --to execute
 已回流 Change `token-rotate`：`accept` -> `execute`
 
 # 已归档待合入（status: "archived"，按末尾 -<id> 查找唯一记录）时解归档回流：
-# 校验无同名活跃项且平台 PR 状态未合入（非 MERGED；无法查询时阻断），先将 PR 标回草稿（锁死合入），再将目录移回 changes/<id>/、恢复 status: "active" 并发布文档仓
+# 校验无同名活跃项、prototypes.json 合法/干净且目标文件与 Trail 体积达标、平台 PR 状态未合入（非 MERGED；无法查询时阻断），先将 PR 标回草稿（锁死合入），再将目录移回 changes/<id>/、恢复 status: "active"（同步将 prototypes.json 中 YYYY-MM-DD-<id> 还原为 <id>）并发布文档仓
 $ cli change stage --id token-rotate --to execute
 
 已解归档并回流 Change `token-rotate`：`archive` -> `execute`
@@ -541,8 +586,8 @@ $ cli change register-pr \
 
 ### `cli change archive` / `cancel`
 ```bash
-# 归档：校验 status 为 active 且 stage === "accept"、全部直接子项均已闭环（merged/cancelled）、当前分支匹配且代码工作区干净并已推送远端、全部 dependsOn 最新状态均为 merged（且无同名待合入）、无活跃关联 Spike、已登记 PR URL、且无阻塞的关联未提交文档
-# 执行顺序：按北京时间（UTC+8）日期移入 .spectrail/docs/archive/changes/YYYY-MM-DD-<id>/（写入 stage: "archive"、status: "archived"）-> 发布文档仓（提交前失败自动恢复现场）-> 自动将 PR 标为非草稿（触发 ready_for_review CI；若此步失败退出码 2，--json 遵循统一错误体并列出 completedSteps，提示手动切换）
+# 归档：校验 status 为 active 且 stage === "accept"、全部直接子项均已闭环（merged/cancelled）、当前分支匹配且代码工作区干净并已推送远端、全部 dependsOn 最新状态均为 merged（且无同名待合入）、无活跃关联 Spike、已登记 PR URL、Trail 体积未超限且无阻塞的关联未提交文档
+# 执行顺序：按北京时间（UTC+8）日期移入 .spectrail/docs/archive/changes/YYYY-MM-DD-<id>/（写入 stage: "archive"、status: "archived"；若 prototypes.json 引用该活跃 Change 则同次事务改写为 YYYY-MM-DD-<id>）-> 发布文档仓（提交前失败自动恢复现场）-> 自动将 PR 标为非草稿（触发 ready_for_review CI；若此步失败退出码 2，--json 遵循统一错误体并列出 completedSteps，提示手动切换）
 $ cli change archive --id token-rotate
 
 已归档 Change `token-rotate`（状态：`archived`，待合入）
@@ -552,8 +597,8 @@ $ cli change archive --id token-rotate
 
 ```bash
 # 取消 Change（公共前置：无活跃或待合入子 Change、无活跃关联 Spike、未被其他活跃 Change 的 dependsOn 引用；自动从父 Change 的 children 摘除自身）：
-#   - --mode delete：仅要求未向业务仓实际合入代码（非 merged）且全部已登记 PR（含历史 previousPrs）均处于已关闭状态，直接删除记录
-#   - --mode keep：必传 --reason，按北京时间（UTC+8）日期移入 archive/changes/YYYY-MM-DD-<id>/ 留存
+#   - --mode delete：先离线检查 prototypes.json 不得仍引用该 Change（按 relDir 精确匹配），再校验未向业务仓实际合入代码（非 merged）且全部已登记 PR（含历史 previousPrs）均处于已关闭状态；若活跃 Change 业务分支完全无变更（无 PR/worktree/独有提交），自动通过同盘备份的 deleteAndPublishTrail 原子发布文档仓删除并 CAS 清理空远端/本地分支（纯本地未发布新建草稿直接清理不误推）；否则仅删除本地 Trail 并提示人工清理分支
+#   - --mode keep：必传 --reason，自动清除 substage 并按北京时间（UTC+8）日期移入 archive/changes/YYYY-MM-DD-<id>/ 留存（若 prototypes.json 引用该项则本地同步改写为归档全名并提示合并 --scope change/<id>,prototypes 发布）
 # 分支清理均在取消记录发布后、经用户确认执行
 $ cli change cancel --id token-rotate --mode keep --reason '需求已被上级方案替代'
 
@@ -572,7 +617,7 @@ $ cli change cancel --id token-rotate --mode keep --reason '需求已被上级�
 ### `cli spike start`
 ```bash
 # 经用户确认后启动探索（必传 --id，仅写 spike.json 并同步更新关联 Change 的 spikes，不建占位正文）：
-# 前置：当前工作区 .spectrail/docs 必须干净且已推送远端；校验不与活跃项重名且本地/远端无同名 spike/<id> 历史分支
+# 前置：目标及关联文档范围无未提交改动且文档仓无未推送提交（不阻塞无关未提交讨论；因需执行 git push 仍要求 ahead === 0）；校验不与活跃项重名且本地/远端无同名 spike/<id> 历史分支
 # 流程：先切出远端/本地 spike/<id> 与同级 worktree（../<项目名>-worktrees/spike-<id>）-> 写 .spectrail/docs/spikes/<id>/spike.json（及关联 change.json）并自动提交推送文档仓远端 -> 初始化新 worktree 的 .spectrail/docs（任一步失败自动清理与条件回滚）
 # 可选：--topic <id>、--change <id>、--base <基线分支>
 # 说明：指定 --change 时自动双向同步到该 Change 的 spikes 数组（允许多个），并自动继承该 Change 的 topic；基线分支默认依次取 change.branch -> change 目标分支 -> topic.branch -> integrationBranch
@@ -586,6 +631,7 @@ $ cli spike start \
 - 分支：`spike/ui-mock`（基于 `change/token-rotate`，严禁直接合入）
 - 工作区：`../project-worktrees/spike-ui-mock`
 - Trail 目录：`.spectrail/docs/spikes/ui-mock`（已自动发布至文档仓）
+- 分享链接：https://folio.example.com/share?repository=https%3A%2F%2Fgithub.com%2Forg%2Frepo&kind=spike&trail=ui-mock&integrationBranch=develop（`origin` 有效时输出；可用 `cli share link` 获取或指定文档）
 ```
 
 ### `cli spike update`
@@ -605,7 +651,7 @@ $ cli spike update \
 
 ### `cli spike archive`
 ```bash
-# 无论定型（settled）还是证伪废弃（dropped）一律按北京时间（UTC+8）日期移入 .spectrail/docs/archive/spikes/YYYY-MM-DD-<id>/，并提示待清理分支与 worktree
+# 无论定型（settled）还是证伪废弃（dropped）一律按北京时间（UTC+8）日期移入 .spectrail/docs/archive/spikes/YYYY-MM-DD-<id>/（若 prototypes.json 引用该活跃 Spike 则本地同步改写为归档全名并提示合并 --scope spike/<id>,prototypes 发布），并提示待清理分支与 worktree
 # 可选：--change <id>（若探索前未关联 Change，可在定型转正时顺手绑定并同步到对应 Change 的 spikes）
 $ cli spike archive \
   --id ui-mock \
@@ -624,14 +670,14 @@ $ cli spike archive \
 ## 5. `doc` 命令组（独立文档仓发布）
 
 ```bash
-# 带本地目录锁定向暂存、校验对应 JSON Schema、提交并推送文档仓至远端（绝不强推）：
+# 带本地目录锁定向暂存、校验对应 JSON Schema（含 prototypes.json 目标文件与单 Trail maxTrailSizeMb 体积上限）、提交并推送文档仓至远端（绝不强推）：
 # 约定：
 #   - 在 change/<id>、spike/<id>、topic/<id> 工作区运行时自动推导 --scope，主工作区运行时须显式传 --scope
-#   - 不再隐含夹带其他 scope；--scope 支持逗号分隔传入多个范围
-#   - 若检测到文档仓中还有与当前 --scope 存在关联关系（parent/children/topic/change/spikes）的未提交改动，直接拒绝（退出码 1）并提示合并一次性发布
+#   - 不再隐含夹带其他 scope；--scope 支持逗号分隔传入多个范围（含 `prototypes`）
+#   - 若检测到文档仓中还有与当前 --scope 存在关联关系（parent/children/topic/change/spikes 或 prototypes.json 引用签名发生变化）的未提交改动，直接拒绝（退出码 1）并提示合并一次性发布
 #   - 有未提交改动时必传 -m/--message；工作区干净仅存在未推提交时可省略 -m 直接推送
-#   - 并发推送遇非快进拒推（或本地已有未推提交与远端分叉）时：自动执行 fetch + rebase origin/<branch>（最多重试 3 次），变基后重跑受影响 JSON Schema 校验再推；若出现真实文件冲突立即 git rebase --abort 恢复现场并退出码 1 列出冲突文件
-#   - --scope 取值：topic/<id> | change/<id|YYYY-MM-DD-<id>> | spike/<id>（支持逗号分隔多个；活跃项存在时 `change/<id>` 仅匹配活跃目录，不夹带同名历史归档；修改历史归档元数据请传 `change/YYYY-MM-DD-<id>`）
+#   - 并发推送遇非快进拒推（或本地已有未推提交与远端分叉）时：自动执行 fetch + rebase origin/<branch>（最多重试 3 次），变基后重跑受影响 JSON Schema、原型引用与 Trail 体积校验再推；若出现真实文件冲突立即 git rebase --abort 恢复现场并退出码 1 列出冲突文件
+#   - --scope 取值：topic/<id> | change/<id|YYYY-MM-DD-<id>> | spike/<id> | prototypes（支持逗号分隔多个；活跃项存在时 `change/<id>` 仅匹配活跃目录，不夹带同名历史归档；修改历史归档元数据请传 `change/YYYY-MM-DD-<id>`）
 
 # 在 change/token-rotate 工作区提交并推送
 $ cli doc publish -m 'token-rotate: 登记 PR'
@@ -661,6 +707,77 @@ $ cli doc publish
 $ cli doc publish
 
 文档仓无待发布改动（已是最新：`main@e8123a0`）
+
+# 配置了 mediaStorage 时拦截新增二进制媒体（exit 1，stderr；若本地缺凭据会额外提示先向用户确认）：
+$ cli doc publish -m 'add screenshot'
+SpecTrail：检测到待发布范围包含二进制媒体静态资源，已阻止发布以防文档仓膨胀：
+待提交媒体文件：
+  - .spectrail/docs/changes/token-rotate/assets/demo.png（42.3 KB）
+建议操作：先执行 `cli media upload .spectrail/docs/changes/token-rotate/assets/demo.png --rm` 上传至对象存储，再将文档中的相对引用替换为返回的公开 URL。
+如确有必要直接提交进文档仓，可显式追加 `--allow-media` 强制跳过本次检查。
+```
+
+---
+
+## 5.2. `media` 命令组（对象存储媒体素材）
+
+```bash
+# 按 `<repoPrefix>/<kind-plural>/<YYYY-MM-DD>-<id>/<trail内路径>` 隔离存储；自动读取主工作区 .env（process.env > .env.local > .env）
+
+# 上传并经公开回读校验通过后删除本地源文件（默认 If-None-Match: "*" 防覆盖）
+$ cli media upload .spectrail/docs/changes/token-rotate/assets/demo.png --rm
+
+已上传 1 个媒体文件（provider: `r2`）：
+- `.spectrail/docs/changes/token-rotate/assets/demo.png` -> https://pub-example.r2.dev/my-app/changes/2026-12-17-token-rotate/assets/demo.png（42.3 KB，已删除本地文件）
+请将文档/原型中的相对引用替换为上述公开 URL。
+
+# 显式覆盖更新已有媒体对象
+$ cli media update .spectrail/docs/changes/token-rotate/assets/demo.png --rm
+
+已覆盖更新媒体对象（provider: `r2`）：
+- `.spectrail/docs/changes/token-rotate/assets/demo.png` -> https://pub-example.r2.dev/my-app/changes/2026-12-17-token-rotate/assets/demo.png（45.1 KB，已删除本地文件）
+- Key：`my-app/changes/2026-12-17-token-rotate/assets/demo.png`
+
+# 列举当前 Trail 下已上传对象
+$ cli media list
+
+前缀 `my-app/changes/2026-12-17-token-rotate/` 共 1 个媒体对象：
+- `my-app/changes/2026-12-17-token-rotate/assets/demo.png`（45.1 KB） https://pub-example.r2.dev/my-app/changes/2026-12-17-token-rotate/assets/demo.png
+
+# 查询单个对象元数据（支持已删除的 Trail 内本地路径词法映射或完整对象 key）
+$ cli media info .spectrail/docs/changes/token-rotate/assets/demo.png
+
+媒体对象 `my-app/changes/2026-12-17-token-rotate/assets/demo.png`
+- URL：https://pub-example.r2.dev/my-app/changes/2026-12-17-token-rotate/assets/demo.png
+- 大小：45.1 KB
+- 类型：image/png
+- ETag：d41d8cd98f00b204e9800998ecf8427e
+```
+
+---
+
+## 5.3. `share` 命令组（离线 OpenFolio 分享链接）
+
+```bash
+# 纯离线构造 OpenFolio 匿名只读网页与 Agent 文本分享链接（不访问服务端、不同步文档仓）
+# 基于 workflow.json.openfolioUrl（保留子路径前缀）、workflow.json.integrationBranch 与 git remote origin（自动规整 HTTPS/SSH）
+$ cli share link --id token-rotate --kind change --doc requirement.md
+
+OpenFolio 分享链接（Change `token-rotate` · requirement.md）
+- 网页链接：https://folio.example.com/share?repository=https%3A%2F%2Fgithub.com%2Forg%2Frepo&kind=change&trail=token-rotate&integrationBranch=develop&tdoc=requirement.md
+- Agent 文本：https://folio.example.com/share/agent?repository=https%3A%2F%2Fgithub.com%2Forg%2Frepo&kind=change&trail=token-rotate&integrationBranch=develop&document=requirement.md
+
+# JSON 输出：
+$ cli share link --id token-rotate --kind change --doc requirement.md --json
+{
+  "kind": "change",
+  "trail": "token-rotate",
+  "integrationBranch": "develop",
+  "repository": "https://github.com/org/repo",
+  "webUrl": "https://folio.example.com/share?repository=https%3A%2F%2Fgithub.com%2Forg%2Frepo&kind=change&trail=token-rotate&integrationBranch=develop&tdoc=requirement.md",
+  "agentUrl": "https://folio.example.com/share/agent?repository=https%3A%2F%2Fgithub.com%2Forg%2Frepo&kind=change&trail=token-rotate&integrationBranch=develop&document=requirement.md",
+  "document": "requirement.md"
+}
 ```
 
 ---

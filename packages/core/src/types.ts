@@ -1,6 +1,7 @@
 export type Urgency = "urgent" | "high" | "normal" | "low";
 export type TopicStatus = "active" | "archived" | "cancelled";
 export type ChangeStage = "discuss" | "execute" | "accept" | "archive";
+export type ChangeSubstage = "agent";
 export type ChangeStatus = "active" | "archived" | "merged" | "cancelled";
 export type SpikeStatus = "active" | "settled" | "dropped";
 
@@ -9,13 +10,57 @@ export interface WorkflowDocumentRepo {
   branch: string;
 }
 
+export interface MediaStorageConfig {
+  provider: string;
+  [key: string]: unknown;
+}
+
 export interface WorkflowConfig {
   schemaVersion: 2;
   integrationBranch: string;
   releaseBranch: string;
   openfolioUrl: string;
   specsPath: string;
+  maxTrailSizeMb?: number;
+  mediaStorage?: MediaStorageConfig;
   documentRepo: WorkflowDocumentRepo;
+}
+
+export type PrototypeViewportKey = "pc" | "ipad" | "mobile";
+
+export interface PrototypeThemeTarget {
+  light: string;
+  dark: string;
+}
+
+export type PrototypeViewportTarget = string | PrototypeThemeTarget;
+
+export type PrototypeSource =
+  | { kind: "change"; id: string }
+  | { kind: "spike"; id: string }
+  | { kind: "url" };
+
+export interface PrototypeGroupNode {
+  id: string;
+  title: string;
+  description?: string;
+  children: PrototypeNode[];
+}
+
+export interface PrototypeLeafNode {
+  id: string;
+  title: string;
+  description?: string;
+  type: "image" | "html";
+  source: PrototypeSource;
+  viewports: Partial<Record<PrototypeViewportKey, PrototypeViewportTarget>>;
+}
+
+export type PrototypeNode = PrototypeGroupNode | PrototypeLeafNode;
+
+export interface PrototypesConfig {
+  schemaVersion: 2;
+  nodes: PrototypeNode[];
 }
 
 export interface TopicState {
@@ -40,6 +85,7 @@ export interface ChangeState {
   dependsOn?: string[];
   branch: string;
   stage: ChangeStage;
+  substage?: ChangeSubstage;
   status: ChangeStatus;
   pr?: string;
   previousPrs?: string[];
@@ -116,6 +162,7 @@ export type ErrorCode =
   | "PLATFORM_ERROR"
   | "ROLLBACK_FAILED"
   | "LOCK_TIMEOUT"
+  | "CONFIG_ERROR"
   | "GIT_ERROR";
 
 export interface StructuredErrorPayload {

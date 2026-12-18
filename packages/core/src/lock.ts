@@ -58,17 +58,16 @@ function sleepSync(ms: number): void {
 }
 
 /**
- * Serializes sync and write operations inside a single `.spectrail/docs` checkout.
- * Supports re-entrancy within the same process and verifies owner token before releasing.
+ * Generic cross-process directory lock with PID-liveness stale recovery,
+ * same-process re-entrancy, and owner-token verification on release.
  */
-export async function withDocLock<T>(
-  docDir: string,
+export async function withDirLock<T>(
+  lockDirInput: string,
   fn: () => T | Promise<T>,
   waitMs = DEFAULT_WAIT_MS,
+  busyMessage = "目标目录正被另一进程占用（获取本地锁超时），请稍后重试。",
 ): Promise<T> {
-  const gitDir = join(docDir, ".git");
-  const lockBase = existsSync(gitDir) ? gitDir : docDir;
-  const lockDir = resolve(join(lockBase, "spectrail.lock"));
+  const lockDir = resolve(lockDirInput);
 
   const held = activeLocks.get(lockDir);
   if (held) {
@@ -80,6 +79,7 @@ export async function withDocLock<T>(
     }
   }
 
+  mkdirSync(resolve(lockDir, ".."), { recursive: true });
   const token = randomBytes(12).toString("hex");
   const deadline = Date.now() + waitMs;
   let acquired = false;
@@ -106,7 +106,7 @@ export async function withDocLock<T>(
         throw new SpecTrailError({
           code: "LOCK_TIMEOUT",
           retryable: true,
-          message: "文档仓 `.spectrail/docs` 正被另一进程占用（获取本地锁超时），请稍后重试。",
+          message: busyMessage,
         });
       }
       sleepSync(RETRY_INTERVAL_MS);
@@ -126,4 +126,24 @@ export async function withDocLock<T>(
       }
     }
   }
+}
+
+/**
+ * Serializes sync and write operations inside a single `.spectrail/docs` checkout.
+ * Supports re-entrancy within the same process and verifies owner token before releasing.
+ */
+export async function withDocLock<T>(
+  docDir: string,
+  fn: () => T | Promise<T>,
+  waitMs = DEFAULT_WAIT_MS,
+): Promise<T> {
+  const gitDir = join(docDir, ".git");
+  const lockBase = existsSync(gitDir) ? gitDir : docDir;
+  const lockDir = resolve(join(lockBase, "spectrail.lock"));
+  return withDirLock(
+    lockDir,
+    fn,
+    waitMs,
+    "文档仓 `.spectrail/docs` 正被另一进程占用（获取本地锁超时），请稍后重试。",
+  );
 }

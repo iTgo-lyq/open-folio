@@ -1,0 +1,20 @@
+{
+  "$schema": "https://ui.shadcn.com/schema.json",
+  "style": "base-nova",
+  "rsc": true,
+  "tsx": true,
+  "tailwind": {
+    "config": "",
+    "css": "src/styles/globals.css",
+    "baseColor": "stone",
+    "cssVariables": true
+  },
+  "iconLibrary": "lucide",
+  "aliases": {
+    "components": "@open-folio/ui/components",
+    "ui": "@open-folio/ui/components/ui",
+    "utils": "@open-folio/ui/lib/utils",
+    "lib": "@open-folio/ui/lib",
+    "hooks": "@open-folio/ui/hooks"
+  }
+}

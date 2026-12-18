@@ -1,14 +1,21 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, mkdirSync, rmSync } from "node:fs";
+import { mkdtempSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import {
   PlatformRegistry,
+  buildShareLinks,
+  checkTrailSizeLimit,
+  collectPrototypeEntitySignatures,
   detectWaitGraphCycle,
   formatBeijingDate,
+  isSafeFirstLevelDocName,
+  normalizeCodeRepoWebUrl,
   stripGitEnv,
   validateChange,
+  validatePrototypesConfig,
+  validatePrototypesFiles,
   validateSpike,
   validateTopic,
   validateWorkflow,
@@ -238,4 +245,315 @@ test("withDocLock supports re-entrancy and releases cleanly", async () => {
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test("prototypes.json schema, file validation, and workflow maxTrailSizeMb enforce invariants", () => {
+  assert.deepEqual(
+    validateWorkflow({
+      schemaVersion: 2,
+      integrationBranch: "develop",
+      releaseBranch: "master",
+      openfolioUrl: "https://folio.example.com",
+      specsPath: "docs/project/specs",
+      maxTrailSizeMb: 30,
+      documentRepo: { repository: "git@github.com:org/docs.git", branch: "main" },
+    }),
+    [],
+  );
+  assert.ok(
+    validateWorkflow({
+      schemaVersion: 2,
+      integrationBranch: "develop",
+      releaseBranch: "master",
+      openfolioUrl: "https://folio.example.com",
+      specsPath: "docs/project/specs",
+      maxTrailSizeMb: 0,
+      documentRepo: { repository: "git@github.com:org/docs.git", branch: "main" },
+    }).some((e) => e.includes("maxTrailSizeMb")),
+  );
+
+  const validCfg = {
+    schemaVersion: 2,
+    nodes: [
+      {
+        id: "checkout",
+        title: "结算模块",
+        children: [
+          {
+            id: "checkout-default",
+            title: "默认态",
+            type: "html",
+            source: { kind: "change", id: "pay-flow" },
+            viewports: {
+              pc: { light: "proto/index.html?theme=light", dark: "proto/index.html?theme=dark" },
+              mobile: "proto/index.html#mobile",
+            },
+          },
+          {
+            id: "checkout-external",
+            title: "外链参考",
+            type: "image",
+            source: { kind: "url" },
+            viewports: {
+              pc: {
+                light: "https://example.com/mock-light.png",
+                dark: "https://example.com/mock-dark.png",
+              },
+            },
+          },
+        ],
+      },
+    ],
+  };
+  assert.deepEqual(validatePrototypesConfig(validCfg), []);
+
+  // Rejects incomplete theme objects, extra keys, and unsafe query targets
+  const themeIssues = validatePrototypesConfig({
+    schemaVersion: 2,
+    nodes: [
+      {
+        id: "half-theme",
+        title: "缺暗色",
+        type: "html",
+        source: { kind: "change", id: "pay-flow" },
+        viewports: { pc: { light: "proto/index.html" } },
+      },
+      {
+        id: "extra-theme",
+        title: "多余键",
+        type: "image",
+        source: { kind: "url" },
+        viewports: {
+          pc: {
+            light: "https://example.com/a.png",
+            dark: "https://example.com/b.png",
+            system: "https://example.com/c.png",
+          },
+        },
+      },
+      {
+        id: "bad-query-target",
+        title: "非法穿越带参数",
+        type: "html",
+        source: { kind: "change", id: "pay-flow" },
+        viewports: { pc: { light: "../escape.html?theme=light", dark: "proto/index.html?theme=dark" } },
+      },
+    ],
+  });
+  assert.ok(themeIssues.some((e) => e.includes("viewports.pc.dark")));
+  assert.ok(themeIssues.some((e) => e.includes('未定义字段 "system"')));
+  assert.ok(themeIssues.some((e) => e.includes("viewports.pc.light")));
+
+  // Dirty-edge signatures reflect single-theme light/dark edits
+  const sigBefore = collectPrototypeEntitySignatures(validCfg).get("change/pay-flow");
+  const sigAfter = collectPrototypeEntitySignatures({
+    ...validCfg,
+    nodes: [
+      {
+        ...validCfg.nodes[0],
+        children: [
+          {
+            ...validCfg.nodes[0].children[0],
+            viewports: {
+              pc: { light: "proto/index.html?theme=light", dark: "proto/index.html?theme=dark-v2" },
+              mobile: "proto/index.html#mobile",
+            },
+          },
+          validCfg.nodes[0].children[1],
+        ],
+      },
+    ],
+  }).get("change/pay-flow");
+  assert.notDeepEqual(sigBefore, sigAfter);
+
+  // Rejects duplicate IDs, mixed group/leaf, traversal path, credentialed URL
+  const invalidIssues = validatePrototypesConfig({
+    schemaVersion: 2,
+    nodes: [
+      {
+        id: "dup",
+        title: "A",
+        children: [
+          {
+            id: "dup",
+            title: "B",
+            type: "html",
+            source: { kind: "change", id: "pay-flow" },
+            viewports: { pc: "../escape.html" },
+          },
+          {
+            id: "mixed",
+            title: "Mixed",
+            children: [],
+            type: "image",
+            source: { kind: "url" },
+            viewports: { pc: "https://user:pass@example.com/a.png" },
+          },
+          {
+            id: "cred-url",
+            title: "Cred",
+            type: "html",
+            source: { kind: "url" },
+            viewports: { pc: "https://user:pass@example.com/index.html" },
+          },
+        ],
+      },
+    ],
+  });
+  assert.ok(invalidIssues.some((e) => e.includes("重复")));
+  assert.ok(invalidIssues.some((e) => e.includes("互斥")));
+  assert.ok(invalidIssues.some((e) => e.includes("相对文件路径")));
+  assert.ok(invalidIssues.some((e) => e.includes("凭据")));
+
+  // Local file existence: accepts regular file, rejects dir & symlink, enforces Trail size limit
+  const docDir = mkdtempSync(join(tmpdir(), "spectrail-proto-"));
+  try {
+    mkdirSync(join(docDir, "changes/pay-flow/proto"), { recursive: true });
+    writeFileSync(join(docDir, "changes/pay-flow/proto/index.html"), "<h1>OK</h1>", "utf8");
+    symlinkSync(join(docDir, "changes/pay-flow/proto/index.html"), join(docDir, "changes/pay-flow/proto/link.html"));
+
+    assert.deepEqual(validatePrototypesFiles(docDir, validCfg), []);
+
+    const dirAndLinkIssues = validatePrototypesFiles(docDir, {
+      schemaVersion: 2,
+      nodes: [
+        {
+          id: "bad-dir",
+          title: "Dir",
+          type: "html",
+          source: { kind: "change", id: "pay-flow" },
+          viewports: { pc: "proto" },
+        },
+        {
+          id: "bad-link",
+          title: "Link",
+          type: "html",
+          source: { kind: "change", id: "pay-flow" },
+          viewports: { pc: "proto/link.html" },
+        },
+      ],
+    });
+    assert.ok(dirAndLinkIssues.some((e) => e.includes("禁止指向目录")));
+    assert.ok(dirAndLinkIssues.some((e) => e.includes("符号链接")));
+
+    writeFileSync(join(docDir, "changes/pay-flow/big.bin"), Buffer.alloc(600_000, 1));
+    const over = checkTrailSizeLimit(docDir, "changes/pay-flow", 0.5);
+    assert.equal(over.ok, false);
+    assert.equal(over.topFiles[0].relPath, "big.bin");
+  } finally {
+    rmSync(docDir, { recursive: true, force: true });
+  }
+});
+
+test("normalizeCodeRepoWebUrl and buildShareLinks support HTTPS/SSH, subpaths, and reject unsafe inputs", () => {
+  assert.equal(normalizeCodeRepoWebUrl("git@github.com:Org/Repo.git"), "https://github.com/Org/Repo");
+  assert.equal(normalizeCodeRepoWebUrl("ssh://git@github.com/org/repo.git"), "https://github.com/org/repo");
+  assert.equal(normalizeCodeRepoWebUrl("https://GitHub.com/org/repo/"), "https://github.com/org/repo");
+  assert.equal(normalizeCodeRepoWebUrl("/tmp/local-bare.git"), null);
+  assert.equal(normalizeCodeRepoWebUrl("https://user:pass@github.com/org/repo.git"), null);
+  assert.equal(normalizeCodeRepoWebUrl("https://github.com/org/repo/extra/path"), null);
+
+  assert.equal(isSafeFirstLevelDocName("requirement.md"), true);
+  assert.equal(isSafeFirstLevelDocName("acceptance.html"), true);
+  assert.equal(isSafeFirstLevelDocName("sub/doc.md"), false);
+  assert.equal(isSafeFirstLevelDocName("../secret.md"), false);
+  assert.equal(isSafeFirstLevelDocName("doc.md?raw=1"), false);
+
+  const links = buildShareLinks({
+    openfolioUrl: "https://folio.example.com/openfolio/",
+    repositoryUrl: "git@github.com:org/my-app.git",
+    integrationBranch: "develop",
+    kind: "change",
+    trail: "token-rotate",
+    document: "requirement.md",
+  });
+  assert.equal(links.repository, "https://github.com/org/my-app");
+  assert.equal(
+    links.webUrl,
+    "https://folio.example.com/openfolio/share?repository=https%3A%2F%2Fgithub.com%2Forg%2Fmy-app&kind=change&trail=token-rotate&integrationBranch=develop&tdoc=requirement.md",
+  );
+  assert.equal(
+    links.agentUrl,
+    "https://folio.example.com/openfolio/share/agent?repository=https%3A%2F%2Fgithub.com%2Forg%2Fmy-app&kind=change&trail=token-rotate&integrationBranch=develop&document=requirement.md",
+  );
+
+  // Non-text first-level docs (e.g. HTML) keep tdoc on webUrl but omit document on agentUrl
+  const htmlDocLinks = buildShareLinks({
+    openfolioUrl: "https://folio.example.com",
+    repositoryUrl: "https://github.com/org/my-app.git",
+    integrationBranch: "develop",
+    kind: "change",
+    trail: "token-rotate",
+    document: "acceptance.html",
+  });
+  assert.ok(htmlDocLinks.webUrl.includes("tdoc=acceptance.html"));
+  assert.ok(!htmlDocLinks.agentUrl.includes("document="));
+
+  // Archived trail directory names are accepted
+  const archived = buildShareLinks({
+    openfolioUrl: "https://folio.example.com",
+    repositoryUrl: "https://github.com/org/my-app.git",
+    integrationBranch: "main",
+    kind: "spike",
+    trail: "2026-12-18-ui-mock",
+  });
+  assert.ok(archived.webUrl.includes("kind=spike&trail=2026-12-18-ui-mock"));
+  assert.ok(!archived.webUrl.includes("tdoc="));
+
+  assert.throws(
+    () =>
+      buildShareLinks({
+        openfolioUrl: "https://folio.example.com?bad=1",
+        repositoryUrl: "https://github.com/org/my-app.git",
+        integrationBranch: "develop",
+        kind: "change",
+        trail: "token-rotate",
+      }),
+    /查询参数/,
+  );
+
+  assert.throws(
+    () =>
+      buildShareLinks({
+        openfolioUrl: "https://folio.example.com",
+        repositoryUrl: "https://github.com/org/my-app.git",
+        integrationBranch: "develop",
+        kind: "change",
+        trail: "token-rotate",
+        document: "nested/file.md",
+      }),
+    /第一层文件名/,
+  );
+});
+
+test("validateChange accepts substage='agent' on active changes and rejects invalid or non-active substage", () => {
+  const base = {
+    schemaVersion: 2,
+    id: "substage-test",
+    title: "Substage Test",
+    branch: "change/substage-test",
+    stage: "discuss",
+    status: "active",
+  };
+  assert.deepEqual(validateChange(base), []);
+  assert.deepEqual(validateChange({ ...base, substage: "agent" }), []);
+
+  const badVal = validateChange({ ...base, substage: "design" });
+  assert.ok(badVal.some((e) => e.includes('substage 必须为 "agent"')));
+
+  const archivedWithSubstage = validateChange({
+    ...base,
+    stage: "archive",
+    status: "archived",
+    substage: "agent",
+  });
+  assert.ok(archivedWithSubstage.some((e) => e.includes("active")));
+
+  const cancelledWithSubstage = validateChange({
+    ...base,
+    status: "cancelled",
+    cancelReason: "drop",
+    substage: "agent",
+  });
+  assert.ok(cancelledWithSubstage.some((e) => e.includes("active")));
 });

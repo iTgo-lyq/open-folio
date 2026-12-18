@@ -1,5 +1,5 @@
 import { existsSync } from "node:fs";
-import { join } from "node:path";
+import { join, relative } from "node:path";
 import {
   DOCS_REL_DIR,
   WORKFLOW_REL_PATH,
@@ -14,28 +14,34 @@ import {
   getRepoRoot,
   inspectCodeRepo,
   isArchivedRecordRelevantToFocus,
+  listWorktrees,
   loadStore,
   readWorkflowConfig,
+  reconcilePluginStatus,
   resolveChangeTargetBranch,
   revCount,
   runGit,
   syncDocRepo,
+  tryBuildRepoShareLinks,
   type ChangeState,
   type CodeRepoInspection,
   type CodeRepoState,
   type DocScope,
   type LoadedStore,
+  type PluginStatusSummary,
   type StoredRecord,
   type SyncDocResult,
   type WorkflowConfig,
 } from "@open-folio/core";
 import { assertNoExtraPositionals, getBoolFlag, parseFlags } from "../args.js";
 import { inferBranchEntity, inferBranchScope, type CliRuntime, type CommandOutput } from "../context.js";
+import { resolveBundledPluginDir } from "./plugin.js";
 import {
   RECENT_LIMIT,
   renderMissingDocOutput,
   renderMissingWorkflowOutput,
   renderStatusOutput,
+  type CleanupWorktreeItem,
   type FocusRecord,
   type PendingMergeItem,
   type RecentMergedItem,
@@ -253,6 +259,99 @@ function collectRecentMerged(store: LoadedStore, focusRecord: FocusRecord | unde
     }));
 }
 
+function collectCleanupWorktrees(
+  repoRoot: string,
+  store: LoadedStore,
+  pendingMerge: PendingMergeItem[],
+): CleanupWorktreeItem[] {
+  const erroredEntities = new Set<string>();
+  for (const errItem of store.errors) {
+    const sc = docPathToScope(errItem.path);
+    if (sc && (sc.kind === "change" || sc.kind === "spike")) {
+      erroredEntities.add(`${sc.kind}/${sc.id}`);
+    }
+  }
+  const pendingMergeIds = new Set(pendingMerge.map((item) => item.id));
+  const items: CleanupWorktreeItem[] = [];
+
+  // Skip entries[0] (the primary worktree cannot be removed via `git worktree remove`).
+  for (const wt of listWorktrees(repoRoot).slice(1)) {
+    if (!wt.branch) continue;
+    const ent = inferBranchEntity(wt.branch);
+    if (!ent || (ent.kind !== "change" && ent.kind !== "spike")) continue;
+    if (erroredEntities.has(`${ent.kind}/${ent.id}`)) continue;
+
+    const plural = ent.kind === "change" ? "changes" : "spikes";
+    if (existsSync(join(store.docDir, plural, ent.id))) continue;
+
+    const relPath = relative(repoRoot, wt.path).split("\\").join("/") || ".";
+    const current = relPath === ".";
+
+    if (ent.kind === "change") {
+      if (pendingMergeIds.has(ent.id)) continue;
+      if (store.activeChanges.some((c) => c.id === ent.id)) continue;
+      if (store.archivedChanges.some((c) => c.id === ent.id && c.state.status === "archived")) continue;
+
+      const latest = store.archivedChanges
+        .filter(
+          (c) =>
+            c.id === ent.id &&
+            c.state.branch === wt.branch &&
+            (c.state.status === "merged" || c.state.status === "cancelled"),
+        )
+        .sort((a, b) => b.dirName.localeCompare(a.dirName))[0];
+      if (!latest) continue;
+
+      items.push({
+        kind: "change",
+        id: ent.id,
+        status: latest.state.status as "merged" | "cancelled",
+        branch: wt.branch,
+        worktree: relPath,
+        current,
+      });
+    } else {
+      if (store.activeSpikes.some((s) => s.id === ent.id)) continue;
+      const latest = store.archivedSpikes
+        .filter(
+          (s) =>
+            s.id === ent.id &&
+            s.state.branch === wt.branch &&
+            (s.state.status === "settled" || s.state.status === "dropped"),
+        )
+        .sort((a, b) => b.dirName.localeCompare(a.dirName))[0];
+      if (!latest) continue;
+
+      items.push({
+        kind: "spike",
+        id: ent.id,
+        status: latest.state.status as "settled" | "dropped",
+        branch: wt.branch,
+        worktree: relPath,
+        current,
+      });
+    }
+  }
+
+  return items.sort((a, b) => (a.current === b.current ? a.branch.localeCompare(b.branch) : a.current ? -1 : 1));
+}
+
+function appendCleanupWorktreeTodos(actions: string[], cleanupWorktrees: CleanupWorktreeItem[]): void {
+  for (const item of cleanupWorktrees) {
+    const kindLabel = item.kind === "change" ? "Change" : "Spike";
+    const statusLabel = item.status === "merged" ? "已合入" : item.status === "cancelled" ? "已取消" : "已归档";
+    if (item.current) {
+      actions.push(
+        `${kindLabel} \`${item.id}\` ${statusLabel}，当前工作区与分支 \`${item.branch}\` 待清理（请经用户确认后，先解绑/切回主工作区再清理）。`,
+      );
+    } else {
+      actions.push(
+        `${kindLabel} \`${item.id}\` ${statusLabel}，待清理本地 worktree \`${item.worktree}\` 与分支 \`${item.branch}\`（请经用户确认后清理）。`,
+      );
+    }
+  }
+}
+
 function appendCodeRepoTodos(
   actions: string[],
   repoInfo: { branch: string | null; state: CodeRepoState; dirtyFiles: number; ahead: number; behind: number },
@@ -350,6 +449,19 @@ function appendSyncAndWorkflowTodos(
   }
 }
 
+async function runLocalPluginCheck(
+  repoRoot: string,
+  actions: string[],
+): Promise<{ summary: PluginStatusSummary | null; statusLine?: string }> {
+  if (process.env.SPECTRAIL_SKIP_PLUGIN_CHECK === "1") {
+    return { summary: null };
+  }
+  const bundleDir = resolveBundledPluginDir(repoRoot);
+  const res = await reconcilePluginStatus({ bundleDir });
+  actions.push(...res.actions);
+  return { summary: res.summary, statusLine: res.statusLine };
+}
+
 export async function runStatus(argv: string[], runtime: CliRuntime): Promise<CommandOutput> {
   const parsed = parseFlags(argv, { recent: { type: "boolean" } });
   assertNoExtraPositionals(parsed, 1);
@@ -368,7 +480,15 @@ export async function runStatus(argv: string[], runtime: CliRuntime): Promise<Co
         ? `修复 \`${WORKFLOW_REL_PATH}\` 校验错误：${wfResult.errors.join("；")}。`
         : `创建 \`${WORKFLOW_REL_PATH}\`（参考 \`${SETUP_GUIDE_PATH}\`）。`,
     );
-    return renderMissingWorkflowOutput(repoInfo, wfResult.exists, wfResult.errors, actions);
+    const pluginRes = await runLocalPluginCheck(repoRoot, actions);
+    return renderMissingWorkflowOutput(
+      repoInfo,
+      wfResult.exists,
+      wfResult.errors,
+      actions,
+      pluginRes.summary,
+      pluginRes.statusLine,
+    );
   }
 
   const workflow = wfResult.config;
@@ -376,7 +496,8 @@ export async function runStatus(argv: string[], runtime: CliRuntime): Promise<Co
   if (!existsSync(join(docDir, ".git"))) {
     actions.push("运行 `cli init` 初始化 `.spectrail/docs`。");
     appendCodeRepoTodos(actions, repoInfo);
-    return renderMissingDocOutput(repoInfo, workflow, actions);
+    const pluginRes = await runLocalPluginCheck(repoRoot, actions);
+    return renderMissingDocOutput(repoInfo, workflow, actions, pluginRes.summary, pluginRes.statusLine);
   }
 
   const targetScopes = collectTargetScopes(docDir, repoInfo.branch, explicitId);
@@ -406,7 +527,16 @@ export async function runStatus(argv: string[], runtime: CliRuntime): Promise<Co
   await inspectActiveTopics(repoRoot, store, workflow, runtime, actions);
 
   const focusRecord = resolveFocusRecord(store, explicitId, repoInfo.branch);
+  const focusShare = focusRecord
+    ? tryBuildRepoShareLinks(repoRoot, workflow, {
+        kind: focusRecord.kind,
+        trail: focusRecord.archived ? focusRecord.dirName : focusRecord.id,
+      })
+    : null;
   appendSyncAndWorkflowTodos(repoRoot, docDir, repoInfo, docSync, focusRecord, store, workflow, actions);
+  const cleanupWorktrees = collectCleanupWorktrees(repoRoot, store, pendingMerge);
+  appendCleanupWorktreeTodos(actions, cleanupWorktrees);
+  const pluginRes = await runLocalPluginCheck(repoRoot, actions);
   const recentMerged = showRecent ? collectRecentMerged(store, focusRecord) : undefined;
 
   return renderStatusOutput({
@@ -416,9 +546,13 @@ export async function runStatus(argv: string[], runtime: CliRuntime): Promise<Co
     store,
     pendingMerge,
     autoMerged,
+    cleanupWorktrees,
+    plugin: pluginRes.summary,
+    pluginStatusLine: pluginRes.statusLine,
     showRecent,
     recentMerged,
     focusRecord,
+    focusShare,
     actions,
   });
 }

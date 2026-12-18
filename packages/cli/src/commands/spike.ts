@@ -1,7 +1,8 @@
-import { existsSync, mkdirSync } from "node:fs";
+import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import {
   DOCS_REL_DIR,
+  PROTOTYPES_FILENAME,
   SpecTrailError,
   assertActiveIdAvailable,
   assertBranchAbsent,
@@ -20,10 +21,12 @@ import {
   isValidId,
   loadStore,
   moveDir,
+  planPrototypeIdRewrite,
   pruneEmptyKeys,
   removeDir,
   resolveChangeTargetBranch,
   runGit,
+  tryBuildRepoShareLinks,
   updateChangeArrayField,
   validateSpike,
   writeJsonClean,
@@ -32,7 +35,7 @@ import {
 } from "@open-folio/core";
 import { assertNoExtraPositionals, getStringFlag, parseFlags, requireStringFlag } from "../args.js";
 import {
-  assertDocRepoCleanAndPushed,
+  assertDocScopesCleanAndPushed,
   cloneOrSyncDocRepo,
   getWorktreePath,
   inferBranchEntity,
@@ -102,20 +105,9 @@ async function spikeStart(argv: string[], runtime: CliRuntime): Promise<CommandO
   if (topicId) targetScopes.push(makeActiveScope("topic", topicId));
 
   return withSyncedWorkspace(runtime.cwd, { targetScopes }, async (ctx) => {
-    assertDocRepoCleanAndPushed(
-      ctx.docDir,
-      ctx.workflow.documentRepo.branch,
-      ctx.branch,
-      "启动探索 Spike",
-      ctx.workflow.documentRepo.repository,
-    );
-
     const store = loadStore(ctx.docDir);
     assertStoreHealthy(store);
     assertActiveIdAvailable(store, id);
-
-    const spikeBranch = `spike/${id}`;
-    assertBranchAbsent(ctx.repoRoot, spikeBranch, "启动");
 
     const linkedChange = changeId ? findActiveChange(store, changeId) : undefined;
     if (changeId && !linkedChange) {
@@ -134,6 +126,21 @@ async function spikeStart(argv: string[], runtime: CliRuntime): Promise<CommandO
     if (topicId && !linkedTopic) {
       throw new SpecTrailError({ code: "NOT_FOUND", message: `未找到活跃 Topic \`${topicId}\`。` });
     }
+
+    assertDocScopesCleanAndPushed({
+      docDir: ctx.docDir,
+      docBranch: ctx.workflow.documentRepo.branch,
+      currentBranch: ctx.branch,
+      actionLabel: "启动探索 Spike",
+      targetScopes: [makeActiveScope("spike", id), ...(linkedChange ? [makeActiveScope("change", linkedChange.id)] : [])],
+      extraRequiredScopes: linkedTopic ? [makeActiveScope("topic", linkedTopic.id)] : [],
+      store,
+      blockAnyUnpushedCommits: true,
+      docRepository: ctx.workflow.documentRepo.repository,
+    });
+
+    const spikeBranch = `spike/${id}`;
+    assertBranchAbsent(ctx.repoRoot, spikeBranch, "启动");
 
     let baseBranch = explicitBase;
     if (!baseBranch && linkedChange) {
@@ -236,6 +243,7 @@ async function spikeStart(argv: string[], runtime: CliRuntime): Promise<CommandO
         `spike(${id}): start exploration`,
         explicitPrefixes,
         ctx.workflow.documentRepo.repository,
+        ctx.workflow.maxTrailSizeMb,
       );
     } catch (err: unknown) {
       // Revert local uncommitted doc changes if publish failed before push, and roll back worktree/branch.
@@ -266,15 +274,27 @@ async function spikeStart(argv: string[], runtime: CliRuntime): Promise<CommandO
     if (topicId) ownerParts.push(`Topic \`${topicId}\``);
     if (changeId) ownerParts.push(`关联 Change \`${changeId}\``);
 
+    const share = tryBuildRepoShareLinks(ctx.repoRoot, ctx.workflow, {
+      kind: "spike",
+      trail: id,
+    });
+
     const lines = [`已启动探索 Spike \`${id}\``];
     if (ownerParts.length > 0) lines.push(`- 归属：${ownerParts.join(" / ")}`);
     lines.push(`- 分支：\`${spikeBranch}\`（基于 \`${baseBranch}\`，严禁直接合入）`);
     lines.push(`- 工作区：\`${wt.relPath}\``);
     lines.push(`- Trail 目录：\`${trailDir}\`（已自动发布至文档仓）`);
+    if (share) lines.push(`- 分享链接：${share.webUrl}`);
 
     return {
       text: lines.join("\n"),
-      json: { spike: spikeState, baseBranch, worktree: wt.relPath, trailDir },
+      json: {
+        spike: spikeState,
+        baseBranch,
+        worktree: wt.relPath,
+        trailDir,
+        ...(share ? { share: { webUrl: share.webUrl, agentUrl: share.agentUrl } } : {}),
+      },
     };
   });
 }
@@ -426,9 +446,10 @@ async function spikeArchive(argv: string[], runtime: CliRuntime): Promise<Comman
       throw new SpecTrailError({ code: "NOT_FOUND", message: `未找到活跃 Change \`${changeId}\`。` });
     }
 
-    // P1-14: Check archive dir collision BEFORE modifying any Change or Spike files!
+    // P1-14: Check archive dir collision and prototypes.json legality BEFORE modifying any files!
     const archiveDirName = buildArchiveDirName(ctx.docDir, "spikes", id);
     const destAbs = join(ctx.docDir, "archive", "spikes", archiveDirName);
+    const protoPlan = planPrototypeIdRewrite(ctx.docDir, "spike", id, archiveDirName);
 
     const next: SpikeState = {
       ...rec.state,
@@ -456,6 +477,9 @@ async function spikeArchive(argv: string[], runtime: CliRuntime): Promise<Comman
     const cleanedNext = pruneEmptyKeys(next);
     writeJsonClean(rec.absJsonPath, cleanedNext);
     moveDir(rec.absDir, destAbs);
+    if (protoPlan.changed && protoPlan.nextContent !== undefined) {
+      writeFileSync(join(ctx.docDir, PROTOTYPES_FILENAME), protoPlan.nextContent, "utf8");
+    }
 
     const archiveTrail = `${DOCS_REL_DIR}/archive/spikes/${archiveDirName}`;
     const wt = getWorktreePath(ctx.repoRoot, "spike", id);
@@ -464,11 +488,22 @@ async function spikeArchive(argv: string[], runtime: CliRuntime): Promise<Comman
       `- 归档 Trail：\`${archiveTrail}\``,
     ];
     if (cleanedNext.change) lines.push(`- 关联 Change：\`${cleanedNext.change}\``);
+    if (protoPlan.changed) {
+      lines.push(
+        `- 已同步更新 \`${PROTOTYPES_FILENAME}\` 中 ${protoPlan.count} 处引用为 \`${archiveDirName}\`（发布时请一并包含 \`--scope spike/${id},prototypes\`）`,
+      );
+    }
     lines.push(`- 待清理：\`${cleanedNext.branch}\`、\`${wt.relPath}\`（请经用户确认后清理）`);
 
     return {
       text: lines.join("\n"),
-      json: { spike: cleanedNext, archiveTrail, cleanupBranch: cleanedNext.branch, cleanupWorktree: wt.relPath },
+      json: {
+        spike: cleanedNext,
+        archiveTrail,
+        cleanupBranch: cleanedNext.branch,
+        cleanupWorktree: wt.relPath,
+        prototypesRewritten: protoPlan.count,
+      },
     };
   });
 }

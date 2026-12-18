@@ -1,0 +1,12 @@
+{
+  "name": "@open-folio/plugin",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@open-folio/core": "workspace:*",
+    "smol-toml": "^1.9.1"
+  },
+  "devDependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.2"
+  }
+}

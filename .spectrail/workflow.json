@@ -4,6 +4,11 @@
   "releaseBranch": "master",
   "openfolioUrl": "http://127.0.0.1:11117",
   "specsPath": "docs/project/specs",
+  "mediaStorage": {
+    "provider": "r2",
+    "bucket": "open-folio-prototypes",
+    "publicBaseUrl": "https://pub-cc623a99ce8e4606a3491cc2d4b4436c.r2.dev"
+  },
   "documentRepo": {
     "repository": "https://github.com/iTgo-lyq/open-folio-docs.git",
     "branch": "main"

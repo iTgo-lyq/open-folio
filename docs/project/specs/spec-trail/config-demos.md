@@ -14,6 +14,12 @@
   "releaseBranch": "master",                   // 必填：正式发版分支
   "openfolioUrl": "https://folio.example.com", // 必填：OpenFolio 实例地址（http/https）
   "specsPath": "docs/project/specs",           // 必填：业务代码仓 Specs 根目录（仓库相对路径）
+  "maxTrailSizeMb": 20,                        // 可选：单 Trail 目录发布体积上限（MB，范围 (0, 500]，默认 20）
+  "mediaStorage": {                            // 可选：对象存储非敏感配置（未配置时 doc publish 不拦截媒体文件）
+    "provider": "r2",                          // 必填：存储提供方标识（内置支持 "r2"，其余字段由具体实现校验）
+    "bucket": "open-folio-prototypes",         // R2 桶名
+    "publicBaseUrl": "https://pub-example.r2.dev" // 公开访问 HTTPS 地址（可选 prefix、endpoint）
+  },
   "documentRepo": {                            // 必填：独立文档仓坐标（固定检出在 .spectrail/docs，须被 .gitignore 忽略）
     "repository": "git@github.com:org/app-docs.git",
     "branch": "main"                           // 独立文档仓单一长期分支
@@ -101,6 +107,7 @@
   "dependsOn": ["key-store"],   // 可选：前置交付依赖（可并行开发与部分验收，前置 status 须为 merged 方可 archive）
   "branch": "change/token-rotate",
   "stage": "execute",
+  "substage": "agent",          // 可选：仅 active 状态允许设为 "agent"（表示 Agent 自主推进中；跨阶段未显式指定或归档/取消时自动清除）
   "status": "active",
   "pr": "https://github.com/org/repo/pull/101", // 建 Draft PR 后立即登记 URL（重开替换时旧 URL 自动写入可选 previousPrs）
   // "previousPrs": ["https://github.com/org/repo/pull/95"], // 可选：换 PR 时自动留存历史 PR URL（未替换时省略）
@@ -175,5 +182,69 @@
   "branch": "spike/ui-mock",
   "status": "settled",          // settled | dropped 时必填 summary（active 时不写）
   "summary": "确认采用单栏布局，原型截图见 assets/"
+}
+```
+
+---
+
+## 5. `prototypes.json`（独立文档仓根目录，可选）
+
+```jsonc
+// 路径：.spectrail/docs/prototypes.json（存在时在 OpenFolio 条件启用第 4 主导航位「原型」）
+// 约束：全树 id 全局唯一（kebab-case）；分组（children）与叶子（type/source/viewports）严格互斥；
+//       最大嵌套深度 16、总节点数上限 500；非 url 路径必须指向 Trail 内具体普通文件（禁目录/符号链接/..）
+{
+  "schemaVersion": 2,
+  "nodes": [
+    {
+      "id": "auth-module",
+      "title": "认证模块",
+      "description": "登录与多端会话原型聚合",
+      "children": [
+        {
+          "id": "login-states",
+          "title": "登录页多状态",
+          "children": [
+            {
+              "id": "login-default",
+              "title": "默认登录态",
+              "type": "html",
+              "source": { "kind": "change", "id": "token-rotate" },
+              "viewports": {
+                "pc": {
+                  "light": "proto/index.html?theme=light",
+                  "dark": "proto/index.html?theme=dark"
+                },
+                "ipad": "proto/index.html",
+                "mobile": "proto/index.html"
+              }
+            },
+            {
+              "id": "login-error-shot",
+              "title": "报错态截图",
+              "type": "image",
+              "source": { "kind": "spike", "id": "2026-12-15-ui-mock" },
+              "viewports": {
+                "pc": {
+                  "light": "assets/login-error-pc-light.png",
+                  "dark": "assets/login-error-pc-dark.png"
+                },
+                "mobile": "assets/login-error-mobile.png"
+              }
+            }
+          ]
+        },
+        {
+          "id": "brand-guideline",
+          "title": "外部设计稿参考",
+          "type": "html",
+          "source": { "kind": "url" },
+          "viewports": {
+            "pc": "https://design.example.com/auth-v2"
+          }
+        }
+      ]
+    }
+  ]
 }
 ```

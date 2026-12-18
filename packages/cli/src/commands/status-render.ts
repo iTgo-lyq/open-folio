@@ -8,6 +8,8 @@ import {
   type CodeRepoState,
   type DocRepoState,
   type LoadedStore,
+  type PluginStatusSummary,
+  type ShareLinksResult,
   type SpikeState,
   type StoredRecord,
   type SyncDocResult,
@@ -34,6 +36,15 @@ export interface RecentMergedItem {
   topic: string | null;
 }
 
+export interface CleanupWorktreeItem {
+  kind: "change" | "spike";
+  id: string;
+  status: "merged" | "cancelled" | "settled" | "dropped";
+  branch: string;
+  worktree: string;
+  current: boolean;
+}
+
 export interface StatusRenderInput {
   repoInfo: CodeRepoInspection;
   workflow: WorkflowConfig;
@@ -41,9 +52,13 @@ export interface StatusRenderInput {
   store: LoadedStore;
   pendingMerge: PendingMergeItem[];
   autoMerged: string[];
+  cleanupWorktrees: CleanupWorktreeItem[];
+  plugin: PluginStatusSummary | null;
+  pluginStatusLine?: string;
   showRecent: boolean;
   recentMerged?: RecentMergedItem[];
   focusRecord?: FocusRecord;
+  focusShare?: ShareLinksResult | null;
   actions: string[];
 }
 
@@ -115,7 +130,8 @@ export function renderActiveTree(store: LoadedStore): string[] {
   const activeTopicIds = new Set(store.activeTopics.map((t) => t.id));
 
   const renderChangeSubtree = (ch: StoredRecord<ChangeState>, indent: string) => {
-    lines.push(`${indent}- Change \`${ch.id}\`（${ch.state.stage}）`);
+    const subTag = ch.state.substage === "agent" ? " · Agent 主理中" : "";
+    lines.push(`${indent}- Change \`${ch.id}\`（${ch.state.stage}${subTag}）`);
     const children = store.activeChanges.filter((c) => c.state.parent === ch.id);
     for (const child of children) {
       renderChangeSubtree(child, `${indent}  `);
@@ -173,6 +189,7 @@ function buildFocusView(
     const ch = focusRecord.state as ChangeState;
     const targetBranch = resolveChangeTargetBranch(ch, store, workflow);
     const parts = [`阶段：\`${ch.stage}\``];
+    if (ch.substage === "agent") parts.push("子状态：`Agent 主理中`");
     if (ch.status !== "active") parts.push(`状态：\`${ch.status}\``);
     if (ch.topic) parts.push(`Topic：\`${ch.topic}\``);
     if (ch.parent) parts.push(`父 Change：\`${ch.parent}\``);
@@ -187,6 +204,7 @@ function buildFocusView(
         kind: "change",
         id: ch.id,
         stage: ch.stage,
+        substage: ch.substage ?? null,
         status: ch.status,
         topic: ch.topic ?? null,
         parent: ch.parent ?? null,
@@ -253,6 +271,8 @@ export function renderMissingWorkflowOutput(
   exists: boolean,
   errors: string[],
   actions: string[],
+  plugin: PluginStatusSummary | null = null,
+  pluginStatusLine?: string,
 ): CommandOutput {
   const label = exists ? "校验失败" : "缺失";
   const lines = [
@@ -260,6 +280,7 @@ export function renderMissingWorkflowOutput(
     "",
     `- 分支：\`${repoInfo.branch ?? "(detached)"}\`（${formatCodeStateLabel(repoInfo)}）`,
     `- 配置文件：\`${WORKFLOW_REL_PATH}\`（${label}）`,
+    ...(pluginStatusLine ? [`- 插件：${pluginStatusLine}`] : []),
     ...actions.map((a) => `- 待办：${a}`),
   ];
   return {
@@ -277,6 +298,8 @@ export function renderMissingWorkflowOutput(
       active: null,
       pendingMerge: [],
       autoMerged: [],
+      cleanupWorktrees: [],
+      plugin,
       focus: null,
       actions,
     },
@@ -287,6 +310,8 @@ export function renderMissingDocOutput(
   repoInfo: CodeRepoInspection,
   workflow: WorkflowConfig,
   actions: string[],
+  plugin: PluginStatusSummary | null = null,
+  pluginStatusLine?: string,
 ): CommandOutput {
   const lines = [
     "# SpecTrail 状态",
@@ -294,6 +319,12 @@ export function renderMissingDocOutput(
     `- 分支：\`${repoInfo.branch ?? "(detached)"}\`（${formatCodeStateLabel(repoInfo)}）`,
     `- 文档仓：\`${DOCS_REL_DIR}\`（未初始化）`,
     `- 业务仓 Specs：\`${workflow.specsPath}\`（查看此目录了解当前业务仓现状）`,
+    ...(workflow.mediaStorage
+      ? [
+          `- 媒体存储：已开启（\`${workflow.mediaStorage.provider}\`，图片/视频等静态媒体资源优先通过 \`cli media upload\` 上传并引用外链）`,
+        ]
+      : []),
+    ...(pluginStatusLine ? [`- 插件：${pluginStatusLine}`] : []),
     ...actions.map((a) => `- 待办：${a}`),
   ];
   return {
@@ -305,6 +336,7 @@ export function renderMissingDocOutput(
         path: WORKFLOW_REL_PATH,
         valid: true,
         specsPath: workflow.specsPath,
+        mediaStorage: workflow.mediaStorage ? { provider: workflow.mediaStorage.provider } : null,
         errors: [],
       },
       doc: {
@@ -318,6 +350,8 @@ export function renderMissingDocOutput(
       active: null,
       pendingMerge: [],
       autoMerged: [],
+      cleanupWorktrees: [],
+      plugin,
       focus: null,
       actions,
     },
@@ -325,8 +359,21 @@ export function renderMissingDocOutput(
 }
 
 export function renderStatusOutput(input: StatusRenderInput): CommandOutput {
-  const { repoInfo, workflow, docSync, store, pendingMerge, autoMerged, showRecent, recentMerged, focusRecord, actions } =
-    input;
+  const {
+    repoInfo,
+    workflow,
+    docSync,
+    store,
+    pendingMerge,
+    autoMerged,
+    cleanupWorktrees,
+    plugin,
+    pluginStatusLine,
+    showRecent,
+    recentMerged,
+    focusRecord,
+    actions,
+  } = input;
   const lines: string[] = [];
 
   if (docSync.remoteUpdatedTrailFiles.length > 0) {
@@ -339,6 +386,11 @@ export function renderStatusOutput(input: StatusRenderInput): CommandOutput {
   lines.push(`- 分支：\`${repoInfo.branch ?? "(detached)"}\`（${formatCodeStateLabel(repoInfo)}）`);
   lines.push(`- 文档仓：\`${DOCS_REL_DIR}\`（${formatDocStateLabel(docSync)}）`);
   lines.push(`- 业务仓 Specs：\`${workflow.specsPath}\`（查看此目录了解当前业务仓现状）`);
+  if (workflow.mediaStorage) {
+    lines.push(
+      `- 媒体存储：已开启（\`${workflow.mediaStorage.provider}\`，图片/视频等静态媒体资源优先通过 \`cli media upload\` 上传并引用外链）`,
+    );
+  }
 
   const treeLines = renderActiveTree(store);
   if (treeLines.length === 0) {
@@ -357,6 +409,9 @@ export function renderStatusOutput(input: StatusRenderInput): CommandOutput {
 
   if (autoMerged.length > 0) {
     lines.push(`- 已自动同步合入状态：${autoMerged.map((id) => `\`${id}\``).join("、")}`);
+  }
+  if (pluginStatusLine) {
+    lines.push(`- 插件：${pluginStatusLine}`);
   }
 
   if (showRecent) {
@@ -377,6 +432,13 @@ export function renderStatusOutput(input: StatusRenderInput): CommandOutput {
   if (focusRecord) {
     const focusView = buildFocusView(focusRecord, store, workflow);
     lines.push(...focusView.lines);
+    if (input.focusShare) {
+      lines.push(`- 分享链接：${input.focusShare.webUrl}`);
+      focusView.json.share = {
+        webUrl: input.focusShare.webUrl,
+        agentUrl: input.focusShare.agentUrl,
+      };
+    }
     focusJson = focusView.json;
   }
 
@@ -391,6 +453,7 @@ export function renderStatusOutput(input: StatusRenderInput): CommandOutput {
       path: WORKFLOW_REL_PATH,
       valid: true,
       specsPath: workflow.specsPath,
+      mediaStorage: workflow.mediaStorage ? { provider: workflow.mediaStorage.provider } : null,
       errors: [],
     },
     doc: {
@@ -406,6 +469,7 @@ export function renderStatusOutput(input: StatusRenderInput): CommandOutput {
       changes: store.activeChanges.map((c) => ({
         id: c.id,
         stage: c.state.stage,
+        substage: c.state.substage ?? null,
         topic: c.state.topic ?? null,
         parent: c.state.parent ?? null,
       })),
@@ -417,6 +481,8 @@ export function renderStatusOutput(input: StatusRenderInput): CommandOutput {
     },
     pendingMerge: pendingMerge.map(({ id, pr, prState }) => ({ id, pr, prState })),
     autoMerged,
+    cleanupWorktrees,
+    plugin,
     ...(showRecent
       ? {
           recentMerged: recentMerged ?? [],

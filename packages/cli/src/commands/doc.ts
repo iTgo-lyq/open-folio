@@ -1,11 +1,13 @@
 import {
   SpecTrailError,
+  createMediaStorageAdapter,
   getDirtyEntries,
   parseScopeList,
   publishDocScopes,
+  resolvePrimaryWorktreeRoot,
   type DocScope,
 } from "@open-folio/core";
-import { assertNoExtraPositionals, getStringFlag, parseFlags } from "../args.js";
+import { assertNoExtraPositionals, getBoolFlag, getStringFlag, parseFlags } from "../args.js";
 import { inferBranchScope, withSyncedWorkspace, type CliRuntime, type CommandOutput } from "../context.js";
 
 export async function runDoc(subcommand: string | undefined, argv: string[], runtime: CliRuntime): Promise<CommandOutput> {
@@ -19,11 +21,13 @@ export async function runDoc(subcommand: string | undefined, argv: string[], run
   const parsed = parseFlags(argv, {
     message: { type: "string", alias: "m" },
     scope: { type: "string" },
+    "allow-media": { type: "boolean" },
   });
   assertNoExtraPositionals(parsed, 0);
 
   const scopeRaw = getStringFlag(parsed, "scope");
   const message = getStringFlag(parsed, "message");
+  const allowMedia = getBoolFlag(parsed, "allow-media");
   const explicitScopes: DocScope[] = scopeRaw ? parseScopeList(scopeRaw) : [];
 
   return withSyncedWorkspace(
@@ -38,10 +42,21 @@ export async function runDoc(subcommand: string | undefined, argv: string[], run
         } else if (getDirtyEntries(ctx.docDir).length > 0) {
           throw new SpecTrailError({
             code: "INVALID_ARGS",
-            message: "在主工作区存在未提交文档改动时，必须显式传入 `--scope <topic|change|spike>/<id>`。",
+            message: "在主工作区存在未提交文档改动时，必须显式传入 `--scope <topic|change|spike>/<id>` 或 `--scope prototypes`。",
           });
         }
       }
+
+      const mediaGate = ctx.workflow.mediaStorage
+        ? (() => {
+            const primaryRoot = resolvePrimaryWorktreeRoot(ctx.repoRoot);
+            const adapter = createMediaStorageAdapter(ctx.workflow.mediaStorage, primaryRoot);
+            return {
+              provider: adapter.provider,
+              credentials: adapter.checkCredentials(),
+            };
+          })()
+        : undefined;
 
       const result = await publishDocScopes({
         docDir: ctx.docDir,
@@ -49,6 +64,9 @@ export async function runDoc(subcommand: string | undefined, argv: string[], run
         docRepository: ctx.workflow.documentRepo.repository,
         scopes,
         message,
+        maxTrailSizeMb: ctx.workflow.maxTrailSizeMb,
+        mediaGate,
+        allowMedia,
       });
 
       if (!result.committed && !result.pushed) {

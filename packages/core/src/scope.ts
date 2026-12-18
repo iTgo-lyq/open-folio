@@ -1,20 +1,31 @@
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { SpecTrailError } from "./errors.ts";
 import { getDirtyEntries, runGit } from "./git.ts";
+import {
+  PROTOTYPES_FILENAME,
+  collectPrototypeEntitySignatures,
+  validatePrototypesConfig,
+} from "./prototypes.ts";
 import { parseArchiveDirName } from "./schema.ts";
 import { findAnyChange, findAnyTopic, loadStore, type LoadedStore } from "./store.ts";
-import type { ChangeState, EntityKind, SpikeState } from "./types.ts";
+import type { ChangeState, EntityKind, PrototypesConfig, SpikeState } from "./types.ts";
+
+export type ScopeKind = EntityKind | "prototypes";
 
 export interface DocScope {
-  kind: EntityKind;
-  /** Target segment passed by caller: active `<id>` or archive `<YYYY-MM-DD-<id>>`. */
+  kind: ScopeKind;
+  /** Target segment passed by caller: active `<id>`, archive `<YYYY-MM-DD-<id>>`, or `"prototypes"`. */
   target: string;
   /** Canonical entity id (when archive dirName, stripped of date prefix; for active id, equals target). */
   id: string;
   /** True when explicitly referring to an archive dirName. */
   explicitArchive: boolean;
   raw: string;
+}
+
+export function scopeCanonicalKey(scope: Pick<DocScope, "kind" | "id">): string {
+  return scope.kind === "prototypes" ? "prototypes" : `${scope.kind}/${scope.id}`;
 }
 
 const KIND_TO_PLURAL: Record<EntityKind, "topics" | "changes" | "spikes"> = {
@@ -31,11 +42,20 @@ const PLURAL_TO_KIND: Record<string, EntityKind> = {
 
 export function parseScope(raw: string): DocScope {
   const trimmed = raw.trim();
+  if (trimmed === "prototypes") {
+    return {
+      kind: "prototypes",
+      target: "prototypes",
+      id: "prototypes",
+      explicitArchive: false,
+      raw: "prototypes",
+    };
+  }
   const slash = trimmed.indexOf("/");
   if (slash < 0) {
     throw new SpecTrailError({
       code: "INVALID_ARGS",
-      message: `无效的 --scope "${raw}"，应为 topic/<id>、change/<id|YYYY-MM-DD-<id>> 或 spike/<id>。`,
+      message: `无效的 --scope "${raw}"，应为 topic/<id>、change/<id|YYYY-MM-DD-<id>>、spike/<id> 或 prototypes。`,
     });
   }
   const kind = trimmed.slice(0, slash);
@@ -43,7 +63,7 @@ export function parseScope(raw: string): DocScope {
   if ((kind !== "topic" && kind !== "change" && kind !== "spike") || !target) {
     throw new SpecTrailError({
       code: "INVALID_ARGS",
-      message: `无效的 --scope "${raw}"，应为 topic/<id>、change/<id|YYYY-MM-DD-<id>> 或 spike/<id>。`,
+      message: `无效的 --scope "${raw}"，应为 topic/<id>、change/<id|YYYY-MM-DD-<id>>、spike/<id> 或 prototypes。`,
     });
   }
   const archiveParsed = parseArchiveDirName(target);
@@ -78,6 +98,15 @@ export function parseScopeList(raw: string): DocScope[] {
 
 /** Maps a path inside `.spectrail/docs` to its owning scope. Only parses archive dates under `archive/`. */
 export function docPathToScope(relPath: string): DocScope | null {
+  if (relPath === PROTOTYPES_FILENAME) {
+    return {
+      kind: "prototypes",
+      target: "prototypes",
+      id: "prototypes",
+      explicitArchive: false,
+      raw: "prototypes",
+    };
+  }
   const parts = relPath.split("/");
   if (parts.length >= 2 && parts[0] && parts[1] && PLURAL_TO_KIND[parts[0]]) {
     const kind = PLURAL_TO_KIND[parts[0]]!;
@@ -96,10 +125,14 @@ export function docPathToScope(relPath: string): DocScope | null {
 
 /**
  * Matches a requested scope against a doc-repo relative path without leaking unrelated historical archives:
+ * - `prototypes` matches root `prototypes.json`.
  * - Always matches exact active `<plural>/<target>/...` or exact archive `archive/<plural>/<target>/...`.
  * - Plain `change/<id>` matches dirty `archive/changes/YYYY-MM-DD-<id>/...` only when active `changes/<id>` is absent.
  */
 export function scopeMatchesPath(scope: DocScope, relPath: string, docDir?: string): boolean {
+  if (scope.kind === "prototypes") {
+    return relPath === PROTOTYPES_FILENAME;
+  }
   const pathScope = docPathToScope(relPath);
   if (!pathScope || pathScope.kind !== scope.kind) return false;
   if (pathScope.target === scope.target) return true;
@@ -172,6 +205,31 @@ function readHeadJson(docDir: string, relPath: string): Record<string, unknown> 
   }
 }
 
+function parsePrototypesConfigSafe(raw: unknown): PrototypesConfig | null {
+  if (!raw || validatePrototypesConfig(raw).length > 0) return null;
+  return raw as PrototypesConfig;
+}
+
+function readWorkingTreeJson(docDir: string, relPath: string): Record<string, unknown> | null {
+  const abs = join(docDir, relPath);
+  if (!existsSync(abs)) return null;
+  try {
+    return JSON.parse(readFileSync(abs, "utf8")) as Record<string, unknown>;
+  } catch {
+    return null;
+  }
+}
+
+function signaturesEqual(a: readonly string[] | undefined, b: readonly string[] | undefined): boolean {
+  const la = a ?? [];
+  const lb = b ?? [];
+  if (la.length !== lb.length) return false;
+  for (let i = 0; i < la.length; i++) {
+    if (la[i] !== lb[i]) return false;
+  }
+  return true;
+}
+
 function buildRelationGraph(docDir: string, store: LoadedStore, dirtyPaths: string[]): Map<string, Set<string>> {
   const adj = new Map<string, Set<string>>();
   const link = (a: string, b: string) => {
@@ -209,34 +267,55 @@ function buildRelationGraph(docDir: string, store: LoadedStore, dirtyPaths: stri
       if (old) indexSpike(old as Partial<SpikeState>);
     }
   }
+
+  // Only link `prototypes` to entities whose raw prototype reference signatures actually changed
+  // between HEAD:prototypes.json and working tree prototypes.json (avoids global hub traversal).
+  if (dirtyPaths.includes(PROTOTYPES_FILENAME)) {
+    const headCfg = parsePrototypesConfigSafe(readHeadJson(docDir, PROTOTYPES_FILENAME));
+    const workCfg = parsePrototypesConfigSafe(readWorkingTreeJson(docDir, PROTOTYPES_FILENAME));
+    const headSigs = headCfg ? collectPrototypeEntitySignatures(headCfg) : new Map<string, string[]>();
+    const workSigs = workCfg ? collectPrototypeEntitySignatures(workCfg) : new Map<string, string[]>();
+    const allEntityKeys = new Set<string>([...headSigs.keys(), ...workSigs.keys()]);
+    for (const entityKey of allEntityKeys) {
+      if (!signaturesEqual(headSigs.get(entityKey), workSigs.get(entityKey))) {
+        link("prototypes", entityKey);
+      }
+    }
+  }
   return adj;
 }
 
-/** Checks whether any dirty scope outside `scopes` is structurally related (`parent`/`children`/`topic`/`change`/`spikes`). */
-export function assertNoRelatedDirtyScopes(
+export interface FindRelatedDirtyScopesOptions {
+  store?: LoadedStore;
+  dirtyPaths?: string[];
+  explicitPathPrefixes?: string[];
+}
+
+/** Finds dirty scopes outside `scopes` that are structurally related via `parent`/`children`/`topic`/`change`/`spikes` (dirty-only BFS). */
+export function findRelatedDirtyScopes(
   docDir: string,
   scopes: DocScope[],
-  message?: string,
-  explicitPathPrefixes?: string[],
-): void {
-  if (scopes.length === 0) return;
-  const dirtyPaths = getDirtyEntries(docDir).map((e) => e.path);
+  options: FindRelatedDirtyScopesOptions = {},
+): DocScope[] {
+  if (scopes.length === 0) return [];
+  const { explicitPathPrefixes } = options;
+  const dirtyPaths = options.dirtyPaths ?? getDirtyEntries(docDir).map((e) => e.path);
   const isMatched = (p: string) =>
     explicitPathPrefixes
       ? explicitPathPrefixes.some((prefix) => p === prefix || p.startsWith(`${prefix}/`))
       : scopes.some((s) => scopeMatchesPath(s, p, docDir));
 
   const otherPaths = dirtyPaths.filter((p) => !isMatched(p));
-  if (otherPaths.length === 0) return;
+  if (otherPaths.length === 0) return [];
 
-  const store = loadStore(docDir);
+  const store = options.store ?? loadStore(docDir);
   const relationGraph = buildRelationGraph(docDir, store, dirtyPaths);
 
-  const requestedCanonical = new Set(scopes.map((s) => `${s.kind}/${s.id}`));
+  const requestedCanonical = new Set(scopes.map(scopeCanonicalKey));
   const otherDirtyScopes = new Map<string, DocScope>();
   for (const relPath of otherPaths) {
     const sc = docPathToScope(relPath);
-    if (sc) otherDirtyScopes.set(`${sc.kind}/${sc.id}`, sc);
+    if (sc) otherDirtyScopes.set(scopeCanonicalKey(sc), sc);
   }
 
   const relatedDirty: DocScope[] = [];
@@ -254,7 +333,17 @@ export function assertNoRelatedDirtyScopes(
       }
     }
   }
+  return relatedDirty;
+}
 
+/** Checks whether any dirty scope outside `scopes` is structurally related (`parent`/`children`/`topic`/`change`/`spikes`). */
+export function assertNoRelatedDirtyScopes(
+  docDir: string,
+  scopes: DocScope[],
+  message?: string,
+  explicitPathPrefixes?: string[],
+): void {
+  const relatedDirty = findRelatedDirtyScopes(docDir, scopes, { explicitPathPrefixes });
   if (relatedDirty.length > 0) {
     const combined = [...scopes.map((s) => s.raw), ...relatedDirty.map((s) => s.raw)].join(",");
     const msgFlag = message ? ` -m ${JSON.stringify(message)}` : ' -m "<说明>"';

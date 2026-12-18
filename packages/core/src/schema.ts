@@ -1,7 +1,9 @@
+import { validateMediaStorageConfig } from "./storage/index.ts";
 import type {
   ChangeStage,
   ChangeState,
   ChangeStatus,
+  ChangeSubstage,
   SpikeState,
   SpikeStatus,
   TopicState,
@@ -9,12 +11,30 @@ import type {
   Urgency,
   WorkflowConfig,
 } from "./types.ts";
+import {
+  checkAllowedKeys,
+  isNonEmptyString,
+  isPlainObject,
+  isSafeRelativePath,
+  isValidHttpUrl,
+  isValidHttpUrlNoCredentials,
+} from "./validation.ts";
+
+export {
+  isNonEmptyString,
+  isSafeRelativePath,
+  isSafeRelativeTarget,
+  isValidHttpUrl,
+  isValidHttpUrlNoCredentials,
+  splitRelativeTarget,
+} from "./validation.ts";
 
 const KEBAB_ID_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 const ARCHIVE_DIR_RE = /^(\d{4}-\d{2}-\d{2})-([a-z0-9]+(?:-[a-z0-9]+)*)$/;
 const VALID_URGENCY = new Set<Urgency>(["urgent", "high", "normal", "low"]);
 const VALID_TOPIC_STATUS = new Set<TopicStatus>(["active", "archived", "cancelled"]);
 const VALID_CHANGE_STAGE = new Set<ChangeStage>(["discuss", "execute", "accept", "archive"]);
+const VALID_CHANGE_SUBSTAGE = new Set<ChangeSubstage>(["agent"]);
 const VALID_CHANGE_STATUS = new Set<ChangeStatus>(["active", "archived", "merged", "cancelled"]);
 const VALID_SPIKE_STATUS = new Set<SpikeStatus>(["active", "settled", "dropped"]);
 
@@ -37,20 +57,6 @@ export function formatBeijingDate(now: Date = new Date()): string {
   return `${y}-${m}-${d}`;
 }
 
-export function isValidHttpUrl(value: unknown): value is string {
-  if (typeof value !== "string" || !value.trim()) return false;
-  try {
-    const parsed = new URL(value);
-    return parsed.protocol === "http:" || parsed.protocol === "https:";
-  } catch {
-    return false;
-  }
-}
-
-export function isNonEmptyString(value: unknown): value is string {
-  return typeof value === "string" && value.trim().length > 0;
-}
-
 export function isValidBranchName(value: unknown): value is string {
   if (!isNonEmptyString(value)) return false;
   if (value.startsWith("-") || value.startsWith("/") || value.endsWith("/")) return false;
@@ -59,25 +65,6 @@ export function isValidBranchName(value: unknown): value is string {
   if (value.endsWith(".lock") || value.endsWith(".")) return false;
   return true;
 }
-
-export function isSafeRelativePath(value: unknown): value is string {
-  if (!isNonEmptyString(value)) return false;
-  if (value.startsWith("/") || value.includes("\\") || /^[a-zA-Z]:/.test(value)) return false;
-  const parts = value.split("/");
-  if (parts.some((p) => p === "" || p === "." || p === "..")) return false;
-  return true;
-}
-
-function isPlainObject(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-function checkAllowedKeys(obj: Record<string, unknown>, allowed: ReadonlySet<string>, errors: string[]): void {
-  for (const key of Object.keys(obj)) {
-    if (!allowed.has(key)) errors.push(`存在未定义字段 "${key}"`);
-  }
-}
-
 function checkStringArray(
   value: unknown,
   field: string,
@@ -107,6 +94,8 @@ const WORKFLOW_KEYS = new Set([
   "releaseBranch",
   "openfolioUrl",
   "specsPath",
+  "maxTrailSizeMb",
+  "mediaStorage",
   "documentRepo",
 ]);
 const DOC_REPO_KEYS = new Set(["repository", "branch"]);
@@ -128,6 +117,19 @@ export function validateWorkflow(value: unknown): string[] {
   }
   if (!isValidHttpUrl(value.openfolioUrl)) errors.push("openfolioUrl 必须为合法的 http/https 地址");
   if (!isSafeRelativePath(value.specsPath)) errors.push("specsPath 必须为合法的仓库相对路径");
+  if (value.maxTrailSizeMb !== undefined) {
+    if (
+      typeof value.maxTrailSizeMb !== "number" ||
+      !Number.isFinite(value.maxTrailSizeMb) ||
+      value.maxTrailSizeMb <= 0 ||
+      value.maxTrailSizeMb > 500
+    ) {
+      errors.push("maxTrailSizeMb 必须为 (0, 500] 范围内的有限正数");
+    }
+  }
+  if (value.mediaStorage !== undefined) {
+    errors.push(...validateMediaStorageConfig(value.mediaStorage));
+  }
 
   if (!isPlainObject(value.documentRepo)) {
     errors.push("documentRepo 必须为对象");
@@ -201,6 +203,7 @@ const CHANGE_KEYS = new Set([
   "dependsOn",
   "branch",
   "stage",
+  "substage",
   "status",
   "pr",
   "previousPrs",
@@ -239,6 +242,13 @@ export function validateChange(value: unknown): string[] {
   }
   if (typeof value.stage !== "string" || !VALID_CHANGE_STAGE.has(value.stage as ChangeStage)) {
     errors.push('stage 必须为 "discuss" | "execute" | "accept" | "archive"');
+  }
+  if (value.substage !== undefined) {
+    if (typeof value.substage !== "string" || !VALID_CHANGE_SUBSTAGE.has(value.substage as ChangeSubstage)) {
+      errors.push('substage 必须为 "agent"');
+    } else if (value.status !== "active") {
+      errors.push('仅 status 为 "active" 时允许设置 substage');
+    }
   }
   if (typeof value.status !== "string" || !VALID_CHANGE_STATUS.has(value.status as ChangeStatus)) {
     errors.push('status 必须为 "active" | "archived" | "merged" | "cancelled"');
