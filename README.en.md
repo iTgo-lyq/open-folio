@@ -136,8 +136,35 @@ This repository publishes **6 first-party engineering skills** covering the full
 OpenFolio is the companion read-only web workbench built directly over pushed Git repositories using shared bare caches and immutable snapshots (no external database, with multi-account encrypted token isolation):
 
 - **Specs Reader**: Browse long-lived capability specs, business contracts, and recorded pitfalls across connected repositories.
-- **Trails Tracker**: Follow active and archived Topics, Changes, and Spikes—including requirements, technical designs, white-box reviews, and rendered `acceptance.html` reports.
+- **Trails Tracker**: Follow active and archived Topics, Changes, and Spikes via grouped hierarchy or a 4-stage board—including requirements, technical designs, white-box reviews, and rendered `acceptance.html` reports.
+- **Anonymous Read-Only Sharing**: Generate cookie-free read-only share links and plain-text agent links for cross-team review and handoff.
 - **Prototypes Preview**: Automatically enabled when a doc repo defines `prototypes.json`, offering grouped overview grids, PC / iPad / Mobile viewports, and light/dark theme switching.
+
+#### Workbench Preview
+
+**Specs Reader** — Capability tree, clean long-form reading view, in-page outline, and linked Trails:
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="https://pub-cc623a99ce8e4606a3491cc2d4b4436c.r2.dev/open-folio/changes/2026-12-18-workbench-share-and-prototypes/assets/specs-reading-pc-dark.png" />
+  <source media="(prefers-color-scheme: light)" srcset="https://pub-cc623a99ce8e4606a3491cc2d4b4436c.r2.dev/open-folio/changes/2026-12-18-workbench-share-and-prototypes/assets/specs-reading-pc-light.png" />
+  <img alt="OpenFolio Specs Reader" src="https://pub-cc623a99ce8e4606a3491cc2d4b4436c.r2.dev/open-folio/changes/2026-12-18-workbench-share-and-prototypes/assets/specs-reading-pc-light.png" width="100%" />
+</picture>
+
+**Trails 4-Stage Board** — Track active Changes and linked PRs across Discuss, Execute, Accept, and Pending Merge:
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="https://pub-cc623a99ce8e4606a3491cc2d4b4436c.r2.dev/open-folio/topics/2026-12-16-openfolio-service/assets/readme-trails-board-pc-dark.png" />
+  <source media="(prefers-color-scheme: light)" srcset="https://pub-cc623a99ce8e4606a3491cc2d4b4436c.r2.dev/open-folio/topics/2026-12-16-openfolio-service/assets/readme-trails-board-pc-light.png" />
+  <img alt="OpenFolio Trails 4-Stage Board" src="https://pub-cc623a99ce8e4606a3491cc2d4b4436c.r2.dev/open-folio/topics/2026-12-16-openfolio-service/assets/readme-trails-board-pc-light.png" width="100%" />
+</picture>
+
+**Trail Overview & Anonymous Read-Only Share** — Stage progress, PR/Diff links, and complete process artifacts in one shareable view:
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="https://pub-cc623a99ce8e4606a3491cc2d4b4436c.r2.dev/open-folio/topics/2026-12-16-openfolio-service/assets/readme-shared-trail-page-pc-dark.png" />
+  <source media="(prefers-color-scheme: light)" srcset="https://pub-cc623a99ce8e4606a3491cc2d4b4436c.r2.dev/open-folio/topics/2026-12-16-openfolio-service/assets/readme-shared-trail-page-pc-light.png" />
+  <img alt="OpenFolio Trail Overview and Read-Only Share" src="https://pub-cc623a99ce8e4606a3491cc2d4b4436c.r2.dev/open-folio/topics/2026-12-16-openfolio-service/assets/readme-shared-trail-page-pc-light.png" width="100%" />
+</picture>
 
 ---
 
