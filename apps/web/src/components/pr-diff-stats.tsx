@@ -43,10 +43,10 @@ export function PrDiffStats({
   return (
     <span
       className={cn(
-        "inline-flex shrink-0 whitespace-nowrap",
+        "inline-flex shrink-0 whitespace-nowrap text-xs/none",
         variant === "detailed"
-          ? "items-baseline gap-2.5 text-xs/none"
-          : "items-center gap-1.5 text-[11px]/none",
+          ? "items-baseline gap-2.5"
+          : "items-center gap-1.5",
         className,
       )}
       title={label}
@@ -59,7 +59,7 @@ export function PrDiffStats({
           </span>
         ) : (
           <span className="inline-flex items-center gap-[3px] font-mono tabular-nums text-muted-foreground">
-            <Files className="size-[11px] shrink-0" aria-hidden="true" />
+            <Files className="size-3 shrink-0" aria-hidden="true" />
             <span className="[text-box:trim-both_cap_alphabetic]">
               {pr.changedFiles}
             </span>
