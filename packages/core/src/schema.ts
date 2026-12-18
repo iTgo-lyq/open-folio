@@ -22,8 +22,10 @@ import {
 export {
   isNonEmptyString,
   isSafeRelativePath,
+  isSafeRelativeTarget,
   isValidHttpUrl,
   isValidHttpUrlNoCredentials,
+  splitRelativeTarget,
 } from "./validation.ts";
 
 const KEBAB_ID_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
@@ -61,7 +63,6 @@ export function isValidBranchName(value: unknown): value is string {
   if (value.endsWith(".lock") || value.endsWith(".")) return false;
   return true;
 }
-
 function checkStringArray(
   value: unknown,
   field: string,

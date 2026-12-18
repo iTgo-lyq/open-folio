@@ -34,7 +34,7 @@ const GIT_TIMEOUT_MS = 120_000;
 export const hash = (s: string) => createHash("sha256").update(s).digest("hex");
 
 export const scanFingerprint = (limits: Limits) =>
-  hash(JSON.stringify(["spectrail-v2-scan-2", limits]));
+  hash(JSON.stringify(["spectrail-v2-scan-3", limits]));
 
 export const documentId = (
   source: "code" | "documents",

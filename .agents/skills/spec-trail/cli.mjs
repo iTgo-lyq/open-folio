@@ -49,7 +49,7 @@ function isValidHttpUrl(value) {
   }
 }
 function isValidHttpUrlNoCredentials(value) {
-  if (typeof value !== "string" || !value.trim() || value !== value.trim()) return false;
+  if (typeof value !== "string" || !value.trim() || value !== value.trim() || value.length > 2048) return false;
   try {
     const parsed = new URL(value);
     return (parsed.protocol === "http:" || parsed.protocol === "https:") && !parsed.username && !parsed.password;
@@ -60,9 +60,26 @@ function isValidHttpUrlNoCredentials(value) {
 function isSafeRelativePath(value) {
   if (!isNonEmptyString(value) || value !== value.trim()) return false;
   if (value.startsWith("/") || value.includes("\\") || /^[a-zA-Z]:/.test(value)) return false;
+  if (/[\u0000-\u001f\u007f]/.test(value)) return false;
   const parts = value.split("/");
   if (parts.some((p) => p === "" || p === "." || p === "..")) return false;
   return true;
+}
+function splitRelativeTarget(raw) {
+  const qIdx = raw.indexOf("?");
+  const hIdx = raw.indexOf("#");
+  let cut = -1;
+  if (qIdx >= 0 && hIdx >= 0) cut = Math.min(qIdx, hIdx);
+  else if (qIdx >= 0) cut = qIdx;
+  else if (hIdx >= 0) cut = hIdx;
+  if (cut < 0) return { filePath: raw, suffix: "" };
+  return { filePath: raw.slice(0, cut), suffix: raw.slice(cut) };
+}
+function isSafeRelativeTarget(value) {
+  if (!isNonEmptyString(value) || value !== value.trim() || value.length > 512) return false;
+  if (/[\u0000-\u001f\u007f]/.test(value)) return false;
+  const { filePath } = splitRelativeTarget(value);
+  return isSafeRelativePath(filePath);
 }
 function isPlainObject(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -762,6 +779,24 @@ var SOURCE_TRAIL_KEYS = /* @__PURE__ */ new Set(["kind", "id"]);
 var SOURCE_URL_KEYS = /* @__PURE__ */ new Set(["kind"]);
 var VIEWPORT_KEYS = ["pc", "ipad", "mobile"];
 var VIEWPORT_KEY_SET = new Set(VIEWPORT_KEYS);
+var THEME_KEYS = ["light", "dark"];
+var THEME_KEY_SET = new Set(THEME_KEYS);
+function validateSingleViewportTarget(target, isUrlSource, label, errors) {
+  if (isUrlSource) {
+    if (!isValidHttpUrlNoCredentials(target)) {
+      errors.push(`${label} 必须为合法且不含凭据的 http/https URL（≤ 2048 字符）`);
+    }
+  } else if (!isSafeRelativeTarget(target)) {
+    errors.push(`${label} 必须为安全的 Trail 相对文件路径（禁止 /、.. 与目录形式，可附带 ?query/#hash）`);
+  }
+}
+function viewportTargetEntries(target) {
+  if (typeof target === "string") return [{ raw: target }];
+  return [
+    { theme: "light", raw: target.light },
+    { theme: "dark", raw: target.dark }
+  ];
+}
 function isPlainObject2(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
@@ -869,12 +904,24 @@ function validatePrototypesConfig(value) {
           const target = item.viewports[vp];
           if (target === void 0) continue;
           configured++;
-          if (isUrlSource) {
-            if (!isValidHttpUrlNoCredentials(target)) {
-              errors.push(`${nodeLabel}: viewports.${vp} 必须为合法且不含凭据的 http/https URL`);
+          if (typeof target === "string") {
+            validateSingleViewportTarget(target, isUrlSource, `${nodeLabel}: viewports.${vp}`, errors);
+          } else if (isPlainObject2(target)) {
+            checkAllowedKeys2(target, THEME_KEY_SET, `${nodeLabel}.viewports.${vp}`, errors);
+            for (const theme of THEME_KEYS) {
+              if (target[theme] === void 0) {
+                errors.push(`${nodeLabel}: viewports.${vp}.${theme} 不能为空（明暗双链接须同时配置 light 与 dark）`);
+              } else {
+                validateSingleViewportTarget(
+                  target[theme],
+                  isUrlSource,
+                  `${nodeLabel}: viewports.${vp}.${theme}`,
+                  errors
+                );
+              }
             }
-          } else if (!isSafeRelativePath(target)) {
-            errors.push(`${nodeLabel}: viewports.${vp} 必须为安全的 Trail 相对文件路径（禁止 /、.. 与目录形式）`);
+          } else {
+            errors.push(`${nodeLabel}: viewports.${vp} 必须为字符串或 { light, dark } 对象`);
           }
         }
         if (configured === 0) {
@@ -974,24 +1021,28 @@ function validatePrototypesFiles(docDir, config, options) {
     }
     const physicalRelDir = mapPhysicalRelDir(resolved.relDir);
     for (const vp of VIEWPORT_KEYS) {
-      const vpPath = leaf.viewports[vp];
-      if (!vpPath) continue;
-      const absTarget = join3(docDir, physicalRelDir, vpPath);
-      if (!existsSync2(absTarget)) {
-        errors.push(`原型 "${leaf.id}"（${vp}）：目标文件不存在（\`${resolved.relDir}/${vpPath}\`）`);
-        continue;
-      }
-      let stat;
-      try {
-        stat = lstatSync(absTarget);
-      } catch {
-        errors.push(`原型 "${leaf.id}"（${vp}）：无法读取目标文件（\`${resolved.relDir}/${vpPath}\`）`);
-        continue;
-      }
-      if (stat.isSymbolicLink()) {
-        errors.push(`原型 "${leaf.id}"（${vp}）：禁止使用符号链接作为原型目标（\`${resolved.relDir}/${vpPath}\`）`);
-      } else if (!stat.isFile()) {
-        errors.push(`原型 "${leaf.id}"（${vp}）：必须指向具体文件，禁止指向目录（\`${resolved.relDir}/${vpPath}\`）`);
+      const vpTarget = leaf.viewports[vp];
+      if (!vpTarget) continue;
+      for (const entry of viewportTargetEntries(vpTarget)) {
+        const { filePath } = splitRelativeTarget(entry.raw);
+        const vpLabel = entry.theme ? `${vp}.${entry.theme}` : vp;
+        const absTarget = join3(docDir, physicalRelDir, filePath);
+        if (!existsSync2(absTarget)) {
+          errors.push(`原型 "${leaf.id}"（${vpLabel}）：目标文件不存在（\`${resolved.relDir}/${filePath}\`）`);
+          continue;
+        }
+        let stat;
+        try {
+          stat = lstatSync(absTarget);
+        } catch {
+          errors.push(`原型 "${leaf.id}"（${vpLabel}）：无法读取目标文件（\`${resolved.relDir}/${filePath}\`）`);
+          continue;
+        }
+        if (stat.isSymbolicLink()) {
+          errors.push(`原型 "${leaf.id}"（${vpLabel}）：禁止使用符号链接作为原型目标（\`${resolved.relDir}/${filePath}\`）`);
+        } else if (!stat.isFile()) {
+          errors.push(`原型 "${leaf.id}"（${vpLabel}）：必须指向具体文件，禁止指向目录（\`${resolved.relDir}/${filePath}\`）`);
+        }
       }
     }
   });
@@ -1081,7 +1132,11 @@ function collectPrototypeEntitySignatures(config) {
     const archiveParsed = parseArchiveDirName(leaf.source.id);
     const canonicalId = archiveParsed ? archiveParsed.id : leaf.source.id;
     const entityKey = `${leaf.source.kind}/${canonicalId}`;
-    const vpSig = VIEWPORT_KEYS.map((k) => `${k}=${leaf.viewports[k] ?? ""}`).join("&");
+    const vpSig = VIEWPORT_KEYS.map((k) => {
+      const v = leaf.viewports[k];
+      if (!v) return `${k}=`;
+      return `${k}=${typeof v === "string" ? JSON.stringify(v) : JSON.stringify({ light: v.light, dark: v.dark })}`;
+    }).join("&");
     const sig = `${leaf.id}|${leaf.type}|${leaf.source.id}|${vpSig}`;
     const list = byEntity.get(entityKey);
     if (list) list.push(sig);

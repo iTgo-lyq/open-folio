@@ -4,11 +4,13 @@ import {
   validBranchName,
   validSpecsPath,
 } from "../lib/collaboration.ts";
-import type {
-  ChangeState,
-  SpikeState,
-  TopicState,
-  WorkflowConfig,
+import {
+  splitRelativeTarget,
+  type ChangeState,
+  type PrototypeViewportTarget,
+  type SpikeState,
+  type TopicState,
+  type WorkflowConfig,
 } from "../lib/model.ts";
 
 const kebabId = z
@@ -132,7 +134,7 @@ export type RawPrototypeLeafNode = {
   description?: string;
   type: "image" | "html";
   source: RawPrototypeSource;
-  viewports: Partial<Record<RawPrototypeViewportKey, string>>;
+  viewports: Partial<Record<RawPrototypeViewportKey, PrototypeViewportTarget>>;
 };
 
 export type RawPrototypeNode = RawPrototypeGroupNode | RawPrototypeLeafNode;
@@ -160,11 +162,44 @@ function isSafeRelativeFilePath(value: string): boolean {
   return value.split("/").every((part) => part.length > 0 && part !== "." && part !== "..");
 }
 
+function isSafeRelativeFileTarget(value: string): boolean {
+  if (!value || value !== value.trim() || value.length > 512) return false;
+  if (/[\u0000-\u001f\u007f]/.test(value)) return false;
+  const { filePath } = splitRelativeTarget(value);
+  return isSafeRelativeFilePath(filePath);
+}
+
+const safeRelativeTarget = z
+  .string()
+  .min(1)
+  .max(512)
+  .refine(isSafeRelativeFileTarget);
+
+const rawTrailViewportTarget = z.union([
+  safeRelativeTarget,
+  z
+    .object({
+      light: safeRelativeTarget,
+      dark: safeRelativeTarget,
+    })
+    .strict(),
+]);
+
+const rawUrlViewportTarget = z.union([
+  httpUrl,
+  z
+    .object({
+      light: httpUrl,
+      dark: httpUrl,
+    })
+    .strict(),
+]);
+
 const rawViewportsTrailSchema = z
   .object({
-    pc: z.string().min(1).max(512).refine(isSafeRelativeFilePath).optional(),
-    ipad: z.string().min(1).max(512).refine(isSafeRelativeFilePath).optional(),
-    mobile: z.string().min(1).max(512).refine(isSafeRelativeFilePath).optional(),
+    pc: rawTrailViewportTarget.optional(),
+    ipad: rawTrailViewportTarget.optional(),
+    mobile: rawTrailViewportTarget.optional(),
   })
   .strict()
   .refine((v) => Boolean(v.pc || v.ipad || v.mobile), {
@@ -173,9 +208,9 @@ const rawViewportsTrailSchema = z
 
 const rawViewportsUrlSchema = z
   .object({
-    pc: httpUrl.optional(),
-    ipad: httpUrl.optional(),
-    mobile: httpUrl.optional(),
+    pc: rawUrlViewportTarget.optional(),
+    ipad: rawUrlViewportTarget.optional(),
+    mobile: rawUrlViewportTarget.optional(),
   })
   .strict()
   .refine((v) => Boolean(v.pc || v.ipad || v.mobile), {

@@ -1,14 +1,16 @@
 import "server-only";
-import type {
-  ChangeRecord,
-  Diagnostic,
-  DocumentRef,
-  IndexedPrototypeLeafNode,
-  IndexedPrototypeNode,
-  PrototypesIndex,
-  PrototypeViewportKey,
-  SpikeRecord,
-  TrailPrototypeRef,
+import {
+  splitRelativeTarget,
+  type ChangeRecord,
+  type Diagnostic,
+  type DocumentRef,
+  type IndexedPrototypeLeafNode,
+  type IndexedPrototypeNode,
+  type PrototypesIndex,
+  type PrototypeViewportError,
+  type PrototypeViewportKey,
+  type SpikeRecord,
+  type TrailPrototypeRef,
 } from "../lib/model.ts";
 import { parsePrototypesV2, type RawPrototypeNode } from "./schema.ts";
 
@@ -176,19 +178,41 @@ export function indexPrototypes(input: {
         });
         trailPrototypes[rec.key] = list;
 
-        const vpErrors: Partial<Record<PrototypeViewportKey, string>> = {};
+        const vpErrors: Partial<Record<PrototypeViewportKey, PrototypeViewportError>> = {};
         for (const vp of configuredVps) {
-          const vpPath = raw.viewports[vp]!;
-          const fullDocPath = `${rec.relDir}/${vpPath}`;
-          if (!input.allDocBlobPaths.has(fullDocPath)) {
-            const msg = `目标文件不存在（${fullDocPath}）。`;
-            vpErrors[vp] = msg;
-            diagnostics.push({
-              code: "PROTOTYPE_FILE_MISSING",
-              severity: "warning",
-              path: fullDocPath,
-              message: `原型 "${raw.id}"（${vp}）：${msg}`,
-            });
+          const vpTarget = raw.viewports[vp]!;
+          if (typeof vpTarget === "string") {
+            const { filePath } = splitRelativeTarget(vpTarget);
+            const fullDocPath = `${rec.relDir}/${filePath}`;
+            if (!input.allDocBlobPaths.has(fullDocPath)) {
+              const msg = `目标文件不存在（${fullDocPath}）。`;
+              vpErrors[vp] = msg;
+              diagnostics.push({
+                code: "PROTOTYPE_FILE_MISSING",
+                severity: "warning",
+                path: fullDocPath,
+                message: `原型 "${raw.id}"（${vp}）：${msg}`,
+              });
+            }
+          } else {
+            const themedErr: { light?: string; dark?: string } = {};
+            for (const theme of ["light", "dark"] as const) {
+              const { filePath } = splitRelativeTarget(vpTarget[theme]);
+              const fullDocPath = `${rec.relDir}/${filePath}`;
+              if (!input.allDocBlobPaths.has(fullDocPath)) {
+                const msg = `目标文件不存在（${fullDocPath}）。`;
+                themedErr[theme] = msg;
+                diagnostics.push({
+                  code: "PROTOTYPE_FILE_MISSING",
+                  severity: "warning",
+                  path: fullDocPath,
+                  message: `原型 "${raw.id}"（${vp}.${theme}）：${msg}`,
+                });
+              }
+            }
+            if (themedErr.light || themedErr.dark) {
+              vpErrors[vp] = themedErr;
+            }
           }
         }
         if (Object.keys(vpErrors).length > 0) {

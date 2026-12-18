@@ -3,10 +3,11 @@ import { join } from "node:path";
 import { SpecTrailError } from "./errors.ts";
 import {
   isNonEmptyString,
-  isSafeRelativePath,
+  isSafeRelativeTarget,
   isValidHttpUrlNoCredentials,
   isValidId,
   parseArchiveDirName,
+  splitRelativeTarget,
 } from "./schema.ts";
 import type {
   PrototypeGroupNode,
@@ -14,6 +15,7 @@ import type {
   PrototypeNode,
   PrototypesConfig,
   PrototypeViewportKey,
+  PrototypeViewportTarget,
 } from "./types.ts";
 
 export const PROTOTYPES_FILENAME = "prototypes.json";
@@ -28,6 +30,33 @@ const SOURCE_TRAIL_KEYS = new Set(["kind", "id"]);
 const SOURCE_URL_KEYS = new Set(["kind"]);
 const VIEWPORT_KEYS: readonly PrototypeViewportKey[] = ["pc", "ipad", "mobile"];
 const VIEWPORT_KEY_SET = new Set<string>(VIEWPORT_KEYS);
+const THEME_KEYS = ["light", "dark"] as const;
+const THEME_KEY_SET = new Set<string>(THEME_KEYS);
+
+function validateSingleViewportTarget(
+  target: unknown,
+  isUrlSource: boolean,
+  label: string,
+  errors: string[],
+): void {
+  if (isUrlSource) {
+    if (!isValidHttpUrlNoCredentials(target)) {
+      errors.push(`${label} 必须为合法且不含凭据的 http/https URL（≤ 2048 字符）`);
+    }
+  } else if (!isSafeRelativeTarget(target)) {
+    errors.push(`${label} 必须为安全的 Trail 相对文件路径（禁止 /、.. 与目录形式，可附带 ?query/#hash）`);
+  }
+}
+
+function viewportTargetEntries(
+  target: PrototypeViewportTarget,
+): Array<{ theme?: "light" | "dark"; raw: string }> {
+  if (typeof target === "string") return [{ raw: target }];
+  return [
+    { theme: "light", raw: target.light },
+    { theme: "dark", raw: target.dark },
+  ];
+}
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -155,12 +184,24 @@ export function validatePrototypesConfig(value: unknown): string[] {
           const target = item.viewports[vp];
           if (target === undefined) continue;
           configured++;
-          if (isUrlSource) {
-            if (!isValidHttpUrlNoCredentials(target)) {
-              errors.push(`${nodeLabel}: viewports.${vp} 必须为合法且不含凭据的 http/https URL`);
+          if (typeof target === "string") {
+            validateSingleViewportTarget(target, isUrlSource, `${nodeLabel}: viewports.${vp}`, errors);
+          } else if (isPlainObject(target)) {
+            checkAllowedKeys(target, THEME_KEY_SET, `${nodeLabel}.viewports.${vp}`, errors);
+            for (const theme of THEME_KEYS) {
+              if (target[theme] === undefined) {
+                errors.push(`${nodeLabel}: viewports.${vp}.${theme} 不能为空（明暗双链接须同时配置 light 与 dark）`);
+              } else {
+                validateSingleViewportTarget(
+                  target[theme],
+                  isUrlSource,
+                  `${nodeLabel}: viewports.${vp}.${theme}`,
+                  errors,
+                );
+              }
             }
-          } else if (!isSafeRelativePath(target)) {
-            errors.push(`${nodeLabel}: viewports.${vp} 必须为安全的 Trail 相对文件路径（禁止 /、.. 与目录形式）`);
+          } else {
+            errors.push(`${nodeLabel}: viewports.${vp} 必须为字符串或 { light, dark } 对象`);
           }
         }
         if (configured === 0) {
@@ -286,24 +327,28 @@ export function validatePrototypesFiles(
     }
     const physicalRelDir = mapPhysicalRelDir(resolved.relDir);
     for (const vp of VIEWPORT_KEYS) {
-      const vpPath = leaf.viewports[vp];
-      if (!vpPath) continue;
-      const absTarget = join(docDir, physicalRelDir, vpPath);
-      if (!existsSync(absTarget)) {
-        errors.push(`原型 "${leaf.id}"（${vp}）：目标文件不存在（\`${resolved.relDir}/${vpPath}\`）`);
-        continue;
-      }
-      let stat;
-      try {
-        stat = lstatSync(absTarget);
-      } catch {
-        errors.push(`原型 "${leaf.id}"（${vp}）：无法读取目标文件（\`${resolved.relDir}/${vpPath}\`）`);
-        continue;
-      }
-      if (stat.isSymbolicLink()) {
-        errors.push(`原型 "${leaf.id}"（${vp}）：禁止使用符号链接作为原型目标（\`${resolved.relDir}/${vpPath}\`）`);
-      } else if (!stat.isFile()) {
-        errors.push(`原型 "${leaf.id}"（${vp}）：必须指向具体文件，禁止指向目录（\`${resolved.relDir}/${vpPath}\`）`);
+      const vpTarget = leaf.viewports[vp];
+      if (!vpTarget) continue;
+      for (const entry of viewportTargetEntries(vpTarget)) {
+        const { filePath } = splitRelativeTarget(entry.raw);
+        const vpLabel = entry.theme ? `${vp}.${entry.theme}` : vp;
+        const absTarget = join(docDir, physicalRelDir, filePath);
+        if (!existsSync(absTarget)) {
+          errors.push(`原型 "${leaf.id}"（${vpLabel}）：目标文件不存在（\`${resolved.relDir}/${filePath}\`）`);
+          continue;
+        }
+        let stat;
+        try {
+          stat = lstatSync(absTarget);
+        } catch {
+          errors.push(`原型 "${leaf.id}"（${vpLabel}）：无法读取目标文件（\`${resolved.relDir}/${filePath}\`）`);
+          continue;
+        }
+        if (stat.isSymbolicLink()) {
+          errors.push(`原型 "${leaf.id}"（${vpLabel}）：禁止使用符号链接作为原型目标（\`${resolved.relDir}/${filePath}\`）`);
+        } else if (!stat.isFile()) {
+          errors.push(`原型 "${leaf.id}"（${vpLabel}）：必须指向具体文件，禁止指向目录（\`${resolved.relDir}/${filePath}\`）`);
+        }
       }
     }
   });
@@ -430,7 +475,11 @@ export function collectPrototypeEntitySignatures(config: PrototypesConfig): Map<
     const archiveParsed = parseArchiveDirName(leaf.source.id);
     const canonicalId = archiveParsed ? archiveParsed.id : leaf.source.id;
     const entityKey = `${leaf.source.kind}/${canonicalId}`;
-    const vpSig = VIEWPORT_KEYS.map((k) => `${k}=${leaf.viewports[k] ?? ""}`).join("&");
+    const vpSig = VIEWPORT_KEYS.map((k) => {
+      const v = leaf.viewports[k];
+      if (!v) return `${k}=`;
+      return `${k}=${typeof v === "string" ? JSON.stringify(v) : JSON.stringify({ light: v.light, dark: v.dark })}`;
+    }).join("&");
     const sig = `${leaf.id}|${leaf.type}|${leaf.source.id}|${vpSig}`;
     const list = byEntity.get(entityKey);
     if (list) list.push(sig);

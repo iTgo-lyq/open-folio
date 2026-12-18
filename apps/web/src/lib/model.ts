@@ -262,6 +262,20 @@ export type TrailRecord = TopicRecord | ChangeRecord | SpikeRecord;
 
 export type PrototypeViewportKey = "pc" | "ipad" | "mobile";
 
+export type PrototypeThemeTarget = {
+  light: string;
+  dark: string;
+};
+
+export type PrototypeViewportTarget = string | PrototypeThemeTarget;
+
+export type PrototypeViewportError =
+  | string
+  | {
+      light?: string;
+      dark?: string;
+    };
+
 export type PrototypeSource =
   | { kind: "change"; id: string }
   | { kind: "spike"; id: string }
@@ -282,14 +296,44 @@ export type IndexedPrototypeLeafNode = {
   description?: string;
   type: "image" | "html";
   source: PrototypeSource;
-  viewports: Partial<Record<PrototypeViewportKey, string>>;
+  viewports: Partial<Record<PrototypeViewportKey, PrototypeViewportTarget>>;
   trailKey?: string;
   trailRelDir?: string;
   trailTitle?: string;
   trailArchived?: boolean;
   sourceError?: string;
-  viewportErrors?: Partial<Record<PrototypeViewportKey, string>>;
+  viewportErrors?: Partial<Record<PrototypeViewportKey, PrototypeViewportError>>;
 };
+
+export function splitRelativeTarget(raw: string): {
+  filePath: string;
+  suffix: string;
+} {
+  const qIdx = raw.indexOf("?");
+  const hIdx = raw.indexOf("#");
+  let cut = -1;
+  if (qIdx >= 0 && hIdx >= 0) cut = Math.min(qIdx, hIdx);
+  else if (qIdx >= 0) cut = qIdx;
+  else if (hIdx >= 0) cut = hIdx;
+  if (cut < 0) return { filePath: raw, suffix: "" };
+  return { filePath: raw.slice(0, cut), suffix: raw.slice(cut) };
+}
+
+export function resolvePrototypeTarget(
+  target: PrototypeViewportTarget | undefined,
+  theme: "light" | "dark",
+): string | undefined {
+  if (!target) return undefined;
+  return typeof target === "string" ? target : target[theme];
+}
+
+export function resolvePrototypeViewportError(
+  error: PrototypeViewportError | undefined,
+  theme: "light" | "dark",
+): string | undefined {
+  if (!error) return undefined;
+  return typeof error === "string" ? error : error[theme];
+}
 
 export type IndexedPrototypeNode =
   | IndexedPrototypeGroupNode

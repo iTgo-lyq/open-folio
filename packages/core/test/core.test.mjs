@@ -6,6 +6,7 @@ import test from "node:test";
 import {
   PlatformRegistry,
   checkTrailSizeLimit,
+  collectPrototypeEntitySignatures,
   detectWaitGraphCycle,
   formatBeijingDate,
   stripGitEnv,
@@ -280,20 +281,87 @@ test("prototypes.json schema, file validation, and workflow maxTrailSizeMb enfor
             title: "默认态",
             type: "html",
             source: { kind: "change", id: "pay-flow" },
-            viewports: { pc: "proto/index.html", mobile: "proto/index.html" },
+            viewports: {
+              pc: { light: "proto/index.html?theme=light", dark: "proto/index.html?theme=dark" },
+              mobile: "proto/index.html#mobile",
+            },
           },
           {
             id: "checkout-external",
             title: "外链参考",
             type: "image",
             source: { kind: "url" },
-            viewports: { pc: "https://example.com/mock.png" },
+            viewports: {
+              pc: {
+                light: "https://example.com/mock-light.png",
+                dark: "https://example.com/mock-dark.png",
+              },
+            },
           },
         ],
       },
     ],
   };
   assert.deepEqual(validatePrototypesConfig(validCfg), []);
+
+  // Rejects incomplete theme objects, extra keys, and unsafe query targets
+  const themeIssues = validatePrototypesConfig({
+    schemaVersion: 2,
+    nodes: [
+      {
+        id: "half-theme",
+        title: "缺暗色",
+        type: "html",
+        source: { kind: "change", id: "pay-flow" },
+        viewports: { pc: { light: "proto/index.html" } },
+      },
+      {
+        id: "extra-theme",
+        title: "多余键",
+        type: "image",
+        source: { kind: "url" },
+        viewports: {
+          pc: {
+            light: "https://example.com/a.png",
+            dark: "https://example.com/b.png",
+            system: "https://example.com/c.png",
+          },
+        },
+      },
+      {
+        id: "bad-query-target",
+        title: "非法穿越带参数",
+        type: "html",
+        source: { kind: "change", id: "pay-flow" },
+        viewports: { pc: { light: "../escape.html?theme=light", dark: "proto/index.html?theme=dark" } },
+      },
+    ],
+  });
+  assert.ok(themeIssues.some((e) => e.includes("viewports.pc.dark")));
+  assert.ok(themeIssues.some((e) => e.includes('未定义字段 "system"')));
+  assert.ok(themeIssues.some((e) => e.includes("viewports.pc.light")));
+
+  // Dirty-edge signatures reflect single-theme light/dark edits
+  const sigBefore = collectPrototypeEntitySignatures(validCfg).get("change/pay-flow");
+  const sigAfter = collectPrototypeEntitySignatures({
+    ...validCfg,
+    nodes: [
+      {
+        ...validCfg.nodes[0],
+        children: [
+          {
+            ...validCfg.nodes[0].children[0],
+            viewports: {
+              pc: { light: "proto/index.html?theme=light", dark: "proto/index.html?theme=dark-v2" },
+              mobile: "proto/index.html#mobile",
+            },
+          },
+          validCfg.nodes[0].children[1],
+        ],
+      },
+    ],
+  }).get("change/pay-flow");
+  assert.notDeepEqual(sigBefore, sigAfter);
 
   // Rejects duplicate IDs, mixed group/leaf, traversal path, credentialed URL
   const invalidIssues = validatePrototypesConfig({

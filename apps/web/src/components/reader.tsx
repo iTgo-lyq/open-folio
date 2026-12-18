@@ -103,7 +103,7 @@ export function Reader({
   anchor?: string;
   onAnchor: (id: string) => void;
   ready?: boolean;
-  layout?: "prose" | "wide" | "canvas";
+  layout?: "prose" | "wide" | "canvas" | "bleed";
   readingControls?: boolean;
   children: ReactNode;
 }) {
@@ -465,7 +465,7 @@ export function Reader({
         data-wide={resolvedLayout !== "prose" || undefined}
         data-layout={resolvedLayout}
         className={cn(
-          "grid min-h-0 min-w-0 flex-1 text-foreground",
+          "grid min-h-0 min-w-0 flex-1 grid-rows-[minmax(0,1fr)] text-foreground",
           "[--pane-width:236px] [--toc-width:208px]",
           hidePane && "[--pane-width:0px]",
           hideToc && "[--toc-width:0px]",
@@ -512,19 +512,28 @@ export function Reader({
           ref={scroll}
           role="region"
           aria-label="阅读正文"
-          className="col-start-2 row-start-1 min-w-0 overflow-auto overscroll-contain pt-[var(--bar-h)] [scroll-padding-top:calc(var(--bar-h)+24px)]"
+          className={cn(
+            "col-start-2 row-start-1 min-h-0 min-w-0 pt-[var(--bar-h)]",
+            resolvedLayout === "bleed"
+              ? "relative flex flex-col overflow-hidden"
+              : "overflow-auto overscroll-contain [scroll-padding-top:calc(var(--bar-h)+24px)]",
+          )}
         >
           <article
             ref={article}
             tabIndex={-1}
             className={cn(
               "outline-none",
-              resolvedLayout === "canvas"
-                ? "w-full max-w-none px-6 pt-5 pb-12 max-[760px]:px-4 max-[760px]:pb-[calc(100px+env(safe-area-inset-bottom))]"
-                : cn(
-                    "mx-auto px-12 pt-6.5 pb-30 max-[1279px]:px-9 max-[760px]:px-5 max-[760px]:pt-5.5 max-[760px]:pb-[calc(110px+env(safe-area-inset-bottom))] max-[360px]:px-4",
-                    resolvedLayout === "wide" ? "max-w-[1040px]" : "max-w-[740px]",
-                  ),
+              resolvedLayout === "bleed"
+                ? "relative flex min-h-0 w-full flex-1 flex-col"
+                : resolvedLayout === "canvas"
+                  ? "w-full max-w-none px-6 pt-5 pb-12 max-[760px]:px-4 max-[760px]:pb-[calc(100px+env(safe-area-inset-bottom))]"
+                  : cn(
+                      "mx-auto px-12 pt-6.5 pb-30 max-[1279px]:px-9 max-[760px]:px-5 max-[760px]:pt-5.5 max-[760px]:pb-[calc(110px+env(safe-area-inset-bottom))] max-[360px]:px-4",
+                      resolvedLayout === "wide"
+                        ? "max-w-[1280px] min-[1720px]:max-w-[1440px]"
+                        : "max-w-[820px] min-[1440px]:max-w-[920px] min-[1720px]:max-w-[1080px]",
+                    ),
             )}
           >
             {children}
