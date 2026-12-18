@@ -72,7 +72,7 @@ Change 归档、更新代码仓 Specs（`<specsPath>/`）或处理归档后 PR �
 不手工猜文档仓路径、不直接手改状态 JSON：
 
 - **开场与查现状**：接到任务、切换会话或核对状态先跑 `cli status`，再按其提示查阅业务仓 Specs 与对应 Trail 目录；除 `version`、`--help`、`plugin`、`media` 与纯离线门禁外，命令执行前均自动同步远端文档仓（离线/认证失败时 `status` 降级提示、写命令中止），若提示同步冲突或当前目标 Trail 在远端有修改（写命令将直接阻断）须先查阅处理后再继续。若 `cli status` 提示本机插件未配置或上游版本超前，须先向用户确认（绝不自动探测宿主）再按意愿执行 `cli plugin install|disable|ignore-upstream`。
-- **状态、媒体与高频同步**：创建 Draft PR 或 Topic 批次 PR 后立即 `register-pr`；讨论定稿、阶段推进、登记 PR、归档后及时 `cli doc publish` 发布检查点。当 `workflow.json` 配置了 `mediaStorage` 时，图片/视频/音频等二进制素材统一通过 `cli media upload <file...> --rm` 上传并替换文档外链，避免文档仓膨胀；若本地凭据缺失，**须先向用户确认**（补齐 `.env` 或经明确同意后再用 `doc publish --allow-media`，严禁擅自跳过）。
+- **状态与高频同步**：创建 Draft PR 或 Topic 批次 PR 后立即 `register-pr`；讨论定稿、阶段推进、登记 PR、归档后及时 `cli doc publish` 发布检查点。
 
 顶层 `cli --help` 输出如下（子命令详细参数用 `cli <command> [subcommand] --help` 查看）：
 
