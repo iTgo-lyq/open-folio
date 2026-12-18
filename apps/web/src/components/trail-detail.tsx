@@ -170,7 +170,7 @@ function PullRequestCard({
             </code>
           </span>
         )}
-        <PrDiffStats pr={pr} showFiles className="gap-2.5 text-xs" />
+        <PrDiffStats pr={pr} variant="detailed" />
         {pr.mergedAt && (
           <span>
             合入于{" "}
