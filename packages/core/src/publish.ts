@@ -1,4 +1,5 @@
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { existsSync, lstatSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { SpecTrailError } from "./errors.ts";
 import {
@@ -11,6 +12,7 @@ import {
   runGit,
 } from "./git.ts";
 import { withDocLock } from "./lock.ts";
+import { isManagedMediaPath } from "./media.ts";
 import {
   DEFAULT_MAX_TRAIL_SIZE_MB,
   PROTOTYPES_FILENAME,
@@ -21,6 +23,7 @@ import {
 } from "./prototypes.ts";
 import { parseArchiveDirName, validateChange, validateSpike, validateTopic } from "./schema.ts";
 import { assertNoRelatedDirtyScopes, docPathToScope, scopeMatchesPath, type DocScope } from "./scope.ts";
+import type { MediaCredentialStatus } from "./storage/types.ts";
 import { DOCS_REL_DIR, moveDir, writeJsonClean } from "./store.ts";
 import { assertDocCheckoutHealthy } from "./sync.ts";
 import type { ChangeState, PrototypesConfig } from "./types.ts";
@@ -246,6 +249,148 @@ function rebaseOntoRemote(
   assertTrailSizesWithinLimit(docDir, touched, maxTrailSizeMb);
 }
 
+export interface PublishMediaGateOptions {
+  provider: string;
+  credentials: MediaCredentialStatus;
+}
+
+function computeGitBlobSha1(bytes: Buffer): string {
+  return createHash("sha1").update(`blob ${bytes.length}\0`).update(bytes).digest("hex");
+}
+
+function collectDeletedHeadBlobShas(docDir: string, matchedPaths: readonly string[]): Set<string> {
+  const deletedPaths = matchedPaths.filter((relPath) => !existsSync(join(docDir, relPath)));
+  const shas = new Set<string>();
+  if (deletedPaths.length === 0) return shas;
+
+  const hasHead = runGit(docDir, ["rev-parse", "--verify", "--quiet", "HEAD^{commit}"], { allowNonZero: true }).status === 0;
+  if (!hasHead) return shas;
+
+  const res = runGit(docDir, ["ls-tree", "-z", "HEAD", "--", ...deletedPaths], { allowNonZero: true });
+  if (res.status !== 0 || !res.stdout) return shas;
+
+  for (const entry of res.stdout.split("\0")) {
+    if (!entry) continue;
+    const tabIdx = entry.indexOf("\t");
+    if (tabIdx <= 0) continue;
+    const meta = entry.slice(0, tabIdx).split(/\s+/);
+    if (meta[1] === "blob" && meta[2]) {
+      shas.add(meta[2]);
+    }
+  }
+  return shas;
+}
+
+function findBlockedDirtyMedia(
+  docDir: string,
+  matchedPaths: readonly string[],
+): Array<{ relPath: string; bytes: number }> {
+  const candidates: Array<{ relPath: string; absPath: string }> = [];
+  for (const relPath of matchedPaths) {
+    if (!isManagedMediaPath(relPath)) continue;
+    const absPath = join(docDir, relPath);
+    if (!existsSync(absPath)) continue;
+    try {
+      if (!lstatSync(absPath).isFile()) continue;
+    } catch {
+      continue;
+    }
+    candidates.push({ relPath, absPath });
+  }
+  if (candidates.length === 0) return [];
+
+  const deletedBlobShas = collectDeletedHeadBlobShas(docDir, matchedPaths);
+  const blocked: Array<{ relPath: string; bytes: number }> = [];
+  for (const c of candidates) {
+    const bytes = readFileSync(c.absPath);
+    if (deletedBlobShas.size > 0 && deletedBlobShas.has(computeGitBlobSha1(bytes))) {
+      continue;
+    }
+    blocked.push({ relPath: c.relPath, bytes: bytes.length });
+  }
+  return blocked;
+}
+
+function findBlockedUnpushedMedia(docDir: string, docBranch: string): string[] {
+  const hasHead = runGit(docDir, ["rev-parse", "--verify", "--quiet", "HEAD^{commit}"], { allowNonZero: true }).status === 0;
+  if (!hasHead) return [];
+
+  const remoteRef = `refs/remotes/origin/${docBranch}`;
+  const hasRemote = runGit(docDir, ["rev-parse", "--verify", "--quiet", `${remoteRef}^{commit}`], {
+    allowNonZero: true,
+  }).status === 0;
+
+  let res;
+  if (hasRemote) {
+    if (getAheadBehind(docDir, "HEAD", remoteRef, true).ahead <= 0) return [];
+    // Use three-dot merge-base diff so remote deletions/modifications on a diverged branch
+    // are never misattributed to local HEAD before auto-rebase runs.
+    res = runGit(docDir, ["diff", "--name-only", "-M", "--diff-filter=AM", "-z", `${remoteRef}...HEAD`], {
+      allowNonZero: true,
+    });
+  } else {
+    res = runGit(docDir, ["ls-tree", "-r", "--name-only", "-z", "HEAD"], { allowNonZero: true });
+  }
+  if (res.status !== 0 || !res.stdout) return [];
+  return res.stdout
+    .split("\0")
+    .filter((p) => p.length > 0 && isManagedMediaPath(p));
+}
+
+function shellQuoteArg(arg: string): string {
+  if (/^[A-Za-z0-9_./:@-]+$/.test(arg)) return arg;
+  return `'${arg.replace(/'/g, "'\\''")}'`;
+}
+
+function assertMediaGatePassed(
+  docDir: string,
+  docBranch: string,
+  matchedPaths: readonly string[],
+  mediaGate: PublishMediaGateOptions,
+): void {
+  const dirtyBlocked = findBlockedDirtyMedia(docDir, matchedPaths);
+  const unpushedBlocked = findBlockedUnpushedMedia(docDir, docBranch);
+  if (dirtyBlocked.length === 0 && unpushedBlocked.length === 0) return;
+
+  const lines: string[] = ["检测到待发布范围包含二进制媒体静态资源，已阻止发布以防文档仓膨胀："];
+  if (dirtyBlocked.length > 0) {
+    lines.push("待提交媒体文件：");
+    for (const f of dirtyBlocked) {
+      lines.push(`  - ${DOCS_REL_DIR}/${f.relPath}（${formatByteSize(f.bytes)}）`);
+    }
+  }
+  if (unpushedBlocked.length > 0) {
+    lines.push("未推送本地提交中包含的媒体文件：");
+    for (const relPath of unpushedBlocked) {
+      lines.push(`  - ${DOCS_REL_DIR}/${relPath}`);
+    }
+    lines.push("提示：未推送提交已携带上述二进制对象，请修改/回退对应提交后再推送，或在确认后显式加 `--allow-media`。");
+  }
+
+  let nextCommand: string | undefined;
+  if (dirtyBlocked.length > 0) {
+    const uploadArgs = dirtyBlocked.map((f) => shellQuoteArg(`${DOCS_REL_DIR}/${f.relPath}`)).join(" ");
+    nextCommand = `cli media upload ${uploadArgs} --rm`;
+    lines.push(`建议操作：先执行 \`${nextCommand}\` 上传至对象存储，再将文档中的相对引用替换为返回的公开 URL。`);
+  }
+
+  if (!mediaGate.credentials.configured) {
+    lines.push("");
+    lines.push(
+      mediaGate.credentials.hint ??
+        `对象存储（${mediaGate.provider}）本地凭据未就绪，请先向用户确认主工作区 \`${mediaGate.credentials.primaryEnvPath}\` 配置；严禁 Agent 未经用户确认擅自加 \`--allow-media\` 跳过检查。`,
+    );
+  } else {
+    lines.push("如确有必要直接提交进文档仓，可显式追加 `--allow-media` 强制跳过本次检查。");
+  }
+
+  throw new SpecTrailError({
+    code: "GATE_FAILED",
+    message: lines.join("\n"),
+    nextCommand: mediaGate.credentials.configured ? nextCommand : undefined,
+  });
+}
+
 export interface PublishDocOptions {
   docDir: string;
   docBranch: string;
@@ -255,6 +400,8 @@ export interface PublishDocOptions {
   /** Exact relative directory prefixes (e.g., `["changes/foo", "archive/changes/2026-12-16-foo"]`) for archive/unarchive. */
   explicitPathPrefixes?: string[];
   maxTrailSizeMb?: number;
+  mediaGate?: PublishMediaGateOptions;
+  allowMedia?: boolean;
 }
 
 export interface PublishDocResult {
@@ -276,6 +423,8 @@ export async function publishDocScopes(options: PublishDocOptions): Promise<Publ
     message,
     explicitPathPrefixes,
     maxTrailSizeMb = DEFAULT_MAX_TRAIL_SIZE_MB,
+    mediaGate,
+    allowMedia = false,
   } = options;
 
   return withDocLock(docDir, () => {
@@ -289,6 +438,10 @@ export async function publishDocScopes(options: PublishDocOptions): Promise<Publ
     const matchedPaths = dirtyPaths.filter(isMatched);
 
     assertNoRelatedDirtyScopes(docDir, scopes, message, explicitPathPrefixes);
+
+    if (mediaGate && !allowMedia) {
+      assertMediaGatePassed(docDir, docBranch, matchedPaths, mediaGate);
+    }
 
     let committed = false;
     let fileCount = 0;

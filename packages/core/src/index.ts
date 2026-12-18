@@ -1,5 +1,6 @@
 export * from "./types.ts";
 export * from "./errors.ts";
+export * from "./validation.ts";
 export * from "./schema.ts";
 export * from "./prototypes.ts";
 export * from "./git.ts";
@@ -8,6 +9,8 @@ export * from "./store.ts";
 export * from "./scope.ts";
 export * from "./sync.ts";
 export * from "./publish.ts";
+export * from "./media.ts";
+export * from "./storage/index.ts";
 export * from "./user-config.ts";
 export * from "./plugin-install.ts";
 export * from "./platform/types.ts";

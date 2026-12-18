@@ -72,7 +72,7 @@ archive/                       # YYYY-MM-DD 统一使用北京时间（UTC+8）�
 ## 3. 核心 JSON Schema（`schemaVersion: 2`）
 
 完整 JSON 示例与字段说明见 [config-demos.md](./config-demos.md)。关键设计原则：
-- `workflow.json`：`openfolioUrl` 与 `specsPath` 为必填项，可选 `maxTrailSizeMb`（`(0, 500]`，默认 `20` MB，单 Trail 发布体积上限）；独立文档仓固定检出到 `.spectrail/docs`（仅支持独立文档仓模式）。
+- `workflow.json`：`openfolioUrl` 与 `specsPath` 为必填项，可选 `maxTrailSizeMb`（`(0, 500]`，默认 `20` MB，单 Trail 发布体积上限）与可选 `mediaStorage`（对象存储配置，通用层仅约束非空 `provider`，其余字段交由具体存储实现校验；内置 `r2` 支持 `bucket`、`publicBaseUrl` 与可选 `prefix`/`endpoint`，主工作区 `.env` 仅需 `R2_ACCOUNT_ID`/`R2_ACCESS_KEY_ID`/`R2_SECRET_ACCESS_KEY` 3 项，Web 端 `workflowV2Schema` 透传放行）；独立文档仓固定检出到 `.spectrail/docs`（仅支持独立文档仓模式）。
 - `prototypes.json`（文档仓根目录可选）：统一递归 `nodes` 树（深度 ≤ 16、总数 ≤ 500、全树 `id` 唯一），节点严格互斥为分组（`children`）或叶子（`type: "image" | "html"`、`source: { kind: "change" | "spike", id } | { kind: "url" }`、`viewports: { pc?, ipad?, mobile? }` 至少一项）；非外链路径必须指向 Trail 内具体普通文件（禁目录、禁符号链接、禁 `..`），外链禁止嵌入凭据。
 - `change.json` 仅保留标识、层级/依赖/关联 Spike 关系、分支、阶段、4 态 `status`（`active` / `archived` / `merged` / `cancelled`）、`pr` URL 及可选 `previousPrs`/`types`/`urgency`/`cancelReason`；不存 `archive` 嵌套对象（无需 `codeCommit`/`path`）、时间戳、`tasks`、`specs`、`review`/`acceptance`。
 - `topic.json`：`branch` 可选（默认省略，沿用 `integrationBranch`；启用 `--branch` 时为 `topic/<id>`），`prs` 仅在启用独立分支时存批次 PR URL 字符串数组，不存时间戳。
@@ -85,11 +85,11 @@ archive/                       # YYYY-MM-DD 统一使用北京时间（UTC+8）�
 
 ## 5. CLI 命令面与契约
 
-详细输入输出规范见 [cli-io.zh.md](./cli-io.zh.md)，全部顶层与子命令 `--help` 契约见 [cli-help.zh.md](./cli-help.zh.md)，配套多宿主任务选择插件契约见 [plugin/spec.md](./plugin/spec.md)。调用入口：`node .agents/skills/spec-trail/cli.mjs <command> ...`。PR 平台交互统一收敛在独立的平台适配层接口（默认提供 GitHub 实现，可基于本机 CLI 或 HTTP API），避免将 GitHub 逻辑耦合到主流程，便于下游 fork 替换为 GitLab 或企业内部基建。除 `version`、`--help`、`plugin`、纯离线门禁与 `pre-push` 放行路径外，所有命令执行前均带本地目录锁自动快进同步远端文档仓（离线/认证失败时只读 `status` 降级、写命令退出码 1）；若远端修改了当前目标 Trail（含上游父项），`status` 高亮提醒、写命令与 `pre-push` 直接退出码 1 阻断交由 Agent 核对。
+详细输入输出规范见 [cli-io.zh.md](./cli-io.zh.md)，全部顶层与子命令 `--help` 契约见 [cli-help.zh.md](./cli-help.zh.md)，配套多宿主任务选择插件契约见 [plugin/spec.md](./plugin/spec.md)。调用入口：`node .agents/skills/spec-trail/cli.mjs <command> ...`。PR 平台交互收敛在 `packages/core/src/platform/`，对象存储交互收敛在轻量薄层 `packages/core/src/storage/`（默认提供零第三方依赖的 Cloudflare R2 SigV4 + `fetch` 实现，不建重型插件框架，下游 fork 可直接替换存储实现或连同 `media` 命令重写）。除 `version`、`--help`、`plugin`、`media`、纯离线门禁与 `pre-push` 放行路径外，所有命令执行前均带本地目录锁自动快进同步远端文档仓（离线/认证失败时只读 `status` 降级、写命令退出码 1）；若远端修改了当前目标 Trail（含上游父项），`status` 高亮提醒、写命令与 `pre-push` 直接退出码 1 阻断交由 Agent 核对。
 
 ### A. Agent 引导与查询（默认紧凑纯文本，支持 `--json`）
 
-- `status [id]`：定位 `.spectrail/docs/` 与 `workflow.json.specsPath`，检查主仓库（含 `behind`/`diverged`/`upstream-gone`/`unknown`）与文档仓同步态（不做自动 rebase）、树状活跃项、已归档待合入 Change（检测到 PR 已合入时同步定向更新为 `merged` 并推送）与聚焦 Trail 目录；仅在显式传 `--recent` 时附带近期已合入 Change（最近 20 条：仅含顶层 Change 及与当前聚焦 Change 相关的子项，末尾附归档目录提示自查）；自动扫描本地非主 worktree，对已终结（`merged`/`cancelled` Change、已归档 Spike）且不与活跃项、待合入项或损坏状态文件冲突的残留工作区输出清理待办与 JSON `cleanupWorktrees`；同时按 `~/.config/spectrail/config.json` 检查本机插件偏好与上下游版本（首次未配置不自动探测宿主、偏好源更高版本自动更新并清空忽略记录、非偏好上游超前时提醒；插件子进程刷新通过 `SPECTRAIL_SKIP_PLUGIN_CHECK=1` 跳过）；仅在存在未同步、残留工作区、插件待确认或缺失前置时输出可执行待办（先发布文档、再推代码；`execute` 有实际代码差异后再提醒 Draft PR）。
+- `status [id]`：定位 `.spectrail/docs/` 与 `workflow.json.specsPath`（若已配置 `mediaStorage`，附带提示已开启静态媒体上传工具并引导媒体资源优先外链），检查主仓库（含 `behind`/`diverged`/`upstream-gone`/`unknown`）与文档仓同步态（不做自动 rebase）、树状活跃项、已归档待合入 Change（检测到 PR 已合入时同步定向更新为 `merged` 并推送）与聚焦 Trail 目录；仅在显式传 `--recent` 时附带近期已合入 Change（最近 20 条：仅含顶层 Change 及与当前聚焦 Change 相关的子项，末尾附归档目录提示自查）；自动扫描本地非主 worktree，对已终结（`merged`/`cancelled` Change、已归档 Spike）且不与活跃项、待合入项或损坏状态文件冲突的残留工作区输出清理待办与 JSON `cleanupWorktrees`；同时按 `~/.config/spectrail/config.json` 检查本机插件偏好与上下游版本（首次未配置不自动探测宿主、偏好源更高版本自动更新并清空忽略记录、非偏好上游超前时提醒；插件子进程刷新通过 `SPECTRAIL_SKIP_PLUGIN_CHECK=1` 跳过）；仅在存在未同步、残留工作区、插件待确认或缺失前置时输出可执行待办（先发布文档、再推代码；`execute` 有实际代码差异后再提醒 Draft PR）。
 - `init`：校验 `workflow.json`（缺失/无效时提示接入指南），克隆或同步最新远端 `.spectrail/docs/` 并补齐 Git hooks。
 - `plugin`：`status`, `install`, `disable`, `ignore-upstream`（管理本机用户级插件偏好、多 CLI 优先级与 Antigravity / Codex 安装更新，详见 [plugin/spec.md](./plugin/spec.md)）。
 
@@ -98,6 +98,7 @@ archive/                       # YYYY-MM-DD 统一使用北京时间（UTC+8）�
 - `topic`：`create`, `update`, `register-pr`, `archive`, `cancel`
 - `change`：`create`, `update`, `handoff`, `stage`, `register-pr`, `archive`, `cancel`
 - `spike`：`start`, `update`, `archive`
-- `doc`：`publish`（带锁同步、多 `--scope` 含 `prototypes` 显式校验提交并推送；校验 `prototypes.json` Schema/文件存在性与单 Trail `maxTrailSizeMb` 体积上限，未发布 `prototypes.json` 时按 `HEAD:prototypes.json` 仅校验本次触及 Trail 防死链；按 `HEAD` 与工作区原始引用签名差异建立 `prototypes` 关联脏边；遇非快进拒推时自动 `fetch + rebase` 最多重试 3 次并重跑校验；`change archive`/解归档同次事务同步改写 `source.id`，`spike archive`/`change cancel --mode keep` 本地同步改写，`change cancel --mode delete` 离线按 `relDir` 阻断仍被引用的 Change）
+- `doc`：`publish`（带锁同步、多 `--scope` 含 `prototypes` 显式校验提交并推送；校验 `prototypes.json` Schema/文件存在性与单 Trail `maxTrailSizeMb` 体积上限，未发布 `prototypes.json` 时按 `HEAD:prototypes.json` 仅校验本次触及 Trail 防死链；按 `HEAD` 与工作区原始引用签名差异建立 `prototypes` 关联脏边；配置了 `mediaStorage` 且未传 `--allow-media` 时，在提交前检查待提交改动与未推送提交中的二进制图片/视频/音频文件，通过 `HEAD` blob SHA-1 比对自动豁免 `spike/topic archive`、`cancel --mode keep` 等纯目录移动，放行 `.svg`/`.html` 与删除操作，拦截时引导 `cli media upload ... --rm` 并在凭据缺失时强制要求 Agent 先向用户确认；遇非快进拒推时自动 `fetch + rebase` 最多重试 3 次并重跑校验；`change archive`/解归档同次事务同步改写 `source.id`，`spike archive`/`change cancel --mode keep` 本地同步改写，`change cancel --mode delete` 离线按 `relDir` 阻断仍被引用的 Change）
+- `media`：`upload`, `update`, `list`, `info`（对象存储媒体素材管理；自动从主工作区按 `process.env > .env.local > .env` 加载凭据，任意 worktree 无需重复复制 `.env`；按 `<repoPrefix>/<kind-plural>/<YYYY-MM-DD>-<id>/<trail内路径>` 隔离存储，活跃 Trail 由 `HEAD` 存在性校验 + 文档仓创建提交推导北京时间日期防止复用 ID 撞旧归档；`upload` 默认 `If-None-Match: "*"` 防覆盖、`update` 显式覆盖 upsert，均在公开链接回读校验通过后才按 `--rm` 删除本地源文件；缺凭据时报错并要求 Agent 先向用户确认）
 - `hook`：`pre-push`（先解析 stdin 全部待推引用并剥离继承的 `GIT_*` 环境变量；`spike/*` 与纯删分支跳过文档同步直放；正式 `change/*`/`topic/*` 要求与当前工作区匹配且文档仓干净已推；直推 `integrationBranch`/`releaseBranch` 要求全部新增提交带 `[skip-spectrail]`）, `pre-commit`
 - `ci`：`check-pr`（拦截 `spike/*`；核验 Change PR 与 `archived` 状态/源分支/递归目标分支/PR URL；放行已登记活跃 `Topic` 批次 PR、发版 PR、仅修改 `<specsPath>/` 的 PR 与全部新增提交带 `[skip-spectrail]` 的免建 PR）

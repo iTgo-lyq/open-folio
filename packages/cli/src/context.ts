@@ -17,6 +17,7 @@ import {
   getRepoRoot,
   listWorktrees,
   requireWorkflowConfig,
+  resolvePrimaryWorktreeRoot,
   runGit,
   scopeMatchesPath,
   syncDocRepo,
@@ -82,10 +83,7 @@ export function makeActiveScope(kind: EntityKind, id: string): DocScope {
   return { kind, target: id, id, explicitArchive: false, raw: `${kind}/${id}` };
 }
 
-export function resolvePrimaryWorktreeRoot(repoRoot: string): string {
-  const wts = listWorktrees(repoRoot);
-  return wts[0]?.path ?? repoRoot;
-}
+export { resolvePrimaryWorktreeRoot };
 
 export function getWorktreePath(repoRoot: string, dirPrefix: "change" | "spike", id: string): {
   absPath: string;

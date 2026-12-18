@@ -348,7 +348,7 @@ var SpecTrailError = class extends Error {
   }
 };
 
-// packages/core/src/schema.ts
+// packages/core/src/validation.ts
 function isNonEmptyString(value) {
   return typeof value === "string" && value.trim().length > 0;
 }
@@ -359,6 +359,9 @@ function isSafeRelativePath(value) {
   if (parts.some((p) => p === "" || p === "." || p === "..")) return false;
   return true;
 }
+
+// packages/core/src/storage/r2.ts
+var FULL_GET_VERIFY_MAX_BYTES = 10 * 1024 * 1024;
 
 // packages/core/src/prototypes.ts
 var VIEWPORT_KEYS = ["pc", "ipad", "mobile"];
@@ -2454,7 +2457,7 @@ ${item.inspectPrompt}`
 }
 
 // packages/plugin/src/entry.ts
-var PLUGIN_VERSION = true ? "1.2.0" : "0.0.0";
+var PLUGIN_VERSION = true ? "1.3.0" : "0.0.0";
 function parseHostArg(argv) {
   let host2;
   for (let i = 0; i < argv.length; i++) {

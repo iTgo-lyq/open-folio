@@ -40,6 +40,12 @@ export const workflowV2Schema = z
     openfolioUrl: httpUrl,
     specsPath: z.string().refine(validSpecsPath).transform(normalizeSpecsPath),
     maxTrailSizeMb: z.number().finite().positive().max(500).optional(),
+    mediaStorage: z
+      .object({
+        provider: z.string().trim().min(1).max(120),
+      })
+      .passthrough()
+      .optional(),
     documentRepo: z
       .object({
         repository: z.string().trim().min(1).max(2048),

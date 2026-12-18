@@ -71,7 +71,7 @@ Before archiving a Change, updating code-repo Specs (`<specsPath>/`), or handlin
 
 Never guess doc-repo paths or hand-edit state JSON:
 
-- **Start & check state**: Run `cli status` when starting, switching sessions, or checking state, then read the code-repo Specs and Trail dir it points to. All commands except `version`, `--help`, `plugin`, and offline gates auto-sync the remote doc repo first (offline/auth failures degrade `status` with a warning and abort writes); on sync conflicts or remote edits to the target Trail (which abort writes), inspect and resolve before continuing. When `cli status` reports an unconfigured or upstream-ahead SpecTrail plugin, ask the user explicitly (never auto-probe hosts) before running `cli plugin install|disable|ignore-upstream`.
+- **Start & check state**: Run `cli status` when starting, switching sessions, or checking state, then read the code-repo Specs and Trail dir it points to. All commands except `version`, `--help`, `plugin`, `media`, and offline gates auto-sync the remote doc repo first (offline/auth failures degrade `status` with a warning and abort writes); on sync conflicts or remote edits to the target Trail (which abort writes), inspect and resolve before continuing. When `cli status` reports an unconfigured or upstream-ahead SpecTrail plugin, ask the user explicitly (never auto-probe hosts) before running `cli plugin install|disable|ignore-upstream`.
 - **State & frequent checkpoints**: Run `register-pr` right after opening a Draft PR or Topic batch PR; run `cli doc publish` promptly after finalizing discussions, stage changes, PR registration, or archiving.
 
 Top-level `cli --help` output (check subcommand flags via `cli <command> [subcommand] --help`):
@@ -88,6 +88,7 @@ State & Git/PR:
   change   create | update | handoff | stage | register-pr | archive | cancel
   spike    start | update | archive
   doc      publish
+  media    upload | update | list | info
 
 Other:
   plugin   status | install | disable | ignore-upstream
