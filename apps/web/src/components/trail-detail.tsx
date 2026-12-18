@@ -67,6 +67,7 @@ import { Reader } from "./reader";
 import { ReadingDocument } from "./reading-document";
 import { ShareManager } from "./share-manager";
 import { ToolbarSlot } from "./toolbar-slot";
+import { PrDiffStats } from "./pr-diff-stats";
 import { TrailCollaborators } from "./trail-collaborators";
 import { TrailDocRulesDialog } from "./trail-doc-rules-dialog";
 
@@ -169,15 +170,7 @@ function PullRequestCard({
             </code>
           </span>
         )}
-        {pr.changedFiles !== undefined && (
-          <span>{pr.changedFiles} 个文件</span>
-        )}
-        {pr.additions !== undefined && (
-          <span className="font-mono text-success">+{pr.additions}</span>
-        )}
-        {pr.deletions !== undefined && (
-          <span className="font-mono text-destructive">-{pr.deletions}</span>
-        )}
+        <PrDiffStats pr={pr} showFiles className="gap-2.5 text-xs" />
         {pr.mergedAt && (
           <span>
             合入于{" "}
@@ -1193,9 +1186,12 @@ function ChangeOverviewBody({
                     {pr.number ? `#${pr.number} ` : ""}
                     {pr.title || pr.url}
                   </span>
-                  <Badge variant={prVariant(pr.state)}>
-                    {prStateLabel(pr.state)}
-                  </Badge>
+                  <span className="inline-flex shrink-0 items-center gap-2">
+                    <PrDiffStats pr={pr} />
+                    <Badge variant={prVariant(pr.state)}>
+                      {prStateLabel(pr.state)}
+                    </Badge>
+                  </span>
                 </a>
               </li>
             ))}
