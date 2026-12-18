@@ -31,7 +31,7 @@
     .shot[data-missing] img { display: none; }
     .shot[data-missing]::before { content: "缺少附件：" attr(data-missing); display: grid; place-items: center; aspect-ratio: 16 / 9; border: 1px dashed var(--input); border-radius: var(--radius-large); color: var(--muted-foreground); }
     ot-tabs > [role="tablist"] { max-width: 100%; overflow-x: auto; }
-    dialog.lightbox { width: min(94vw, 1280px); max-height: 92vh; }
+    dialog.lightbox { width: min(94vw, 1280px); max-height: 92vh; outline: none; }
     dialog.lightbox img { display: block; max-width: 100%; max-height: calc(92vh - 7rem); margin-inline: auto; object-fit: contain; }
     @media print {
       ot-tabs > [role="tablist"], dialog { display: none; }
