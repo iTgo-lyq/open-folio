@@ -504,6 +504,25 @@ describe("Shared SnapshotStore & decoupled Git performance", () => {
       const outcomeA = await pA;
       assert.equal(outcomeA.docStatus, "refreshed");
 
+      // Fast-path refresh with unchanged commits detects newly hydrated PR diff stats via prChanged
+      const prMapWithStats = new Map(prMap);
+      const firstPrUrl = [...prMap.keys()][0]!;
+      prMapWithStats.set(firstPrUrl, {
+        ...prMap.get(firstPrUrl)!,
+        additions: 88,
+        deletions: 14,
+        changedFiles: 4,
+      });
+      const statsRefresh = await storeA.refresh(project, DEFAULT_LIMITS, {
+        signal: new AbortController().signal,
+        beforePublish: async () => {},
+        resolvePullRequests: async () => prMapWithStats,
+      });
+      assert.notEqual(statsRefresh.snapshot.id, outcomeA.snapshot.id);
+      assert.equal(statsRefresh.snapshot.changes[0]?.pr?.additions, 88);
+      assert.equal(statsRefresh.snapshot.changes[0]?.pr?.deletions, 14);
+      assert.equal(statsRefresh.snapshot.changes[0]?.pr?.changedFiles, 4);
+
       // Shared errorMap MUST NOT contain C's TOKEN_INVALID error
       const wbAfter = await storeA.workbench();
       assert.equal(wbAfter.refresh.errorCode, undefined);

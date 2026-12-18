@@ -60,6 +60,31 @@ export class GitHubCooldown {
     if (remaining > 0) throw limited(Math.ceil(remaining / 1000));
     this.deadlines.delete(id);
   }
+  recordLimit(headers: Headers, identity?: ProviderIdentity): never {
+    const now = this.now();
+    const retry = headers.get("retry-after");
+    const primary = headers.get("x-ratelimit-remaining") === "0";
+    const retryTime =
+      retry && /^\d{1,10}$/.test(retry)
+        ? now + Number(retry) * 1000
+        : retry &&
+            /^[A-Z][a-z]{2}, \d{2} [A-Z][a-z]{2} \d{4} \d{2}:\d{2}:\d{2} GMT$/.test(
+              retry,
+            )
+          ? Date.parse(retry)
+          : NaN;
+    const reset = headers.get("x-ratelimit-reset");
+    const resetTime =
+      primary && reset && /^\d{1,12}$/.test(reset) ? Number(reset) * 1000 : NaN;
+    const deadlines = [retryTime, resetTime].filter(Number.isFinite);
+    let until = deadlines.length ? Math.max(now, ...deadlines) : now + 60_000;
+    if (identity) {
+      const id = key(identity);
+      until = Math.max(until, this.deadlines.get(id) ?? 0);
+      this.deadlines.set(id, until);
+    }
+    throw limited(Math.ceil((until - now) / 1000));
+  }
   async reject(response: Response, identity?: ProviderIdentity) {
     if (![403, 429].includes(response.status)) {
       await response.body?.cancel();
@@ -78,26 +103,6 @@ export class GitHubCooldown {
     ) {
       return;
     }
-    const now = this.now();
-    const retryTime =
-      retry && /^\d{1,10}$/.test(retry)
-        ? now + Number(retry) * 1000
-        : retry &&
-            /^[A-Z][a-z]{2}, \d{2} [A-Z][a-z]{2} \d{4} \d{2}:\d{2}:\d{2} GMT$/.test(
-              retry,
-            )
-          ? Date.parse(retry)
-          : NaN;
-    const reset = response.headers.get("x-ratelimit-reset");
-    const resetTime =
-      primary && reset && /^\d{1,12}$/.test(reset) ? Number(reset) * 1000 : NaN;
-    const deadlines = [retryTime, resetTime].filter(Number.isFinite);
-    let until = deadlines.length ? Math.max(now, ...deadlines) : now + 60_000;
-    if (identity) {
-      const id = key(identity);
-      until = Math.max(until, this.deadlines.get(id) ?? 0);
-      this.deadlines.set(id, until);
-    }
-    throw limited(Math.ceil((until - now) / 1000));
+    this.recordLimit(response.headers, identity);
   }
 }
