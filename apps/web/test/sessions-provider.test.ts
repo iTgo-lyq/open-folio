@@ -76,6 +76,102 @@ describe("PersonalSessions v2", () => {
       assert.equal(prefs.module, "trails");
       assert.equal(prefs.railCollapsed, false);
 
+      // Per-repo trailDocRules atomic merge, empty override, null reset, and validation
+      const repoA = "a".repeat(64);
+      const repoB = "b".repeat(64);
+      const savedA = await store.updatePreferences(
+        reg.cookie,
+        {
+          trailDocRules: {
+            [repoA]: [
+              { file: " summary.md ", label: " 摘要 " },
+              { file: "plan.md", label: "   " },
+            ],
+          },
+        },
+        bound.connection.id,
+        bound.session.browserRevision,
+      );
+      assert.deepEqual(savedA.trailDocRules?.[repoA], [
+        { file: "summary.md", label: "摘要" },
+        { file: "plan.md" },
+      ]);
+
+      // Updating repoB merges without clobbering repoA; explicit [] is preserved
+      const savedB = await store.updatePreferences(
+        reg.cookie,
+        { trailDocRules: { [repoB]: [] } },
+        bound.connection.id,
+        bound.session.browserRevision,
+      );
+      assert.deepEqual(savedB.trailDocRules?.[repoA], [
+        { file: "summary.md", label: "摘要" },
+        { file: "plan.md" },
+      ]);
+      assert.deepEqual(savedB.trailDocRules?.[repoB], []);
+
+      // Reload from disk verifies persistence and compatibility
+      const reloadedStore = new PersonalSessions(
+        dir,
+        new ProviderRegistry([fakeProvider()]),
+      );
+      const reloadedSession = await reloadedStore.get(reg.cookie);
+      assert.deepEqual(
+        reloadedSession.workspace?.preferences.trailDocRules?.[repoB],
+        [],
+      );
+
+      // Null deletes individual repo override; deleting last entry removes map cleanly
+      const afterDeleteA = await reloadedStore.updatePreferences(
+        reg.cookie,
+        { trailDocRules: { [repoA]: null } },
+        bound.connection.id,
+        bound.session.browserRevision,
+      );
+      assert.equal(afterDeleteA.trailDocRules?.[repoA], undefined);
+      assert.deepEqual(afterDeleteA.trailDocRules?.[repoB], []);
+
+      const afterDeleteAll = await reloadedStore.updatePreferences(
+        reg.cookie,
+        { trailDocRules: { [repoB]: null } },
+        bound.connection.id,
+        bound.session.browserRevision,
+      );
+      assert.equal(afterDeleteAll.trailDocRules, undefined);
+
+      // Reject invalid filename / duplicate filename / invalid repoKey
+      await assert.rejects(
+        reloadedStore.updatePreferences(
+          reg.cookie,
+          { trailDocRules: { [repoA]: [{ file: "../bad.md" }] } },
+          bound.connection.id,
+          bound.session.browserRevision,
+        ),
+        (err: { code?: string }) => err.code === "INVALID_PARAMETER",
+      );
+      await assert.rejects(
+        reloadedStore.updatePreferences(
+          reg.cookie,
+          {
+            trailDocRules: {
+              [repoA]: [{ file: "summary.md" }, { file: "summary.md" }],
+            },
+          },
+          bound.connection.id,
+          bound.session.browserRevision,
+        ),
+        (err: { code?: string }) => err.code === "INVALID_PARAMETER",
+      );
+      await assert.rejects(
+        reloadedStore.updatePreferences(
+          reg.cookie,
+          { trailDocRules: { "not-a-repo-key": [] } },
+          bound.connection.id,
+          bound.session.browserRevision,
+        ),
+        (err: { code?: string }) => err.code === "INVALID_PARAMETER",
+      );
+
       const devices = await store.devices(reg.cookie, bound.session.browserRevision);
       assert.equal(devices.length, 1);
       assert.equal(devices[0].current, true);
