@@ -2,6 +2,7 @@ export interface McpAppHostCapabilities {
   updateModelContext?: unknown;
   message?: unknown;
   serverTools?: unknown;
+  openLinks?: unknown;
   [key: string]: unknown;
 }
 
@@ -93,14 +94,14 @@ export class McpAppClient {
     this.getTargetWindow().postMessage(message, "*");
   }
 
-  private request(method: string, params: Record<string, unknown>): Promise<unknown> {
+  private request(method: string, params: Record<string, unknown>, timeoutMs?: number): Promise<unknown> {
     const id = ++this.nextId;
-    const timeoutMs = this.options.requestTimeoutMs ?? 30_000;
+    const effectiveTimeoutMs = timeoutMs ?? this.options.requestTimeoutMs ?? 30_000;
     return new Promise((resolvePromise, rejectPromise) => {
       const timer = setTimeout(() => {
         this.pending.delete(id);
         rejectPromise(new Error(`Host request ${method} timed out.`));
-      }, timeoutMs);
+      }, effectiveTimeoutMs);
       this.pending.set(id, { resolve: resolvePromise, reject: rejectPromise, timer });
       this.post({ jsonrpc: "2.0", id, method, params });
     });
@@ -231,6 +232,23 @@ export class McpAppClient {
     content: Array<{ type: "text"; text: string }>;
   }): Promise<{ isError?: boolean }> {
     const res = (await this.request("ui/message", params)) as { isError?: boolean } | undefined;
+    return res ?? {};
+  }
+
+  async openLink(params: { url: string }): Promise<{ isError?: boolean }> {
+    const res = (await this.request("ui/open-link", params)) as { isError?: boolean } | undefined;
+    return res ?? {};
+  }
+
+  async toggleAuxPane(
+    params: { tabType: "browserView"; uri: string },
+    options?: { timeoutMs?: number },
+  ): Promise<{ isError?: boolean }> {
+    const res = (await this.request(
+      "com.google.antigravity/toggle-aux-pane",
+      params,
+      options?.timeoutMs ?? 4_000,
+    )) as { isError?: boolean } | undefined;
     return res ?? {};
   }
 

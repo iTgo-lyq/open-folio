@@ -38,10 +38,16 @@ interface TrailItem {
   parent?: string;
   milestone?: string;
   relDir: string;
+  trailRef: string;
   pillLabel: string;
   attachContextText: string;
   inspectPrompt: string;
   inspectButtonLabel: string;
+}
+
+interface InlineErrorState {
+  text: string;
+  url?: string;
 }
 
 type WorkspaceState = "ready" | "preview" | "unbound" | "not_spectrail";
@@ -75,11 +81,13 @@ interface AppState {
   attachingKey: string | null;
   sendingKey: string | null;
   sentKey: string | null;
-  inlineError: string | null;
+  openingKey: string | null;
+  inlineError: InlineErrorState | null;
   caps: {
     updateModelContext: boolean;
     message: boolean;
     serverTools: boolean;
+    openLinks: boolean;
   };
 }
 
@@ -98,11 +106,13 @@ const state: AppState = {
   attachingKey: null,
   sendingKey: null,
   sentKey: null,
+  openingKey: null,
   inlineError: null,
   caps: {
     updateModelContext: false,
     message: false,
     serverTools: false,
+    openLinks: false,
   },
 };
 
@@ -158,6 +168,7 @@ function syncTrails(options: {
   force: boolean;
 }): Promise<void> {
   if (!state.caps.serverTools) return Promise.resolve();
+  if (state.openingKey) return Promise.resolve();
   if (IS_CODEX && (state.attachingKey || state.sendingKey)) return Promise.resolve();
   if (syncInFlight || state.bindingPath) return syncInFlight ?? Promise.resolve();
 
@@ -203,7 +214,7 @@ function syncTrails(options: {
           try {
             await app.updateModelContext({ content: [] });
           } catch {
-            state.inlineError = "请在输入框中手动移除之前附加的任务。";
+            state.inlineError = { text: "请在输入框中手动移除之前附加的任务。" };
           }
         }
         state.attachedKey = null;
@@ -212,7 +223,7 @@ function syncTrails(options: {
       lastSyncFinishedAtMs = Date.now();
     } catch (err) {
       const action = preview || state.payload?.workspaceState === "unbound" ? "加载项目" : "远端同步";
-      state.inlineError = `${action}失败：${err instanceof Error ? err.message : String(err)}`;
+      state.inlineError = { text: `${action}失败：${err instanceof Error ? err.message : String(err)}` };
     } finally {
       state.syncingRemote = false;
       syncInFlight = null;
@@ -290,7 +301,7 @@ async function bindWorkspace(workspacePath: string): Promise<void> {
       lastSyncFinishedAtMs = Date.now();
     }
   } catch (err) {
-    state.inlineError = `绑定仓库失败：${err instanceof Error ? err.message : String(err)}`;
+    state.inlineError = { text: `绑定仓库失败：${err instanceof Error ? err.message : String(err)}` };
   } finally {
     state.bindingPath = null;
     state.syncingRemote = false;
@@ -323,7 +334,7 @@ async function toggleAttachSingle(item: TrailItem): Promise<void> {
     });
     state.attachedKey = nextKey;
   } catch (err) {
-    state.inlineError = `附加失败：${err instanceof Error ? err.message : String(err)}`;
+    state.inlineError = { text: `附加失败：${err instanceof Error ? err.message : String(err)}` };
   } finally {
     state.attachingKey = null;
     render();
@@ -348,7 +359,7 @@ async function sendInspectMessage(item: TrailItem): Promise<void> {
       ],
     });
     if (res?.isError) {
-      state.inlineError = "发送指令失败，请重试。";
+      state.inlineError = { text: "发送指令失败，请重试。" };
     } else {
       state.sentKey = item.key;
       if (sentResetTimer) clearTimeout(sentResetTimer);
@@ -360,9 +371,78 @@ async function sendInspectMessage(item: TrailItem): Promise<void> {
       }, 1500);
     }
   } catch (err) {
-    state.inlineError = `发送失败：${err instanceof Error ? err.message : String(err)}`;
+    state.inlineError = { text: `发送失败：${err instanceof Error ? err.message : String(err)}` };
   } finally {
     state.sendingKey = null;
+    render();
+  }
+}
+
+async function openTrailDetail(item: TrailItem): Promise<void> {
+  if (!state.caps.serverTools || state.openingKey) return;
+  if (IS_CODEX && state.payload?.workspaceState === "preview" && state.syncingRemote) return;
+
+  state.openingKey = item.key;
+  state.inlineError = null;
+  render();
+
+  try {
+    const toolArgs: Record<string, unknown> = IS_CODEX
+      ? { key: item.key }
+      : {
+          kind: item.kind,
+          trailRef: item.trailRef,
+          ...((state.payload?.workspacePath ?? explicitWorkspacePath)
+            ? { workspacePath: state.payload?.workspacePath ?? explicitWorkspacePath }
+            : {}),
+        };
+
+    const res = await app.callServerTool({
+      name: "resolve_trail_share_link",
+      arguments: toolArgs,
+    });
+    const detail = Array.isArray(res.content)
+      ? res.content.find((block) => block.type === "text")?.text
+      : undefined;
+    const webUrl =
+      typeof res.structuredContent?.webUrl === "string" ? res.structuredContent.webUrl.trim() : "";
+
+    if (res.isError || !webUrl) {
+      throw new Error(detail || "未获取到有效的 OpenFolio 分享链接。");
+    }
+    if (!/^https?:\/\//i.test(webUrl)) {
+      throw new Error("分享链接协议不受支持，已拒绝打开。");
+    }
+
+    let opened = false;
+    if (!IS_CODEX) {
+      try {
+        const paneRes = await app.toggleAuxPane({ tabType: "browserView", uri: webUrl });
+        if (!paneRes?.isError) opened = true;
+      } catch {
+        // Fall back to standard ui/open-link below.
+      }
+    }
+
+    if (!opened && state.caps.openLinks) {
+      try {
+        const linkRes = await app.openLink({ url: webUrl });
+        if (!linkRes?.isError) opened = true;
+      } catch {
+        // Handled by fallback error banner below.
+      }
+    }
+
+    if (!opened) {
+      state.inlineError = {
+        text: "当前宿主暂不支持自动打开详情页，请复制以下链接在浏览器中打开：",
+        url: webUrl,
+      };
+    }
+  } catch (err) {
+    state.inlineError = { text: `打开详情失败：${err instanceof Error ? err.message : String(err)}` };
+  } finally {
+    state.openingKey = null;
     render();
   }
 }
@@ -388,8 +468,11 @@ function renderRow(item: TrailItem): string {
   const isAttaching = state.attachingKey === item.key;
   const isSending = state.sendingKey === item.key;
   const isSent = state.sentKey === item.key;
+  const isOpening = state.openingKey === item.key;
   const badge = getBadgeInfo(item);
   const refreshing = IS_CODEX && state.payload?.workspaceState === "preview" && state.syncingRemote;
+  const canOpen = state.caps.serverTools;
+  const openDisabled = Boolean(state.openingKey) || refreshing;
 
   const subParts: string[] = [];
   if (item.branch) subParts.push(`分支 ${item.branch}`);
@@ -398,22 +481,42 @@ function renderRow(item: TrailItem): string {
   if (item.prState) subParts.push(item.prState);
   if (subParts.length === 0 && item.milestone) subParts.push(item.milestone);
 
-  return `
-    <div class="row ${isAttached ? "is-attached" : ""}" data-key="${escapeHtml(item.key)}">
-      <div class="row-main">
-        <div class="row-title-line">
+  const mainInner = `
+        <span class="row-title-line">
           <span class="pill ${badge.cls}">${escapeHtml(badge.text)}</span>
           <span class="row-title" title="${escapeHtml(item.title)}">${escapeHtml(item.title)}</span>
           <span class="row-id">${escapeHtml(item.id)}</span>
-        </div>
+          ${
+            isOpening
+              ? `<span class="row-opening">打开中…</span>`
+              : canOpen
+                ? `<svg class="row-open-icon" viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6.5 3.5H3.5v9h9v-3" /><path d="M9.5 2.5h4v4" /><path d="M13.5 2.5 7 9" /></svg>`
+                : ""
+          }
+        </span>
         ${
           subParts.length > 0
-            ? `<div class="row-sub" title="${escapeHtml(subParts.join(" · "))}">${escapeHtml(
+            ? `<span class="row-sub" title="${escapeHtml(subParts.join(" · "))}">${escapeHtml(
                 subParts.join(" · ")
-              )}</div>`
+              )}</span>`
             : ""
         }
-      </div>
+  `;
+
+  return `
+    <div class="row ${isAttached ? "is-attached" : ""} ${isOpening ? "is-opening" : ""}" data-key="${escapeHtml(item.key)}">
+      ${
+        canOpen
+          ? `<button
+              type="button"
+              class="row-main is-clickable"
+              data-action="open-detail"
+              data-key="${escapeHtml(item.key)}"
+              ${openDisabled ? "disabled" : ""}
+              title="打开 OpenFolio 详情页"
+            >${mainInner}</button>`
+          : `<div class="row-main">${mainInner}</div>`
+      }
       <div class="row-actions">
         ${
           state.caps.updateModelContext
@@ -553,7 +656,7 @@ function render(): void {
   const showRefreshBtn = state.caps.serverTools;
   const localOnly = preview || (IS_CODEX && payload?.workspaceState === "unbound");
   const refreshTitle = localOnly ? "刷新本地快照" : "同步远端文档仓与待合入 PR 状态";
-  const busy = state.syncingRemote || (IS_CODEX && (state.attachingKey || state.sendingKey));
+  const busy = state.syncingRemote || Boolean(state.openingKey) || (IS_CODEX && (state.attachingKey || state.sendingKey));
 
   root.innerHTML = `
     <div class="card">
@@ -616,7 +719,12 @@ function render(): void {
       ${
         state.inlineError
           ? `<div class="banner banner-error">
-              <div class="banner-detail">${escapeHtml(state.inlineError)}</div>
+              <div class="banner-detail">${escapeHtml(state.inlineError.text)}</div>
+              ${
+                state.inlineError.url
+                  ? `<div class="banner-url"><code>${escapeHtml(state.inlineError.url)}</code></div>`
+                  : ""
+              }
             </div>`
           : ""
       }
@@ -656,6 +764,8 @@ function bindEvents(): void {
         void toggleAttachSingle(item);
       } else if (action === "inspect") {
         void sendInspectMessage(item);
+      } else if (action === "open-detail") {
+        void openTrailDetail(item);
       }
     });
   });
@@ -698,7 +808,7 @@ async function init(): Promise<void> {
     await app.connect();
   } catch (err) {
     state.loading = false;
-    state.inlineError = `初始化失败：${err instanceof Error ? err.message : String(err)}`;
+    state.inlineError = { text: `初始化失败：${err instanceof Error ? err.message : String(err)}` };
     render();
     return;
   }
@@ -713,6 +823,7 @@ async function init(): Promise<void> {
     updateModelContext: Boolean(hostCaps?.updateModelContext),
     message: Boolean(hostCaps?.message),
     serverTools: Boolean(hostCaps?.serverTools),
+    openLinks: Boolean(hostCaps?.openLinks),
   };
   if (state.payload?.syncing && state.caps.serverTools) {
     void syncTrails({ reason: "initial", force: true });
