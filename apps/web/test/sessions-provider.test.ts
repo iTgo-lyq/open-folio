@@ -328,6 +328,13 @@ describe("GitHubProvider v2", () => {
               message: "Resource not accessible by personal access token",
               path: ["repository", alias],
             });
+          } else if (num === 500) {
+            repository[alias] = null;
+            errors.push({
+              type: "INTERNAL",
+              message: "Something went wrong while executing your query.",
+              path: ["repository", alias],
+            });
           } else {
             repository[alias] = {
               number: num,
@@ -378,6 +385,7 @@ describe("GitHubProvider v2", () => {
       "https://github.com/org/app/pull/44",
       "https://github.com/org/app/pull/404/files",
       "https://github.com/org/app/pull/403",
+      "https://github.com/org/app/pull/500",
       "https://github.com/other/repo/pull/9",
     ]);
     const pr42 = prs.get("https://github.com/org/app/pull/42")!;
@@ -410,6 +418,11 @@ describe("GitHubProvider v2", () => {
     const pr403 = prs.get("https://github.com/org/app/pull/403")!;
     assert.equal(pr403.state, "unknown");
     assert.match(pr403.error ?? "", /Pull requests: read/);
+
+    // Per-alias non-NOT_FOUND transient GraphQL error surfaces unreadable error
+    const pr500 = prs.get("https://github.com/org/app/pull/500")!;
+    assert.equal(pr500.state, "unknown");
+    assert.equal(pr500.error, "PR 状态暂时无法获取");
 
     // Foreign repo PR stays unknown
     assert.equal(prs.get("https://github.com/other/repo/pull/9")?.state, "unknown");

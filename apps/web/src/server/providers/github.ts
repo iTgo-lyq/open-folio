@@ -706,17 +706,22 @@ export class GitHubProvider implements RepositoryProvider {
             }
             continue;
           }
+          const aliasErrors = errors.filter(
+            (e) => e.path?.[0] === "repository" && e.path?.[1] === alias,
+          );
           const aliasDenied =
             hasTopLevelPermissionError ||
-            errors.some(
-              (e) =>
-                isGraphqlPermissionError(e) &&
-                e.path?.[0] === "repository" &&
-                e.path?.[1] === alias,
-            );
+            aliasErrors.some(isGraphqlPermissionError);
+          const aliasTransientFailure = aliasErrors.some(
+            (e) => e.type !== "NOT_FOUND" && !isGraphqlPermissionError(e),
+          );
           setUnknownForNumber(
             num,
-            aliasDenied ? PR_READ_DENIED_MESSAGE : undefined,
+            aliasDenied
+              ? PR_READ_DENIED_MESSAGE
+              : aliasTransientFailure
+                ? "PR 状态暂时无法获取"
+                : undefined,
           );
         }
       } catch (e) {
