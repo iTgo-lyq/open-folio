@@ -27,7 +27,7 @@ export function isValidTrailDocFilename(raw: string): boolean {
 
 export type ValidateTrailDocRulesResult =
   | { ok: true; rules: TrailDocRule[] }
-  | { ok: false; error: string; rowIndex?: number };
+  | { ok: false; error: string; rowIndex?: number; field?: "file" | "label" };
 
 export function validateTrailDocRules(
   rows: readonly { file: string; label?: string }[],
@@ -48,6 +48,7 @@ export function validateTrailDocRules(
         ok: false,
         error: `第 ${i + 1} 行文件名不能为空。`,
         rowIndex: i,
+        field: "file",
       };
     }
     if (file.length > MAX_TRAIL_DOC_FILENAME_LENGTH) {
@@ -55,19 +56,15 @@ export function validateTrailDocRules(
         ok: false,
         error: `第 ${i + 1} 行文件名长度不能超过 ${MAX_TRAIL_DOC_FILENAME_LENGTH} 个字符。`,
         rowIndex: i,
+        field: "file",
       };
     }
-    if (
-      CONTROL_CHAR_RE.test(file) ||
-      file.includes("/") ||
-      file.includes("\\") ||
-      file === "." ||
-      file === ".."
-    ) {
+    if (!isValidTrailDocFilename(file)) {
       return {
         ok: false,
         error: `第 ${i + 1} 行文件名「${file}」无效：仅支持第一层文件名，不能包含路径分隔符、.. 或控制字符。`,
         rowIndex: i,
+        field: "file",
       };
     }
     if (seen.has(file)) {
@@ -75,6 +72,7 @@ export function validateTrailDocRules(
         ok: false,
         error: `存在重复的文件名「${file}」，请去重后再保存。`,
         rowIndex: i,
+        field: "file",
       };
     }
     seen.add(file);
@@ -86,6 +84,7 @@ export function validateTrailDocRules(
         ok: false,
         error: `第 ${i + 1} 行显示名称长度不能超过 ${MAX_TRAIL_DOC_LABEL_LENGTH} 个字符。`,
         rowIndex: i,
+        field: "label",
       };
     }
     if (label && CONTROL_CHAR_RE.test(label)) {
@@ -93,6 +92,7 @@ export function validateTrailDocRules(
         ok: false,
         error: `第 ${i + 1} 行显示名称不能包含控制字符。`,
         rowIndex: i,
+        field: "label",
       };
     }
     normalized.push(label ? { file, label } : { file });

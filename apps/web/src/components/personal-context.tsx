@@ -47,6 +47,7 @@ type PersonalValue = {
 
 const Personal = createContext<PersonalValue | null>(null);
 export const usePersonal = () => useContext(Personal)!;
+export const useOptionalPersonal = () => useContext(Personal);
 
 export function PersonalProvider({ children }: { children: React.ReactNode }) {
   const [session, setSession] = useState<PersonalSession | null>(null);
@@ -220,9 +221,12 @@ export function PersonalProvider({ children }: { children: React.ReactNode }) {
     async (
       patch: WorkspacePreferencesPatch,
     ): Promise<WorkspacePreferences | undefined> => {
-      const current = snapshot.current?.workspace;
+      const currentSession = snapshot.current;
+      const current = currentSession?.workspace;
       const seq = sequence.current;
-      if (!current) return undefined;
+      if (!current || !currentSession) return undefined;
+      const prevSelectionRevision = currentSession.selectionRevision;
+      const prevDeviceSessionId = currentSession.deviceSessionId;
       let saved: WorkspacePreferences;
       try {
         const res = await api<{ preferences: WorkspacePreferences }>(
@@ -243,6 +247,14 @@ export function PersonalProvider({ children }: { children: React.ReactNode }) {
           (e.code === "SESSION_CHANGED" || e.code === "WORKSPACE_CHANGED")
         ) {
           await recover();
+          const latest = snapshot.current;
+          if (
+            latest?.workspace?.id !== current.id ||
+            latest?.selectionRevision !== prevSelectionRevision ||
+            latest?.deviceSessionId !== prevDeviceSessionId
+          ) {
+            throw new ApiError("WORKSPACE_CHANGED", e.message, e.retryAfter);
+          }
         }
         throw e;
       }
@@ -259,6 +271,8 @@ export function PersonalProvider({ children }: { children: React.ReactNode }) {
         };
         snapshot.current = next;
         setSession(next);
+      } else if (snapshot.current?.workspace?.id === current.id) {
+        await recover();
       }
       return saved;
     },

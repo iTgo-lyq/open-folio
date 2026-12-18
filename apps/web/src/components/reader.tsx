@@ -125,6 +125,7 @@ export function Reader({
   const article = useRef<HTMLElement>(null);
   const paneNavigated = useRef(false);
   const paneExpanded = useRef(false);
+  const paneActionTriggered = useRef(false);
   const tocNavigated = useRef(false);
   const headingFocus = useRef("");
 
@@ -273,8 +274,14 @@ export function Reader({
   };
 
   const closePaneForLink = (event: React.MouseEvent) => {
+    const target = event.target as Element;
+    if (target.closest("button[data-pane-action]")) {
+      paneActionTriggered.current = true;
+      setSwitcherOpen(false);
+      return;
+    }
     if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
-    if ((event.target as Element).closest("a, button[data-nav-item]")) {
+    if (target.closest("a, button[data-nav-item]")) {
       paneNavigated.current = true;
       setSwitcherOpen(false);
     }
@@ -335,6 +342,10 @@ export function Reader({
                   return item;
                 }}
                 finalFocus={() => {
+                  if (paneActionTriggered.current) {
+                    paneActionTriggered.current = false;
+                    return false;
+                  }
                   if (paneExpanded.current) {
                     paneExpanded.current = false;
                     return collapseButton.current ?? true;
