@@ -53,23 +53,30 @@ export function PublicShell({
             className="of-glass-bar absolute inset-x-0 top-0 z-10 flex h-[var(--bar-h)] items-center gap-2 border-b-[0.5px] border-border pr-3 pl-3.5 max-[760px]:pr-2 max-[760px]:pl-2.5"
           >
             <div className="flex min-w-0 flex-1 items-center gap-2 overflow-hidden">
-              <span className="inline-flex shrink-0 items-center text-foreground">
-                <BrandMark size={22} label="OpenFolio" />
-              </span>
               {titleHref ? (
                 <a
                   href={titleHref}
                   title={`在工作台打开 ${title}`}
-                  className="max-w-[220px] truncate text-[13.5px] font-semibold text-foreground no-underline hover:text-primary-text max-[760px]:max-w-[130px]"
+                  className="inline-flex min-w-0 shrink-0 items-center gap-2 text-foreground no-underline hover:text-primary-text"
                 >
-                  {title}
+                  <span className="inline-flex shrink-0 items-center text-foreground">
+                    <BrandMark size={22} label="OpenFolio" />
+                  </span>
+                  <span className="max-w-[220px] truncate text-[13.5px] font-semibold max-[760px]:hidden">
+                    {title}
+                  </span>
                 </a>
               ) : (
                 <span
                   title={title}
-                  className="max-w-[220px] truncate text-[13.5px] font-semibold text-foreground max-[760px]:max-w-[130px]"
+                  className="inline-flex min-w-0 shrink-0 items-center gap-2 text-foreground"
                 >
-                  {title}
+                  <span className="inline-flex shrink-0 items-center text-foreground">
+                    <BrandMark size={22} label="OpenFolio" />
+                  </span>
+                  <span className="max-w-[220px] truncate text-[13.5px] font-semibold max-[760px]:hidden">
+                    {title}
+                  </span>
                 </span>
               )}
               {label && (

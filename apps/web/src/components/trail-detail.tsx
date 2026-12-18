@@ -505,7 +505,12 @@ export function TrailDetail({ trailRef }: { trailRef: string }) {
             <span>Trails</span>
           </Button>
         )}
-        <span className="inline-flex min-w-0 items-center gap-1.5">
+        <span
+          className={cn(
+            "inline-flex min-w-0 items-center gap-1.5",
+            sharing && "max-[760px]:hidden",
+          )}
+        >
           <KindIcon
             size={15}
             className="shrink-0 text-muted-foreground"
