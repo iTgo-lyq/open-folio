@@ -12,6 +12,7 @@ import {
 import { toast } from "@open-folio/ui/components/ui/toast";
 import {
   AUTO_REFRESH_MS,
+  encodeTrailScope,
   type Snapshot,
   type Workbench,
 } from "@/lib/model";
@@ -47,11 +48,25 @@ type WorkspaceValue = {
     integrationBranch?: string,
   ) => void;
   readUrl: (path: string) => string;
+  trailFileUrl: (trailRelDir: string, relFilePath: string) => string;
   openDocument: (docId: string, anchor?: string) => void;
   openTrail: (trailKey: string, docRelPath?: string) => void;
+  openPrototype: (prototypeId: string) => void;
   revealVersion: number;
   cache: ReadingCache;
 };
+
+function encodeBase64UrlUtf8(text: string): string {
+  const bytes = new TextEncoder().encode(text);
+  let binary = "";
+  for (let i = 0; i < bytes.length; i++) {
+    binary += String.fromCharCode(bytes[i]);
+  }
+  return btoa(binary)
+    .replaceAll("+", "-")
+    .replaceAll("/", "_")
+    .replace(/=+$/g, "");
+}
 
 const WorkspaceContext = createContext<WorkspaceValue | null>(null);
 export const useWorkspace = () => useContext(WorkspaceContext)!;
@@ -150,6 +165,26 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     [projectId, connectionId, integrationBranch, q.repositoryId, q.fullName],
   );
 
+  const trailFileUrl = useCallback(
+    (trailRelDir: string, relFilePath: string) => {
+      if (!projectId || !connectionId || !data?.id) return "";
+      const ctxPayload: Record<string, string> = { c: connectionId };
+      if (integrationBranch) ctxPayload.b = integrationBranch;
+      if (q.repositoryId && q.fullName) {
+        ctxPayload.r = q.repositoryId;
+        ctxPayload.f = q.fullName;
+      }
+      const ctxToken = encodeBase64UrlUtf8(JSON.stringify(ctxPayload));
+      const scope = encodeTrailScope(trailRelDir);
+      const encodedFile = relFilePath
+        .split("/")
+        .map((seg) => encodeURIComponent(seg))
+        .join("/");
+      return `/api/repositories/${encodeURIComponent(projectId)}/trail-files/${ctxToken}/${encodeURIComponent(data.id)}/${encodeURIComponent(scope)}/${encodedFile}`;
+    },
+    [projectId, connectionId, data?.id, integrationBranch, q.repositoryId, q.fullName],
+  );
+
   const selectRepository = useCallback(
     (
       key: string,
@@ -170,6 +205,8 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
         s: null,
         trail: null,
         tdoc: null,
+        p: null,
+        vp: null,
         doc: null,
         da: null,
         anchor: null,
@@ -414,6 +451,26 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
         m: "trails",
         trail: trailKey,
         tdoc: docRelPath || null,
+        p: null,
+        vp: null,
+        s: null,
+        doc: null,
+        da: null,
+        anchor: null,
+        raw: null,
+      });
+    },
+    [nav],
+  );
+
+  const openPrototype = useCallback(
+    (prototypeId: string) => {
+      nav({
+        m: "prototypes",
+        p: prototypeId,
+        vp: null,
+        trail: null,
+        tdoc: null,
         s: null,
         doc: null,
         da: null,
@@ -440,8 +497,10 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
         refresh,
         selectRepository,
         readUrl,
+        trailFileUrl,
         openDocument,
         openTrail,
+        openPrototype,
         revealVersion,
         cache,
       }}
@@ -454,6 +513,8 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
 export function useDocument(docId: string | undefined) {
   const { data, readUrl, cache } = useWorkspace();
   const doc = data?.documents.find((d) => d.id === docId);
+  const isTextDocument =
+    doc?.kind === "markdown" || doc?.kind === "json";
   const [state, setState] = useState<{
     key: string;
     value: DocumentValue | null;
@@ -462,12 +523,12 @@ export function useDocument(docId: string | undefined) {
   }>({ key: "", value: null, error: "", loading: false });
 
   useEffect(() => {
-    if (!docId || !data || !doc) return;
+    if (!docId || !data || !doc || !isTextDocument) return;
     return cache.watch(docId, readUrl);
-  }, [docId, data, doc, cache, readUrl]);
+  }, [docId, data, doc, isTextDocument, cache, readUrl]);
 
   useEffect(() => {
-    if (!docId || !data || !doc) {
+    if (!docId || !data || !doc || !isTextDocument) {
       setState({ key: "", value: null, error: "", loading: false });
       return;
     }
@@ -511,7 +572,7 @@ export function useDocument(docId: string | undefined) {
         }
       });
     return () => c.abort();
-  }, [docId, data, doc, cache, readUrl]);
+  }, [docId, data, doc, isTextDocument, cache, readUrl]);
 
   return {
     value: state.value,

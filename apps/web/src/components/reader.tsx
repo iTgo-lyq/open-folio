@@ -90,7 +90,8 @@ export function Reader({
   anchor,
   onAnchor,
   ready = true,
-  wide = false,
+  layout = "prose",
+  readingControls = true,
   children,
 }: {
   pane: ReactNode;
@@ -102,7 +103,8 @@ export function Reader({
   anchor?: string;
   onAnchor: (id: string) => void;
   ready?: boolean;
-  wide?: boolean;
+  layout?: "prose" | "wide" | "canvas";
+  readingControls?: boolean;
   children: ReactNode;
 }) {
   const desktop = useMediaQuery("(min-width: 1024px)");
@@ -246,8 +248,12 @@ export function Reader({
     </nav>
   );
 
-  const hidePane = hidden || preferences.focus;
-  const hideToc = !headings.length || preferences.focus || wide;
+  const resolvedLayout = layout;
+  const hidePane = hidden || (readingControls && preferences.focus);
+  const hideToc =
+    !headings.length ||
+    (readingControls && preferences.focus) ||
+    resolvedLayout !== "prose";
   const collapsed = !desktop || hidePane;
   useEffect(() => {
     if (!collapsed) setSwitcherOpen(false);
@@ -263,7 +269,7 @@ export function Reader({
     paneExpanded.current = true;
     setSwitcherOpen(false);
     setHidden(false);
-    if (preferences.focus) update({ focus: false });
+    if (readingControls && preferences.focus) update({ focus: false });
   };
 
   const closePaneForLink = (event: React.MouseEvent) => {
@@ -370,7 +376,7 @@ export function Reader({
       )}
 
       <ToolbarSlot side="right">
-        {headings.length > 0 && (!fullToc || preferences.focus || wide) && (
+        {headings.length > 0 && (!fullToc || hideToc) && (
           <Tooltip>
             <TooltipTrigger
               render={
@@ -388,73 +394,76 @@ export function Reader({
             <TooltipContent>本页目录</TooltipContent>
           </Tooltip>
         )}
-        <Popover>
-          <Tooltip>
-            <TooltipTrigger
-              render={
-                <PopoverTrigger
-                  render={
-                    <Button
-                      variant="ghost"
-                      size="icon-sm"
-                      aria-label="阅读设置"
-                    />
-                  }
-                />
-              }
-            >
-              <Type aria-hidden="true" />
-            </TooltipTrigger>
-            <TooltipContent>阅读设置</TooltipContent>
-          </Tooltip>
-          <PopoverContent
-            aria-label="阅读设置"
-            align="end"
-            className="w-[300px] gap-2"
-          >
-            <PopoverTitle>阅读设置</PopoverTitle>
-            <div className="flex items-center justify-between gap-3 py-1.5">
-              <span>字号</span>
-              <ToggleGroup
-                variant="segmented"
-                size="sm"
-                aria-label="字号"
-                value={[preferences.size]}
-                onValueChange={(next) => {
-                  const value = next[0];
-                  if (value === "normal" || value === "large") {
-                    update({ size: value });
-                  }
-                }}
-              >
-                <ToggleGroupItem value="normal">标准</ToggleGroupItem>
-                <ToggleGroupItem value="large">较大</ToggleGroupItem>
-              </ToggleGroup>
-            </div>
-            {desktop && (
-              <>
-                <div className="flex items-center justify-between gap-3 py-1.5">
-                  <span>专注阅读</span>
-                  <Switch
-                    aria-label="专注阅读"
-                    checked={preferences.focus}
-                    onCheckedChange={(focus) => update({ focus })}
+        {readingControls && (
+          <Popover>
+            <Tooltip>
+              <TooltipTrigger
+                render={
+                  <PopoverTrigger
+                    render={
+                      <Button
+                        variant="ghost"
+                        size="icon-sm"
+                        aria-label="阅读设置"
+                      />
+                    }
                   />
-                </div>
-                <p className="m-0 text-xs text-muted-foreground">
-                  专注阅读收起目录，只保留正文。
-                </p>
-              </>
-            )}
-          </PopoverContent>
-        </Popover>
+                }
+              >
+                <Type aria-hidden="true" />
+              </TooltipTrigger>
+              <TooltipContent>阅读设置</TooltipContent>
+            </Tooltip>
+            <PopoverContent
+              aria-label="阅读设置"
+              align="end"
+              className="w-[300px] gap-2"
+            >
+              <PopoverTitle>阅读设置</PopoverTitle>
+              <div className="flex items-center justify-between gap-3 py-1.5">
+                <span>字号</span>
+                <ToggleGroup
+                  variant="segmented"
+                  size="sm"
+                  aria-label="字号"
+                  value={[preferences.size]}
+                  onValueChange={(next) => {
+                    const value = next[0];
+                    if (value === "normal" || value === "large") {
+                      update({ size: value });
+                    }
+                  }}
+                >
+                  <ToggleGroupItem value="normal">标准</ToggleGroupItem>
+                  <ToggleGroupItem value="large">较大</ToggleGroupItem>
+                </ToggleGroup>
+              </div>
+              {desktop && (
+                <>
+                  <div className="flex items-center justify-between gap-3 py-1.5">
+                    <span>专注阅读</span>
+                    <Switch
+                      aria-label="专注阅读"
+                      checked={preferences.focus}
+                      onCheckedChange={(focus) => update({ focus })}
+                    />
+                  </div>
+                  <p className="m-0 text-xs text-muted-foreground">
+                    专注阅读收起目录，只保留正文。
+                  </p>
+                </>
+              )}
+            </PopoverContent>
+          </Popover>
+        )}
       </ToolbarSlot>
 
       <div
         data-pane-hidden={hidePane || undefined}
         data-toc-hidden={hideToc || undefined}
         data-size={preferences.size}
-        data-wide={wide || undefined}
+        data-wide={resolvedLayout !== "prose" || undefined}
+        data-layout={resolvedLayout}
         className={cn(
           "grid min-h-0 min-w-0 flex-1 text-foreground",
           "[--pane-width:236px] [--toc-width:208px]",
@@ -509,8 +518,13 @@ export function Reader({
             ref={article}
             tabIndex={-1}
             className={cn(
-              "mx-auto px-12 pt-6.5 pb-30 outline-none max-[1279px]:px-9 max-[760px]:px-5 max-[760px]:pt-5.5 max-[760px]:pb-[calc(110px+env(safe-area-inset-bottom))] max-[360px]:px-4",
-              wide ? "max-w-[1040px]" : "max-w-[740px]",
+              "outline-none",
+              resolvedLayout === "canvas"
+                ? "w-full max-w-none px-6 pt-5 pb-12 max-[760px]:px-4 max-[760px]:pb-[calc(100px+env(safe-area-inset-bottom))]"
+                : cn(
+                    "mx-auto px-12 pt-6.5 pb-30 max-[1279px]:px-9 max-[760px]:px-5 max-[760px]:pt-5.5 max-[760px]:pb-[calc(110px+env(safe-area-inset-bottom))] max-[360px]:px-4",
+                    resolvedLayout === "wide" ? "max-w-[1040px]" : "max-w-[740px]",
+                  ),
             )}
           >
             {children}

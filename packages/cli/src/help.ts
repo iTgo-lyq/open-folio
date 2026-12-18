@@ -307,7 +307,7 @@ export const HELP_TEXT: Record<string, string> = {
 子命令:
   publish              自动同步远端、定向校验提交并快进推送文档仓`,
 
-  "doc publish": `带本地目录锁定向暂存、校验对应 JSON Schema、提交并推送 .spectrail/docs 至远端（绝不强推）。
+  "doc publish": `带本地目录锁定向暂存、校验对应 JSON Schema（含 prototypes.json 目标文件与单 Trail 体积上限）、提交并推送 .spectrail/docs 至远端（绝不强推）。
 
 用法:
   cli doc publish [选项]
@@ -320,7 +320,7 @@ export const HELP_TEXT: Record<string, string> = {
 
 选项:
   -m, --message <文本> 提交说明（有未提交改动时必填）
-  --scope <范围>       提交范围：topic/<id> | change/<id|YYYY-MM-DD-<id>> | spike/<id>（可逗号分隔）
+  --scope <范围>       提交范围：topic/<id> | change/<id|YYYY-MM-DD-<id>> | spike/<id> | prototypes（可逗号分隔）
   --json               以 JSON 格式输出
   -h, --help           显示帮助`,
 

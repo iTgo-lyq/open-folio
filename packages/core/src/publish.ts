@@ -1,4 +1,4 @@
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { SpecTrailError } from "./errors.ts";
 import {
@@ -11,17 +11,81 @@ import {
   runGit,
 } from "./git.ts";
 import { withDocLock } from "./lock.ts";
-import { validateChange, validateSpike, validateTopic } from "./schema.ts";
-import { assertNoRelatedDirtyScopes, scopeMatchesPath, type DocScope } from "./scope.ts";
+import {
+  DEFAULT_MAX_TRAIL_SIZE_MB,
+  PROTOTYPES_FILENAME,
+  checkTrailSizeLimit,
+  formatByteSize,
+  validatePrototypesConfig,
+  validatePrototypesFiles,
+} from "./prototypes.ts";
+import { parseArchiveDirName, validateChange, validateSpike, validateTopic } from "./schema.ts";
+import { assertNoRelatedDirtyScopes, docPathToScope, scopeMatchesPath, type DocScope } from "./scope.ts";
 import { DOCS_REL_DIR, moveDir, writeJsonClean } from "./store.ts";
 import { assertDocCheckoutHealthy } from "./sync.ts";
-import type { ChangeState } from "./types.ts";
+import type { ChangeState, PrototypesConfig } from "./types.ts";
 
 const MAX_REBASE_RETRIES = 3;
+
+function trailRelDirFromDocPath(relPath: string): string | null {
+  const parts = relPath.split("/");
+  if (parts.length >= 2 && (parts[0] === "topics" || parts[0] === "changes" || parts[0] === "spikes") && parts[1]) {
+    return `${parts[0]}/${parts[1]}`;
+  }
+  if (
+    parts.length >= 3 &&
+    parts[0] === "archive" &&
+    (parts[1] === "topics" || parts[1] === "changes" || parts[1] === "spikes") &&
+    parts[2]
+  ) {
+    return `archive/${parts[1]}/${parts[2]}`;
+  }
+  return null;
+}
+
+function isPrototypeTargetArea(relPath: string): boolean {
+  return (
+    relPath.startsWith("changes/") ||
+    relPath.startsWith("spikes/") ||
+    relPath.startsWith("archive/changes/") ||
+    relPath.startsWith("archive/spikes/")
+  );
+}
+
+function readHeadPrototypesConfig(docDir: string): { config: PrototypesConfig | null; error?: string } {
+  const res = runGit(docDir, ["show", `HEAD:${PROTOTYPES_FILENAME}`], { allowNonZero: true });
+  if (res.status !== 0 || !res.stdout.trim()) return { config: null };
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(res.stdout);
+  } catch (err: unknown) {
+    return { config: null, error: `${PROTOTYPES_FILENAME}(HEAD): JSON 解析失败（${(err as Error).message}）` };
+  }
+  const issues = validatePrototypesConfig(parsed);
+  if (issues.length > 0) {
+    return { config: null, error: `${PROTOTYPES_FILENAME}(HEAD): ${issues.join("；")}` };
+  }
+  return { config: parsed as PrototypesConfig };
+}
 
 function validateDocJsonFile(docDir: string, relPath: string): string[] {
   const absPath = join(docDir, relPath);
   if (!existsSync(absPath)) return [];
+  if (relPath === PROTOTYPES_FILENAME) {
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(readFileSync(absPath, "utf8"));
+    } catch (err: unknown) {
+      return [`${relPath}: JSON 解析失败（${(err as Error).message}）`];
+    }
+    const schemaIssues = validatePrototypesConfig(parsed);
+    if (schemaIssues.length > 0) {
+      return schemaIssues.map((e) => `${relPath}: ${e}`);
+    }
+    const fileIssues = validatePrototypesFiles(docDir, parsed as PrototypesConfig);
+    return fileIssues.map((e) => `${relPath}: ${e}`);
+  }
+
   const isArchive = relPath.startsWith("archive/");
   let validator: ((v: unknown) => string[]) | null = null;
   if (/^(?:archive\/)?topics\/[^/]+\/topic\.json$/.test(relPath)) validator = validateTopic;
@@ -48,6 +112,58 @@ function validateDocJsonFile(docDir: string, relPath: string): string[] {
   return issues.map((e) => `${relPath}: ${e}`);
 }
 
+function validateHeadPrototypesForTrailChanges(docDir: string, paths: readonly string[]): string[] {
+  if (paths.includes(PROTOTYPES_FILENAME)) return [];
+  const touchedEntities = new Set<string>();
+  for (const relPath of paths) {
+    if (!isPrototypeTargetArea(relPath)) continue;
+    const sc = docPathToScope(relPath);
+    if (sc && (sc.kind === "change" || sc.kind === "spike")) {
+      touchedEntities.add(`${sc.kind}/${sc.id}`);
+    }
+  }
+  if (touchedEntities.size === 0) return [];
+  const head = readHeadPrototypesConfig(docDir);
+  if (head.error) return [head.error];
+  if (!head.config) return [];
+  return validatePrototypesFiles(docDir, head.config, {
+    filterLeaf: (leaf) => {
+      if (leaf.source.kind === "url") return false;
+      const parsed = parseArchiveDirName(leaf.source.id);
+      const canonicalId = parsed ? parsed.id : leaf.source.id;
+      return touchedEntities.has(`${leaf.source.kind}/${canonicalId}`);
+    },
+  }).map((e) => `${PROTOTYPES_FILENAME}: ${e}`);
+}
+
+function assertTrailSizesWithinLimit(
+  docDir: string,
+  paths: readonly string[],
+  maxTrailSizeMb: number = DEFAULT_MAX_TRAIL_SIZE_MB,
+): void {
+  const trailDirs = new Set<string>();
+  for (const relPath of paths) {
+    const dir = trailRelDirFromDocPath(relPath);
+    if (dir) trailDirs.add(dir);
+  }
+  for (const trailRelDir of trailDirs) {
+    const check = checkTrailSizeLimit(docDir, trailRelDir, maxTrailSizeMb);
+    if (!check.ok) {
+      const topLines = check.topFiles.map(
+        (f) => `  - ${DOCS_REL_DIR}/${trailRelDir}/${f.relPath}（${formatByteSize(f.bytes)}）`,
+      );
+      throw new SpecTrailError({
+        code: "GATE_FAILED",
+        message: [
+          `Trail 目录 \`${DOCS_REL_DIR}/${trailRelDir}\` 总体积为 ${formatByteSize(check.totalBytes)}，超过上限 ${maxTrailSizeMb} MB，已拒绝发布。`,
+          ...(topLines.length > 0 ? ["占用最大的文件：", ...topLines] : []),
+          "请清理冗余大文件，或在 `.spectrail/workflow.json` 中调整 `maxTrailSizeMb`。",
+        ].join("\n"),
+      });
+    }
+  }
+}
+
 function isNonFfPushFailure(stderr: string, stdout: string): boolean {
   const text = `${stderr}\n${stdout}`.toLowerCase();
   return (
@@ -58,7 +174,12 @@ function isNonFfPushFailure(stderr: string, stdout: string): boolean {
   );
 }
 
-function rebaseOntoRemote(docDir: string, docBranch: string, allowAutostash: boolean): void {
+function rebaseOntoRemote(
+  docDir: string,
+  docBranch: string,
+  allowAutostash: boolean,
+  maxTrailSizeMb: number = DEFAULT_MAX_TRAIL_SIZE_MB,
+): void {
   const remoteRef = `refs/remotes/origin/${docBranch}`;
   runGit(docDir, ["fetch", "origin", `refs/heads/${docBranch}:refs/remotes/origin/${docBranch}`]);
 
@@ -115,12 +236,14 @@ function rebaseOntoRemote(docDir: string, docBranch: string, allowAutostash: boo
   for (const relPath of touched) {
     schemaErrors.push(...validateDocJsonFile(docDir, relPath));
   }
+  schemaErrors.push(...validateHeadPrototypesForTrailChanges(docDir, touched));
   if (schemaErrors.length > 0) {
     throw new SpecTrailError({
       code: "GATE_FAILED",
-      message: `自动变基后 JSON Schema 校验失败：\n${schemaErrors.map((e) => `  - ${e}`).join("\n")}`,
+      message: `自动变基后 JSON Schema / 原型引用校验失败：\n${schemaErrors.map((e) => `  - ${e}`).join("\n")}`,
     });
   }
+  assertTrailSizesWithinLimit(docDir, touched, maxTrailSizeMb);
 }
 
 export interface PublishDocOptions {
@@ -131,6 +254,7 @@ export interface PublishDocOptions {
   message?: string;
   /** Exact relative directory prefixes (e.g., `["changes/foo", "archive/changes/2026-12-16-foo"]`) for archive/unarchive. */
   explicitPathPrefixes?: string[];
+  maxTrailSizeMb?: number;
 }
 
 export interface PublishDocResult {
@@ -144,7 +268,15 @@ export interface PublishDocResult {
 }
 
 export async function publishDocScopes(options: PublishDocOptions): Promise<PublishDocResult> {
-  const { docDir, docBranch, docRepository, scopes, message, explicitPathPrefixes } = options;
+  const {
+    docDir,
+    docBranch,
+    docRepository,
+    scopes,
+    message,
+    explicitPathPrefixes,
+    maxTrailSizeMb = DEFAULT_MAX_TRAIL_SIZE_MB,
+  } = options;
 
   return withDocLock(docDir, () => {
     assertDocCheckoutHealthy(docDir, docBranch, docRepository);
@@ -172,12 +304,14 @@ export async function publishDocScopes(options: PublishDocOptions): Promise<Publ
       for (const relPath of matchedPaths) {
         schemaErrors.push(...validateDocJsonFile(docDir, relPath));
       }
+      schemaErrors.push(...validateHeadPrototypesForTrailChanges(docDir, matchedPaths));
       if (schemaErrors.length > 0) {
         throw new SpecTrailError({
           code: "GATE_FAILED",
-          message: `文档仓 JSON 校验失败，已中止发布：\n${schemaErrors.map((e) => `  - ${e}`).join("\n")}`,
+          message: `文档仓 JSON / 原型引用校验失败，已中止发布：\n${schemaErrors.map((e) => `  - ${e}`).join("\n")}`,
         });
       }
+      assertTrailSizesWithinLimit(docDir, matchedPaths, maxTrailSizeMb);
 
       runGit(docDir, ["add", "-A", "--", ...matchedPaths]);
       runGit(docDir, ["commit", "-m", message.trim(), "--", ...matchedPaths]);
@@ -238,7 +372,7 @@ export async function publishDocScopes(options: PublishDocOptions): Promise<Publ
         });
       }
 
-      rebaseOntoRemote(docDir, docBranch, true);
+      rebaseOntoRemote(docDir, docBranch, true, maxTrailSizeMb);
       rebasedRetries++;
     }
 
@@ -257,6 +391,7 @@ export async function autoCommitAndPush(
   message: string,
   explicitPathPrefixes?: string[],
   docRepository?: string,
+  maxTrailSizeMb?: number,
 ): Promise<PublishDocResult> {
   return publishDocScopes({
     docDir,
@@ -265,12 +400,20 @@ export async function autoCommitAndPush(
     scopes,
     message,
     explicitPathPrefixes,
+    maxTrailSizeMb,
   });
+}
+
+export interface ExtraFileRewrite {
+  relPath: string;
+  originalContent: string;
+  nextContent: string;
 }
 
 /**
  * Transactional Trail move + publish helper shared by `change archive` and `change stage` (unarchive).
- * Checks related dirty scopes BEFORE moving; if publishing fails before commit, restores original JSON & dir.
+ * Checks related dirty scopes & extra rewritten files BEFORE moving; if publishing fails before commit,
+ * restores original JSON, directory, and any uncommitted extra rewrites.
  */
 export async function moveAndPublishTrail<T extends object>(options: {
   docDir: string;
@@ -283,6 +426,8 @@ export async function moveAndPublishTrail<T extends object>(options: {
   originalState: T;
   nextState: T;
   commitMessage: string;
+  maxTrailSizeMb?: number;
+  extraFileRewrites?: ExtraFileRewrite[];
 }): Promise<PublishDocResult> {
   const {
     docDir,
@@ -295,31 +440,87 @@ export async function moveAndPublishTrail<T extends object>(options: {
     originalState,
     nextState,
     commitMessage,
+    maxTrailSizeMb,
+    extraFileRewrites = [],
   } = options;
-  const explicitPrefixes = [fromRelDir, toRelDir];
-  assertNoRelatedDirtyScopes(docDir, [scope], commitMessage, explicitPrefixes);
+
+  const extraPaths = extraFileRewrites.map((r) => r.relPath);
+  const preDirty = new Set(getDirtyEntries(docDir).map((e) => e.path));
+  for (const relPath of extraPaths) {
+    if (preDirty.has(relPath)) {
+      throw new SpecTrailError({
+        code: "GATE_FAILED",
+        message: `检测到 \`${DOCS_REL_DIR}/${relPath}\` 存在未提交本地改动，请先发布或清理后再执行当前操作。`,
+        nextCommand: relPath === PROTOTYPES_FILENAME ? 'cli doc publish --scope prototypes -m "docs: update prototypes"' : undefined,
+      });
+    }
+  }
+
+  const scopes: DocScope[] = [scope];
+  if (extraPaths.includes(PROTOTYPES_FILENAME)) {
+    scopes.push({
+      kind: "prototypes",
+      target: "prototypes",
+      id: "prototypes",
+      explicitArchive: false,
+      raw: "prototypes",
+    });
+  }
+  const explicitPrefixes = [fromRelDir, toRelDir, ...extraPaths];
+  assertNoRelatedDirtyScopes(docDir, scopes, commitMessage, explicitPrefixes);
 
   const fromAbs = join(docDir, fromRelDir);
   const toAbs = join(docDir, toRelDir);
   const fromJsonAbs = join(fromAbs, jsonFileName);
   const toJsonAbs = join(toAbs, jsonFileName);
 
+  let wroteJson = false;
   let moved = false;
+  const writtenExtras: ExtraFileRewrite[] = [];
   try {
     writeJsonClean(fromJsonAbs, nextState);
+    wroteJson = true;
     moveDir(fromAbs, toAbs);
     moved = true;
-    return await autoCommitAndPush(docDir, docBranch, [scope], commitMessage, explicitPrefixes, docRepository);
-  } catch (err: unknown) {
-    const isStillDirty = getDirtyEntries(docDir).some(
-      (e) => e.path.startsWith(`${fromRelDir}/`) || e.path.startsWith(`${toRelDir}/`),
+    for (const rw of extraFileRewrites) {
+      writeFileSync(join(docDir, rw.relPath), rw.nextContent, "utf8");
+      writtenExtras.push(rw);
+    }
+    return await autoCommitAndPush(
+      docDir,
+      docBranch,
+      scopes,
+      commitMessage,
+      explicitPrefixes,
+      docRepository,
+      maxTrailSizeMb,
     );
-    if (moved && isStillDirty && existsSync(toAbs) && !existsSync(fromAbs)) {
+  } catch (err: unknown) {
+    const dirtyNow = new Set(getDirtyEntries(docDir).map((e) => e.path));
+    const dirStillDirty = [...dirtyNow].some(
+      (p) => p.startsWith(`${fromRelDir}/`) || p.startsWith(`${toRelDir}/`),
+    );
+    if (moved && dirStillDirty && existsSync(toAbs) && !existsSync(fromAbs)) {
       try {
         writeJsonClean(toJsonAbs, originalState);
         moveDir(toAbs, fromAbs);
       } catch {
         // preserve original error
+      }
+    } else if (!moved && wroteJson && dirStillDirty && existsSync(fromAbs)) {
+      try {
+        writeJsonClean(fromJsonAbs, originalState);
+      } catch {
+        // preserve original error
+      }
+    }
+    for (const rw of writtenExtras) {
+      if (dirtyNow.has(rw.relPath)) {
+        try {
+          writeFileSync(join(docDir, rw.relPath), rw.originalContent, "utf8");
+        } catch {
+          // preserve original error
+        }
       }
     }
     throw err;

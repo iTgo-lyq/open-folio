@@ -12,12 +12,14 @@ import {
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type {
-  Diagnostic,
-  DocumentRef,
-  Limits,
-  TrailAuthor,
-  WorkflowConfig,
+import {
+  MAX_TRAIL_FILE_BYTES,
+  parseTrailDocPath,
+  type Diagnostic,
+  type DocumentRef,
+  type Limits,
+  type TrailAuthor,
+  type WorkflowConfig,
 } from "../lib/model.ts";
 import { inspectMarkdown } from "../lib/markdown.ts";
 import { AppError } from "./errors.ts";
@@ -32,7 +34,7 @@ const GIT_TIMEOUT_MS = 120_000;
 export const hash = (s: string) => createHash("sha256").update(s).digest("hex");
 
 export const scanFingerprint = (limits: Limits) =>
-  hash(JSON.stringify(["spectrail-v2-scan-1", limits]));
+  hash(JSON.stringify(["spectrail-v2-scan-2", limits]));
 
 export const documentId = (
   source: "code" | "documents",
@@ -75,6 +77,170 @@ function fileExtension(path: string): string {
 }
 
 const IMAGE_EXTS = new Set([".png", ".jpg", ".jpeg", ".gif", ".webp", ".avif", ".svg"]);
+const HTML_EXTS = new Set([".html", ".htm"]);
+const READONLY_GIT_TIMEOUT_MS = 30_000;
+
+function readOnlyBareGitEnv(): NodeJS.ProcessEnv {
+  return {
+    NODE_ENV: process.env.NODE_ENV,
+    PATH: process.env.PATH ?? "/usr/bin:/bin",
+    HOME: process.env.HOME ?? "/tmp",
+    LC_ALL: "C",
+    GIT_CONFIG_NOSYSTEM: "1",
+    GIT_CONFIG_SYSTEM: "/dev/null",
+    GIT_CONFIG_GLOBAL: "/dev/null",
+    GIT_NO_REPLACE_OBJECTS: "1",
+    GIT_ATTR_NOSYSTEM: "1",
+    GIT_TERMINAL_PROMPT: "0",
+  };
+}
+
+function readOnlyBareGitArgs(gitDir: string, args: string[]): string[] {
+  return [
+    "-c",
+    "protocol.allow=never",
+    "-c",
+    "core.hooksPath=/dev/null",
+    "-c",
+    "gc.auto=0",
+    "-c",
+    "maintenance.auto=false",
+    "--literal-pathspecs",
+    "-C",
+    gitDir,
+    ...args,
+  ];
+}
+
+function spawnReadOnlyGit(
+  gitDir: string,
+  args: string[],
+  maxBytes: number,
+  signal?: AbortSignal,
+): Promise<{ status: number; stdout: Buffer; stderr: string }> {
+  const timeoutController = new AbortController();
+  const timer = setTimeout(() => timeoutController.abort(), READONLY_GIT_TIMEOUT_MS);
+  const combined = signal
+    ? AbortSignal.any([signal, timeoutController.signal])
+    : timeoutController.signal;
+
+  return new Promise((resolve, reject) => {
+    const child = spawn("git", readOnlyBareGitArgs(gitDir, args), {
+      env: readOnlyBareGitEnv(),
+      stdio: ["ignore", "pipe", "pipe"],
+      signal: combined,
+    });
+    const outChunks: Buffer[] = [];
+    const errChunks: Buffer[] = [];
+    let outBytes = 0;
+    let errBytes = 0;
+    let settled = false;
+
+    const finishErr = (err: unknown) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      reject(err);
+    };
+
+    child.stdout.on("data", (chunk: Buffer) => {
+      outBytes += chunk.length;
+      if (outBytes > maxBytes) {
+        child.kill("SIGKILL");
+        finishErr(new AppError("LIMIT_EXCEEDED", "文件体积超过允许读取上限。", 422));
+        return;
+      }
+      outChunks.push(chunk);
+    });
+    child.stderr.on("data", (chunk: Buffer) => {
+      if (errBytes < 16 * 1024) {
+        errBytes += chunk.length;
+        errChunks.push(chunk);
+      }
+    });
+    child.on("error", (err: NodeJS.ErrnoException) => {
+      if (err.code === "ENOENT") {
+        finishErr(new AppError("NOT_FOUND", "文档仓库缓存不存在。", 404));
+        return;
+      }
+      finishErr(
+        new AppError(
+          "GIT_READ_FAILED",
+          combined.aborted ? "读取文件超时或已取消。" : "读取文档仓文件失败。",
+          503,
+        ),
+      );
+    });
+    child.on("close", (code, sig) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (combined.aborted || sig) {
+        reject(new AppError("GIT_READ_FAILED", "读取文件超时或已取消。", 503));
+        return;
+      }
+      resolve({
+        status: code ?? 1,
+        stdout: Buffer.concat(outChunks, outBytes),
+        stderr: Buffer.concat(errChunks).toString("utf8"),
+      });
+    });
+  });
+}
+
+/**
+ * Pure read-only local bare-Git blob reader for static Trail/prototype files.
+ * Never reads or writes `docs.git/config` and never creates temp directories.
+ */
+export async function readBareBlob(
+  gitDir: string,
+  commit: string,
+  path: string,
+  maxBytes: number,
+  signal?: AbortSignal,
+  options?: { metadataOnly?: boolean },
+): Promise<{ size: number; body: Buffer }> {
+  if (!/^[a-f0-9]{40,64}$/.test(commit) || !safeRelativePath(path)) {
+    throw new AppError("INVALID_PARAMETER", "文件路径或提交参数不合法。", 400);
+  }
+  try {
+    await access(join(gitDir, "HEAD"));
+  } catch {
+    throw new AppError("NOT_FOUND", "文档仓库缓存尚未就绪。", 404);
+  }
+
+  const ls = await spawnReadOnlyGit(
+    gitDir,
+    ["ls-tree", "-l", "-z", commit, "--", path],
+    256 * 1024,
+    signal,
+  );
+  if (ls.status !== 0) {
+    throw new AppError("NOT_FOUND", "指定版本或文件不存在。", 404);
+  }
+  const entries = parseLsTreeZ(ls.stdout);
+  const entry = entries.find((e) => e.path === path);
+  if (!entry || entry.type !== "blob" || !["100644", "100755"].includes(entry.mode)) {
+    throw new AppError("NOT_FOUND", "目标文件不存在。", 404);
+  }
+  if (entry.size > maxBytes) {
+    throw new AppError("LIMIT_EXCEEDED", `文件 ${path} 超过大小限制。`, 422);
+  }
+  if (options?.metadataOnly) {
+    return { size: entry.size, body: Buffer.alloc(0) };
+  }
+
+  const cat = await spawnReadOnlyGit(
+    gitDir,
+    ["cat-file", "blob", entry.sha],
+    maxBytes,
+    signal,
+  );
+  if (cat.status !== 0) {
+    throw new AppError("NOT_FOUND", "目标文件对象不存在。", 404);
+  }
+  return { size: cat.stdout.length, body: cat.stdout };
+}
 
 export type TrailHistoryInfo = {
   createdAt?: string;
@@ -664,6 +830,7 @@ export class GitReader {
   ): Promise<{
     documents: DocumentRef[];
     blobs: Map<string, Buffer>;
+    allBlobPaths: Set<string>;
     diagnostics: Diagnostic[];
   }> {
     const args = ["ls-tree", "-r", "-l", "--full-tree", "-z", commit];
@@ -673,6 +840,7 @@ export class GitReader {
 
     const diagnostics: Diagnostic[] = [];
     const selected: { entry: TreeEntry; kind: DocumentRef["kind"] }[] = [];
+    const allBlobPaths = new Set<string>();
     const blobSizes = new Map<string, number>();
     const tracker = budget ?? { count: 0, totalBytes: 0 };
     const seen = tracker.seenBlobs ?? new Set<string>();
@@ -682,15 +850,44 @@ export class GitReader {
       if (entry.type !== "blob" || !["100644", "100755"].includes(entry.mode)) {
         continue;
       }
+      allBlobPaths.add(entry.path);
+
       const ext = fileExtension(entry.path);
-      let kind: DocumentRef["kind"] = "unsupported";
-      if (ext === ".md") kind = "markdown";
-      else if (ext === ".json") kind = "json";
-      else if (IMAGE_EXTS.has(ext)) kind = "image";
-      else continue;
+      let kind: DocumentRef["kind"] | null = null;
+
+      if (source === "code") {
+        if (ext === ".md") kind = "markdown";
+        else if (ext === ".json") kind = "json";
+        else if (IMAGE_EXTS.has(ext)) kind = "image";
+        else continue;
+      } else if (entry.path === "prototypes.json") {
+        kind = "json";
+      } else {
+        const trailParsed = parseTrailDocPath(entry.path);
+        if (!trailParsed) continue;
+        const isFirstLevel = !trailParsed.relPath.includes("/");
+        if (isFirstLevel) {
+          if (ext === ".md") kind = "markdown";
+          else if (ext === ".json") kind = "json";
+          else if (IMAGE_EXTS.has(ext)) kind = "image";
+          else if (HTML_EXTS.has(ext)) kind = "html";
+          else kind = "unsupported";
+        } else if (IMAGE_EXTS.has(ext)) {
+          kind = "image";
+        } else {
+          continue;
+        }
+      }
 
       if (++tracker.count > limits.documents) {
         throw new AppError("LIMIT_EXCEEDED", "仓库文档数量超过读取上限。", 422);
+      }
+
+      // HTML and unsupported Trail entries are never copied into disk blobs/:
+      // HTML is served on demand from docs.git; unsupported is metadata-only.
+      if (kind === "html" || kind === "unsupported") {
+        selected.push({ entry, kind });
+        continue;
       }
 
       const maxForKind =
@@ -724,6 +921,54 @@ export class GitReader {
     for (const { entry, kind } of selected) {
       const id = documentId(source, branch, entry.path);
       const baseName = entry.path.slice(entry.path.lastIndexOf("/") + 1);
+
+      if (kind === "html") {
+        const readable = entry.size <= MAX_TRAIL_FILE_BYTES;
+        documents.push({
+          id,
+          branch,
+          commit,
+          path: entry.path,
+          blob: entry.sha,
+          bytes: entry.size,
+          kind: "html",
+          mime: "text/html; charset=utf-8",
+          title: baseName,
+          headings: [],
+          readable,
+          diagnostics: readable
+            ? []
+            : [
+                {
+                  code: "FILE_TOO_LARGE",
+                  severity: "warning",
+                  path: entry.path,
+                  message: `HTML 文件体积 (${entry.size} B) 超过代理读取上限 (${MAX_TRAIL_FILE_BYTES} B)。`,
+                },
+              ],
+          source,
+        });
+        continue;
+      }
+
+      if (kind === "unsupported") {
+        documents.push({
+          id,
+          branch,
+          commit,
+          path: entry.path,
+          blob: entry.sha,
+          bytes: entry.size,
+          kind: "unsupported",
+          title: baseName,
+          headings: [],
+          readable: false,
+          diagnostics: [],
+          source,
+        });
+        continue;
+      }
+
       const maxForKind =
         kind === "markdown"
           ? limits.markdownBytes
@@ -867,7 +1112,7 @@ export class GitReader {
       });
     }
 
-    return { documents, blobs, diagnostics };
+    return { documents, blobs, allBlobPaths, diagnostics };
   }
 
   async readTrailHistory(

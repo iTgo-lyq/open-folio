@@ -14,6 +14,7 @@
   "releaseBranch": "master",                   // 必填：正式发版分支
   "openfolioUrl": "https://folio.example.com", // 必填：OpenFolio 实例地址（http/https）
   "specsPath": "docs/project/specs",           // 必填：业务代码仓 Specs 根目录（仓库相对路径）
+  "maxTrailSizeMb": 20,                        // 可选：单 Trail 目录发布体积上限（MB，范围 (0, 500]，默认 20）
   "documentRepo": {                            // 必填：独立文档仓坐标（固定检出在 .spectrail/docs，须被 .gitignore 忽略）
     "repository": "git@github.com:org/app-docs.git",
     "branch": "main"                           // 独立文档仓单一长期分支
@@ -175,5 +176,63 @@
   "branch": "spike/ui-mock",
   "status": "settled",          // settled | dropped 时必填 summary（active 时不写）
   "summary": "确认采用单栏布局，原型截图见 assets/"
+}
+```
+
+---
+
+## 5. `prototypes.json`（独立文档仓根目录，可选）
+
+```jsonc
+// 路径：.spectrail/docs/prototypes.json（存在时在 OpenFolio 条件启用第 4 主导航位「原型」）
+// 约束：全树 id 全局唯一（kebab-case）；分组（children）与叶子（type/source/viewports）严格互斥；
+//       最大嵌套深度 16、总节点数上限 500；非 url 路径必须指向 Trail 内具体普通文件（禁目录/符号链接/..）
+{
+  "schemaVersion": 2,
+  "nodes": [
+    {
+      "id": "auth-module",
+      "title": "认证模块",
+      "description": "登录与多端会话原型聚合",
+      "children": [
+        {
+          "id": "login-states",
+          "title": "登录页多状态",
+          "children": [
+            {
+              "id": "login-default",
+              "title": "默认登录态",
+              "type": "html",
+              "source": { "kind": "change", "id": "token-rotate" },
+              "viewports": {
+                "pc": "proto/index.html",
+                "ipad": "proto/index.html",
+                "mobile": "proto/index.html"
+              }
+            },
+            {
+              "id": "login-error-shot",
+              "title": "报错态截图",
+              "type": "image",
+              "source": { "kind": "spike", "id": "2026-12-15-ui-mock" },
+              "viewports": {
+                "pc": "assets/login-error-pc.png",
+                "mobile": "assets/login-error-mobile.png"
+              }
+            }
+          ]
+        },
+        {
+          "id": "brand-guideline",
+          "title": "外部设计稿参考",
+          "type": "html",
+          "source": { "kind": "url" },
+          "viewports": {
+            "pc": "https://design.example.com/auth-v2"
+          }
+        }
+      ]
+    }
+  ]
 }
 ```

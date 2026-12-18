@@ -47,6 +47,20 @@ export function isValidHttpUrl(value: unknown): value is string {
   }
 }
 
+export function isValidHttpUrlNoCredentials(value: unknown): value is string {
+  if (typeof value !== "string" || !value.trim() || value !== value.trim()) return false;
+  try {
+    const parsed = new URL(value);
+    return (
+      (parsed.protocol === "http:" || parsed.protocol === "https:") &&
+      !parsed.username &&
+      !parsed.password
+    );
+  } catch {
+    return false;
+  }
+}
+
 export function isNonEmptyString(value: unknown): value is string {
   return typeof value === "string" && value.trim().length > 0;
 }
@@ -107,6 +121,7 @@ const WORKFLOW_KEYS = new Set([
   "releaseBranch",
   "openfolioUrl",
   "specsPath",
+  "maxTrailSizeMb",
   "documentRepo",
 ]);
 const DOC_REPO_KEYS = new Set(["repository", "branch"]);
@@ -128,6 +143,16 @@ export function validateWorkflow(value: unknown): string[] {
   }
   if (!isValidHttpUrl(value.openfolioUrl)) errors.push("openfolioUrl 必须为合法的 http/https 地址");
   if (!isSafeRelativePath(value.specsPath)) errors.push("specsPath 必须为合法的仓库相对路径");
+  if (value.maxTrailSizeMb !== undefined) {
+    if (
+      typeof value.maxTrailSizeMb !== "number" ||
+      !Number.isFinite(value.maxTrailSizeMb) ||
+      value.maxTrailSizeMb <= 0 ||
+      value.maxTrailSizeMb > 500
+    ) {
+      errors.push("maxTrailSizeMb 必须为 (0, 500] 范围内的有限正数");
+    }
+  }
 
   if (!isPlainObject(value.documentRepo)) {
     errors.push("documentRepo 必须为对象");

@@ -39,6 +39,7 @@ export const workflowV2Schema = z
     releaseBranch: z.string().refine(validBranchName),
     openfolioUrl: httpUrl,
     specsPath: z.string().refine(validSpecsPath).transform(normalizeSpecsPath),
+    maxTrailSizeMb: z.number().finite().positive().max(500).optional(),
     documentRepo: z
       .object({
         repository: z.string().trim().min(1).max(2048),
@@ -104,3 +105,187 @@ export const spikeStateSchema: z.ZodType<SpikeState> = z
     summary: z.string().trim().min(1).max(4000).optional(),
   })
   .strict();
+
+export type RawPrototypeViewportKey = "pc" | "ipad" | "mobile";
+
+export type RawPrototypeSource =
+  | { kind: "change"; id: string }
+  | { kind: "spike"; id: string }
+  | { kind: "url" };
+
+export type RawPrototypeGroupNode = {
+  id: string;
+  title: string;
+  description?: string;
+  children: RawPrototypeNode[];
+};
+
+export type RawPrototypeLeafNode = {
+  id: string;
+  title: string;
+  description?: string;
+  type: "image" | "html";
+  source: RawPrototypeSource;
+  viewports: Partial<Record<RawPrototypeViewportKey, string>>;
+};
+
+export type RawPrototypeNode = RawPrototypeGroupNode | RawPrototypeLeafNode;
+
+export type RawPrototypesConfig = {
+  schemaVersion: 2;
+  nodes: RawPrototypeNode[];
+};
+
+const MAX_PROTOTYPE_DEPTH = 16;
+const MAX_PROTOTYPE_NODES = 500;
+const ARCHIVE_ID_RE = /^\d{4}-\d{2}-\d{2}-[a-z0-9]+(?:-[a-z0-9]+)*$/;
+const PROTOTYPE_SOURCE_ID = z
+  .string()
+  .min(1)
+  .max(140)
+  .refine((v) => /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(v) || ARCHIVE_ID_RE.test(v));
+
+function isSafeRelativeFilePath(value: string): boolean {
+  if (!value || value !== value.trim()) return false;
+  if (value.startsWith("/") || value.includes("\\") || /^[a-zA-Z]:/.test(value)) {
+    return false;
+  }
+  if (/[\u0000-\u001f\u007f]/.test(value)) return false;
+  return value.split("/").every((part) => part.length > 0 && part !== "." && part !== "..");
+}
+
+const rawViewportsTrailSchema = z
+  .object({
+    pc: z.string().min(1).max(512).refine(isSafeRelativeFilePath).optional(),
+    ipad: z.string().min(1).max(512).refine(isSafeRelativeFilePath).optional(),
+    mobile: z.string().min(1).max(512).refine(isSafeRelativeFilePath).optional(),
+  })
+  .strict()
+  .refine((v) => Boolean(v.pc || v.ipad || v.mobile), {
+    message: "viewports 至少需要配置 pc / ipad / mobile 中的一项。",
+  });
+
+const rawViewportsUrlSchema = z
+  .object({
+    pc: httpUrl.optional(),
+    ipad: httpUrl.optional(),
+    mobile: httpUrl.optional(),
+  })
+  .strict()
+  .refine((v) => Boolean(v.pc || v.ipad || v.mobile), {
+    message: "viewports 至少需要配置 pc / ipad / mobile 中的一项。",
+  });
+
+const rawPrototypeLeafSchema: z.ZodType<RawPrototypeLeafNode> = z.union([
+  z
+    .object({
+      id: kebabId,
+      title: nonEmptyText,
+      description: z.string().max(2000).optional(),
+      type: z.enum(["image", "html"]),
+      source: z
+        .object({
+          kind: z.enum(["change", "spike"]),
+          id: PROTOTYPE_SOURCE_ID,
+        })
+        .strict(),
+      viewports: rawViewportsTrailSchema,
+    })
+    .strict(),
+  z
+    .object({
+      id: kebabId,
+      title: nonEmptyText,
+      description: z.string().max(2000).optional(),
+      type: z.enum(["image", "html"]),
+      source: z
+        .object({
+          kind: z.literal("url"),
+        })
+        .strict(),
+      viewports: rawViewportsUrlSchema,
+    })
+    .strict(),
+]);
+
+const rawPrototypeNodeSchema: z.ZodType<RawPrototypeNode> = z.lazy(() =>
+  z.union([
+    z
+      .object({
+        id: kebabId,
+        title: nonEmptyText,
+        description: z.string().max(2000).optional(),
+        children: z.array(rawPrototypeNodeSchema),
+      })
+      .strict(),
+    rawPrototypeLeafSchema,
+  ]),
+);
+
+const rawPrototypesV2Schema: z.ZodType<RawPrototypesConfig> = z
+  .object({
+    schemaVersion: z.literal(2),
+    nodes: z.array(rawPrototypeNodeSchema),
+  })
+  .strict();
+
+export function parsePrototypesV2(
+  raw: unknown,
+): { ok: true; data: RawPrototypesConfig } | { ok: false; issues: string[] } {
+  // Check depth & total node count before recursive Zod validation to prevent stack exhaustion.
+  if (typeof raw === "object" && raw !== null && !Array.isArray(raw)) {
+    const rootNodes = (raw as { nodes?: unknown }).nodes;
+    if (Array.isArray(rootNodes)) {
+      let count = 0;
+      const checkBounds = (nodes: unknown[], depth: number): string | null => {
+        if (depth > MAX_PROTOTYPE_DEPTH) {
+          return `prototypes.json 嵌套层级超过上限（最大 ${MAX_PROTOTYPE_DEPTH} 层）。`;
+        }
+        for (const item of nodes) {
+          count++;
+          if (count > MAX_PROTOTYPE_NODES) {
+            return `prototypes.json 节点总数超过上限（最大 ${MAX_PROTOTYPE_NODES} 个）。`;
+          }
+          if (
+            typeof item === "object" &&
+            item !== null &&
+            !Array.isArray(item) &&
+            Array.isArray((item as { children?: unknown }).children)
+          ) {
+            const err = checkBounds((item as { children: unknown[] }).children, depth + 1);
+            if (err) return err;
+          }
+        }
+        return null;
+      };
+      const boundErr = checkBounds(rootNodes, 1);
+      if (boundErr) return { ok: false, issues: [boundErr] };
+    }
+  }
+
+  const parsed = rawPrototypesV2Schema.safeParse(raw);
+  if (!parsed.success) {
+    const issues = parsed.error.issues.slice(0, 8).map((i) => {
+      const p = i.path.length ? `${i.path.join(".")}: ` : "";
+      return `${p}${i.message}`;
+    });
+    return { ok: false, issues };
+  }
+
+  const seenIds = new Set<string>();
+  const dupIssues: string[] = [];
+  const checkUnique = (nodes: RawPrototypeNode[]) => {
+    for (const node of nodes) {
+      if (seenIds.has(node.id)) {
+        dupIssues.push(`节点 id "${node.id}" 重复（全树必须唯一）。`);
+      } else {
+        seenIds.add(node.id);
+      }
+      if ("children" in node) checkUnique(node.children);
+    }
+  };
+  checkUnique(parsed.data.nodes);
+  if (dupIssues.length > 0) return { ok: false, issues: dupIssues };
+
+  return { ok: true, data: parsed.data };
+}
