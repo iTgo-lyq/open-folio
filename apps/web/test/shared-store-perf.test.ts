@@ -373,7 +373,7 @@ describe("Shared SnapshotStore & decoupled Git performance", () => {
   it("protects shared doc data on low-privilege refresh and isolates caller-scoped errors across concurrent waiters", async () => {
     const root = await mkdtemp(join(tmpdir(), "openfolio-perf-priv-"));
     try {
-      const { codeRemote, codeWork, docRemote } = await createCodeAndDocRepos(root);
+      const { codeRemote, codeWork, docRemote, docWork } = await createCodeAndDocRepos(root);
       const cacheRoot = join(root, "repositories-v3");
       const project = {
         id: "repo-1",
@@ -522,6 +522,105 @@ describe("Shared SnapshotStore & decoupled Git performance", () => {
       assert.equal(statsRefresh.snapshot.changes[0]?.pr?.additions, 88);
       assert.equal(statsRefresh.snapshot.changes[0]?.pr?.deletions, 14);
       assert.equal(statsRefresh.snapshot.changes[0]?.pr?.changedFiles, 4);
+
+      // Merged PR without stats is still fetched once to backfill stats, then reused without re-fetching
+      const mergedWithoutStats = new Map(prMap);
+      mergedWithoutStats.set(firstPrUrl, {
+        ...prMap.get(firstPrUrl)!,
+        state: "merged",
+      });
+      await storeA.refresh(project, DEFAULT_LIMITS, {
+        signal: new AbortController().signal,
+        beforePublish: async () => {},
+        resolvePullRequests: async () => mergedWithoutStats,
+      });
+
+      const backfillCalls: string[][] = [];
+      const backfilled = await storeA.refresh(project, DEFAULT_LIMITS, {
+        signal: new AbortController().signal,
+        beforePublish: async () => {},
+        resolvePullRequests: async (urls) => {
+          backfillCalls.push(urls);
+          return new Map([
+            [
+              firstPrUrl,
+              {
+                ...mergedWithoutStats.get(firstPrUrl)!,
+                additions: 88,
+                deletions: 14,
+                changedFiles: 4,
+              },
+            ],
+          ]);
+        },
+      });
+      assert.deepEqual(backfillCalls, [[firstPrUrl]]);
+      assert.equal(backfilled.snapshot.changes[0]?.pr?.state, "merged");
+      assert.equal(backfilled.snapshot.changes[0]?.pr?.additions, 88);
+
+      // Fast-path refresh skips immutable merged PR with complete stats completely
+      let skippedFastPathCalled = false;
+      const reusedFast = await storeA.refresh(project, DEFAULT_LIMITS, {
+        signal: new AbortController().signal,
+        beforePublish: async () => {},
+        resolvePullRequests: async () => {
+          skippedFastPathCalled = true;
+          return new Map();
+        },
+      });
+      assert.equal(skippedFastPathCalled, false);
+      assert.equal(reusedFast.snapshot.changes[0]?.pr?.state, "merged");
+      assert.equal(reusedFast.snapshot.changes[0]?.pr?.additions, 88);
+
+      // Full refresh path (after new doc commit) also skips immutable merged PR and fetches only new/open PRs
+      const secondPrUrl = "https://github.com/org/app/pull/99";
+      await mkdir(join(docWork, "changes/c2"), { recursive: true });
+      await writeFile(
+        join(docWork, "changes/c2/change.json"),
+        JSON.stringify({
+          schemaVersion: 2,
+          id: "c2",
+          title: "Change 2",
+          status: "active",
+          stage: "execute",
+          branch: "change/c2",
+          pr: secondPrUrl,
+        }),
+      );
+      await git(docWork, ["add", "."]);
+      await git(docWork, ["commit", "-m", "add c2"]);
+      await git(docWork, ["push", "origin", "main"]);
+
+      const fullRefreshCalls: string[][] = [];
+      const fullRefreshed = await storeA.refresh(project, DEFAULT_LIMITS, {
+        signal: new AbortController().signal,
+        beforePublish: async () => {},
+        resolvePullRequests: async (urls) => {
+          fullRefreshCalls.push(urls);
+          return new Map([
+            [
+              secondPrUrl,
+              {
+                url: secondPrUrl,
+                diffUrl: `${secondPrUrl}/files`,
+                number: 99,
+                title: "feat: c2",
+                state: "open",
+                additions: 12,
+                deletions: 3,
+                changedFiles: 1,
+              },
+            ],
+          ]);
+        },
+      });
+      assert.deepEqual(fullRefreshCalls, [[secondPrUrl]]);
+      const mergedChange = fullRefreshed.snapshot.changes.find((c) => c.pr?.url === firstPrUrl);
+      const openChange = fullRefreshed.snapshot.changes.find((c) => c.id === "c2");
+      assert.equal(mergedChange?.pr?.state, "merged");
+      assert.equal(mergedChange?.pr?.additions, 88);
+      assert.equal(openChange?.pr?.state, "open");
+      assert.equal(openChange?.pr?.additions, 12);
 
       // Shared errorMap MUST NOT contain C's TOKEN_INVALID error
       const wbAfter = await storeA.workbench();
