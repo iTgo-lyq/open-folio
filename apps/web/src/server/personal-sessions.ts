@@ -21,6 +21,12 @@ import { join, dirname } from "node:path";
 import { z } from "zod";
 import { validBranchName } from "../lib/collaboration.ts";
 import {
+  MAX_TRAIL_DOC_REPOS,
+  MAX_TRAIL_DOC_RULES_PER_REPO,
+  validateTrailDocRules,
+  type TrailDocRule,
+} from "../lib/trail-doc-rules.ts";
+import {
   accountInput,
   hashPassword,
   verifyPassword,
@@ -48,20 +54,65 @@ const repositoryPreference = z.object({
   fullName: z.string().min(1).max(255),
 });
 
+const repoKeySchema = z.string().regex(/^[a-f0-9]{64}$/);
+
+const trailDocRuleSchema = z
+  .object({
+    file: z.string(),
+    label: z.string().optional(),
+  })
+  .strict();
+
+const trailDocRulesListSchema: z.ZodType<TrailDocRule[]> = z
+  .array(trailDocRuleSchema)
+  .max(MAX_TRAIL_DOC_RULES_PER_REPO)
+  .superRefine((rows, ctx) => {
+    const checked = validateTrailDocRules(rows);
+    if (!checked.ok) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: checked.error,
+        path: checked.rowIndex !== undefined ? [checked.rowIndex] : [],
+      });
+    }
+  })
+  .transform((rows) => {
+    const checked = validateTrailDocRules(rows);
+    return checked.ok ? checked.rules : [];
+  });
+
+const preferencesBaseShape = {
+  repository: repositoryPreference
+    .extend({
+      integrationBranch: z.string().refine(validBranchName).optional(),
+    })
+    .strict()
+    .nullable()
+    .optional(),
+  module: z.enum(["specs", "trails"]).optional(),
+  railCollapsed: z.boolean().optional(),
+  untrackedRepositories: z
+    .record(repoKeySchema, repositoryPreference.strict())
+    .refine((v) => Object.keys(v).length <= 1000)
+    .optional(),
+};
+
 export const preferencesSchema = z
   .object({
-    repository: repositoryPreference
-      .extend({
-        integrationBranch: z.string().refine(validBranchName).optional(),
-      })
-      .strict()
-      .nullable()
+    ...preferencesBaseShape,
+    trailDocRules: z
+      .record(repoKeySchema, trailDocRulesListSchema)
+      .refine((v) => Object.keys(v).length <= MAX_TRAIL_DOC_REPOS)
       .optional(),
-    module: z.enum(["specs", "trails"]).optional(),
-    railCollapsed: z.boolean().optional(),
-    untrackedRepositories: z
-      .record(z.string().regex(/^[a-f0-9]{64}$/), repositoryPreference.strict())
-      .refine((v) => Object.keys(v).length <= 1000)
+  })
+  .strict();
+
+export const preferencesPatchSchema = z
+  .object({
+    ...preferencesBaseShape,
+    trailDocRules: z
+      .record(repoKeySchema, trailDocRulesListSchema.nullable())
+      .refine((v) => Object.keys(v).length <= MAX_TRAIL_DOC_REPOS)
       .optional(),
   })
   .strict();
@@ -129,6 +180,7 @@ export type Workspace = z.infer<typeof workspaceSchema>;
 export type DeviceSession = z.infer<typeof deviceSchema>;
 export type WorkspaceState = z.infer<typeof workspaceStateSchema>;
 export type WorkspacePreferences = z.infer<typeof preferencesSchema>;
+export type WorkspacePreferencesPatch = z.infer<typeof preferencesPatchSchema>;
 export type WorkspaceSummary = Pick<
   Workspace,
   "id" | "identity" | "label" | "gitUsername" | "preferences"
@@ -1136,7 +1188,7 @@ export class PersonalSessions {
     expectedWorkspaceId?: string,
     expectedRevision?: number,
   ) {
-    const parsed = preferencesSchema.safeParse(input);
+    const parsed = preferencesPatchSchema.safeParse(input);
     if (!parsed.success) {
       throw new AppError("INVALID_PARAMETER", "工作台偏好不合法。", 400);
     }
@@ -1159,7 +1211,36 @@ export class PersonalSessions {
           400,
         );
       }
-      w.preferences = { ...w.preferences, ...parsed.data };
+      const { trailDocRules: rulesPatch, ...restPatch } = parsed.data;
+      const nextPreferences: WorkspacePreferences = {
+        ...w.preferences,
+        ...restPatch,
+      };
+      if (rulesPatch) {
+        const merged: Record<string, TrailDocRule[]> = {
+          ...(w.preferences.trailDocRules ?? {}),
+        };
+        for (const [key, value] of Object.entries(rulesPatch)) {
+          if (value === null) {
+            delete merged[key];
+          } else {
+            merged[key] = value;
+          }
+        }
+        if (Object.keys(merged).length > MAX_TRAIL_DOC_REPOS) {
+          throw new AppError(
+            "INVALID_PARAMETER",
+            `最多为 ${MAX_TRAIL_DOC_REPOS} 个仓库保存文档排序配置。`,
+            400,
+          );
+        }
+        if (Object.keys(merged).length > 0) {
+          nextPreferences.trailDocRules = merged;
+        } else {
+          delete nextPreferences.trailDocRules;
+        }
+      }
+      w.preferences = nextPreferences;
       await this.save(state);
       return w.preferences;
     });

@@ -16,6 +16,13 @@ import {
 } from "../src/lib/trails-view.ts";
 import { changeStateSchema, parseWorkflowV2 } from "../src/server/schema.ts";
 import { GitReader, parseGitAuthor } from "../src/server/git.ts";
+import {
+  DEFAULT_TRAIL_DOC_RULES,
+  orderTrailDocuments,
+  resolveTrailDocRules,
+  trailDocLabel,
+  validateTrailDocRules,
+} from "../src/lib/trail-doc-rules.ts";
 import { SnapshotStore, sanitizeEmbedUrl } from "../src/server/store.ts";
 
 const exec = promisify(execFile);
@@ -493,5 +500,92 @@ describe("GitReader + SnapshotStore + Trails unified views (end-to-end local Git
       status: "archived",
     });
     assert.equal(invalidArchived.success, false);
+  });
+
+  it("orders Trail documents with the 3-item built-in default and pure filename sort for remaining files", () => {
+    assert.deepEqual(
+      DEFAULT_TRAIL_DOC_RULES.map((r) => [r.file, r.label]),
+      [
+        ["summary.md", "决策摘要"],
+        ["acceptance.html", "验收报告"],
+        ["acceptance.md", "验收结论"],
+      ],
+    );
+
+    const sample = [
+      { relPath: "technical.md", kind: "markdown" as const },
+      { relPath: "a-notes.json", kind: "json" as const },
+      { relPath: "acceptance.md", kind: "markdown" as const },
+      { relPath: "plan.md", kind: "markdown" as const },
+      { relPath: "b-shot.png", kind: "image" as const },
+      { relPath: "summary.md", kind: "markdown" as const },
+      { relPath: "requirement.md", kind: "markdown" as const },
+      { relPath: "acceptance.html", kind: "html" as const },
+    ];
+
+    const orderedDefault = orderTrailDocuments(sample, DEFAULT_TRAIL_DOC_RULES);
+    assert.deepEqual(
+      orderedDefault.map((d) => d.relPath),
+      [
+        "summary.md",
+        "acceptance.html",
+        "acceptance.md",
+        "a-notes.json",
+        "b-shot.png",
+        "plan.md",
+        "requirement.md",
+        "technical.md",
+      ],
+    );
+
+    assert.deepEqual(trailDocLabel("summary.md", DEFAULT_TRAIL_DOC_RULES), {
+      label: "决策摘要",
+      isMapped: true,
+    });
+    assert.deepEqual(trailDocLabel("requirement.md", DEFAULT_TRAIL_DOC_RULES), {
+      label: "requirement.md",
+      isMapped: false,
+    });
+
+    // Explicit empty custom override must NOT fall back to built-in defaults
+    const repoA = "a".repeat(64);
+    const repoB = "b".repeat(64);
+    const emptyOverride = resolveTrailDocRules({ [repoA]: [] }, repoA);
+    assert.equal(emptyOverride.isCustom, true);
+    assert.deepEqual(emptyOverride.rules, []);
+    assert.deepEqual(
+      orderTrailDocuments(sample, emptyOverride.rules).map((d) => d.relPath),
+      [
+        "a-notes.json",
+        "acceptance.html",
+        "acceptance.md",
+        "b-shot.png",
+        "plan.md",
+        "requirement.md",
+        "summary.md",
+        "technical.md",
+      ],
+    );
+
+    const fallbackRepoB = resolveTrailDocRules({ [repoA]: [] }, repoB);
+    assert.equal(fallbackRepoB.isCustom, false);
+    assert.equal(fallbackRepoB.rules, DEFAULT_TRAIL_DOC_RULES);
+
+    // Validation catches path traversal, empty names, duplicates, and trims labels
+    assert.equal(validateTrailDocRules([{ file: "  " }]).ok, false);
+    assert.equal(validateTrailDocRules([{ file: "../evil.md" }]).ok, false);
+    assert.equal(validateTrailDocRules([{ file: "sub/doc.md" }]).ok, false);
+    assert.equal(
+      validateTrailDocRules([{ file: "summary.md" }, { file: " summary.md " }]).ok,
+      false,
+    );
+    const valid = validateTrailDocRules([
+      { file: " technical.md ", label: " 技术方案 " },
+      { file: "plan.md", label: "   " },
+    ]);
+    assert.deepEqual(valid, {
+      ok: true,
+      rules: [{ file: "technical.md", label: "技术方案" }, { file: "plan.md" }],
+    });
   });
 });

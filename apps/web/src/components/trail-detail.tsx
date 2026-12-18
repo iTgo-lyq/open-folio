@@ -1,5 +1,5 @@
 "use client";
-import { useMemo, useRef } from "react";
+import { useMemo, useRef, useState } from "react";
 import {
   ArrowUpRight,
   Bot,
@@ -20,6 +20,7 @@ import {
   Info,
   Layers,
   Link2,
+  SlidersHorizontal,
   TriangleAlert,
 } from "lucide-react";
 import {
@@ -29,6 +30,11 @@ import {
 } from "@open-folio/ui/components/ui/alert";
 import { Badge } from "@open-folio/ui/components/ui/badge";
 import { Button } from "@open-folio/ui/components/ui/button";
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipTrigger,
+} from "@open-folio/ui/components/ui/tooltip";
 import { cn } from "@open-folio/ui/lib/utils";
 import type { ComponentProps } from "react";
 import {
@@ -46,16 +52,23 @@ import {
   type TopicRecord,
   type TrailRecord,
 } from "@/lib/model";
+import {
+  orderTrailDocuments,
+  resolveTrailDocRules,
+  trailDocLabel,
+} from "@/lib/trail-doc-rules";
 import { findTrail, resolveLatestById } from "@/lib/trails-view";
 import { useDocument, useWorkspace } from "./context";
 import { DocumentImage, Empty } from "./document";
 import { FloatingOpenLink } from "./floating-open-link";
 import { OverflowTooltip } from "./overflow-tooltip";
+import { useOptionalPersonal } from "./personal-context";
 import { Reader } from "./reader";
 import { ReadingDocument } from "./reading-document";
 import { ShareManager } from "./share-manager";
 import { ToolbarSlot } from "./toolbar-slot";
 import { TrailCollaborators } from "./trail-collaborators";
+import { TrailDocRulesDialog } from "./trail-doc-rules-dialog";
 
 type BadgeVariant = NonNullable<ComponentProps<typeof Badge>["variant"]>;
 
@@ -205,41 +218,59 @@ function DocKindIcon({ kind }: { kind: DocumentRef["kind"] }) {
 
 function PaneDocButton({
   relPath,
+  label,
+  isMapped,
   kind,
   active,
   className,
   onSelect,
 }: {
   relPath: string;
+  label: string;
+  isMapped: boolean;
   kind: DocumentRef["kind"];
   active: boolean;
   className: string;
   onSelect: () => void;
 }) {
   const textRef = useRef<HTMLSpanElement>(null);
+  const button = (
+    <button
+      type="button"
+      data-nav-item=""
+      className={className}
+      aria-current={active ? "page" : undefined}
+      onClick={onSelect}
+    >
+      <DocKindIcon kind={kind} />
+      <span ref={textRef} className="min-w-0 flex-1 truncate">
+        {label}
+      </span>
+    </button>
+  );
+
+  if (isMapped) {
+    return (
+      <Tooltip>
+        <TooltipTrigger render={button} />
+        <TooltipContent side="right">
+          {label} · {relPath}
+        </TooltipContent>
+      </Tooltip>
+    );
+  }
+
   return (
     <OverflowTooltip
       label={relPath}
       textRef={textRef}
-      render={
-        <button
-          type="button"
-          data-nav-item=""
-          className={className}
-          aria-current={active ? "page" : undefined}
-          onClick={onSelect}
-        >
-          <DocKindIcon kind={kind} />
-          <span ref={textRef} className="min-w-0 flex-1 truncate">
-            {relPath}
-          </span>
-        </button>
-      }
+      render={button}
     />
   );
 }
 
 export function TrailDetail({ trailRef }: { trailRef: string }) {
+  const personal = useOptionalPersonal();
   const {
     data,
     q,
@@ -250,7 +281,39 @@ export function TrailDetail({ trailRef }: { trailRef: string }) {
     refreshVersion,
     sharing,
   } = useWorkspace();
+  const [rulesDialogScope, setRulesDialogScope] = useState<string | null>(null);
   const trail = useMemo(() => findTrail(data, trailRef), [data, trailRef]);
+
+  const { rules: activeDocRules, isCustom: hasCustomDocRules } = useMemo(
+    () =>
+      resolveTrailDocRules(
+        sharing
+          ? undefined
+          : personal?.session?.workspace?.preferences.trailDocRules,
+        data?.projectId,
+      ),
+    [
+      sharing,
+      personal?.session?.workspace?.preferences.trailDocRules,
+      data?.projectId,
+    ],
+  );
+
+  const orderedDocuments = useMemo(
+    () => (trail ? orderTrailDocuments(trail.documents, activeDocRules) : []),
+    [trail, activeDocRules],
+  );
+
+  const currentRulesScope =
+    !sharing && personal?.connection && data?.projectId
+      ? `${personal.connection.id}:${data.projectId}`
+      : null;
+  if (rulesDialogScope !== null && rulesDialogScope !== currentRulesScope) {
+    setRulesDialogScope(null);
+  }
+  const canConfigureDocRules = currentRulesScope !== null;
+  const rulesDialogOpen =
+    currentRulesScope !== null && rulesDialogScope === currentRulesScope;
 
   const activeDocKey = q.tdoc ?? "__overview__";
   const selectedDocEntry = trail?.documents.find(
@@ -388,24 +451,48 @@ export function TrailDetail({ trailRef }: { trailRef: string }) {
             </button>
           </li>
         ))}
-        {trail.documents.length > 0 && (
-          <li className="px-2.5 pt-3 pb-1 text-xs font-medium text-muted-foreground">
-            文档
+        {orderedDocuments.length > 0 && (
+          <li className="flex items-center justify-between gap-1 px-2.5 pt-3 pb-1 text-xs font-medium text-muted-foreground">
+            <span>文档</span>
+            {canConfigureDocRules && (
+              <Tooltip>
+                <TooltipTrigger
+                  render={
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="icon-xs"
+                      data-pane-action=""
+                      aria-label="配置文档排序与名称"
+                      onClick={() => setRulesDialogScope(currentRulesScope)}
+                    />
+                  }
+                >
+                  <SlidersHorizontal aria-hidden="true" />
+                </TooltipTrigger>
+                <TooltipContent side="right">配置文档排序与名称</TooltipContent>
+              </Tooltip>
+            )}
           </li>
         )}
-        {trail.documents.map((doc) => (
-          <li key={doc.relPath}>
-            <PaneDocButton
-              relPath={doc.relPath}
-              kind={doc.kind}
-              active={activeDocKey === doc.relPath}
-              className={paneButtonClass(activeDocKey === doc.relPath)}
-              onSelect={() =>
-                nav({ tdoc: doc.relPath, anchor: null, raw: null })
-              }
-            />
-          </li>
-        ))}
+        {orderedDocuments.map((doc) => {
+          const { label, isMapped } = trailDocLabel(doc.relPath, activeDocRules);
+          return (
+            <li key={doc.relPath}>
+              <PaneDocButton
+                relPath={doc.relPath}
+                label={label}
+                isMapped={isMapped}
+                kind={doc.kind}
+                active={activeDocKey === doc.relPath}
+                className={paneButtonClass(activeDocKey === doc.relPath)}
+                onSelect={() =>
+                  nav({ tdoc: doc.relPath, anchor: null, raw: null })
+                }
+              />
+            </li>
+          );
+        })}
         {trail.assets.length > 0 && (
           <>
             <li className="px-2.5 pt-3 pb-1 text-xs font-medium text-muted-foreground">
@@ -471,7 +558,9 @@ export function TrailDetail({ trailRef }: { trailRef: string }) {
           ? `PR 变更 ${activeEmbedPr.number ? `#${activeEmbedPr.number}` : ""}`
           : activeDocKey === "__state__"
             ? `${trail.kind}.json`
-            : activeDocKey;
+            : selectedDocEntry
+              ? trailDocLabel(selectedDocEntry.relPath, activeDocRules).label
+              : activeDocKey;
 
   const selectedStaticUrl =
     selectedDocEntry &&
@@ -713,6 +802,16 @@ export function TrailDetail({ trailRef }: { trailRef: string }) {
           <ReadingDocument value={value} error={error} loading={loading} />
         )}
       </Reader>
+      {rulesDialogOpen && currentRulesScope && (
+        <TrailDocRulesDialog
+          key={currentRulesScope}
+          repoKey={data.projectId}
+          repoName={data.projectName}
+          rules={activeDocRules}
+          isCustom={hasCustomDocRules}
+          onClose={() => setRulesDialogScope(null)}
+        />
+      )}
     </>
   );
 }
