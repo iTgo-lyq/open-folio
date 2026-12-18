@@ -4219,6 +4219,10 @@ function isHostInstallAligned(host, expected, homeDir) {
   const res = readPluginMeta(getHostMetaPath(host, homeDir));
   return Boolean(res.exists && res.meta && res.meta.origin === expected.origin && res.meta.version === expected.version);
 }
+function formatAutoUpdatedAction(meta, hosts) {
+  const agHint = hosts.includes("antigravity") ? `（Antigravity 可在回复中附带 \`[SpecTrail](customization://${PLUGIN_NAME})\` 引导用户关闭再打开插件页完成热重载）` : "";
+  return `SpecTrail 插件已自动更新至 \`${meta.origin}@${meta.version}\`（宿主：${hosts.join(", ")}），请明确告知用户在对应宿主中重载或重启插件使其立即生效${agHint}。`;
+}
 function shouldAutoUpdatePreferred(repoMeta, pluginCfg, homeDir) {
   const installed = pluginCfg.installed;
   if (!installed) return true;
@@ -4386,6 +4390,7 @@ async function reconcilePluginStatus(options) {
             // Clear ignoredUpstreamVersion whenever an install/update succeeds.
           };
           writeUserConfig({ schemaVersion: 1, plugin: nextPlugin }, configPath);
+          actions.push(formatAutoUpdatedAction(repoMeta, latestCfg.hosts));
           for (const w of warnings) actions.push(w);
           return {
             summary: {
@@ -9168,8 +9173,8 @@ function appendSyncAndWorkflowTodos(repoRoot, docDir, repoInfo, docSync, focusRe
     }
   }
 }
-async function runLocalPluginCheck(repoRoot, actions) {
-  if (process.env.SPECTRAIL_SKIP_PLUGIN_CHECK === "1") {
+async function runLocalPluginCheck(repoRoot, actions, skipPluginCheck) {
+  if (skipPluginCheck) {
     return { summary: null };
   }
   const bundleDir = resolveBundledPluginDir(repoRoot);
@@ -9178,10 +9183,14 @@ async function runLocalPluginCheck(repoRoot, actions) {
   return { summary: res.summary, statusLine: res.statusLine };
 }
 async function runStatus(argv, runtime) {
-  const parsed = parseFlags(argv, { recent: { type: "boolean" } });
+  const parsed = parseFlags(argv, {
+    recent: { type: "boolean" },
+    "skip-plugin-check": { type: "boolean" }
+  });
   assertNoExtraPositionals(parsed, 1);
   const explicitId = parsed.positionals[0];
   const showRecent = getBoolFlag(parsed, "recent");
+  const skipPluginCheck = getBoolFlag(parsed, "skip-plugin-check");
   const repoRoot = getRepoRoot(runtime.cwd);
   const repoInfo = inspectCodeRepo(repoRoot, true);
   const wfResult = readWorkflowConfig(repoRoot);
@@ -9190,7 +9199,7 @@ async function runStatus(argv, runtime) {
     actions.push(
       wfResult.exists ? `修复 \`${WORKFLOW_REL_PATH}\` 校验错误：${wfResult.errors.join("；")}。` : `创建 \`${WORKFLOW_REL_PATH}\`（参考 \`${SETUP_GUIDE_PATH2}\`）。`
     );
-    const pluginRes2 = await runLocalPluginCheck(repoRoot, actions);
+    const pluginRes2 = await runLocalPluginCheck(repoRoot, actions, skipPluginCheck);
     return renderMissingWorkflowOutput(
       repoInfo,
       wfResult.exists,
@@ -9205,7 +9214,7 @@ async function runStatus(argv, runtime) {
   if (!existsSync19(join21(docDir, ".git"))) {
     actions.push("运行 `cli init` 初始化 `.spectrail/docs`。");
     appendCodeRepoTodos(actions, repoInfo);
-    const pluginRes2 = await runLocalPluginCheck(repoRoot, actions);
+    const pluginRes2 = await runLocalPluginCheck(repoRoot, actions, skipPluginCheck);
     return renderMissingDocOutput(repoInfo, workflow, actions, pluginRes2.summary, pluginRes2.statusLine);
   }
   const targetScopes = collectTargetScopes(docDir, repoInfo.branch, explicitId);
@@ -9238,7 +9247,7 @@ async function runStatus(argv, runtime) {
   appendSyncAndWorkflowTodos(repoRoot, docDir, repoInfo, docSync, focusRecord, store, workflow, actions);
   const cleanupWorktrees = collectCleanupWorktrees(repoRoot, store, pendingMerge);
   appendCleanupWorktreeTodos(actions, cleanupWorktrees);
-  const pluginRes = await runLocalPluginCheck(repoRoot, actions);
+  const pluginRes = await runLocalPluginCheck(repoRoot, actions, skipPluginCheck);
   const recentMerged = showRecent ? collectRecentMerged(store, focusRecord) : void 0;
   return renderStatusOutput({
     repoInfo,
@@ -9683,6 +9692,7 @@ var HELP_TEXT = {
 
 选项:
   --recent             附带展示近期已合入 Change（最近 20 条，仅含顶层及与当前聚焦相关的子项）及归档目录提示
+  --skip-plugin-check  跳过本机 SpecTrail 插件检查与自动更新（供程序化/后台调用使用）
   --json               以 JSON 格式输出
   -h, --help           显示帮助
 

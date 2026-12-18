@@ -397,6 +397,13 @@ function isHostInstallAligned(host: PluginHost, expected: { origin: string; vers
   return Boolean(res.exists && res.meta && res.meta.origin === expected.origin && res.meta.version === expected.version);
 }
 
+function formatAutoUpdatedAction(meta: PluginMeta, hosts: PluginHost[]): string {
+  const agHint = hosts.includes("antigravity")
+    ? `（Antigravity 可在回复中附带 \`[SpecTrail](customization://${PLUGIN_NAME})\` 引导用户关闭再打开插件页完成热重载）`
+    : "";
+  return `SpecTrail 插件已自动更新至 \`${meta.origin}@${meta.version}\`（宿主：${hosts.join(", ")}），请明确告知用户在对应宿主中重载或重启插件使其立即生效${agHint}。`;
+}
+
 function shouldAutoUpdatePreferred(
   repoMeta: PluginMeta,
   pluginCfg: UserPluginConfig,
@@ -598,6 +605,7 @@ export async function reconcilePluginStatus(
             // Clear ignoredUpstreamVersion whenever an install/update succeeds.
           };
           writeUserConfig({ schemaVersion: 1, plugin: nextPlugin }, configPath);
+          actions.push(formatAutoUpdatedAction(repoMeta, latestCfg.hosts));
           for (const w of warnings) actions.push(w);
           return {
             summary: {
