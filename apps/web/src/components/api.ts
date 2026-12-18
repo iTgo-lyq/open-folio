@@ -19,6 +19,7 @@ export async function api<T>(path: string, init?: RequestInit): Promise<T> {
     (path.startsWith("/api/session") ||
       path.startsWith("/api/connections") ||
       path.startsWith("/api/accounts") ||
+      path.startsWith("/api/share-links") ||
       (init?.method &&
         !["GET", "HEAD"].includes(init.method) &&
         path.startsWith("/api/repositories/"))) &&

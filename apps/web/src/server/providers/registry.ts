@@ -24,6 +24,29 @@ export class ProviderRegistry {
   describe() {
     return [...this.#providers.values()].map((p) => p.describeConnection());
   }
+  parseRepositoryUrl(
+    input: string,
+  ): Array<{ providerId: string; instanceId: string; fullName: string }> {
+    const matches: Array<{
+      providerId: string;
+      instanceId: string;
+      fullName: string;
+    }> = [];
+    for (const provider of this.#providers.values()) {
+      try {
+        const parsed = provider.parseRepositoryUrl(input);
+        const descriptor = provider.describeConnection();
+        matches.push({
+          providerId: descriptor.id,
+          instanceId: descriptor.instance,
+          fullName: parsed.fullName.toLowerCase(),
+        });
+      } catch {
+        // Provider does not own this URL
+      }
+    }
+    return matches;
+  }
 }
 
 export const providers = new ProviderRegistry([new GitHubProvider()]);

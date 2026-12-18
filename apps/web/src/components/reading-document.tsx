@@ -136,7 +136,7 @@ export function ReadingDocument({
 }
 
 export function DocumentSheet() {
-  const { q, nav, data, readUrl, trailFileUrl, refreshVersion } =
+  const { q, nav, data, readUrl, trailFileUrl, refreshVersion, sharing } =
     useWorkspace();
   const doc = data?.documents.find((d) => d.id === q.doc);
   const isTextDoc = doc?.kind === "markdown" || doc?.kind === "json";
@@ -218,6 +218,11 @@ export function DocumentSheet() {
                   key={`${doc.id}:${staticUrl}:${refreshVersion}`}
                   src={staticUrl}
                   title={doc.title}
+                  sandbox={
+                    sharing
+                      ? "allow-scripts allow-forms allow-popups"
+                      : undefined
+                  }
                   referrerPolicy="no-referrer"
                   className="block h-full w-full flex-1 border-0 bg-background"
                 />
