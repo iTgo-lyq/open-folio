@@ -24,6 +24,7 @@ import {
   moveAndPublishTrail,
   planPrototypeIdRewrite,
   pruneEmptyKeys,
+  publishDocScopes,
   resolveChangeTargetBranch,
   runGit,
   validatePrototypesFiles,
@@ -474,8 +475,59 @@ export async function changeStage(argv: string[], runtime: CliRuntime): Promise<
       stage: nextStage,
       substage: nextSubstage,
     });
-    writeJsonClean(activeRec.absJsonPath, next);
 
+    const shouldAutoPublish = substageOption !== undefined || fromSubstage !== nextSubstage;
+    let published = false;
+    let pubBranch = ctx.workflow.documentRepo.branch;
+    let pubCommitSha = "";
+
+    if (shouldAutoPublish) {
+      const originalState: ChangeState = { ...activeRec.state };
+      const docHeadBefore = getLocalRefSha(ctx.docDir, "HEAD");
+      const commitMessage = stageChanged
+        ? `${id}: move stage ${fromStage} -> ${nextStage}${nextSubstage === "agent" ? " (agent)" : ""}`
+        : `${id}: ${nextSubstage === "agent" ? "set" : "clear"} substage`;
+
+      writeJsonClean(activeRec.absJsonPath, next);
+      try {
+        const pubRes = await publishDocScopes({
+          docDir: ctx.docDir,
+          docBranch: ctx.workflow.documentRepo.branch,
+          docRepository: ctx.workflow.documentRepo.repository,
+          scopes: [makeActiveScope("change", id)],
+          message: commitMessage,
+          explicitPathPrefixes: [activeRec.relJsonPath],
+          maxTrailSizeMb: ctx.workflow.maxTrailSizeMb,
+        });
+        published = pubRes.pushed;
+        pubBranch = pubRes.branch;
+        pubCommitSha = pubRes.commitSha;
+      } catch (docErr: unknown) {
+        const committedLocally = getLocalRefSha(ctx.docDir, "HEAD") !== docHeadBefore;
+        if (!committedLocally) {
+          try {
+            writeJsonClean(activeRec.absJsonPath, originalState);
+            runGit(ctx.docDir, ["reset", "--", activeRec.relJsonPath], { allowNonZero: true });
+          } catch {
+            // preserve original error
+          }
+          throw docErr;
+        }
+        const errCode = docErr instanceof SpecTrailError ? docErr.code : "GIT_ERROR";
+        throw new SpecTrailError({
+          code: errCode,
+          exitCode: 2,
+          retryable: true,
+          completedSteps: [`committed local state update for ${DOCS_REL_DIR}/${activeRec.relJsonPath}`],
+          nextCommand: "cli doc publish",
+          message: `已在本地提交 Change \`${id}\` 状态更新，但推送文档仓失败：${(docErr as Error).message}。请稍后执行 \`cli doc publish\` 补推。`,
+        });
+      }
+    } else {
+      writeJsonClean(activeRec.absJsonPath, next);
+    }
+
+    const pushNote = published ? `（已同步推送至 \`${pubBranch}@${pubCommitSha}\`）` : "";
     let text: string;
     if (stageChanged) {
       const isBackward =
@@ -488,11 +540,11 @@ export async function changeStage(argv: string[], runtime: CliRuntime): Promise<
           : fromSubstage === "agent"
             ? "（已自动清除 Agent 主理中）"
             : "";
-      text = `${verb} Change \`${id}\`：\`${fromStage}\` -> \`${nextStage}\`${subSuffix}`;
+      text = `${verb} Change \`${id}\`：\`${fromStage}\` -> \`${nextStage}\`${subSuffix}${pushNote}`;
     } else if (nextSubstage === "agent") {
-      text = `已更新 Change \`${id}\`（阶段：\`${nextStage}\`）：标记为 \`Agent 主理中\``;
+      text = `已更新 Change \`${id}\`（阶段：\`${nextStage}\`）：标记为 \`Agent 主理中\`${pushNote}`;
     } else {
-      text = `已更新 Change \`${id}\`（阶段：\`${nextStage}\`）：已清除 \`Agent 主理中\``;
+      text = `已更新 Change \`${id}\`（阶段：\`${nextStage}\`）：已清除 \`Agent 主理中\`${pushNote}`;
     }
 
     return {
@@ -504,6 +556,7 @@ export async function changeStage(argv: string[], runtime: CliRuntime): Promise<
         substage: nextSubstage ?? null,
         fromSubstage: fromSubstage ?? null,
         changed: true,
+        published,
       },
     };
   });

@@ -6209,17 +6209,62 @@ async function changeStage(argv, runtime) {
       stage: nextStage,
       substage: nextSubstage
     });
-    writeJsonClean(activeRec.absJsonPath, next);
+    const shouldAutoPublish = substageOption !== void 0 || fromSubstage !== nextSubstage;
+    let published = false;
+    let pubBranch = ctx.workflow.documentRepo.branch;
+    let pubCommitSha = "";
+    if (shouldAutoPublish) {
+      const originalState = { ...activeRec.state };
+      const docHeadBefore = getLocalRefSha(ctx.docDir, "HEAD");
+      const commitMessage = stageChanged ? `${id}: move stage ${fromStage} -> ${nextStage}${nextSubstage === "agent" ? " (agent)" : ""}` : `${id}: ${nextSubstage === "agent" ? "set" : "clear"} substage`;
+      writeJsonClean(activeRec.absJsonPath, next);
+      try {
+        const pubRes = await publishDocScopes({
+          docDir: ctx.docDir,
+          docBranch: ctx.workflow.documentRepo.branch,
+          docRepository: ctx.workflow.documentRepo.repository,
+          scopes: [makeActiveScope("change", id)],
+          message: commitMessage,
+          explicitPathPrefixes: [activeRec.relJsonPath],
+          maxTrailSizeMb: ctx.workflow.maxTrailSizeMb
+        });
+        published = pubRes.pushed;
+        pubBranch = pubRes.branch;
+        pubCommitSha = pubRes.commitSha;
+      } catch (docErr) {
+        const committedLocally = getLocalRefSha(ctx.docDir, "HEAD") !== docHeadBefore;
+        if (!committedLocally) {
+          try {
+            writeJsonClean(activeRec.absJsonPath, originalState);
+            runGit(ctx.docDir, ["reset", "--", activeRec.relJsonPath], { allowNonZero: true });
+          } catch {
+          }
+          throw docErr;
+        }
+        const errCode = docErr instanceof SpecTrailError ? docErr.code : "GIT_ERROR";
+        throw new SpecTrailError({
+          code: errCode,
+          exitCode: 2,
+          retryable: true,
+          completedSteps: [`committed local state update for ${DOCS_REL_DIR}/${activeRec.relJsonPath}`],
+          nextCommand: "cli doc publish",
+          message: `已在本地提交 Change \`${id}\` 状态更新，但推送文档仓失败：${docErr.message}。请稍后执行 \`cli doc publish\` 补推。`
+        });
+      }
+    } else {
+      writeJsonClean(activeRec.absJsonPath, next);
+    }
+    const pushNote = published ? `（已同步推送至 \`${pubBranch}@${pubCommitSha}\`）` : "";
     let text;
     if (stageChanged) {
       const isBackward = fromStage === "accept" && (nextStage === "execute" || nextStage === "discuss") || fromStage === "execute" && nextStage === "discuss";
       const verb = isBackward ? "已回流" : "已推进";
       const subSuffix = nextSubstage === "agent" ? "（Agent 主理中）" : fromSubstage === "agent" ? "（已自动清除 Agent 主理中）" : "";
-      text = `${verb} Change \`${id}\`：\`${fromStage}\` -> \`${nextStage}\`${subSuffix}`;
+      text = `${verb} Change \`${id}\`：\`${fromStage}\` -> \`${nextStage}\`${subSuffix}${pushNote}`;
     } else if (nextSubstage === "agent") {
-      text = `已更新 Change \`${id}\`（阶段：\`${nextStage}\`）：标记为 \`Agent 主理中\``;
+      text = `已更新 Change \`${id}\`（阶段：\`${nextStage}\`）：标记为 \`Agent 主理中\`${pushNote}`;
     } else {
-      text = `已更新 Change \`${id}\`（阶段：\`${nextStage}\`）：已清除 \`Agent 主理中\``;
+      text = `已更新 Change \`${id}\`（阶段：\`${nextStage}\`）：已清除 \`Agent 主理中\`${pushNote}`;
     }
     return {
       text,
@@ -6229,7 +6274,8 @@ async function changeStage(argv, runtime) {
         to: nextStage,
         substage: nextSubstage ?? null,
         fromSubstage: fromSubstage ?? null,
-        changed: true
+        changed: true,
+        published
       }
     };
   });
@@ -9830,6 +9876,7 @@ var HELP_TEXT = {
 
 说明:
   - --to 与 --substage 至少传入一个；跨阶段切换且未显式传 --substage 时自动清除 substage
+  - 凡涉及 substage 设置或清除（含 --substage agent|none 或跨阶段自动清除），自动仅提交并推送该 Change 的 change.json（不影响同目录未发布草稿）
   - discuss -> execute：校验已通过 handoff 绑定独立 worktree、且 Trail 目录下存在至少一份非空过程资料或外部文档留痕（不强制固定文件名；不阻塞并行开发）
   - execute -> accept：父 Change 要求全部直接子 Change 为 merged 或 cancelled
   - accept -> execute/discuss：验收打回或修复时自然回流

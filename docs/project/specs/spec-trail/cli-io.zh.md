@@ -543,14 +543,14 @@ $ cli change stage --id token-rotate --to execute
 
 已推进 Change `token-rotate`：`discuss` -> `execute`
 
-# 2) 仅切换轻量子状态（高强度自主推进任务前标记，交还人工时清除）
+# 2) 仅切换轻量子状态（高强度自主推进任务前标记，交还人工时清除；涉及 substage 变更时自动仅提交推送 change.json，不影响同目录未发布草稿）
 $ cli change stage --id token-rotate --substage agent
 
-已更新 Change `token-rotate`（阶段：`execute`）：标记为 `Agent 主理中`
+已更新 Change `token-rotate`（阶段：`execute`）：标记为 `Agent 主理中`（已同步推送至 `main@<sha>`）
 
 $ cli change stage --id token-rotate --substage none
 
-已更新 Change `token-rotate`（阶段：`execute`）：已清除 `Agent 主理中`
+已更新 Change `token-rotate`（阶段：`execute`）：已清除 `Agent 主理中`（已同步推送至 `main@<sha>`）
 ```
 
 ```bash

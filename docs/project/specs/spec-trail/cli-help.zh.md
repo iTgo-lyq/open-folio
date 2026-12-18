@@ -295,6 +295,7 @@ $ cli change stage --help
 
 说明:
   - --to 与 --substage 至少传入一个；跨阶段切换且未显式传 --substage 时自动清除 substage
+  - 凡涉及 substage 设置或清除（含 --substage agent|none 或跨阶段自动清除），自动仅提交并推送该 Change 的 change.json（不影响同目录未发布草稿）
   - discuss -> execute：校验已通过 handoff 绑定独立 worktree、且 Trail 目录下存在至少一份非空过程资料或外部文档留痕（不强制固定文件名；不阻塞并行开发）
   - execute -> accept：父 Change 要求全部直接子 Change 为 merged 或 cancelled
   - accept -> execute/discuss：验收打回或修复时自然回流

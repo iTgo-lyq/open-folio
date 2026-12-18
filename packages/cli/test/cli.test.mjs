@@ -1626,13 +1626,17 @@ test("change substage lifecycle: set, clear, auto-clear on stage/archive/cancel,
     assert.equal(f.cli(["change", "create", "--id", "agent-flow", "--title", "Agent Flow"]).status, 0);
     writeFileSync(join(f.codeRepo, ".spectrail/docs/changes/agent-flow/requirement.md"), "# Req\n", "utf8");
 
-    // Toggle substage on in discuss
+    // Toggle substage on in discuss -> auto-publishes ONLY change.json without committing untracked requirement.md
     const setRes = f.cli(["change", "stage", "--id", "agent-flow", "--substage", "agent", "--json"]);
     assert.equal(setRes.status, 0, setRes.stderr || setRes.stdout);
     const setJson = JSON.parse(setRes.stdout);
     assert.equal(setJson.changed, true);
+    assert.equal(setJson.published, true);
     assert.equal(setJson.substage, "agent");
     assert.equal(setJson.change.substage, "agent");
+    const docStatusAfterSet = git(join(f.codeRepo, ".spectrail/docs"), ["status", "--porcelain"]);
+    assert.ok(docStatusAfterSet.includes("changes/agent-flow/requirement.md"), docStatusAfterSet);
+    assert.ok(!docStatusAfterSet.includes("changes/agent-flow/change.json"), docStatusAfterSet);
 
     // Idempotent repeat
     const noopRes = f.cli(["change", "stage", "--id", "agent-flow", "--substage", "agent", "--json"]);
@@ -1657,16 +1661,19 @@ test("change substage lifecycle: set, clear, auto-clear on stage/archive/cancel,
     assert.equal(execRes.status, 0, execRes.stderr || execRes.stdout);
     const execJson = JSON.parse(execRes.stdout);
     assert.equal(execJson.substage, null);
+    assert.equal(execJson.published, true);
     assert.equal(execJson.change.substage, undefined);
 
-    // Transition to accept WITH --substage agent, then clear with --substage none
+    // Transition to accept WITH --substage agent, then clear with --substage none (both auto-push)
     const accAgent = f.cli(["change", "stage", "--to", "accept", "--substage", "agent", "--json"], { cwd: wtDir });
     assert.equal(accAgent.status, 0, accAgent.stderr || accAgent.stdout);
     assert.equal(JSON.parse(accAgent.stdout).change.substage, "agent");
+    assert.equal(JSON.parse(accAgent.stdout).published, true);
 
     const cleared = f.cli(["change", "stage", "--substage", "none", "--json"], { cwd: wtDir });
     assert.equal(cleared.status, 0, cleared.stderr || cleared.stdout);
     assert.equal(JSON.parse(cleared.stdout).change.substage, undefined);
+    assert.equal(JSON.parse(cleared.stdout).published, true);
 
     // Re-set agent before archive -> archive MUST strip substage so archive JSON stays schema-valid
     assert.equal(f.cli(["change", "stage", "--substage", "agent", "--json"], { cwd: wtDir }).status, 0);
