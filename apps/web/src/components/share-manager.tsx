@@ -1,5 +1,5 @@
 "use client";
-import { useEffect, useId, useRef, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { Check, Copy, ExternalLink, Share2 } from "lucide-react";
 import { Alert, AlertDescription } from "@open-folio/ui/components/ui/alert";
 import { Button } from "@open-folio/ui/components/ui/button";
@@ -24,7 +24,11 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from "@open-folio/ui/components/ui/tooltip";
-import { KIND_LABELS, type TrailRecord } from "@/lib/model";
+import {
+  KIND_LABELS,
+  type PrototypeViewportKey,
+  type TrailRecord,
+} from "@/lib/model";
 import { shareLocation } from "@/lib/share-link";
 import { api } from "./api";
 import { useWorkspace } from "./context";
@@ -105,10 +109,20 @@ function ShareLinkField({
   );
 }
 
-export function ShareManager({ trail }: { trail: TrailRecord }) {
-  const { projectId, repositoryWebUrl, data, q } = useWorkspace();
-  const personal = usePersonal();
-  const compact = useMediaQuery("(max-width: 760px)");
+type SharePopoverConfig = {
+  triggerAriaLabel: string;
+  popoverAriaLabel: string;
+  title: string;
+  description: string;
+  webDescription: string;
+  includeAgent: boolean;
+  compact: boolean;
+  payload: Record<string, unknown>;
+  reqKey: string;
+  disabled: boolean;
+};
+
+function SharePopoverShell({ config }: { config: SharePopoverConfig }) {
   const [open, setOpen] = useState(false);
   const [origin, setOrigin] = useState("");
   const [requestState, setRequestState] = useState<{
@@ -120,57 +134,29 @@ export function ShareManager({ trail }: { trail: TrailRecord }) {
   } | null>(null);
   const [attempt, setAttempt] = useState(0);
 
-  const connectionId = personal.connection?.id ?? "";
-  const trailRef = trail.archived ? trail.dirName : trail.id;
-  const location = shareLocation(q);
-  const locationJson = JSON.stringify(location);
-  const reqKey = JSON.stringify([
-    connectionId,
-    projectId,
-    repositoryWebUrl ?? "",
-    data?.integrationBranch ?? "",
-    trail.kind,
-    trailRef,
-    locationJson,
-  ]);
   const isReadyForKey =
-    requestState?.key === reqKey && requestState.status === "ready";
+    requestState?.key === config.reqKey && requestState.status === "ready";
+  const payloadJson = JSON.stringify(config.payload);
 
   useEffect(() => {
-    if (!open || !connectionId || !projectId || !repositoryWebUrl) return;
+    if (!open || config.disabled) return;
     if (isReadyForKey) return;
 
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), 15_000);
     let cancelled = false;
-    setRequestState({ key: reqKey, status: "loading" });
+    setRequestState({ key: config.reqKey, status: "loading" });
 
-    const selector =
-      q.repositoryId && q.fullName
-        ? { repositoryId: q.repositoryId, fullName: q.fullName }
-        : undefined;
-
-    void api<{ web: string; agent: string }>("/api/share-links", {
+    void api<{ web: string; agent?: string }>("/api/share-links", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        connectionId,
-        repositoryKey: projectId,
-        repository: repositoryWebUrl,
-        kind: trail.kind,
-        trail: trailRef,
-        ...(data?.integrationBranch
-          ? { integrationBranch: data.integrationBranch }
-          : {}),
-        ...(selector ? { selector } : {}),
-        ...(Object.keys(location).length ? { location } : {}),
-      }),
+      body: payloadJson,
       signal: controller.signal,
     })
       .then((value) => {
         if (!cancelled) {
           setRequestState({
-            key: reqKey,
+            key: config.reqKey,
             status: "ready",
             web: value.web,
             agent: value.agent,
@@ -180,7 +166,7 @@ export function ShareManager({ trail }: { trail: TrailRecord }) {
       .catch((cause) => {
         if (!cancelled) {
           setRequestState({
-            key: reqKey,
+            key: config.reqKey,
             status: "error",
             error:
               (cause as Error).name === "AbortError"
@@ -198,48 +184,37 @@ export function ShareManager({ trail }: { trail: TrailRecord }) {
       clearTimeout(timeout);
       controller.abort();
       setRequestState((prev) =>
-        prev?.key === reqKey && prev.status === "loading" ? null : prev,
+        prev?.key === config.reqKey && prev.status === "loading" ? null : prev,
       );
     };
-  }, [
-    open,
-    reqKey,
-    attempt,
-    connectionId,
-    projectId,
-    repositoryWebUrl,
-    data?.integrationBranch,
-    trail.kind,
-    trailRef,
-    q.repositoryId,
-    q.fullName,
-    isReadyForKey,
-  ]);
+  }, [open, config.disabled, config.reqKey, payloadJson, attempt, isReadyForKey]);
 
-  const activeState = requestState?.key === reqKey ? requestState : null;
+  const activeState =
+    requestState?.key === config.reqKey ? requestState : null;
   const loading = activeState?.status === "loading";
-  const error = activeState?.status === "error" ? (activeState.error ?? "") : "";
-  const webPath = activeState?.status === "ready" ? (activeState.web ?? "") : "";
+  const error =
+    activeState?.status === "error" ? (activeState.error ?? "") : "";
+  const webPath =
+    activeState?.status === "ready" ? (activeState.web ?? "") : "";
   const agentPath =
     activeState?.status === "ready" ? (activeState.agent ?? "") : "";
-  const kindLabel = KIND_LABELS[trail.kind];
 
   const triggerButton = (
     <PopoverTrigger
       render={
         <Button
           variant="ghost"
-          size={compact ? "icon-sm" : "sm"}
-          aria-label={`分享此 ${kindLabel}`}
-          disabled={!repositoryWebUrl || !connectionId}
+          size={config.compact ? "icon-sm" : "sm"}
+          aria-label={config.triggerAriaLabel}
+          disabled={config.disabled}
         />
       }
     >
       <Share2
-        data-icon={compact ? undefined : "inline-start"}
+        data-icon={config.compact ? undefined : "inline-start"}
         aria-hidden="true"
       />
-      {!compact && <span>分享</span>}
+      {!config.compact && <span>分享</span>}
     </PopoverTrigger>
   );
 
@@ -253,7 +228,7 @@ export function ShareManager({ trail }: { trail: TrailRecord }) {
         }
       }}
     >
-      {compact ? (
+      {config.compact ? (
         <Tooltip>
           <TooltipTrigger render={triggerButton} />
           <TooltipContent>分享</TooltipContent>
@@ -262,15 +237,13 @@ export function ShareManager({ trail }: { trail: TrailRecord }) {
         triggerButton
       )}
       <PopoverContent
-        aria-label={`分享这个 ${kindLabel}`}
+        aria-label={config.popoverAriaLabel}
         align="end"
         className="w-[min(400px,calc(100vw-24px))] max-w-[min(400px,calc(100vw-24px))] gap-3.5"
       >
         <PopoverHeader>
-          <PopoverTitle>分享这个 {kindLabel}</PopoverTitle>
-          <PopoverDescription>
-            链接保留当前阅读位置，访客免登录只读访问，内容随已推送版本自动更新。
-          </PopoverDescription>
+          <PopoverTitle>{config.title}</PopoverTitle>
+          <PopoverDescription>{config.description}</PopoverDescription>
         </PopoverHeader>
 
         {error && (
@@ -292,19 +265,21 @@ export function ShareManager({ trail }: { trail: TrailRecord }) {
           <ShareLinkField
             key={`web:${webPath}`}
             label="网页链接"
-            description={`适合在浏览器中阅读这个 ${kindLabel}。`}
+            description={config.webDescription}
             copyLabel="复制网页链接"
             url={webPath ? `${origin}${webPath}` : ""}
             loading={loading}
           />
-          <ShareLinkField
-            key={`agent:${agentPath}`}
-            label="Agent 文本链接"
-            description="发给 Agent 直接读取 Markdown 原文与状态上下文。"
-            copyLabel="复制 Agent 链接"
-            url={agentPath ? `${origin}${agentPath}` : ""}
-            loading={loading}
-          />
+          {config.includeAgent && (
+            <ShareLinkField
+              key={`agent:${agentPath}`}
+              label="Agent 文本链接"
+              description="发给 Agent 直接读取 Markdown 原文与状态上下文。"
+              copyLabel="复制 Agent 链接"
+              url={agentPath ? `${origin}${agentPath}` : ""}
+              loading={loading}
+            />
+          )}
         </FieldGroup>
 
         {(loading || webPath) && (
@@ -335,4 +310,144 @@ export function ShareManager({ trail }: { trail: TrailRecord }) {
       </PopoverContent>
     </Popover>
   );
+}
+
+export function ShareManager({ trail }: { trail: TrailRecord }) {
+  const { projectId, repositoryWebUrl, data, q } = useWorkspace();
+  const personal = usePersonal();
+  const compact = useMediaQuery("(max-width: 760px)");
+
+  const connectionId = personal.connection?.id ?? "";
+  const trailRef = trail.archived ? trail.dirName : trail.id;
+  const { tdoc, anchor, raw, repositoryId, fullName } = q;
+  const kindLabel = KIND_LABELS[trail.kind];
+
+  const config = useMemo<SharePopoverConfig>(() => {
+    const location = shareLocation({ tdoc, anchor, raw });
+    const locationJson = JSON.stringify(location);
+    const selector =
+      repositoryId && fullName ? { repositoryId, fullName } : undefined;
+    const reqKey = JSON.stringify([
+      "trail",
+      connectionId,
+      projectId,
+      repositoryWebUrl ?? "",
+      data?.integrationBranch ?? "",
+      trail.kind,
+      trailRef,
+      locationJson,
+    ]);
+    return {
+      triggerAriaLabel: `分享此 ${kindLabel}`,
+      popoverAriaLabel: `分享这个 ${kindLabel}`,
+      title: `分享这个 ${kindLabel}`,
+      description:
+        "链接保留当前阅读位置，访客免登录只读访问，内容随已推送版本自动更新。",
+      webDescription: `适合在浏览器中阅读这个 ${kindLabel}。`,
+      includeAgent: true,
+      compact,
+      disabled: !repositoryWebUrl || !connectionId || !projectId,
+      reqKey,
+      payload: {
+        connectionId,
+        repositoryKey: projectId,
+        repository: repositoryWebUrl,
+        kind: trail.kind,
+        trail: trailRef,
+        ...(data?.integrationBranch
+          ? { integrationBranch: data.integrationBranch }
+          : {}),
+        ...(selector ? { selector } : {}),
+        ...(Object.keys(location).length ? { location } : {}),
+      },
+    };
+  }, [
+    connectionId,
+    projectId,
+    repositoryWebUrl,
+    data?.integrationBranch,
+    trail.kind,
+    trailRef,
+    tdoc,
+    anchor,
+    raw,
+    repositoryId,
+    fullName,
+    kindLabel,
+    compact,
+  ]);
+
+  return <SharePopoverShell config={config} />;
+}
+
+export function PrototypeShareManager({
+  nodeId,
+  viewport,
+  compact = false,
+}: {
+  nodeId: string;
+  viewport?: PrototypeViewportKey;
+  compact?: boolean;
+}) {
+  const { projectId, repositoryWebUrl, data, q } = useWorkspace();
+  const personal = usePersonal();
+  const narrow = useMediaQuery("(max-width: 760px)");
+
+  const connectionId = personal.connection?.id ?? "";
+  const isCompact = compact || narrow;
+
+  const config = useMemo<SharePopoverConfig>(() => {
+    const selector =
+      q.repositoryId && q.fullName
+        ? { repositoryId: q.repositoryId, fullName: q.fullName }
+        : undefined;
+    const location = {
+      ...(nodeId ? { p: nodeId } : {}),
+      ...(viewport ? { vp: viewport } : {}),
+    };
+    const reqKey = JSON.stringify([
+      "prototypes",
+      connectionId,
+      projectId,
+      repositoryWebUrl ?? "",
+      data?.integrationBranch ?? "",
+      nodeId,
+      viewport ?? "",
+    ]);
+    return {
+      triggerAriaLabel: "分享原型",
+      popoverAriaLabel: "分享原型目录",
+      title: "分享原型",
+      description:
+        "链接默认定位到当前原型与视口，访客免登录只读浏览原型目录，不包含 Specs 或 Trail 文档。",
+      webDescription: "适合发给评审或外部协作者在浏览器中查看原型。",
+      includeAgent: false,
+      compact: isCompact,
+      disabled: !repositoryWebUrl || !connectionId || !projectId || !nodeId,
+      reqKey,
+      payload: {
+        connectionId,
+        repositoryKey: projectId,
+        repository: repositoryWebUrl,
+        kind: "prototypes",
+        ...(data?.integrationBranch
+          ? { integrationBranch: data.integrationBranch }
+          : {}),
+        ...(selector ? { selector } : {}),
+        ...(Object.keys(location).length ? { location } : {}),
+      },
+    };
+  }, [
+    connectionId,
+    projectId,
+    repositoryWebUrl,
+    data?.integrationBranch,
+    nodeId,
+    viewport,
+    q.repositoryId,
+    q.fullName,
+    isCompact,
+  ]);
+
+  return <SharePopoverShell config={config} />;
 }
