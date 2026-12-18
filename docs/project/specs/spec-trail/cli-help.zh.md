@@ -1,6 +1,6 @@
 # SpecTrail CLI 帮助输出设计（`--help`）
 
-本文件定义顶层、各命令组与全部 26 个子命令的 `--help` 输出文本，与 [cli-io.zh.md](./cli-io.zh.md) 及 [SKILL.zh.md](../../../../skills/spec-trail/SKILL.zh.md) 保持逐字一致。
+本文件定义顶层、各命令组与全部 30 个子命令的 `--help` 输出文本，与 [cli-io.zh.md](./cli-io.zh.md) 及 [SKILL.zh.md](../../../../skills/spec-trail/SKILL.zh.md) 保持逐字一致。
 
 ---
 
@@ -20,6 +20,7 @@ $ cli --help
   change   create | update | handoff | stage | register-pr | archive | cancel
   spike    start | update | archive
   doc      publish
+  media    upload | update | list | info
 
 其他:
   plugin   status | install | disable | ignore-upstream
@@ -428,7 +429,7 @@ $ cli doc --help
 ```text
 $ cli doc publish --help
 
-带本地目录锁定向暂存、校验对应 JSON Schema（含 prototypes.json 目标文件与单 Trail 体积上限）、提交并推送 .spectrail/docs 至远端（绝不强推）。
+带本地目录锁定向暂存、校验对应 JSON Schema（含 prototypes.json 目标文件、单 Trail 体积上限与媒体静态资源门禁）、提交并推送 .spectrail/docs 至远端（绝不强推）。
 
 用法:
   cli doc publish [选项]
@@ -436,12 +437,101 @@ $ cli doc publish --help
 说明:
   - 在 change/<id>、spike/<id>、topic/<id> 工作区自动推导 --scope；在主工作区须显式传 --scope
   - 不隐含夹带其他 scope；若检测到关联对象存在未提交改动则直接拒绝，须在 --scope 用逗号显式合并发布
+  - 若 workflow.json 已配置 mediaStorage，默认拦截新增/修改的二进制图片、视频、音频文件（放行 .svg、纯移动与删除操作），引导改用 cli media upload 并替换文档引用；若本地凭据缺失，须先向用户确认再决定补 .env 或传 --allow-media
   - 并发遇非快进拒推（或本地已有分叉未推提交）时自动 fetch + rebase（最多重试 3 次）并重跑校验；有真实文件冲突则 rebase --abort 中止
   - 有未提交改动时必传 -m/--message；工作区干净仅存在未推提交时可省略 -m 直接推送
 
 选项:
   -m, --message <文本> 提交说明（有未提交改动时必填）
   --scope <范围>       提交范围：topic/<id> | change/<id|YYYY-MM-DD-<id>> | spike/<id> | prototypes（可逗号分隔）
+  --allow-media        显式跳过本次媒体静态资源拦截检查（凭据缺失时须先经用户确认）
+  --json               以 JSON 格式输出
+  -h, --help           显示帮助
+```
+
+---
+
+## 5.2. `media` 命令组
+
+```text
+$ cli media --help
+
+管理对象存储媒体素材（按 <仓库>/<kind>/<YYYY-MM-DD>-<id>/<trail内路径> 自动隔离存储，自动读取主工作区 .env 凭据）。
+
+用法:
+  cli media <子命令> [选项]
+
+子命令:
+  upload               上传一个或多个媒体文件（默认防覆盖、公网回读校验，可选 --rm 删除本地源文件）
+  update               显式覆盖更新已有媒体对象并做公网回读校验
+  list                 按当前 Trail 或指定前缀列举已上传媒体对象
+  info                 查询单个媒体对象的公开 URL 与元数据
+```
+
+```text
+$ cli media upload --help
+
+上传一个或多个媒体文件到仓库配置的对象存储（默认防覆盖，遇同名对象报 ALREADY_EXISTS 并提示改用 update）。
+
+用法:
+  cli media upload <file...> [选项]
+
+说明:
+  - 自动从主工作区加载凭据（process.env > .env.local > .env）；任意 worktree 均无需重复复制 .env
+  - 传入 .spectrail/docs/<trail>/... 路径时自动识别所属 Trail 与相对路径；传入外部文件时按当前分支或 --scope 落到 assets/<文件名>
+  - 每个文件上传并经公开链接回读校验成功后，若指定 --rm 才删除对应本地源文件
+  - 若本地凭据缺失或非法，命令将报错并要求先向用户确认，禁止 Agent 擅自绕过
+
+选项:
+  --scope <范围>       可选：目标 Trail（change/<id> | topic/<id> | spike/<id>，支持已归档目录名）
+  --path <相对路径>    可选：单文件上传时自定义 Trail 内相对路径（如 assets/demo.png）
+  --rm                 上传并公开校验通过后自动删除本地源文件
+  --json               以 JSON 格式输出
+  -h, --help           显示帮助
+```
+
+```text
+$ cli media update --help
+
+显式覆盖更新对象存储中的媒体文件并做公网回读校验。
+
+用法:
+  cli media update <file> [选项]
+
+选项:
+  --scope <范围>       可选：目标 Trail（与 --key 互斥）
+  --path <相对路径>    可选：自定义 Trail 内相对路径（与 --key 互斥）
+  --key <对象键>       可选：直接指定完整对象路径（与 --scope/--path 互斥）
+  --rm                 更新并公开校验通过后自动删除本地源文件
+  --json               以 JSON 格式输出
+  -h, --help           显示帮助
+```
+
+```text
+$ cli media list --help
+
+列举当前 Trail 或指定前缀下已上传的媒体对象与公开 URL。
+
+用法:
+  cli media list [选项]
+
+选项:
+  --scope <范围>       可选：按指定 Trail 列举（与 --prefix 互斥；省略时按当前分支推导，主分支默认列仓库前缀）
+  --prefix <前缀>      可选：按自定义对象前缀列举（与 --scope 互斥）
+  --json               以 JSON 格式输出
+  -h, --help           显示帮助
+```
+
+```text
+$ cli media info --help
+
+查询单个媒体对象的公开 URL、大小、类型与 ETag。
+
+用法:
+  cli media info <path|key> [选项]
+
+选项:
+  --scope <范围>       可选：当参数为 Trail 内相对路径时指定所属 Trail（省略时自动推导）
   --json               以 JSON 格式输出
   -h, --help           显示帮助
 ```

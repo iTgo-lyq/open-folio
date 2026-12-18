@@ -35,6 +35,480 @@ function isSpecTrailError(err) {
   return err instanceof SpecTrailError;
 }
 
+// packages/core/src/validation.ts
+function isNonEmptyString(value) {
+  return typeof value === "string" && value.trim().length > 0;
+}
+function isValidHttpUrl(value) {
+  if (typeof value !== "string" || !value.trim()) return false;
+  try {
+    const parsed = new URL(value);
+    return parsed.protocol === "http:" || parsed.protocol === "https:";
+  } catch {
+    return false;
+  }
+}
+function isValidHttpUrlNoCredentials(value) {
+  if (typeof value !== "string" || !value.trim() || value !== value.trim()) return false;
+  try {
+    const parsed = new URL(value);
+    return (parsed.protocol === "http:" || parsed.protocol === "https:") && !parsed.username && !parsed.password;
+  } catch {
+    return false;
+  }
+}
+function isSafeRelativePath(value) {
+  if (!isNonEmptyString(value) || value !== value.trim()) return false;
+  if (value.startsWith("/") || value.includes("\\") || /^[a-zA-Z]:/.test(value)) return false;
+  const parts = value.split("/");
+  if (parts.some((p) => p === "" || p === "." || p === "..")) return false;
+  return true;
+}
+function isPlainObject(value) {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+function checkAllowedKeys(obj, allowed, errors) {
+  for (const key of Object.keys(obj)) {
+    if (!allowed.has(key)) errors.push(`存在未定义字段 "${key}"`);
+  }
+}
+
+// packages/core/src/storage/r2.ts
+import { createHash, createHmac } from "node:crypto";
+import { join as join2 } from "node:path";
+
+// packages/core/src/storage/env.ts
+import { existsSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+function parseDotEnv(content) {
+  const result = {};
+  for (const rawLine of content.split(/\r?\n/)) {
+    const trimmed = rawLine.trim();
+    if (!trimmed || trimmed.startsWith("#")) continue;
+    const line = trimmed.startsWith("export ") ? trimmed.slice("export ".length).trim() : trimmed;
+    const eqIdx = line.indexOf("=");
+    if (eqIdx <= 0) continue;
+    const key = line.slice(0, eqIdx).trim();
+    if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(key)) continue;
+    let value = line.slice(eqIdx + 1).trim();
+    if (value.startsWith('"') && value.endsWith('"') && value.length >= 2) {
+      value = value.slice(1, -1).replace(/\\([nrt"\\])/g, (_, ch) => {
+        if (ch === "n") return "\n";
+        if (ch === "r") return "\r";
+        if (ch === "t") return "	";
+        return ch;
+      });
+    } else if (value.startsWith("'") && value.endsWith("'") && value.length >= 2) {
+      value = value.slice(1, -1);
+    } else {
+      const commentIdx = value.indexOf(" #");
+      if (commentIdx >= 0) {
+        value = value.slice(0, commentIdx).trim();
+      }
+    }
+    result[key] = value;
+  }
+  return result;
+}
+function readEnvFile(absPath) {
+  if (!existsSync(absPath)) return {};
+  try {
+    return parseDotEnv(readFileSync(absPath, "utf8"));
+  } catch (err) {
+    const code = err?.code;
+    if (code === "ENOENT") return {};
+    throw new SpecTrailError({
+      code: "CONFIG_ERROR",
+      message: `无法读取主工作区环境文件 \`${absPath}\`：${err?.message ?? String(err)}`
+    });
+  }
+}
+function loadPrimaryWorkspaceEnv(primaryRoot, processEnv = process.env) {
+  const merged = {
+    ...readEnvFile(join(primaryRoot, ".env")),
+    ...readEnvFile(join(primaryRoot, ".env.local"))
+  };
+  for (const [key, value] of Object.entries(processEnv)) {
+    if (typeof value === "string" && value.trim().length > 0) {
+      merged[key] = value;
+    }
+  }
+  return merged;
+}
+
+// packages/core/src/storage/r2.ts
+var R2_CONFIG_KEYS = /* @__PURE__ */ new Set(["provider", "bucket", "publicBaseUrl", "prefix", "endpoint"]);
+var BUCKET_RE = /^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$/;
+var ACCOUNT_ID_RE = /^[a-f0-9]{32}$/i;
+var R2_REQUIRED_ENV_KEYS = ["R2_ACCOUNT_ID", "R2_ACCESS_KEY_ID", "R2_SECRET_ACCESS_KEY"];
+var S3_REQUEST_TIMEOUT_MS = 6e4;
+var PUBLIC_VERIFY_TIMEOUT_MS = 3e4;
+var FULL_GET_VERIFY_MAX_BYTES = 10 * 1024 * 1024;
+var MAX_LIST_PAGES = 100;
+function isCleanBaseUrl(value) {
+  if (!isValidHttpUrlNoCredentials(value)) return false;
+  try {
+    const parsed = new URL(value);
+    return !parsed.search && !parsed.hash;
+  } catch {
+    return false;
+  }
+}
+function validateR2MediaStorageConfig(value) {
+  const errors = [];
+  if (!isPlainObject(value)) return ["mediaStorage 必须为对象"];
+  checkAllowedKeys(value, R2_CONFIG_KEYS, errors);
+  if (typeof value.bucket !== "string" || !BUCKET_RE.test(value.bucket)) {
+    errors.push("mediaStorage.bucket 必须为合法 R2/S3 桶名（3-63 位小写字母、数字或连字符）");
+  }
+  if (!isCleanBaseUrl(value.publicBaseUrl)) {
+    errors.push("mediaStorage.publicBaseUrl 必须为无凭据、无 query/hash 的 http/https 地址");
+  }
+  if (value.prefix !== void 0 && !isSafeRelativePath(value.prefix)) {
+    errors.push("mediaStorage.prefix 必须为合法相对路径");
+  }
+  if (value.endpoint !== void 0 && !isCleanBaseUrl(value.endpoint)) {
+    errors.push("mediaStorage.endpoint 必须为无凭据、无 query/hash 的 http/https 地址");
+  }
+  return errors;
+}
+function rfc3986Encode(str) {
+  return encodeURIComponent(str).replace(/[!'()*]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`);
+}
+function encodeKeyPath(key) {
+  return key.split("/").map(rfc3986Encode).join("/");
+}
+function sha256Hex(data) {
+  return createHash("sha256").update(data).digest("hex");
+}
+function hmacSha256(key, data) {
+  return createHmac("sha256", key).update(data, "utf8").digest();
+}
+function formatAmzDate(now) {
+  const iso = now.toISOString().replace(/[-:]/g, "").replace(/\.\d{3}Z$/, "Z");
+  return { amzDate: iso, dateStamp: iso.slice(0, 8) };
+}
+function unescapeXml(raw) {
+  return raw.replace(/&#x([0-9a-fA-F]+);/g, (_, hex) => String.fromCodePoint(Number.parseInt(hex, 16))).replace(/&#(\d+);/g, (_, dec) => String.fromCodePoint(Number.parseInt(dec, 10))).replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&");
+}
+function readXmlTag(xml, tag) {
+  const match = new RegExp(`<${tag}>([\\s\\S]*?)</${tag}>`).exec(xml);
+  return match?.[1] !== void 0 ? unescapeXml(match[1]) : void 0;
+}
+function stripQuotes(value) {
+  if (!value) return void 0;
+  return value.replace(/^"+|"+$/g, "") || void 0;
+}
+function createR2MediaStorageAdapter(config, primaryRoot, processEnv) {
+  const env = loadPrimaryWorkspaceEnv(primaryRoot, processEnv);
+  const primaryEnvPath = join2(primaryRoot, ".env");
+  const normalizedPublicBase = `${config.publicBaseUrl.replace(/\/+$/, "")}/`;
+  function checkCredentials() {
+    const missingKeys = [];
+    const invalidKeys = [];
+    for (const key of R2_REQUIRED_ENV_KEYS) {
+      const val = env[key]?.trim();
+      if (!val) {
+        missingKeys.push(key);
+      } else if (key === "R2_ACCOUNT_ID" && !ACCOUNT_ID_RE.test(val)) {
+        invalidKeys.push(key);
+      }
+    }
+    const configured = missingKeys.length === 0 && invalidKeys.length === 0;
+    if (configured) {
+      return { configured: true, missingKeys, invalidKeys, primaryEnvPath };
+    }
+    const issues = [];
+    if (missingKeys.length > 0) issues.push(`缺失：${missingKeys.join(", ")}`);
+    if (invalidKeys.length > 0) issues.push(`格式非法：${invalidKeys.join(", ")}（须为 32 位十六进制）`);
+    return {
+      configured: false,
+      missingKeys,
+      invalidKeys,
+      primaryEnvPath,
+      hint: [
+        `对象存储（r2）本地凭据未就绪（${issues.join("；")}）。`,
+        `请先向用户确认：在主工作区 \`${primaryEnvPath}\`（chmod 600，Git 忽略）补齐 ${R2_REQUIRED_ENV_KEYS.join(" / ")} 后重试；`,
+        "或仅在用户明确同意后使用 `cli doc publish --allow-media` 跳过媒体检查（严禁 Agent 未经确认擅自跳过）。"
+      ].join("\n")
+    };
+  }
+  function requireCredentials() {
+    const status = checkCredentials();
+    if (!status.configured) {
+      throw new SpecTrailError({
+        code: "AUTH_ERROR",
+        message: status.hint ?? `缺少 R2 凭据，请先向用户确认主工作区 ${primaryEnvPath} 配置。`
+      });
+    }
+    const accountId = env.R2_ACCOUNT_ID.trim();
+    const accessKeyId = env.R2_ACCESS_KEY_ID.trim();
+    const secretAccessKey = env.R2_SECRET_ACCESS_KEY.trim();
+    const endpoint = (config.endpoint ?? `https://${accountId}.r2.cloudflarestorage.com`).replace(/\/+$/, "");
+    return { accountId, accessKeyId, secretAccessKey, endpoint };
+  }
+  function publicUrlFor(key) {
+    return new URL(encodeKeyPath(key), normalizedPublicBase).href;
+  }
+  async function signedRequest(opts) {
+    const creds = requireCredentials();
+    const endpointUrl = new URL(creds.endpoint);
+    const basePath = endpointUrl.pathname.replace(/\/+$/, "");
+    const encodedKey = opts.key ? encodeKeyPath(opts.key) : "";
+    const canonicalUri = `${basePath}/${rfc3986Encode(config.bucket)}${encodedKey ? `/${encodedKey}` : ""}`;
+    const sortedQuery = [...opts.query ?? []].map(([k, v]) => [rfc3986Encode(k), rfc3986Encode(v)]).sort((a, b) => a[0] === b[0] ? a[1] < b[1] ? -1 : a[1] > b[1] ? 1 : 0 : a[0] < b[0] ? -1 : 1);
+    const canonicalQuery = sortedQuery.map(([k, v]) => `${k}=${v}`).join("&");
+    const { amzDate, dateStamp } = formatAmzDate(/* @__PURE__ */ new Date());
+    const payloadHash = sha256Hex(opts.body ?? new Uint8Array(0));
+    const signedHeaderNames = "host;x-amz-content-sha256;x-amz-date";
+    const canonicalHeaders = `host:${endpointUrl.host}
+x-amz-content-sha256:${payloadHash}
+x-amz-date:${amzDate}
+`;
+    const canonicalRequest = [
+      opts.method,
+      canonicalUri,
+      canonicalQuery,
+      canonicalHeaders,
+      signedHeaderNames,
+      payloadHash
+    ].join("\n");
+    const scope = `${dateStamp}/auto/s3/aws4_request`;
+    const stringToSign = ["AWS4-HMAC-SHA256", amzDate, scope, sha256Hex(canonicalRequest)].join("\n");
+    const kDate = hmacSha256(`AWS4${creds.secretAccessKey}`, dateStamp);
+    const kRegion = hmacSha256(kDate, "auto");
+    const kService = hmacSha256(kRegion, "s3");
+    const kSigning = hmacSha256(kService, "aws4_request");
+    const signature = createHmac("sha256", kSigning).update(stringToSign, "utf8").digest("hex");
+    const requestUrl = `${endpointUrl.origin}${canonicalUri}${canonicalQuery ? `?${canonicalQuery}` : ""}`;
+    const headers = {
+      ...opts.extraHeaders ?? {},
+      "x-amz-content-sha256": payloadHash,
+      "x-amz-date": amzDate,
+      Authorization: `AWS4-HMAC-SHA256 Credential=${creds.accessKeyId}/${scope}, SignedHeaders=${signedHeaderNames}, Signature=${signature}`
+    };
+    try {
+      return await fetch(requestUrl, {
+        method: opts.method,
+        headers,
+        body: opts.body ? Buffer.from(opts.body) : void 0,
+        redirect: "error",
+        signal: AbortSignal.timeout(S3_REQUEST_TIMEOUT_MS)
+      });
+    } catch (err) {
+      throw new SpecTrailError({
+        code: "NETWORK_ERROR",
+        message: `R2 请求失败：${err?.message ?? String(err)}`,
+        retryable: true
+      });
+    }
+  }
+  function classifyHttpError(status, action, key) {
+    if (status === 401 || status === 403) {
+      return new SpecTrailError({
+        code: "AUTH_ERROR",
+        message: `R2 ${action} 鉴权失败（HTTP ${status}），请检查主工作区 \`${primaryEnvPath}\` 的凭据与目标桶权限。`
+      });
+    }
+    const retryable = status === 409 || status === 429 || status >= 500;
+    return new SpecTrailError({
+      code: "NETWORK_ERROR",
+      message: `R2 ${action}${key ? `（${key}）` : ""}失败（HTTP ${status}）。`,
+      retryable
+    });
+  }
+  function cancelBody(res) {
+    res.body?.cancel().catch(() => {
+    });
+  }
+  async function verifyPublicReadback(key, expectedBytes) {
+    const url = publicUrlFor(key);
+    const useHead = expectedBytes.byteLength > FULL_GET_VERIFY_MAX_BYTES;
+    let res;
+    try {
+      res = await fetch(url, {
+        method: useHead ? "HEAD" : "GET",
+        headers: {
+          "Accept-Encoding": "identity",
+          "Cache-Control": "no-cache"
+        },
+        redirect: "error",
+        signal: AbortSignal.timeout(PUBLIC_VERIFY_TIMEOUT_MS)
+      });
+    } catch (err) {
+      throw new SpecTrailError({
+        code: "NETWORK_ERROR",
+        message: `公开链接回读校验失败（${url}）：${err?.message ?? String(err)}`,
+        retryable: true
+      });
+    }
+    if (!res.ok) {
+      cancelBody(res);
+      throw new SpecTrailError({
+        code: "NETWORK_ERROR",
+        message: `公开链接回读校验失败（${url}，HTTP ${res.status}），请检查桶公开访问域名与权限。`,
+        retryable: true
+      });
+    }
+    if (useHead) {
+      cancelBody(res);
+      const lenHeader = res.headers.get("content-length");
+      const contentLen = lenHeader !== null ? Number.parseInt(lenHeader, 10) : Number.NaN;
+      if (!Number.isFinite(contentLen) || contentLen !== expectedBytes.byteLength) {
+        throw new SpecTrailError({
+          code: "NETWORK_ERROR",
+          message: `公开链接回读长度不一致（${url}：期望 ${expectedBytes.byteLength} 字节，实际 ${lenHeader ?? "未知"}）。`,
+          retryable: true
+        });
+      }
+      return;
+    }
+    let actual;
+    try {
+      actual = Buffer.from(await res.arrayBuffer());
+    } catch (err) {
+      throw new SpecTrailError({
+        code: "NETWORK_ERROR",
+        message: `公开链接回读响应体失败（${url}）：${err?.message ?? String(err)}`,
+        retryable: true
+      });
+    }
+    if (!actual.equals(expectedBytes)) {
+      throw new SpecTrailError({
+        code: "NETWORK_ERROR",
+        message: `公开链接回读内容与本地上传字节不一致（${url}），请稍后重试或检查缓存。`,
+        retryable: true
+      });
+    }
+  }
+  return {
+    provider: "r2",
+    checkCredentials,
+    publicUrlFor,
+    async upload(opts) {
+      const extraHeaders = {
+        "Content-Type": opts.contentType,
+        "Cache-Control": "public, no-cache"
+      };
+      if (!opts.overwrite) {
+        extraHeaders["If-None-Match"] = "*";
+      }
+      const res = await signedRequest({
+        method: "PUT",
+        key: opts.key,
+        body: opts.body,
+        extraHeaders
+      });
+      cancelBody(res);
+      if (!opts.overwrite && res.status === 412) {
+        throw new SpecTrailError({
+          code: "ALREADY_EXISTS",
+          message: `远端对象已存在：\`${opts.key}\`（公开地址：${publicUrlFor(opts.key)}）。如需覆盖更新请使用 \`cli media update\`。`,
+          nextCommand: `cli media update <file> --key ${opts.key}`
+        });
+      }
+      if (!res.ok) {
+        throw classifyHttpError(res.status, opts.overwrite ? "更新上传" : "上传", opts.key);
+      }
+      await verifyPublicReadback(opts.key, opts.body);
+      return {
+        key: opts.key,
+        url: publicUrlFor(opts.key),
+        size: opts.body.byteLength,
+        contentType: opts.contentType,
+        etag: stripQuotes(res.headers.get("etag")),
+        lastModified: (/* @__PURE__ */ new Date()).toISOString()
+      };
+    },
+    async info(key) {
+      const res = await signedRequest({ method: "HEAD", key });
+      cancelBody(res);
+      if (res.status === 404) return null;
+      if (!res.ok) throw classifyHttpError(res.status, "查询对象", key);
+      const lenHeader = res.headers.get("content-length");
+      const size = lenHeader !== null ? Number.parseInt(lenHeader, 10) : 0;
+      return {
+        key,
+        url: publicUrlFor(key),
+        size: Number.isFinite(size) ? size : 0,
+        contentType: res.headers.get("content-type") ?? void 0,
+        etag: stripQuotes(res.headers.get("etag")),
+        lastModified: res.headers.get("last-modified") ?? void 0
+      };
+    },
+    async list(prefix) {
+      const objects = [];
+      let continuationToken;
+      for (let page = 0; page < MAX_LIST_PAGES; page++) {
+        const query = [["list-type", "2"]];
+        if (prefix) query.push(["prefix", prefix]);
+        if (continuationToken) query.push(["continuation-token", continuationToken]);
+        const res = await signedRequest({ method: "GET", query });
+        if (!res.ok) {
+          cancelBody(res);
+          throw classifyHttpError(res.status, "列举对象", prefix || "/");
+        }
+        let xml;
+        try {
+          xml = await res.text();
+        } catch (err) {
+          throw new SpecTrailError({
+            code: "NETWORK_ERROR",
+            message: `R2 列举对象响应读取失败（${prefix || "/"}）：${err?.message ?? String(err)}`,
+            retryable: true
+          });
+        }
+        const contentsRe = /<Contents>([\s\S]*?)<\/Contents>/g;
+        let match;
+        while ((match = contentsRe.exec(xml)) !== null) {
+          const block = match[1];
+          const key = readXmlTag(block, "Key");
+          if (!key) continue;
+          const sizeRaw = readXmlTag(block, "Size");
+          const size = sizeRaw !== void 0 ? Number.parseInt(sizeRaw, 10) : 0;
+          objects.push({
+            key,
+            url: publicUrlFor(key),
+            size: Number.isFinite(size) ? size : 0,
+            etag: stripQuotes(readXmlTag(block, "ETag")),
+            lastModified: readXmlTag(block, "LastModified")
+          });
+        }
+        const truncated = readXmlTag(xml, "IsTruncated") === "true";
+        const nextToken = readXmlTag(xml, "NextContinuationToken");
+        if (!truncated || !isNonEmptyString(nextToken)) break;
+        continuationToken = nextToken;
+      }
+      return objects;
+    }
+  };
+}
+
+// packages/core/src/storage/index.ts
+function validateMediaStorageConfig(value) {
+  if (!isPlainObject(value)) return ["mediaStorage 必须为对象"];
+  if (!isNonEmptyString(value.provider)) {
+    return ["mediaStorage.provider 必须为非空字符串"];
+  }
+  switch (value.provider) {
+    case "r2":
+      return validateR2MediaStorageConfig(value);
+    default:
+      return [`不支持的 mediaStorage.provider "${value.provider}"（内置支持：r2）`];
+  }
+}
+function createMediaStorageAdapter(config, primaryRoot, processEnv) {
+  switch (config.provider) {
+    case "r2":
+      return createR2MediaStorageAdapter(config, primaryRoot, processEnv);
+    default:
+      throw new SpecTrailError({
+        code: "CONFIG_ERROR",
+        message: `不支持的 mediaStorage.provider "${config.provider}"（内置支持：r2）`
+      });
+  }
+}
+
 // packages/core/src/schema.ts
 var KEBAB_ID_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 var ARCHIVE_DIR_RE = /^(\d{4}-\d{2}-\d{2})-([a-z0-9]+(?:-[a-z0-9]+)*)$/;
@@ -58,27 +532,6 @@ function formatBeijingDate(now = /* @__PURE__ */ new Date()) {
   const d = String(shifted.getUTCDate()).padStart(2, "0");
   return `${y}-${m}-${d}`;
 }
-function isValidHttpUrl(value) {
-  if (typeof value !== "string" || !value.trim()) return false;
-  try {
-    const parsed = new URL(value);
-    return parsed.protocol === "http:" || parsed.protocol === "https:";
-  } catch {
-    return false;
-  }
-}
-function isValidHttpUrlNoCredentials(value) {
-  if (typeof value !== "string" || !value.trim() || value !== value.trim()) return false;
-  try {
-    const parsed = new URL(value);
-    return (parsed.protocol === "http:" || parsed.protocol === "https:") && !parsed.username && !parsed.password;
-  } catch {
-    return false;
-  }
-}
-function isNonEmptyString(value) {
-  return typeof value === "string" && value.trim().length > 0;
-}
 function isValidBranchName(value) {
   if (!isNonEmptyString(value)) return false;
   if (value.startsWith("-") || value.startsWith("/") || value.endsWith("/")) return false;
@@ -86,21 +539,6 @@ function isValidBranchName(value) {
   if (/[\s~^:?*[\]\x00-\x1f\x7f]/.test(value)) return false;
   if (value.endsWith(".lock") || value.endsWith(".")) return false;
   return true;
-}
-function isSafeRelativePath(value) {
-  if (!isNonEmptyString(value) || value !== value.trim()) return false;
-  if (value.startsWith("/") || value.includes("\\") || /^[a-zA-Z]:/.test(value)) return false;
-  const parts = value.split("/");
-  if (parts.some((p) => p === "" || p === "." || p === "..")) return false;
-  return true;
-}
-function isPlainObject(value) {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-function checkAllowedKeys(obj, allowed, errors) {
-  for (const key of Object.keys(obj)) {
-    if (!allowed.has(key)) errors.push(`存在未定义字段 "${key}"`);
-  }
 }
 function checkStringArray(value, field, itemCheck, itemDesc, errors) {
   if (!Array.isArray(value)) {
@@ -125,6 +563,7 @@ var WORKFLOW_KEYS = /* @__PURE__ */ new Set([
   "openfolioUrl",
   "specsPath",
   "maxTrailSizeMb",
+  "mediaStorage",
   "documentRepo"
 ]);
 var DOC_REPO_KEYS = /* @__PURE__ */ new Set(["repository", "branch"]);
@@ -144,6 +583,9 @@ function validateWorkflow(value) {
     if (typeof value.maxTrailSizeMb !== "number" || !Number.isFinite(value.maxTrailSizeMb) || value.maxTrailSizeMb <= 0 || value.maxTrailSizeMb > 500) {
       errors.push("maxTrailSizeMb 必须为 (0, 500] 范围内的有限正数");
     }
+  }
+  if (value.mediaStorage !== void 0) {
+    errors.push(...validateMediaStorageConfig(value.mediaStorage));
   }
   if (!isPlainObject(value.documentRepo)) {
     errors.push("documentRepo 必须为对象");
@@ -307,8 +749,8 @@ function validateSpike(value) {
 }
 
 // packages/core/src/prototypes.ts
-import { existsSync, lstatSync, readdirSync, readFileSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync as existsSync2, lstatSync, readdirSync, readFileSync as readFileSync2 } from "node:fs";
+import { join as join3 } from "node:path";
 var PROTOTYPES_FILENAME = "prototypes.json";
 var DEFAULT_MAX_TRAIL_SIZE_MB = 20;
 var MAX_PROTOTYPE_TREE_DEPTH = 16;
@@ -463,8 +905,8 @@ function resolvePrototypeTrailDir(docDir, source, options) {
         if (dest === relDir) return true;
       }
     }
-    const abs = join(docDir, relDir);
-    if (!existsSync(abs)) return false;
+    const abs = join3(docDir, relDir);
+    if (!existsSync2(abs)) return false;
     try {
       return lstatSync(abs).isDirectory();
     } catch {
@@ -473,8 +915,8 @@ function resolvePrototypeTrailDir(docDir, source, options) {
   };
   const listArchiveDirs = () => {
     const set = /* @__PURE__ */ new Set();
-    const archiveBase = join(docDir, "archive", plural);
-    if (existsSync(archiveBase)) {
+    const archiveBase = join3(docDir, "archive", plural);
+    if (existsSync2(archiveBase)) {
       for (const entry of readdirSync(archiveBase, { withFileTypes: true })) {
         if (entry.isDirectory()) set.add(entry.name);
       }
@@ -534,8 +976,8 @@ function validatePrototypesFiles(docDir, config, options) {
     for (const vp of VIEWPORT_KEYS) {
       const vpPath = leaf.viewports[vp];
       if (!vpPath) continue;
-      const absTarget = join(docDir, physicalRelDir, vpPath);
-      if (!existsSync(absTarget)) {
+      const absTarget = join3(docDir, physicalRelDir, vpPath);
+      if (!existsSync2(absTarget)) {
         errors.push(`原型 "${leaf.id}"（${vp}）：目标文件不存在（\`${resolved.relDir}/${vpPath}\`）`);
         continue;
       }
@@ -556,11 +998,11 @@ function validatePrototypesFiles(docDir, config, options) {
   return errors;
 }
 function readAndValidatePrototypes(docDir) {
-  const absPath = join(docDir, PROTOTYPES_FILENAME);
-  if (!existsSync(absPath)) return { exists: false };
+  const absPath = join3(docDir, PROTOTYPES_FILENAME);
+  if (!existsSync2(absPath)) return { exists: false };
   let raw;
   try {
-    raw = readFileSync(absPath, "utf8");
+    raw = readFileSync2(absPath, "utf8");
   } catch (err) {
     throw new SpecTrailError({
       code: "GATE_FAILED",
@@ -657,15 +1099,15 @@ function formatByteSize(bytes) {
 }
 function checkTrailSizeLimit(docDir, trailRelDir, maxTrailSizeMb = DEFAULT_MAX_TRAIL_SIZE_MB) {
   const limitBytes = Math.floor(maxTrailSizeMb * 1024 * 1024);
-  const absDir = join(docDir, trailRelDir);
-  if (!existsSync(absDir)) {
+  const absDir = join3(docDir, trailRelDir);
+  if (!existsSync2(absDir)) {
     return { ok: true, totalBytes: 0, limitBytes, topFiles: [] };
   }
   let totalBytes = 0;
   const files = [];
   const walk = (currAbs, relPrefix) => {
     for (const entry of readdirSync(currAbs, { withFileTypes: true })) {
-      const childAbs = join(currAbs, entry.name);
+      const childAbs = join3(currAbs, entry.name);
       const childRel = relPrefix ? `${relPrefix}/${entry.name}` : entry.name;
       let stat;
       try {
@@ -694,8 +1136,8 @@ function checkTrailSizeLimit(docDir, trailRelDir, maxTrailSizeMb = DEFAULT_MAX_T
 
 // packages/core/src/git.ts
 import { execFileSync } from "node:child_process";
-import { existsSync as existsSync2 } from "node:fs";
-import { join as join2 } from "node:path";
+import { existsSync as existsSync3 } from "node:fs";
+import { join as join4 } from "node:path";
 var GIT_INHERITED_ENV_KEYS = [
   "GIT_DIR",
   "GIT_WORK_TREE",
@@ -786,10 +1228,10 @@ function hasGitOperationInProgress(repoRoot) {
   } catch {
     return null;
   }
-  if (existsSync2(join2(gitDir, "rebase-merge")) || existsSync2(join2(gitDir, "rebase-apply"))) return "rebase";
-  if (existsSync2(join2(gitDir, "MERGE_HEAD"))) return "merge";
-  if (existsSync2(join2(gitDir, "CHERRY_PICK_HEAD"))) return "cherry-pick";
-  if (existsSync2(join2(gitDir, "REVERT_HEAD"))) return "revert";
+  if (existsSync3(join4(gitDir, "rebase-merge")) || existsSync3(join4(gitDir, "rebase-apply"))) return "rebase";
+  if (existsSync3(join4(gitDir, "MERGE_HEAD"))) return "merge";
+  if (existsSync3(join4(gitDir, "CHERRY_PICK_HEAD"))) return "cherry-pick";
+  if (existsSync3(join4(gitDir, "REVERT_HEAD"))) return "revert";
   return null;
 }
 function getCurrentBranch(repoRoot) {
@@ -1060,6 +1502,10 @@ function findWorktreeForBranch(repoRoot, branch) {
   const match = listWorktrees(repoRoot).find((wt) => wt.branch === branch);
   return match ? match.path : null;
 }
+function resolvePrimaryWorktreeRoot(repoRoot) {
+  const wts = listWorktrees(repoRoot);
+  return wts[0]?.path ?? repoRoot;
+}
 function getCommitsInRange(repoRoot, range, options = {}) {
   const res = runGit(repoRoot, ["log", "--format=%H%x1f%B%x1e", range], {
     allowNonZero: !options.strict,
@@ -1070,11 +1516,11 @@ function getCommitsInRange(repoRoot, range, options = {}) {
   for (const raw of res.stdout.split("")) {
     const trimmed = raw.trim();
     if (!trimmed) continue;
-    const sep2 = trimmed.indexOf("");
-    if (sep2 < 0) continue;
+    const sep4 = trimmed.indexOf("");
+    if (sep4 < 0) continue;
     commits.push({
-      sha: trimmed.slice(0, sep2),
-      message: trimmed.slice(sep2 + 1)
+      sha: trimmed.slice(0, sep4),
+      message: trimmed.slice(sep4 + 1)
     });
   }
   return commits;
@@ -1090,8 +1536,8 @@ function getDiffNameOnly(repoRoot, range, options = {}) {
 
 // packages/core/src/lock.ts
 import { randomBytes } from "node:crypto";
-import { existsSync as existsSync3, mkdirSync, readFileSync as readFileSync2, rmSync, statSync, writeFileSync } from "node:fs";
-import { join as join3, resolve } from "node:path";
+import { existsSync as existsSync4, mkdirSync, readFileSync as readFileSync3, rmSync, statSync, writeFileSync } from "node:fs";
+import { join as join5, resolve } from "node:path";
 var CORRUPT_LOCK_GRACE_MS = 5e3;
 var DEFAULT_WAIT_MS = 5e3;
 var RETRY_INTERVAL_MS = 50;
@@ -1107,9 +1553,9 @@ function isPidAlive(pid) {
 }
 function readLockOwner(lockDir) {
   try {
-    const ownerFile = join3(lockDir, "owner.json");
-    if (!existsSync3(ownerFile)) return null;
-    return JSON.parse(readFileSync2(ownerFile, "utf8"));
+    const ownerFile = join5(lockDir, "owner.json");
+    if (!existsSync4(ownerFile)) return null;
+    return JSON.parse(readFileSync3(ownerFile, "utf8"));
   } catch {
     return null;
   }
@@ -1150,7 +1596,7 @@ async function withDirLock(lockDirInput, fn, waitMs = DEFAULT_WAIT_MS, busyMessa
     try {
       mkdirSync(lockDir);
       writeFileSync(
-        join3(lockDir, "owner.json"),
+        join5(lockDir, "owner.json"),
         JSON.stringify({ pid: process.pid, token, createdAt: Date.now() }),
         "utf8"
       );
@@ -1188,9 +1634,9 @@ async function withDirLock(lockDirInput, fn, waitMs = DEFAULT_WAIT_MS, busyMessa
   }
 }
 async function withDocLock(docDir, fn, waitMs = DEFAULT_WAIT_MS) {
-  const gitDir = join3(docDir, ".git");
-  const lockBase = existsSync3(gitDir) ? gitDir : docDir;
-  const lockDir = resolve(join3(lockBase, "spectrail.lock"));
+  const gitDir = join5(docDir, ".git");
+  const lockBase = existsSync4(gitDir) ? gitDir : docDir;
+  const lockDir = resolve(join5(lockBase, "spectrail.lock"));
   return withDirLock(
     lockDir,
     fn,
@@ -1201,26 +1647,26 @@ async function withDocLock(docDir, fn, waitMs = DEFAULT_WAIT_MS) {
 
 // packages/core/src/store.ts
 import {
-  existsSync as existsSync4,
+  existsSync as existsSync5,
   mkdirSync as mkdirSync2,
   readdirSync as readdirSync2,
-  readFileSync as readFileSync3,
+  readFileSync as readFileSync4,
   renameSync,
   rmSync as rmSync2,
   statSync as statSync2,
   writeFileSync as writeFileSync2
 } from "node:fs";
-import { dirname, join as join4 } from "node:path";
+import { dirname, join as join6 } from "node:path";
 var WORKFLOW_REL_PATH = ".spectrail/workflow.json";
 var DOCS_REL_DIR = ".spectrail/docs";
 function readWorkflowConfig(repoRoot) {
-  const absPath = join4(repoRoot, WORKFLOW_REL_PATH);
-  if (!existsSync4(absPath)) {
+  const absPath = join6(repoRoot, WORKFLOW_REL_PATH);
+  if (!existsSync5(absPath)) {
     return { exists: false, config: null, errors: ["缺少 .spectrail/workflow.json"] };
   }
   let parsed;
   try {
-    parsed = JSON.parse(readFileSync3(absPath, "utf8"));
+    parsed = JSON.parse(readFileSync4(absPath, "utf8"));
   } catch (err) {
     return {
       exists: true,
@@ -1246,17 +1692,17 @@ function requireWorkflowConfig(repoRoot) {
   return config;
 }
 function readJsonDir(docDir, baseRel, kind, jsonFileName, archived, validator, outErrors) {
-  const absBase = join4(docDir, baseRel);
-  if (!existsSync4(absBase)) return [];
+  const absBase = join6(docDir, baseRel);
+  if (!existsSync5(absBase)) return [];
   const entries = readdirSync2(absBase, { withFileTypes: true }).filter((e) => e.isDirectory()).sort((a, b) => a.name.localeCompare(b.name));
   const records = [];
   for (const entry of entries) {
     const dirName = entry.name;
     const relDir = `${baseRel}/${dirName}`;
     const relJsonPath = `${relDir}/${jsonFileName}`;
-    const absDir = join4(docDir, relDir);
-    const absJsonPath = join4(docDir, relJsonPath);
-    if (!existsSync4(absJsonPath)) continue;
+    const absDir = join6(docDir, relDir);
+    const absJsonPath = join6(docDir, relJsonPath);
+    if (!existsSync5(absJsonPath)) continue;
     let archiveDate = null;
     let expectedId = dirName;
     if (archived) {
@@ -1270,7 +1716,7 @@ function readJsonDir(docDir, baseRel, kind, jsonFileName, archived, validator, o
     }
     let parsed;
     try {
-      parsed = JSON.parse(readFileSync3(absJsonPath, "utf8"));
+      parsed = JSON.parse(readFileSync4(absJsonPath, "utf8"));
     } catch (err) {
       outErrors.push({ path: relJsonPath, errors: [`JSON 解析失败：${err.message}`] });
       continue;
@@ -1353,7 +1799,7 @@ function assertActiveIdAvailable(store, id) {
     });
   }
   for (const dir of ["topics", "changes", "spikes"]) {
-    if (existsSync4(join4(store.docDir, dir, id))) {
+    if (existsSync5(join6(store.docDir, dir, id))) {
       throw new SpecTrailError({
         code: "ALREADY_EXISTS",
         message: `目录 \`${DOCS_REL_DIR}/${dir}/${id}\` 已存在，请先核实处理。`
@@ -1570,13 +2016,13 @@ function isArchivedRecordRelevantToFocus(candidate, focus, store) {
   return false;
 }
 function hasNonJsonTrailTrace(trailAbsDir) {
-  if (!existsSync4(trailAbsDir)) return false;
+  if (!existsSync5(trailAbsDir)) return false;
   const walk = (dir) => {
     for (const entry of readdirSync2(dir, { withFileTypes: true })) {
       if (entry.name === ".DS_Store" || entry.name === ".gitkeep" || entry.name.startsWith(".") || entry.name.endsWith("~") || entry.name.includes(".tmp.")) {
         continue;
       }
-      const full = join4(dir, entry.name);
+      const full = join6(dir, entry.name);
       if (entry.isDirectory()) {
         if (walk(full)) return true;
       } else if (entry.isFile()) {
@@ -1607,8 +2053,8 @@ function writeJsonAtomic(absPath, data) {
 function buildArchiveDirName(docDir, pluralKind, id, now) {
   const date = formatBeijingDate(now);
   const candidate = `${date}-${id}`;
-  const full = join4(docDir, "archive", pluralKind, candidate);
-  if (existsSync4(full)) {
+  const full = join6(docDir, "archive", pluralKind, candidate);
+  if (existsSync5(full)) {
     throw new SpecTrailError({
       code: "ALREADY_EXISTS",
       message: `归档目录已存在：${DOCS_REL_DIR}/archive/${pluralKind}/${candidate}`
@@ -1652,8 +2098,8 @@ function updateChangeArrayField(changeRec, field, op, itemId) {
 }
 
 // packages/core/src/scope.ts
-import { existsSync as existsSync5, readFileSync as readFileSync4 } from "node:fs";
-import { join as join5 } from "node:path";
+import { existsSync as existsSync6, readFileSync as readFileSync5 } from "node:fs";
+import { join as join7 } from "node:path";
 function scopeCanonicalKey(scope) {
   return scope.kind === "prototypes" ? "prototypes" : `${scope.kind}/${scope.id}`;
 }
@@ -1752,7 +2198,7 @@ function scopeMatchesPath(scope, relPath, docDir) {
   if (pathScope.target === scope.target) return true;
   if (!scope.explicitArchive && pathScope.explicitArchive && pathScope.id === scope.id) {
     if (!docDir) return true;
-    return !existsSync5(join5(docDir, KIND_TO_PLURAL[scope.kind], scope.target));
+    return !existsSync6(join7(docDir, KIND_TO_PLURAL[scope.kind], scope.target));
   }
   return false;
 }
@@ -1817,10 +2263,10 @@ function parsePrototypesConfigSafe(raw) {
   return raw;
 }
 function readWorkingTreeJson(docDir, relPath) {
-  const abs = join5(docDir, relPath);
-  if (!existsSync5(abs)) return null;
+  const abs = join7(docDir, relPath);
+  if (!existsSync6(abs)) return null;
   try {
-    return JSON.parse(readFileSync4(abs, "utf8"));
+    return JSON.parse(readFileSync5(abs, "utf8"));
   } catch {
     return null;
   }
@@ -1930,8 +2376,8 @@ function assertNoRelatedDirtyScopes(docDir, scopes, message, explicitPathPrefixe
 }
 
 // packages/core/src/sync.ts
-import { existsSync as existsSync6 } from "node:fs";
-import { join as join6 } from "node:path";
+import { existsSync as existsSync7 } from "node:fs";
+import { join as join8 } from "node:path";
 function assertDocCheckoutHealthy(docDir, expectedBranch, expectedRepository) {
   const activeOp = hasGitOperationInProgress(docDir);
   if (activeOp) {
@@ -1982,7 +2428,7 @@ function formatDivergedMessage(ahead, behind, remoteChangedFiles, localDirtyFile
 }
 async function syncDocRepo(options) {
   const { docDir, docBranch, docRepository, readOnly, allowDivergedForRebase = false } = options;
-  if (!existsSync6(docDir) || !existsSync6(join6(docDir, ".git"))) {
+  if (!existsSync7(docDir) || !existsSync7(join8(docDir, ".git"))) {
     if (readOnly) {
       return {
         state: "missing",
@@ -2144,8 +2590,229 @@ async function syncDocRepo(options) {
 }
 
 // packages/core/src/publish.ts
-import { existsSync as existsSync7, readFileSync as readFileSync5, writeFileSync as writeFileSync3 } from "node:fs";
-import { join as join7 } from "node:path";
+import { createHash as createHash2 } from "node:crypto";
+import { existsSync as existsSync9, lstatSync as lstatSync2, readFileSync as readFileSync6, writeFileSync as writeFileSync3 } from "node:fs";
+import { join as join9 } from "node:path";
+
+// packages/core/src/media.ts
+import { existsSync as existsSync8 } from "node:fs";
+import { basename, extname, relative, resolve as resolve2, sep } from "node:path";
+var MANAGED_MEDIA_EXTENSIONS = /* @__PURE__ */ new Set([
+  ".png",
+  ".jpg",
+  ".jpeg",
+  ".webp",
+  ".gif",
+  ".avif",
+  ".bmp",
+  ".ico",
+  ".mp4",
+  ".webm",
+  ".mov",
+  ".mkv",
+  ".avi",
+  ".m4v",
+  ".mp3",
+  ".wav",
+  ".ogg",
+  ".m4a",
+  ".flac"
+]);
+var MIME_MAP = {
+  ".png": "image/png",
+  ".jpg": "image/jpeg",
+  ".jpeg": "image/jpeg",
+  ".webp": "image/webp",
+  ".gif": "image/gif",
+  ".avif": "image/avif",
+  ".bmp": "image/bmp",
+  ".ico": "image/x-icon",
+  ".svg": "image/svg+xml",
+  ".mp4": "video/mp4",
+  ".webm": "video/webm",
+  ".mov": "video/quicktime",
+  ".mkv": "video/x-matroska",
+  ".avi": "video/x-msvideo",
+  ".m4v": "video/x-m4v",
+  ".mp3": "audio/mpeg",
+  ".wav": "audio/wav",
+  ".ogg": "audio/ogg",
+  ".m4a": "audio/mp4",
+  ".flac": "audio/flac",
+  ".html": "text/html; charset=utf-8",
+  ".css": "text/css; charset=utf-8",
+  ".js": "text/javascript; charset=utf-8",
+  ".json": "application/json; charset=utf-8",
+  ".pdf": "application/pdf",
+  ".woff2": "font/woff2"
+};
+function isManagedMediaPath(filePath) {
+  const ext = extname(filePath).toLowerCase();
+  return ext.length > 0 && MANAGED_MEDIA_EXTENSIONS.has(ext);
+}
+function mediaContentTypeForPath(filePath) {
+  const ext = extname(filePath).toLowerCase();
+  return MIME_MAP[ext] ?? "application/octet-stream";
+}
+function sanitizeSegment(raw) {
+  const cleaned = raw.trim().replace(/[^A-Za-z0-9._-]+/g, "-").replace(/^-+|-+$/g, "");
+  return cleaned || "repo";
+}
+function resolveRepoMediaPrefix(repoRoot, primaryRoot, mediaStorage) {
+  const explicit = mediaStorage && typeof mediaStorage.prefix === "string" ? mediaStorage.prefix.trim() : "";
+  if (explicit) return explicit.replace(/^\/+|\/+$/g, "");
+  const remoteRes = runGit(repoRoot, ["remote", "get-url", "origin"], { allowNonZero: true });
+  if (remoteRes.status === 0 && isNonEmptyString(remoteRes.stdout)) {
+    const rawUrl = remoteRes.stdout.trim().replace(/\/+$/, "").replace(/\.git$/i, "");
+    const tail = rawUrl.split(/[/:]/).filter(Boolean).pop();
+    if (tail) return sanitizeSegment(tail);
+  }
+  return sanitizeSegment(basename(primaryRoot));
+}
+function entityKindPlural(kind) {
+  if (kind === "topic") return "topics";
+  if (kind === "change") return "changes";
+  return "spikes";
+}
+function stateJsonName(kind) {
+  return `${kind}.json`;
+}
+function resolveActiveTrailDate(docDir, kind, id, now = /* @__PURE__ */ new Date()) {
+  const relJson = `${entityKindPlural(kind)}/${id}/${stateJsonName(kind)}`;
+  const inHead = runGit(docDir, ["rev-parse", "--verify", "--quiet", `HEAD:${relJson}`], { allowNonZero: true });
+  if (inHead.status !== 0) {
+    return formatBeijingDate(now);
+  }
+  const logRes = runGit(docDir, ["log", "-1", "--diff-filter=A", "--format=%cI", "--", relJson], {
+    allowNonZero: true
+  });
+  const iso = logRes.status === 0 ? logRes.stdout.trim() : "";
+  if (iso) {
+    const parsed = new Date(iso);
+    if (!Number.isNaN(parsed.getTime())) {
+      return formatBeijingDate(parsed);
+    }
+  }
+  return formatBeijingDate(now);
+}
+function resolveTrailMediaTarget(docDir, repoPrefix, scope, now = /* @__PURE__ */ new Date()) {
+  if (scope.kind === "prototypes") {
+    throw new SpecTrailError({
+      code: "INVALID_ARGS",
+      message: "不支持 `--scope prototypes` 作为媒体上传目标，请指定具体的 `change/<id>`、`topic/<id>` 或 `spike/<id>`。"
+    });
+  }
+  if (!existsSync8(docDir)) {
+    throw new SpecTrailError({
+      code: "DOC_MISSING",
+      message: `文档仓 \`${DOCS_REL_DIR}\` 尚未初始化，请先运行 \`cli init\`。`,
+      nextCommand: "cli init"
+    });
+  }
+  const kind = scope.kind;
+  const plural = entityKindPlural(kind);
+  if (scope.explicitArchive) {
+    const parsed = parseArchiveDirName(scope.target);
+    if (!parsed) {
+      throw new SpecTrailError({
+        code: "INVALID_ARGS",
+        message: `非法归档 Trail 标识：\`${scope.raw}\`（期望 \`${kind}/YYYY-MM-DD-<id>\`）。`
+      });
+    }
+    const relDir = `archive/${plural}/${scope.target}`;
+    return {
+      kind,
+      id: parsed.id,
+      scopeRaw: `${kind}/${scope.target}`,
+      datedDirName: scope.target,
+      trailRelDir: relDir,
+      keyPrefix: `${repoPrefix}/${plural}/${scope.target}/`
+    };
+  }
+  if (!isValidId(scope.id)) {
+    throw new SpecTrailError({
+      code: "INVALID_ARGS",
+      message: `非法 Trail 标识：\`${scope.raw}\`（id 须为小写 kebab-case）。`
+    });
+  }
+  const store = loadStore(docDir);
+  const activeList = kind === "change" ? store.activeChanges : kind === "topic" ? store.activeTopics : store.activeSpikes;
+  const archivedList = kind === "change" ? store.archivedChanges : kind === "topic" ? store.archivedTopics : store.archivedSpikes;
+  const active = activeList.find((r) => r.id === scope.id);
+  if (active) {
+    const date = resolveActiveTrailDate(docDir, kind, active.id, now);
+    const datedDirName = `${date}-${active.id}`;
+    return {
+      kind,
+      id: active.id,
+      scopeRaw: `${kind}/${active.id}`,
+      datedDirName,
+      trailRelDir: active.relDir,
+      keyPrefix: `${repoPrefix}/${plural}/${datedDirName}/`
+    };
+  }
+  const archivedMatches = archivedList.filter((r) => r.id === scope.id);
+  if (archivedMatches.length === 1) {
+    const rec = archivedMatches[0];
+    return {
+      kind,
+      id: rec.id,
+      scopeRaw: `${kind}/${rec.dirName}`,
+      datedDirName: rec.dirName,
+      trailRelDir: rec.relDir,
+      keyPrefix: `${repoPrefix}/${plural}/${rec.dirName}/`
+    };
+  }
+  if (archivedMatches.length > 1) {
+    const dirs = archivedMatches.map((r) => `${kind}/${r.dirName}`).join("、");
+    throw new SpecTrailError({
+      code: "INVALID_ARGS",
+      message: `存在多条同名归档记录（${dirs}），请通过 \`--scope ${kind}/YYYY-MM-DD-<id>\` 指定具体目录。`
+    });
+  }
+  throw new SpecTrailError({
+    code: "NOT_FOUND",
+    message: `未找到 Trail \`${scope.raw}\`（请先确认已创建该 Topic/Change/Spike）。`
+  });
+}
+function parseTrailFileFromDocDir(docDir, absFilePath) {
+  const rel = relative(resolve2(docDir), resolve2(absFilePath));
+  if (!rel || rel === ".." || rel.startsWith(`..${sep}`) || rel.startsWith("/")) {
+    return null;
+  }
+  const posixRel = rel.split(sep).join("/");
+  const parts = posixRel.split("/");
+  if (parts.length >= 3 && (parts[0] === "changes" || parts[0] === "topics" || parts[0] === "spikes") && parts[1]) {
+    const kind = parts[0] === "changes" ? "change" : parts[0] === "topics" ? "topic" : "spike";
+    const id = parts[1];
+    if (!isValidId(id)) return null;
+    const scope = {
+      kind,
+      target: id,
+      id,
+      explicitArchive: false,
+      raw: `${kind}/${id}`
+    };
+    return { scope, trailRelPath: parts.slice(2).join("/") };
+  }
+  if (parts.length >= 4 && parts[0] === "archive" && (parts[1] === "changes" || parts[1] === "topics" || parts[1] === "spikes") && parts[2]) {
+    const kind = parts[1] === "changes" ? "change" : parts[1] === "topics" ? "topic" : "spike";
+    const dirName = parts[2];
+    const parsed = parseArchiveDirName(dirName);
+    if (!parsed) return null;
+    const scope = {
+      kind,
+      target: dirName,
+      id: parsed.id,
+      explicitArchive: true,
+      raw: `${kind}/${dirName}`
+    };
+    return { scope, trailRelPath: parts.slice(3).join("/") };
+  }
+  return null;
+}
+
+// packages/core/src/publish.ts
 var MAX_REBASE_RETRIES = 3;
 function trailRelDirFromDocPath(relPath) {
   const parts = relPath.split("/");
@@ -2176,12 +2843,12 @@ function readHeadPrototypesConfig(docDir) {
   return { config: parsed };
 }
 function validateDocJsonFile(docDir, relPath) {
-  const absPath = join7(docDir, relPath);
-  if (!existsSync7(absPath)) return [];
+  const absPath = join9(docDir, relPath);
+  if (!existsSync9(absPath)) return [];
   if (relPath === PROTOTYPES_FILENAME) {
     let parsed2;
     try {
-      parsed2 = JSON.parse(readFileSync5(absPath, "utf8"));
+      parsed2 = JSON.parse(readFileSync6(absPath, "utf8"));
     } catch (err) {
       return [`${relPath}: JSON 解析失败（${err.message}）`];
     }
@@ -2200,7 +2867,7 @@ function validateDocJsonFile(docDir, relPath) {
   if (!validator) return [];
   let parsed;
   try {
-    parsed = JSON.parse(readFileSync5(absPath, "utf8"));
+    parsed = JSON.parse(readFileSync6(absPath, "utf8"));
   } catch (err) {
     return [`${relPath}: JSON 解析失败（${err.message}）`];
   }
@@ -2323,6 +2990,114 @@ ${schemaErrors.map((e) => `  - ${e}`).join("\n")}`
   }
   assertTrailSizesWithinLimit(docDir, touched, maxTrailSizeMb);
 }
+function computeGitBlobSha1(bytes) {
+  return createHash2("sha1").update(`blob ${bytes.length}\0`).update(bytes).digest("hex");
+}
+function collectDeletedHeadBlobShas(docDir, matchedPaths) {
+  const deletedPaths = matchedPaths.filter((relPath) => !existsSync9(join9(docDir, relPath)));
+  const shas = /* @__PURE__ */ new Set();
+  if (deletedPaths.length === 0) return shas;
+  const hasHead = runGit(docDir, ["rev-parse", "--verify", "--quiet", "HEAD^{commit}"], { allowNonZero: true }).status === 0;
+  if (!hasHead) return shas;
+  const res = runGit(docDir, ["ls-tree", "-z", "HEAD", "--", ...deletedPaths], { allowNonZero: true });
+  if (res.status !== 0 || !res.stdout) return shas;
+  for (const entry of res.stdout.split("\0")) {
+    if (!entry) continue;
+    const tabIdx = entry.indexOf("	");
+    if (tabIdx <= 0) continue;
+    const meta = entry.slice(0, tabIdx).split(/\s+/);
+    if (meta[1] === "blob" && meta[2]) {
+      shas.add(meta[2]);
+    }
+  }
+  return shas;
+}
+function findBlockedDirtyMedia(docDir, matchedPaths) {
+  const candidates = [];
+  for (const relPath of matchedPaths) {
+    if (!isManagedMediaPath(relPath)) continue;
+    const absPath = join9(docDir, relPath);
+    if (!existsSync9(absPath)) continue;
+    try {
+      if (!lstatSync2(absPath).isFile()) continue;
+    } catch {
+      continue;
+    }
+    candidates.push({ relPath, absPath });
+  }
+  if (candidates.length === 0) return [];
+  const deletedBlobShas = collectDeletedHeadBlobShas(docDir, matchedPaths);
+  const blocked = [];
+  for (const c of candidates) {
+    const bytes = readFileSync6(c.absPath);
+    if (deletedBlobShas.size > 0 && deletedBlobShas.has(computeGitBlobSha1(bytes))) {
+      continue;
+    }
+    blocked.push({ relPath: c.relPath, bytes: bytes.length });
+  }
+  return blocked;
+}
+function findBlockedUnpushedMedia(docDir, docBranch) {
+  const hasHead = runGit(docDir, ["rev-parse", "--verify", "--quiet", "HEAD^{commit}"], { allowNonZero: true }).status === 0;
+  if (!hasHead) return [];
+  const remoteRef = `refs/remotes/origin/${docBranch}`;
+  const hasRemote = runGit(docDir, ["rev-parse", "--verify", "--quiet", `${remoteRef}^{commit}`], {
+    allowNonZero: true
+  }).status === 0;
+  let res;
+  if (hasRemote) {
+    if (getAheadBehind(docDir, "HEAD", remoteRef, true).ahead <= 0) return [];
+    res = runGit(docDir, ["diff", "--name-only", "-M", "--diff-filter=AM", "-z", `${remoteRef}...HEAD`], {
+      allowNonZero: true
+    });
+  } else {
+    res = runGit(docDir, ["ls-tree", "-r", "--name-only", "-z", "HEAD"], { allowNonZero: true });
+  }
+  if (res.status !== 0 || !res.stdout) return [];
+  return res.stdout.split("\0").filter((p) => p.length > 0 && isManagedMediaPath(p));
+}
+function shellQuoteArg(arg) {
+  if (/^[A-Za-z0-9_./:@-]+$/.test(arg)) return arg;
+  return `'${arg.replace(/'/g, "'\\''")}'`;
+}
+function assertMediaGatePassed(docDir, docBranch, matchedPaths, mediaGate) {
+  const dirtyBlocked = findBlockedDirtyMedia(docDir, matchedPaths);
+  const unpushedBlocked = findBlockedUnpushedMedia(docDir, docBranch);
+  if (dirtyBlocked.length === 0 && unpushedBlocked.length === 0) return;
+  const lines = ["检测到待发布范围包含二进制媒体静态资源，已阻止发布以防文档仓膨胀："];
+  if (dirtyBlocked.length > 0) {
+    lines.push("待提交媒体文件：");
+    for (const f of dirtyBlocked) {
+      lines.push(`  - ${DOCS_REL_DIR}/${f.relPath}（${formatByteSize(f.bytes)}）`);
+    }
+  }
+  if (unpushedBlocked.length > 0) {
+    lines.push("未推送本地提交中包含的媒体文件：");
+    for (const relPath of unpushedBlocked) {
+      lines.push(`  - ${DOCS_REL_DIR}/${relPath}`);
+    }
+    lines.push("提示：未推送提交已携带上述二进制对象，请修改/回退对应提交后再推送，或在确认后显式加 `--allow-media`。");
+  }
+  let nextCommand;
+  if (dirtyBlocked.length > 0) {
+    const uploadArgs = dirtyBlocked.map((f) => shellQuoteArg(`${DOCS_REL_DIR}/${f.relPath}`)).join(" ");
+    nextCommand = `cli media upload ${uploadArgs} --rm`;
+    lines.push(`建议操作：先执行 \`${nextCommand}\` 上传至对象存储，再将文档中的相对引用替换为返回的公开 URL。`);
+  }
+  if (!mediaGate.credentials.configured) {
+    lines.push("");
+    lines.push(
+      mediaGate.credentials.hint ?? `对象存储（${mediaGate.provider}）本地凭据未就绪，请先向用户确认主工作区 \`${mediaGate.credentials.primaryEnvPath}\` 配置；严禁 Agent 未经用户确认擅自加 \`--allow-media\` 跳过检查。`
+    );
+  } else {
+    lines.push("如确有必要直接提交进文档仓，可显式追加 `--allow-media` 强制跳过本次检查。");
+  }
+  throw new SpecTrailError({
+    code: "GATE_FAILED",
+    message: lines.join("\n"),
+    nextCommand: mediaGate.credentials.configured ? nextCommand : void 0
+  });
+}
 async function publishDocScopes(options) {
   const {
     docDir,
@@ -2331,7 +3106,9 @@ async function publishDocScopes(options) {
     scopes,
     message,
     explicitPathPrefixes,
-    maxTrailSizeMb = DEFAULT_MAX_TRAIL_SIZE_MB
+    maxTrailSizeMb = DEFAULT_MAX_TRAIL_SIZE_MB,
+    mediaGate,
+    allowMedia = false
   } = options;
   return withDocLock(docDir, () => {
     assertDocCheckoutHealthy(docDir, docBranch, docRepository);
@@ -2339,6 +3116,9 @@ async function publishDocScopes(options) {
     const isMatched = (p) => explicitPathPrefixes ? explicitPathPrefixes.some((prefix) => p === prefix || p.startsWith(`${prefix}/`)) : scopes.some((s) => scopeMatchesPath(s, p, docDir));
     const matchedPaths = dirtyPaths.filter(isMatched);
     assertNoRelatedDirtyScopes(docDir, scopes, message, explicitPathPrefixes);
+    if (mediaGate && !allowMedia) {
+      assertMediaGatePassed(docDir, docBranch, matchedPaths, mediaGate);
+    }
     let committed = false;
     let fileCount = 0;
     if (matchedPaths.length > 0) {
@@ -2474,10 +3254,10 @@ async function moveAndPublishTrail(options) {
   }
   const explicitPrefixes = [fromRelDir, toRelDir, ...extraPaths];
   assertNoRelatedDirtyScopes(docDir, scopes, commitMessage, explicitPrefixes);
-  const fromAbs = join7(docDir, fromRelDir);
-  const toAbs = join7(docDir, toRelDir);
-  const fromJsonAbs = join7(fromAbs, jsonFileName);
-  const toJsonAbs = join7(toAbs, jsonFileName);
+  const fromAbs = join9(docDir, fromRelDir);
+  const toAbs = join9(docDir, toRelDir);
+  const fromJsonAbs = join9(fromAbs, jsonFileName);
+  const toJsonAbs = join9(toAbs, jsonFileName);
   let wroteJson = false;
   let moved = false;
   const writtenExtras = [];
@@ -2487,7 +3267,7 @@ async function moveAndPublishTrail(options) {
     moveDir(fromAbs, toAbs);
     moved = true;
     for (const rw of extraFileRewrites) {
-      writeFileSync3(join7(docDir, rw.relPath), rw.nextContent, "utf8");
+      writeFileSync3(join9(docDir, rw.relPath), rw.nextContent, "utf8");
       writtenExtras.push(rw);
     }
     return await autoCommitAndPush(
@@ -2504,13 +3284,13 @@ async function moveAndPublishTrail(options) {
     const dirStillDirty = [...dirtyNow].some(
       (p) => p.startsWith(`${fromRelDir}/`) || p.startsWith(`${toRelDir}/`)
     );
-    if (moved && dirStillDirty && existsSync7(toAbs) && !existsSync7(fromAbs)) {
+    if (moved && dirStillDirty && existsSync9(toAbs) && !existsSync9(fromAbs)) {
       try {
         writeJsonClean(toJsonAbs, originalState);
         moveDir(toAbs, fromAbs);
       } catch {
       }
-    } else if (!moved && wroteJson && dirStillDirty && existsSync7(fromAbs)) {
+    } else if (!moved && wroteJson && dirStillDirty && existsSync9(fromAbs)) {
       try {
         writeJsonClean(fromJsonAbs, originalState);
       } catch {
@@ -2519,7 +3299,7 @@ async function moveAndPublishTrail(options) {
     for (const rw of writtenExtras) {
       if (dirtyNow.has(rw.relPath)) {
         try {
-          writeFileSync3(join7(docDir, rw.relPath), rw.originalContent, "utf8");
+          writeFileSync3(join9(docDir, rw.relPath), rw.originalContent, "utf8");
         } catch {
         }
       }
@@ -2544,11 +3324,11 @@ async function commitAndPushSingleArchiveMerge(docDir, docBranch, relJsonPath, e
       if (ahead > 0 || behind > 0) {
         return { outcome: "skipped_diverged", warning: `文档仓尚未同步，暂不自动推送 ${expectedId} 的 merged 状态。` };
       }
-      const absJsonPath = join7(docDir, relJsonPath);
-      if (!existsSync7(absJsonPath)) return { outcome: "skipped_changed" };
+      const absJsonPath = join9(docDir, relJsonPath);
+      if (!existsSync9(absJsonPath)) return { outcome: "skipped_changed" };
       let freshState;
       try {
-        freshState = JSON.parse(readFileSync5(absJsonPath, "utf8"));
+        freshState = JSON.parse(readFileSync6(absJsonPath, "utf8"));
       } catch {
         return { outcome: "failed", warning: `归档文件 ${relJsonPath} JSON 损坏，无法自动标记 merged。` };
       }
@@ -2602,9 +3382,9 @@ async function commitAndPushSingleArchiveMerge(docDir, docBranch, relJsonPath, e
 }
 
 // packages/core/src/user-config.ts
-import { existsSync as existsSync8, mkdirSync as mkdirSync3, readFileSync as readFileSync6, renameSync as renameSync2, rmSync as rmSync3, writeFileSync as writeFileSync4 } from "node:fs";
+import { existsSync as existsSync10, mkdirSync as mkdirSync3, readFileSync as readFileSync7, renameSync as renameSync2, rmSync as rmSync3, writeFileSync as writeFileSync4 } from "node:fs";
 import { homedir } from "node:os";
-import { dirname as dirname2, join as join8, posix, resolve as resolve2 } from "node:path";
+import { dirname as dirname2, join as join10, posix, resolve as resolve3 } from "node:path";
 var PLUGIN_HOSTS = ["antigravity", "codex"];
 var DEFAULT_CLI_REL_PATH = ".agents/skills/spec-trail/cli.mjs";
 var UPSTREAM_ORIGIN = "upstream";
@@ -2696,18 +3476,18 @@ function parsePluginHostList(values, label = "hosts") {
 }
 function getUserConfigPath(overridePath) {
   if (overridePath && overridePath.trim()) {
-    return resolve2(overridePath.trim());
+    return resolve3(overridePath.trim());
   }
   const envPath = process.env.SPECTRAIL_CONFIG?.trim();
   if (envPath) {
-    return resolve2(envPath);
+    return resolve3(envPath);
   }
   const xdg = process.env.XDG_CONFIG_HOME?.trim();
-  const base = xdg ? resolve2(xdg) : join8(homedir(), ".config");
-  return join8(base, "spectrail", "config.json");
+  const base = xdg ? resolve3(xdg) : join10(homedir(), ".config");
+  return join10(base, "spectrail", "config.json");
 }
 function getUserPluginLockDir(configPath) {
-  return join8(dirname2(getUserConfigPath(configPath)), ".plugin.lock");
+  return join10(dirname2(getUserConfigPath(configPath)), ".plugin.lock");
 }
 function validateInstalledState(raw) {
   if (raw === void 0) return {};
@@ -2826,12 +3606,12 @@ function validateUserConfig(raw) {
 }
 function readUserConfig(overridePath) {
   const path = getUserConfigPath(overridePath);
-  if (!existsSync8(path)) {
+  if (!existsSync10(path)) {
     return { exists: false, path, config: null, error: null };
   }
   let parsed;
   try {
-    parsed = JSON.parse(readFileSync6(path, "utf8"));
+    parsed = JSON.parse(readFileSync7(path, "utf8"));
   } catch (err) {
     return {
       exists: true,
@@ -2868,9 +3648,9 @@ function writeUserConfig(config, overridePath) {
 
 // packages/core/src/plugin-install.ts
 import { execFileSync as execFileSync2 } from "node:child_process";
-import { existsSync as existsSync9, mkdirSync as mkdirSync4, readFileSync as readFileSync7, renameSync as renameSync3, rmSync as rmSync4, writeFileSync as writeFileSync5 } from "node:fs";
+import { existsSync as existsSync11, mkdirSync as mkdirSync4, readFileSync as readFileSync8, renameSync as renameSync3, rmSync as rmSync4, writeFileSync as writeFileSync5 } from "node:fs";
 import { homedir as homedir2 } from "node:os";
-import { dirname as dirname3, join as join9, resolve as resolve3 } from "node:path";
+import { dirname as dirname3, join as join11, resolve as resolve4 } from "node:path";
 var PLUGIN_NAME = "spectrail-trails";
 var CODEX_MARKETPLACE_NAME = "spectrail-local";
 var DEFAULT_CODEX_ENV_VARS = [
@@ -2966,11 +3746,11 @@ function validatePluginMeta(raw) {
   };
 }
 function readPluginMeta(filePath) {
-  if (!existsSync9(filePath)) {
+  if (!existsSync11(filePath)) {
     return { exists: false, meta: null, error: null };
   }
   try {
-    const parsed = JSON.parse(readFileSync7(filePath, "utf8"));
+    const parsed = JSON.parse(readFileSync8(filePath, "utf8"));
     const { meta, error } = validatePluginMeta(parsed);
     return { exists: true, meta, error };
   } catch (err) {
@@ -2978,18 +3758,18 @@ function readPluginMeta(filePath) {
   }
 }
 function getHostInstallDir(host, homeDir = homedir2()) {
-  const home = resolve3(homeDir);
+  const home = resolve4(homeDir);
   if (host === "antigravity") {
-    return join9(home, ".gemini", "config", "plugins", PLUGIN_NAME);
+    return join11(home, ".gemini", "config", "plugins", PLUGIN_NAME);
   }
-  return join9(home, ".local", "share", PLUGIN_NAME, "codex");
+  return join11(home, ".local", "share", PLUGIN_NAME, "codex");
 }
 function getHostMetaPath(host, homeDir = homedir2()) {
   const dir = getHostInstallDir(host, homeDir);
   if (host === "codex") {
-    return join9(dir, "plugins", PLUGIN_NAME, "dist", "meta.json");
+    return join11(dir, "plugins", PLUGIN_NAME, "dist", "meta.json");
   }
-  return join9(dir, "dist", "meta.json");
+  return join11(dir, "dist", "meta.json");
 }
 function writeJsonFile(filePath, value) {
   mkdirSync4(dirname3(filePath), { recursive: true });
@@ -2998,26 +3778,26 @@ function writeJsonFile(filePath, value) {
 }
 function copyFileContent(src, dst) {
   mkdirSync4(dirname3(dst), { recursive: true });
-  writeFileSync5(dst, readFileSync7(src));
+  writeFileSync5(dst, readFileSync8(src));
 }
 function swapIntoPlace(stagedDir, targetDir) {
   mkdirSync4(dirname3(targetDir), { recursive: true });
   const backupDir = `${targetDir}.old-${process.pid}-${Date.now()}`;
-  const hadOld = existsSync9(targetDir);
+  const hadOld = existsSync11(targetDir);
   if (hadOld) renameSync3(targetDir, backupDir);
   try {
     renameSync3(stagedDir, targetDir);
     if (hadOld) rmSync4(backupDir, { recursive: true, force: true });
   } catch (err) {
-    if (hadOld && existsSync9(backupDir) && !existsSync9(targetDir)) {
+    if (hadOld && existsSync11(backupDir) && !existsSync11(targetDir)) {
       renameSync3(backupDir, targetDir);
     }
     throw err;
   }
 }
 function requireBundleFile(bundleDir, rel) {
-  const abs = join9(bundleDir, rel);
-  if (!existsSync9(abs)) {
+  const abs = join11(bundleDir, rel);
+  if (!existsSync11(abs)) {
     throw new SpecTrailError({
       code: "NOT_FOUND",
       message: `内置插件包缺少必要文件：${rel}`
@@ -3048,22 +3828,22 @@ function defaultRunCodexRegister(installDir) {
 function installSingleHost(bundleDir, meta, host, options) {
   const homeDir = options.homeDir ?? homedir2();
   const targetDir = getHostInstallDir(host, homeDir);
-  const stageDir = join9(dirname3(targetDir), `.${PLUGIN_NAME}.${host}.tmp-${process.pid}-${Date.now()}`);
+  const stageDir = join11(dirname3(targetDir), `.${PLUGIN_NAME}.${host}.tmp-${process.pid}-${Date.now()}`);
   const warnings = [];
   mkdirSync4(stageDir, { recursive: true });
   try {
     if (host === "antigravity") {
-      mkdirSync4(join9(stageDir, "dist"), { recursive: true });
-      mkdirSync4(join9(stageDir, "assets"), { recursive: true });
-      mkdirSync4(join9(stageDir, "rules"), { recursive: true });
-      copyFileContent(requireBundleFile(bundleDir, "server.mjs"), join9(stageDir, "dist", "server.mjs"));
-      copyFileContent(requireBundleFile(bundleDir, "hook.mjs"), join9(stageDir, "dist", "hook.mjs"));
-      copyFileContent(requireBundleFile(bundleDir, "ui.html"), join9(stageDir, "dist", "ui.html"));
-      copyFileContent(requireBundleFile(bundleDir, "logo.svg"), join9(stageDir, "assets", "logo.svg"));
-      copyFileContent(requireBundleFile(bundleDir, "AGENTS.md"), join9(stageDir, "rules", "AGENTS.md"));
-      copyFileContent(requireBundleFile(bundleDir, "README.md"), join9(stageDir, "README.md"));
-      writeJsonFile(join9(stageDir, "dist", "meta.json"), meta);
-      writeJsonFile(join9(stageDir, "plugin.json"), {
+      mkdirSync4(join11(stageDir, "dist"), { recursive: true });
+      mkdirSync4(join11(stageDir, "assets"), { recursive: true });
+      mkdirSync4(join11(stageDir, "rules"), { recursive: true });
+      copyFileContent(requireBundleFile(bundleDir, "server.mjs"), join11(stageDir, "dist", "server.mjs"));
+      copyFileContent(requireBundleFile(bundleDir, "hook.mjs"), join11(stageDir, "dist", "hook.mjs"));
+      copyFileContent(requireBundleFile(bundleDir, "ui.html"), join11(stageDir, "dist", "ui.html"));
+      copyFileContent(requireBundleFile(bundleDir, "logo.svg"), join11(stageDir, "assets", "logo.svg"));
+      copyFileContent(requireBundleFile(bundleDir, "AGENTS.md"), join11(stageDir, "rules", "AGENTS.md"));
+      copyFileContent(requireBundleFile(bundleDir, "README.md"), join11(stageDir, "README.md"));
+      writeJsonFile(join11(stageDir, "dist", "meta.json"), meta);
+      writeJsonFile(join11(stageDir, "plugin.json"), {
         name: meta.name,
         displayName: "SpecTrail",
         version: meta.version,
@@ -3075,7 +3855,7 @@ function installSingleHost(bundleDir, meta, host, options) {
           "@SpecTrail 检查当前活跃 Change 与待合入项"
         ]
       });
-      writeJsonFile(join9(stageDir, "mcp_config.json"), {
+      writeJsonFile(join11(stageDir, "mcp_config.json"), {
         mcpServers: {
           trails: {
             command: "node",
@@ -3086,7 +3866,7 @@ function installSingleHost(bundleDir, meta, host, options) {
           }
         }
       });
-      writeJsonFile(join9(stageDir, "hooks.json"), {
+      writeJsonFile(join11(stageDir, "hooks.json"), {
         "spectrail-fast-trigger": {
           SessionStart: [{ type: "command", command: "node ./dist/hook.mjs", timeout: 5 }],
           PreInvocation: [{ type: "command", command: "node ./dist/hook.mjs", timeout: 5 }],
@@ -3097,17 +3877,17 @@ function installSingleHost(bundleDir, meta, host, options) {
       return { host, installDir: targetDir, warnings };
     }
     if (host === "codex") {
-      const pluginDir = join9(stageDir, "plugins", PLUGIN_NAME);
-      mkdirSync4(join9(pluginDir, "dist"), { recursive: true });
-      mkdirSync4(join9(pluginDir, "assets"), { recursive: true });
-      mkdirSync4(join9(pluginDir, ".codex-plugin"), { recursive: true });
-      mkdirSync4(join9(stageDir, ".agents", "plugins"), { recursive: true });
-      copyFileContent(requireBundleFile(bundleDir, "server.mjs"), join9(pluginDir, "dist", "server.mjs"));
-      copyFileContent(requireBundleFile(bundleDir, "ui.html"), join9(pluginDir, "dist", "ui.html"));
-      copyFileContent(requireBundleFile(bundleDir, "logo.svg"), join9(pluginDir, "assets", "logo.svg"));
-      copyFileContent(requireBundleFile(bundleDir, "CODEX.md"), join9(pluginDir, "README.md"));
-      writeJsonFile(join9(pluginDir, "dist", "meta.json"), meta);
-      writeJsonFile(join9(stageDir, ".agents", "plugins", "marketplace.json"), {
+      const pluginDir = join11(stageDir, "plugins", PLUGIN_NAME);
+      mkdirSync4(join11(pluginDir, "dist"), { recursive: true });
+      mkdirSync4(join11(pluginDir, "assets"), { recursive: true });
+      mkdirSync4(join11(pluginDir, ".codex-plugin"), { recursive: true });
+      mkdirSync4(join11(stageDir, ".agents", "plugins"), { recursive: true });
+      copyFileContent(requireBundleFile(bundleDir, "server.mjs"), join11(pluginDir, "dist", "server.mjs"));
+      copyFileContent(requireBundleFile(bundleDir, "ui.html"), join11(pluginDir, "dist", "ui.html"));
+      copyFileContent(requireBundleFile(bundleDir, "logo.svg"), join11(pluginDir, "assets", "logo.svg"));
+      copyFileContent(requireBundleFile(bundleDir, "CODEX.md"), join11(pluginDir, "README.md"));
+      writeJsonFile(join11(pluginDir, "dist", "meta.json"), meta);
+      writeJsonFile(join11(stageDir, ".agents", "plugins", "marketplace.json"), {
         name: CODEX_MARKETPLACE_NAME,
         plugins: [
           {
@@ -3117,7 +3897,7 @@ function installSingleHost(bundleDir, meta, host, options) {
           }
         ]
       });
-      writeJsonFile(join9(pluginDir, ".codex-plugin", "plugin.json"), {
+      writeJsonFile(join11(pluginDir, ".codex-plugin", "plugin.json"), {
         name: PLUGIN_NAME,
         version: meta.version,
         description: "在输入框选择并引用当前工作区的 SpecTrail 任务，在对话面板中同步和检查任务。",
@@ -3125,8 +3905,8 @@ function installSingleHost(bundleDir, meta, host, options) {
         mcpServers: "./.mcp.json"
       });
       const envVars = [.../* @__PURE__ */ new Set([...DEFAULT_CODEX_ENV_VARS, ...meta.extraCodexEnvVars])];
-      const finalServerPath = join9(targetDir, "plugins", PLUGIN_NAME, "dist", "server.mjs");
-      writeJsonFile(join9(pluginDir, ".mcp.json"), {
+      const finalServerPath = join11(targetDir, "plugins", PLUGIN_NAME, "dist", "server.mjs");
+      writeJsonFile(join11(pluginDir, ".mcp.json"), {
         mcpServers: {
           spectrail: {
             command: "node",
@@ -3181,7 +3961,7 @@ async function reconcilePluginStatus(options) {
   if (!options.bundleDir) {
     return { summary: null, actions };
   }
-  const metaRes = readPluginMeta(join9(options.bundleDir, "meta.json"));
+  const metaRes = readPluginMeta(join11(options.bundleDir, "meta.json"));
   if (!metaRes.exists || !metaRes.meta) {
     if (metaRes.error) {
       actions.push(`当前仓库内置插件元信息异常（${metaRes.error}），已跳过插件检查。`);
@@ -3411,7 +4191,7 @@ async function installPluginCommandAction(input) {
       message: "当前仓库未包含内置插件包（缺少 `.agents/skills/spec-trail/plugin/meta.json`），无法安装。"
     });
   }
-  const metaRes = readPluginMeta(join9(input.bundleDir, "meta.json"));
+  const metaRes = readPluginMeta(join11(input.bundleDir, "meta.json"));
   if (!metaRes.exists || !metaRes.meta) {
     throw new SpecTrailError({
       code: metaRes.exists ? "CONFIG_ERROR" : "NOT_FOUND",
@@ -3574,7 +4354,7 @@ function inspectPluginCommandAction(options) {
   const configPath = getUserConfigPath(options.configPath);
   const homeDir = options.homeDir ?? homedir2();
   const cfgRes = readUserConfig(configPath);
-  const metaRes = options.bundleDir ? readPluginMeta(join9(options.bundleDir, "meta.json")) : { exists: false, meta: null, error: null };
+  const metaRes = options.bundleDir ? readPluginMeta(join11(options.bundleDir, "meta.json")) : { exists: false, meta: null, error: null };
   const hostStatus = PLUGIN_HOSTS.map((host) => {
     const installDir = getHostInstallDir(host, homeDir);
     const hostMeta = readPluginMeta(getHostMetaPath(host, homeDir));
@@ -3714,7 +4494,7 @@ function createDefaultPlatformRegistry() {
 
 // packages/cli/src/commands/change/archive-cancel.ts
 import { writeFileSync as writeFileSync7 } from "node:fs";
-import { join as join11 } from "node:path";
+import { join as join13 } from "node:path";
 
 // packages/cli/src/args.ts
 function parseFlags(argv, spec) {
@@ -3829,21 +4609,21 @@ function assertNoExtraPositionals(parsed, maxAllowed = 0) {
 }
 
 // packages/cli/src/context.ts
-import { chmodSync, existsSync as existsSync10, mkdirSync as mkdirSync5, readFileSync as readFileSync8, writeFileSync as writeFileSync6 } from "node:fs";
-import { basename, dirname as dirname4, join as join10, relative } from "node:path";
+import { chmodSync, existsSync as existsSync12, mkdirSync as mkdirSync5, readFileSync as readFileSync9, writeFileSync as writeFileSync6 } from "node:fs";
+import { basename as basename2, dirname as dirname4, join as join12, relative as relative2 } from "node:path";
 import { fileURLToPath } from "node:url";
 function getCliVersion() {
-  if ("1.2.0") {
-    return "1.2.0";
+  if ("1.3.0") {
+    return "1.3.0";
   }
   const here = dirname4(fileURLToPath(import.meta.url));
   for (const candidate of [
-    join10(here, "version.json"),
-    join10(here, "..", "..", "..", "package.json")
+    join12(here, "version.json"),
+    join12(here, "..", "..", "..", "package.json")
   ]) {
-    if (existsSync10(candidate)) {
+    if (existsSync12(candidate)) {
       try {
-        const parsed = JSON.parse(readFileSync8(candidate, "utf8"));
+        const parsed = JSON.parse(readFileSync9(candidate, "utf8"));
         if (parsed.version) return parsed.version;
       } catch {
       }
@@ -3866,23 +4646,19 @@ function inferBranchScope(branch) {
 function makeActiveScope(kind, id) {
   return { kind, target: id, id, explicitArchive: false, raw: `${kind}/${id}` };
 }
-function resolvePrimaryWorktreeRoot(repoRoot) {
-  const wts = listWorktrees(repoRoot);
-  return wts[0]?.path ?? repoRoot;
-}
 function getWorktreePath(repoRoot, dirPrefix, id) {
   const primaryRoot = resolvePrimaryWorktreeRoot(repoRoot);
-  const projectName = basename(primaryRoot);
-  const worktreesDir = join10(dirname4(primaryRoot), `${projectName}-worktrees`);
-  const absPath = join10(worktreesDir, `${dirPrefix}-${id}`);
-  const relPath = relative(repoRoot, absPath).split("\\").join("/");
+  const projectName = basename2(primaryRoot);
+  const worktreesDir = join12(dirname4(primaryRoot), `${projectName}-worktrees`);
+  const absPath = join12(worktreesDir, `${dirPrefix}-${id}`);
+  const relPath = relative2(repoRoot, absPath).split("\\").join("/");
   return { absPath, relPath };
 }
 async function prepareSyncedWorkspace(cwd, options) {
   const repoRoot = getRepoRoot(cwd);
   const workflow = requireWorkflowConfig(repoRoot);
   const branch = getCurrentBranch(repoRoot);
-  const docDir = join10(repoRoot, DOCS_REL_DIR);
+  const docDir = join12(repoRoot, DOCS_REL_DIR);
   const scopes = [...options.targetScopes ?? []];
   const branchScope = inferBranchScope(branch);
   if (branchScope && !scopes.some((s) => s.raw === branchScope.raw)) {
@@ -3901,8 +4677,8 @@ async function prepareSyncedWorkspace(cwd, options) {
 async function withSyncedWorkspace(cwd, options, fn) {
   const repoRoot = getRepoRoot(cwd);
   const workflow = requireWorkflowConfig(repoRoot);
-  const docDir = join10(repoRoot, DOCS_REL_DIR);
-  if (!existsSync10(join10(docDir, ".git"))) {
+  const docDir = join12(repoRoot, DOCS_REL_DIR);
+  if (!existsSync12(join12(docDir, ".git"))) {
     throw new SpecTrailError({
       code: "DOC_MISSING",
       message: "文档仓 `.spectrail/docs` 尚未初始化，请先运行 `cli init`。",
@@ -4049,9 +4825,9 @@ function assertDocScopesCleanAndPushed(options) {
   });
 }
 function cloneOrSyncDocRepo(targetWorkspaceRoot, workflow) {
-  const docDir = join10(targetWorkspaceRoot, DOCS_REL_DIR);
+  const docDir = join12(targetWorkspaceRoot, DOCS_REL_DIR);
   const { repository, branch } = workflow.documentRepo;
-  if (!existsSync10(join10(docDir, ".git"))) {
+  if (!existsSync12(join12(docDir, ".git"))) {
     mkdirSync5(dirname4(docDir), { recursive: true });
     runGit(targetWorkspaceRoot, ["clone", "--branch", branch, "--single-branch", repository, docDir]);
     const sha = runGit(docDir, ["rev-parse", "--short", "HEAD"], { allowNonZero: true }).stdout.trim() || "empty";
@@ -4090,13 +4866,13 @@ function buildHookSnippet(hookName) {
 }
 function installGitHooks(repoRoot) {
   const customHooksPath = runGit(repoRoot, ["config", "--get", "core.hooksPath"], { allowNonZero: true }).stdout.trim();
-  const hooksDir = customHooksPath ? customHooksPath.startsWith("/") ? customHooksPath : join10(repoRoot, customHooksPath) : join10(getGitCommonDir(repoRoot), "hooks");
+  const hooksDir = customHooksPath ? customHooksPath.startsWith("/") ? customHooksPath : join12(repoRoot, customHooksPath) : join12(getGitCommonDir(repoRoot), "hooks");
   mkdirSync5(hooksDir, { recursive: true });
   const installed = [];
   for (const hookName of ["pre-push", "pre-commit"]) {
-    const hookFile = join10(hooksDir, hookName);
+    const hookFile = join12(hooksDir, hookName);
     const snippet = buildHookSnippet(hookName);
-    if (!existsSync10(hookFile)) {
+    if (!existsSync12(hookFile)) {
       writeFileSync6(hookFile, `#!/usr/bin/env sh
 ${snippet}
 `, "utf8");
@@ -4104,7 +4880,7 @@ ${snippet}
       installed.push(hookName);
       continue;
     }
-    const existing = readFileSync8(hookFile, "utf8");
+    const existing = readFileSync9(hookFile, "utf8");
     if (!existing.includes(`hook ${hookName}`)) {
       const separator = existing.endsWith("\n") ? "\n" : "\n\n";
       writeFileSync6(hookFile, `${existing}${separator}${snippet}
@@ -4390,12 +5166,12 @@ async function changeCancel(argv, runtime) {
     if (rec.archived) {
       writeJsonClean(rec.absJsonPath, next);
     } else {
-      const destAbs = join11(ctx.docDir, "archive", "changes", archiveDirName);
+      const destAbs = join13(ctx.docDir, "archive", "changes", archiveDirName);
       writeJsonClean(rec.absJsonPath, next);
       moveDir(rec.absDir, destAbs);
     }
     if (protoPlan.changed && protoPlan.nextContent !== void 0) {
-      writeFileSync7(join11(ctx.docDir, PROTOTYPES_FILENAME), protoPlan.nextContent, "utf8");
+      writeFileSync7(join13(ctx.docDir, PROTOTYPES_FILENAME), protoPlan.nextContent, "utf8");
     }
     detachFromParent();
     const archiveTrail = `${DOCS_REL_DIR}/archive/changes/${archiveDirName}`;
@@ -4421,7 +5197,7 @@ async function changeCancel(argv, runtime) {
 }
 
 // packages/cli/src/commands/change/create.ts
-import { join as join12 } from "node:path";
+import { join as join14 } from "node:path";
 function resolveParentAndTopic(store, parentId, requestedTopicId) {
   const parentRec = parentId ? findActiveChange(store, parentId) : void 0;
   if (parentId && !parentRec) {
@@ -4534,8 +5310,8 @@ async function changeCreate(argv, runtime) {
     const baseSha = getLocalRefSha(ctx.repoRoot, `origin/${targetBranch}`) ?? targetRemoteSha;
     createRemoteBranchAtomic(ctx.repoRoot, baseSha, branchName);
     const relDir = `changes/${id}`;
-    const absDir = join12(ctx.docDir, relDir);
-    const absJsonPath = join12(absDir, "change.json");
+    const absDir = join14(ctx.docDir, relDir);
+    const absJsonPath = join14(absDir, "change.json");
     const originalParent = parentRec ? { ...parentRec.state } : null;
     try {
       writeJsonClean(absJsonPath, state);
@@ -4576,8 +5352,8 @@ async function changeCreate(argv, runtime) {
 }
 
 // packages/cli/src/commands/change/handoff-stage.ts
-import { existsSync as existsSync11, mkdirSync as mkdirSync6 } from "node:fs";
-import { dirname as dirname5, relative as relative2 } from "node:path";
+import { existsSync as existsSync13, mkdirSync as mkdirSync6 } from "node:fs";
+import { dirname as dirname5, relative as relative3 } from "node:path";
 function fastForwardEmptyBranchToTarget(worktreeAbsPath, branchName, targetBranch, remoteTargetSha) {
   if (!remoteTargetSha || getDirtyEntries(worktreeAbsPath).length > 0) return false;
   const headSha = getLocalRefSha(worktreeAbsPath, "HEAD");
@@ -4639,9 +5415,9 @@ async function changeHandoff(argv, runtime) {
     let actualRelPath = wt.relPath;
     if (existingWt) {
       actualAbsPath = existingWt;
-      actualRelPath = relative2(ctx.repoRoot, existingWt).split("\\").join("/") || ".";
+      actualRelPath = relative3(ctx.repoRoot, existingWt).split("\\").join("/") || ".";
     } else {
-      if (existsSync11(wt.absPath)) {
+      if (existsSync13(wt.absPath)) {
         throw new SpecTrailError({
           code: "ALREADY_EXISTS",
           message: `工作区目录 \`${wt.relPath}\` 已存在但未绑定分支 \`${branchName}\`，请先核实处理。`
@@ -5252,8 +6028,8 @@ async function runChange(subcommand, argv, runtime) {
 }
 
 // packages/cli/src/commands/ci.ts
-import { existsSync as existsSync12 } from "node:fs";
-import { join as join13 } from "node:path";
+import { existsSync as existsSync14 } from "node:fs";
+import { join as join15 } from "node:path";
 var SKIP_MARKER = "[skip-spectrail]";
 async function runCi(subcommand, argv, runtime) {
   if (subcommand !== "check-pr") {
@@ -5279,8 +6055,8 @@ async function runCi(subcommand, argv, runtime) {
   }
   const repoRoot = getRepoRoot(runtime.cwd);
   const workflow = requireWorkflowConfig(repoRoot);
-  const docDir = join13(repoRoot, DOCS_REL_DIR);
-  if (!existsSync12(docDir)) {
+  const docDir = join15(repoRoot, DOCS_REL_DIR);
+  if (!existsSync14(docDir)) {
     throw new SpecTrailError({
       code: "DOC_MISSING",
       message: `未找到文档仓目录 \`${DOCS_REL_DIR}\`，请确认 CI 已将独立文档仓检出至该路径。`
@@ -5391,11 +6167,13 @@ async function runDoc(subcommand, argv, runtime) {
   }
   const parsed = parseFlags(argv, {
     message: { type: "string", alias: "m" },
-    scope: { type: "string" }
+    scope: { type: "string" },
+    "allow-media": { type: "boolean" }
   });
   assertNoExtraPositionals(parsed, 0);
   const scopeRaw = getStringFlag(parsed, "scope");
   const message = getStringFlag(parsed, "message");
+  const allowMedia = getBoolFlag(parsed, "allow-media");
   const explicitScopes = scopeRaw ? parseScopeList(scopeRaw) : [];
   return withSyncedWorkspace(
     runtime.cwd,
@@ -5413,13 +6191,23 @@ async function runDoc(subcommand, argv, runtime) {
           });
         }
       }
+      const mediaGate = ctx.workflow.mediaStorage ? (() => {
+        const primaryRoot = resolvePrimaryWorktreeRoot(ctx.repoRoot);
+        const adapter = createMediaStorageAdapter(ctx.workflow.mediaStorage, primaryRoot);
+        return {
+          provider: adapter.provider,
+          credentials: adapter.checkCredentials()
+        };
+      })() : void 0;
       const result = await publishDocScopes({
         docDir: ctx.docDir,
         docBranch: ctx.workflow.documentRepo.branch,
         docRepository: ctx.workflow.documentRepo.repository,
         scopes,
         message,
-        maxTrailSizeMb: ctx.workflow.maxTrailSizeMb
+        maxTrailSizeMb: ctx.workflow.maxTrailSizeMb,
+        mediaGate,
+        allowMedia
       });
       if (!result.committed && !result.pushed) {
         return {
@@ -5445,8 +6233,8 @@ async function runDoc(subcommand, argv, runtime) {
 }
 
 // packages/cli/src/commands/hook.ts
-import { readFileSync as readFileSync9 } from "node:fs";
-import { join as join14 } from "node:path";
+import { readFileSync as readFileSync10 } from "node:fs";
+import { join as join16 } from "node:path";
 var SKIP_MARKER2 = "[skip-spectrail]";
 function parsePrePushStdin(raw) {
   const updates = [];
@@ -5476,7 +6264,7 @@ async function runPrePush(argv, runtime) {
   const repoRoot = getRepoRoot(runtime.cwd);
   const workflow = requireWorkflowConfig(repoRoot);
   const currentBranch = getCurrentBranch(repoRoot);
-  const rawStdin = runtime.stdin !== void 0 ? runtime.stdin : process.stdin.isTTY ? "" : readFileSync9(0, "utf8");
+  const rawStdin = runtime.stdin !== void 0 ? runtime.stdin : process.stdin.isTTY ? "" : readFileSync10(0, "utf8");
   const updates = parsePrePushStdin(rawStdin);
   const formalPushes = [];
   const directProtectedPushes = [];
@@ -5532,7 +6320,7 @@ async function runPrePush(argv, runtime) {
     const sc = inferBranchScope(upd.remoteBranch);
     if (sc) targetScopes.push(sc);
   }
-  const docDir = join14(repoRoot, DOCS_REL_DIR);
+  const docDir = join16(repoRoot, DOCS_REL_DIR);
   await syncDocRepo({
     docDir,
     docBranch: workflow.documentRepo.branch,
@@ -5656,28 +6444,465 @@ async function runInit(argv, runtime) {
   };
 }
 
+// packages/cli/src/commands/media.ts
+import { existsSync as existsSync15, lstatSync as lstatSync3, readFileSync as readFileSync11, unlinkSync } from "node:fs";
+import { basename as basename3, join as join17, relative as relative4, resolve as resolve5, sep as sep2 } from "node:path";
+function prepareMediaWorkspace(cwd) {
+  const repoRoot = getRepoRoot(cwd);
+  const primaryRoot = resolvePrimaryWorktreeRoot(repoRoot);
+  const docDir = join17(repoRoot, DOCS_REL_DIR);
+  const branch = getCurrentBranch(repoRoot);
+  const workflow = requireWorkflowConfig(repoRoot);
+  if (!workflow.mediaStorage) {
+    throw new SpecTrailError({
+      code: "CONFIG_ERROR",
+      message: "当前仓库 `.spectrail/workflow.json` 未配置 `mediaStorage`，无法使用 `cli media` 命令。"
+    });
+  }
+  const adapter = createMediaStorageAdapter(workflow.mediaStorage, primaryRoot);
+  const repoPrefix = resolveRepoMediaPrefix(repoRoot, primaryRoot, workflow.mediaStorage);
+  return { repoRoot, primaryRoot, docDir, branch, workflow, repoPrefix, adapter };
+}
+function assertMediaCredentials(adapter) {
+  const status = adapter.checkCredentials();
+  if (!status.configured) {
+    throw new SpecTrailError({
+      code: "AUTH_ERROR",
+      message: status.hint ?? `对象存储（${adapter.provider}）本地凭据未就绪，请先向用户确认主工作区 \`${status.primaryEnvPath}\` 配置。`
+    });
+  }
+}
+function displayLocalPath(cwd, rawArg, absPath) {
+  const rel = relative4(resolve5(cwd), absPath);
+  if (rel && rel !== ".." && !rel.startsWith(`..${sep2}`) && !rel.startsWith("/")) {
+    return rel.split(sep2).join("/");
+  }
+  return rawArg;
+}
+function assertUploadableFile(absPath, displayPath) {
+  if (!existsSync15(absPath)) {
+    throw new SpecTrailError({
+      code: "NOT_FOUND",
+      message: `文件不存在：\`${displayPath}\``
+    });
+  }
+  const st = lstatSync3(absPath);
+  if (st.isSymbolicLink()) {
+    throw new SpecTrailError({
+      code: "INVALID_ARGS",
+      message: `不支持上传符号链接：\`${displayPath}\``
+    });
+  }
+  if (!st.isFile()) {
+    throw new SpecTrailError({
+      code: "INVALID_ARGS",
+      message: `上传目标必须为普通文件：\`${displayPath}\``
+    });
+  }
+}
+function scopesConflict(explicitScope, parsedDocScope) {
+  if (explicitScope.kind !== parsedDocScope.kind) return true;
+  if (explicitScope.id !== parsedDocScope.id) return true;
+  if (explicitScope.explicitArchive && !parsedDocScope.explicitArchive) return true;
+  if (explicitScope.explicitArchive && parsedDocScope.explicitArchive && explicitScope.target !== parsedDocScope.target) {
+    return true;
+  }
+  return false;
+}
+function planTrailUploadItem(ctx, cwd, rawArg, explicitScope, customPath) {
+  const absPath = resolve5(cwd, rawArg);
+  const displayPath = displayLocalPath(cwd, rawArg, absPath);
+  assertUploadableFile(absPath, displayPath);
+  if (customPath !== void 0 && !isSafeRelativePath(customPath)) {
+    throw new SpecTrailError({
+      code: "INVALID_ARGS",
+      message: `--path 必须为合法相对路径：\`${customPath}\``
+    });
+  }
+  const parsedFromDoc = parseTrailFileFromDocDir(ctx.docDir, absPath);
+  let targetScope = null;
+  let relInsideTrail;
+  if (parsedFromDoc) {
+    if (explicitScope && scopesConflict(explicitScope, parsedFromDoc.scope)) {
+      throw new SpecTrailError({
+        code: "INVALID_ARGS",
+        message: `文件 \`${displayPath}\` 属于 \`${parsedFromDoc.scope.raw}\`，与显式传入的 \`--scope ${explicitScope.raw}\` 不一致。`
+      });
+    }
+    targetScope = parsedFromDoc.scope;
+    relInsideTrail = customPath ?? parsedFromDoc.trailRelPath;
+  } else {
+    targetScope = explicitScope ?? inferBranchScope(ctx.branch);
+    if (!targetScope) {
+      throw new SpecTrailError({
+        code: "INVALID_ARGS",
+        message: `无法自动推导 \`${displayPath}\` 所属 Trail，请显式传入 \`--scope <change|topic|spike>/<id>\`。`
+      });
+    }
+    const baseName = basename3(absPath);
+    relInsideTrail = customPath ?? `assets/${baseName}`;
+  }
+  if (!isSafeRelativePath(relInsideTrail)) {
+    throw new SpecTrailError({
+      code: "INVALID_ARGS",
+      message: `目标 Trail 相对路径非法：\`${relInsideTrail}\``
+    });
+  }
+  const trail = resolveTrailMediaTarget(ctx.docDir, ctx.repoPrefix, targetScope);
+  return {
+    rawArg,
+    absPath,
+    displayPath,
+    key: `${trail.keyPrefix}${relInsideTrail}`,
+    contentType: mediaContentTypeForPath(absPath),
+    scopeRaw: trail.scopeRaw,
+    keyPrefix: trail.keyPrefix
+  };
+}
+async function runUpload(argv, runtime) {
+  const parsed = parseFlags(argv, {
+    scope: { type: "string" },
+    path: { type: "string" },
+    rm: { type: "boolean" }
+  });
+  if (parsed.positionals.length === 0) {
+    throw new SpecTrailError({
+      code: "INVALID_ARGS",
+      message: "缺少待上传文件路径（用法：`cli media upload <file...> [--scope <kind/id>] [--path <rel>] [--rm]`）。"
+    });
+  }
+  const scopeRaw = getStringFlag(parsed, "scope");
+  const customPath = getStringFlag(parsed, "path");
+  const removeAfter = getBoolFlag(parsed, "rm");
+  if (parsed.positionals.length > 1 && customPath !== void 0) {
+    throw new SpecTrailError({
+      code: "INVALID_ARGS",
+      message: "批量上传多个文件时不能同时指定 `--path`，请分别上传或省略 `--path`。"
+    });
+  }
+  const explicitScope = scopeRaw ? parseScope(scopeRaw) : null;
+  const ctx = prepareMediaWorkspace(runtime.cwd);
+  assertMediaCredentials(ctx.adapter);
+  const planned = [];
+  const seenKeys = /* @__PURE__ */ new Set();
+  for (const rawArg of parsed.positionals) {
+    const item = planTrailUploadItem(ctx, runtime.cwd, rawArg, explicitScope, customPath);
+    if (seenKeys.has(item.key)) {
+      throw new SpecTrailError({
+        code: "INVALID_ARGS",
+        message: `本次批量上传存在重复目标对象路径：\`${item.key}\`（请检查同名文件或拆开上传）。`
+      });
+    }
+    seenKeys.add(item.key);
+    planned.push(item);
+  }
+  const uploaded = [];
+  const completedSteps = [];
+  for (const item of planned) {
+    try {
+      const bytes = readFileSync11(item.absPath);
+      const info = await ctx.adapter.upload({
+        key: item.key,
+        body: bytes,
+        contentType: item.contentType,
+        overwrite: false
+      });
+      let removed = false;
+      if (removeAfter) {
+        unlinkSync(item.absPath);
+        removed = true;
+      }
+      uploaded.push({
+        localPath: item.displayPath,
+        key: info.key,
+        url: info.url,
+        size: info.size,
+        contentType: info.contentType,
+        etag: info.etag,
+        removed
+      });
+      completedSteps.push(`uploaded ${item.displayPath} -> ${info.url}${removed ? " (removed local)" : ""}`);
+    } catch (err) {
+      if (completedSteps.length > 0) {
+        if (isSpecTrailError(err)) {
+          throw new SpecTrailError({
+            code: err.code,
+            message: err.message,
+            retryable: err.retryable,
+            exitCode: err.exitCode,
+            completedSteps: [...completedSteps, ...err.completedSteps ?? []],
+            nextCommand: err.nextCommand
+          });
+        }
+        throw new SpecTrailError({
+          code: "NETWORK_ERROR",
+          message: err?.message ?? String(err),
+          completedSteps
+        });
+      }
+      throw err;
+    }
+  }
+  const uniqueScopes = [...new Set(planned.map((p) => p.scopeRaw).filter(Boolean))];
+  const uniquePrefixes = [...new Set(planned.map((p) => p.keyPrefix).filter(Boolean))];
+  const lines = [
+    `已上传 ${uploaded.length} 个媒体文件（provider: \`${ctx.adapter.provider}\`）：`,
+    ...uploaded.map(
+      (u) => `- \`${u.localPath}\` -> ${u.url}（${formatByteSize(u.size)}${u.removed ? "，已删除本地文件" : ""}）`
+    ),
+    "请将文档/原型中的相对引用替换为上述公开 URL。"
+  ];
+  return {
+    text: lines.join("\n"),
+    json: {
+      provider: ctx.adapter.provider,
+      scope: uniqueScopes.length === 1 ? uniqueScopes[0] : uniqueScopes,
+      prefix: uniquePrefixes.length === 1 ? uniquePrefixes[0] : uniquePrefixes,
+      uploaded
+    }
+  };
+}
+async function runUpdate(argv, runtime) {
+  const parsed = parseFlags(argv, {
+    scope: { type: "string" },
+    path: { type: "string" },
+    key: { type: "string" },
+    rm: { type: "boolean" }
+  });
+  if (parsed.positionals.length === 0) {
+    throw new SpecTrailError({
+      code: "INVALID_ARGS",
+      message: "缺少待更新文件路径（用法：`cli media update <file> [--scope <kind/id>] [--path <rel>] [--key <key>] [--rm]`）。"
+    });
+  }
+  assertNoExtraPositionals(parsed, 1);
+  const rawArg = parsed.positionals[0];
+  const scopeRaw = getStringFlag(parsed, "scope");
+  const customPath = getStringFlag(parsed, "path");
+  const explicitKey = getStringFlag(parsed, "key");
+  const removeAfter = getBoolFlag(parsed, "rm");
+  if (explicitKey !== void 0 && (scopeRaw !== void 0 || customPath !== void 0)) {
+    throw new SpecTrailError({
+      code: "INVALID_ARGS",
+      message: "`--key` 与 `--scope` / `--path` 互斥，请二选一。"
+    });
+  }
+  const ctx = prepareMediaWorkspace(runtime.cwd);
+  assertMediaCredentials(ctx.adapter);
+  let item;
+  if (explicitKey !== void 0) {
+    if (!isSafeRelativePath(explicitKey)) {
+      throw new SpecTrailError({
+        code: "INVALID_ARGS",
+        message: `--key 必须为合法相对对象路径：\`${explicitKey}\``
+      });
+    }
+    const absPath = resolve5(runtime.cwd, rawArg);
+    const displayPath = displayLocalPath(runtime.cwd, rawArg, absPath);
+    assertUploadableFile(absPath, displayPath);
+    item = {
+      rawArg,
+      absPath,
+      displayPath,
+      key: explicitKey,
+      contentType: mediaContentTypeForPath(absPath),
+      scopeRaw: null,
+      keyPrefix: null
+    };
+  } else {
+    const explicitScope = scopeRaw ? parseScope(scopeRaw) : null;
+    item = planTrailUploadItem(ctx, runtime.cwd, rawArg, explicitScope, customPath);
+  }
+  const bytes = readFileSync11(item.absPath);
+  const info = await ctx.adapter.upload({
+    key: item.key,
+    body: bytes,
+    contentType: item.contentType,
+    overwrite: true
+  });
+  let removed = false;
+  if (removeAfter) {
+    unlinkSync(item.absPath);
+    removed = true;
+  }
+  const lines = [
+    `已覆盖更新媒体对象（provider: \`${ctx.adapter.provider}\`）：`,
+    `- \`${item.displayPath}\` -> ${info.url}（${formatByteSize(info.size)}${removed ? "，已删除本地文件" : ""}）`,
+    `- Key：\`${info.key}\``
+  ];
+  return {
+    text: lines.join("\n"),
+    json: {
+      provider: ctx.adapter.provider,
+      scope: item.scopeRaw,
+      updated: {
+        localPath: item.displayPath,
+        key: info.key,
+        url: info.url,
+        size: info.size,
+        contentType: info.contentType,
+        etag: info.etag,
+        removed
+      }
+    }
+  };
+}
+async function runList(argv, runtime) {
+  const parsed = parseFlags(argv, {
+    scope: { type: "string" },
+    prefix: { type: "string" }
+  });
+  assertNoExtraPositionals(parsed, 0);
+  const scopeRaw = getStringFlag(parsed, "scope");
+  const explicitPrefix = getStringFlag(parsed, "prefix");
+  if (scopeRaw !== void 0 && explicitPrefix !== void 0) {
+    throw new SpecTrailError({
+      code: "INVALID_ARGS",
+      message: "`--prefix` 与 `--scope` 互斥，请二选一。"
+    });
+  }
+  const ctx = prepareMediaWorkspace(runtime.cwd);
+  assertMediaCredentials(ctx.adapter);
+  let prefix;
+  if (explicitPrefix !== void 0) {
+    const trimmed = explicitPrefix.replace(/\/+$/, "");
+    if (!trimmed || !isSafeRelativePath(trimmed)) {
+      throw new SpecTrailError({
+        code: "INVALID_ARGS",
+        message: `--prefix 必须为合法相对对象前缀：\`${explicitPrefix}\``
+      });
+    }
+    prefix = explicitPrefix.endsWith("/") ? `${trimmed}/` : trimmed;
+  } else {
+    const targetScope = scopeRaw ? parseScope(scopeRaw) : inferBranchScope(ctx.branch);
+    if (targetScope) {
+      const trail = resolveTrailMediaTarget(ctx.docDir, ctx.repoPrefix, targetScope);
+      prefix = trail.keyPrefix;
+    } else {
+      prefix = `${ctx.repoPrefix}/`;
+    }
+  }
+  const objects = await ctx.adapter.list(prefix);
+  const lines = objects.length === 0 ? [`前缀 \`${prefix}\` 下暂无媒体对象。`] : [
+    `前缀 \`${prefix}\` 共 ${objects.length} 个媒体对象：`,
+    ...objects.map((o) => `- \`${o.key}\`（${formatByteSize(o.size)}） ${o.url}`)
+  ];
+  return {
+    text: lines.join("\n"),
+    json: {
+      provider: ctx.adapter.provider,
+      prefix,
+      count: objects.length,
+      objects
+    }
+  };
+}
+async function runInfo(argv, runtime) {
+  const parsed = parseFlags(argv, {
+    scope: { type: "string" }
+  });
+  if (parsed.positionals.length === 0) {
+    throw new SpecTrailError({
+      code: "INVALID_ARGS",
+      message: "缺少查询目标（用法：`cli media info <path|key> [--scope <kind/id>]`）。"
+    });
+  }
+  assertNoExtraPositionals(parsed, 1);
+  const targetArg = parsed.positionals[0];
+  const scopeRaw = getStringFlag(parsed, "scope");
+  const explicitScope = scopeRaw ? parseScope(scopeRaw) : null;
+  const ctx = prepareMediaWorkspace(runtime.cwd);
+  assertMediaCredentials(ctx.adapter);
+  let key;
+  const parsedFromDoc = parseTrailFileFromDocDir(ctx.docDir, resolve5(runtime.cwd, targetArg));
+  if (parsedFromDoc) {
+    if (explicitScope && scopesConflict(explicitScope, parsedFromDoc.scope)) {
+      throw new SpecTrailError({
+        code: "INVALID_ARGS",
+        message: `路径 \`${targetArg}\` 属于 \`${parsedFromDoc.scope.raw}\`，与显式传入的 \`--scope ${explicitScope.raw}\` 不一致。`
+      });
+    }
+    const trail = resolveTrailMediaTarget(ctx.docDir, ctx.repoPrefix, parsedFromDoc.scope);
+    key = `${trail.keyPrefix}${parsedFromDoc.trailRelPath}`;
+  } else if (!explicitScope && targetArg.startsWith(`${ctx.repoPrefix}/`) && isSafeRelativePath(targetArg)) {
+    key = targetArg;
+  } else {
+    const inferredScope = explicitScope ?? inferBranchScope(ctx.branch);
+    if (inferredScope && isSafeRelativePath(targetArg)) {
+      const trail = resolveTrailMediaTarget(ctx.docDir, ctx.repoPrefix, inferredScope);
+      key = `${trail.keyPrefix}${targetArg}`;
+    } else if (isSafeRelativePath(targetArg)) {
+      key = targetArg;
+    } else {
+      throw new SpecTrailError({
+        code: "INVALID_ARGS",
+        message: `非法媒体查询路径或对象键：\`${targetArg}\``
+      });
+    }
+  }
+  const info = await ctx.adapter.info(key);
+  if (!info) {
+    throw new SpecTrailError({
+      code: "NOT_FOUND",
+      message: `远端不存在媒体对象：\`${key}\``
+    });
+  }
+  const lines = [
+    `媒体对象 \`${info.key}\``,
+    `- URL：${info.url}`,
+    `- 大小：${formatByteSize(info.size)}`,
+    ...info.contentType ? [`- 类型：${info.contentType}`] : [],
+    ...info.etag ? [`- ETag：${info.etag}`] : [],
+    ...info.lastModified ? [`- 更新时间：${info.lastModified}`] : []
+  ];
+  return {
+    text: lines.join("\n"),
+    json: {
+      provider: ctx.adapter.provider,
+      object: info
+    }
+  };
+}
+async function runMedia(subcommand, argv, runtime) {
+  switch (subcommand) {
+    case "upload":
+      return runUpload(argv, runtime);
+    case "update":
+      return runUpdate(argv, runtime);
+    case "list":
+      return runList(argv, runtime);
+    case "info":
+      return runInfo(argv, runtime);
+    default:
+      throw new SpecTrailError({
+        code: "INVALID_ARGS",
+        message: subcommand ? `未知 media 子命令：${subcommand}（支持：upload | update | list | info）。` : "缺少 media 子命令（支持：upload | update | list | info）。"
+      });
+  }
+}
+
 // packages/cli/src/commands/plugin.ts
-import { existsSync as existsSync13, realpathSync } from "node:fs";
-import { dirname as dirname6, join as join15, resolve as resolve4, sep } from "node:path";
+import { existsSync as existsSync16, realpathSync } from "node:fs";
+import { dirname as dirname6, join as join18, resolve as resolve6, sep as sep3 } from "node:path";
 function canonicalPath(p) {
   try {
     return realpathSync(p);
   } catch {
-    return resolve4(p);
+    return resolve6(p);
   }
 }
 function resolveBundledPluginDir(repoRoot) {
   if (!repoRoot) return null;
   const normRepo = canonicalPath(repoRoot);
   const entry = process.argv[1] ? canonicalPath(process.argv[1]) : null;
-  if (entry && (entry === normRepo || entry.startsWith(`${normRepo}${sep}`))) {
-    const siblingPlugin = join15(dirname6(entry), "plugin");
-    if (existsSync13(join15(siblingPlugin, "meta.json"))) {
+  if (entry && (entry === normRepo || entry.startsWith(`${normRepo}${sep3}`))) {
+    const siblingPlugin = join18(dirname6(entry), "plugin");
+    if (existsSync16(join18(siblingPlugin, "meta.json"))) {
       return siblingPlugin;
     }
   }
-  const defaultPlugin = join15(normRepo, ".agents", "skills", "spec-trail", "plugin");
-  if (existsSync13(join15(defaultPlugin, "meta.json"))) {
+  const defaultPlugin = join18(normRepo, ".agents", "skills", "spec-trail", "plugin");
+  if (existsSync16(join18(defaultPlugin, "meta.json"))) {
     return defaultPlugin;
   }
   return null;
@@ -5833,8 +7058,8 @@ async function runPlugin(sub, argv, runtime) {
 }
 
 // packages/cli/src/commands/spike.ts
-import { existsSync as existsSync14, mkdirSync as mkdirSync7, writeFileSync as writeFileSync8 } from "node:fs";
-import { dirname as dirname7, join as join16 } from "node:path";
+import { existsSync as existsSync17, mkdirSync as mkdirSync7, writeFileSync as writeFileSync8 } from "node:fs";
+import { dirname as dirname7, join as join19 } from "node:path";
 function resolveSpikeId(parsedId, branch) {
   if (parsedId) return parsedId.trim();
   const ent = inferBranchEntity(branch);
@@ -5935,7 +7160,7 @@ async function spikeStart(argv, runtime) {
       });
     }
     const wt = getWorktreePath(ctx.repoRoot, "spike", id);
-    if (existsSync14(wt.absPath)) {
+    if (existsSync17(wt.absPath)) {
       throw new SpecTrailError({
         code: "ALREADY_EXISTS",
         message: `探索工作区目录已存在：\`${wt.relPath}\`，请先确认清理后再启动。`
@@ -5985,7 +7210,7 @@ async function spikeStart(argv, runtime) {
       throw err;
     }
     const spikeRelDir = `spikes/${id}`;
-    const spikeAbsJson = join16(ctx.docDir, spikeRelDir, "spike.json");
+    const spikeAbsJson = join19(ctx.docDir, spikeRelDir, "spike.json");
     const originalChange = linkedChange ? { ...linkedChange.state } : null;
     const publishScopes = [makeActiveScope("spike", id)];
     const explicitPrefixes = [spikeRelDir];
@@ -6006,7 +7231,7 @@ async function spikeStart(argv, runtime) {
         ctx.workflow.maxTrailSizeMb
       );
     } catch (err) {
-      removeDir(join16(ctx.docDir, spikeRelDir));
+      removeDir(join19(ctx.docDir, spikeRelDir));
       if (linkedChange && originalChange) {
         try {
           writeJsonClean(linkedChange.absJsonPath, originalChange);
@@ -6167,7 +7392,7 @@ async function spikeArchive(argv, runtime) {
       throw new SpecTrailError({ code: "NOT_FOUND", message: `未找到活跃 Change \`${changeId}\`。` });
     }
     const archiveDirName = buildArchiveDirName(ctx.docDir, "spikes", id);
-    const destAbs = join16(ctx.docDir, "archive", "spikes", archiveDirName);
+    const destAbs = join19(ctx.docDir, "archive", "spikes", archiveDirName);
     const protoPlan = planPrototypeIdRewrite(ctx.docDir, "spike", id, archiveDirName);
     const next = {
       ...rec.state,
@@ -6192,7 +7417,7 @@ async function spikeArchive(argv, runtime) {
     writeJsonClean(rec.absJsonPath, cleanedNext);
     moveDir(rec.absDir, destAbs);
     if (protoPlan.changed && protoPlan.nextContent !== void 0) {
-      writeFileSync8(join16(ctx.docDir, PROTOTYPES_FILENAME), protoPlan.nextContent, "utf8");
+      writeFileSync8(join19(ctx.docDir, PROTOTYPES_FILENAME), protoPlan.nextContent, "utf8");
     }
     const archiveTrail = `${DOCS_REL_DIR}/archive/spikes/${archiveDirName}`;
     const wt = getWorktreePath(ctx.repoRoot, "spike", id);
@@ -6221,8 +7446,8 @@ async function spikeArchive(argv, runtime) {
 }
 
 // packages/cli/src/commands/status.ts
-import { existsSync as existsSync15 } from "node:fs";
-import { join as join17, relative as relative3 } from "node:path";
+import { existsSync as existsSync18 } from "node:fs";
+import { join as join20, relative as relative5 } from "node:path";
 
 // packages/cli/src/commands/status-render.ts
 var RECENT_LIMIT = 20;
@@ -6438,6 +7663,9 @@ function renderMissingDocOutput(repoInfo, workflow, actions, plugin = null, plug
     `- 分支：\`${repoInfo.branch ?? "(detached)"}\`（${formatCodeStateLabel(repoInfo)}）`,
     `- 文档仓：\`${DOCS_REL_DIR}\`（未初始化）`,
     `- 业务仓 Specs：\`${workflow.specsPath}\`（查看此目录了解当前业务仓现状）`,
+    ...workflow.mediaStorage ? [
+      `- 媒体存储：已开启（\`${workflow.mediaStorage.provider}\`，图片/视频等静态媒体资源优先通过 \`cli media upload\` 上传并引用外链）`
+    ] : [],
     ...pluginStatusLine ? [`- 插件：${pluginStatusLine}`] : [],
     ...actions.map((a) => `- 待办：${a}`)
   ];
@@ -6450,6 +7678,7 @@ function renderMissingDocOutput(repoInfo, workflow, actions, plugin = null, plug
         path: WORKFLOW_REL_PATH,
         valid: true,
         specsPath: workflow.specsPath,
+        mediaStorage: workflow.mediaStorage ? { provider: workflow.mediaStorage.provider } : null,
         errors: []
       },
       doc: {
@@ -6496,6 +7725,11 @@ function renderStatusOutput(input) {
   lines.push(`- 分支：\`${repoInfo.branch ?? "(detached)"}\`（${formatCodeStateLabel(repoInfo)}）`);
   lines.push(`- 文档仓：\`${DOCS_REL_DIR}\`（${formatDocStateLabel(docSync)}）`);
   lines.push(`- 业务仓 Specs：\`${workflow.specsPath}\`（查看此目录了解当前业务仓现状）`);
+  if (workflow.mediaStorage) {
+    lines.push(
+      `- 媒体存储：已开启（\`${workflow.mediaStorage.provider}\`，图片/视频等静态媒体资源优先通过 \`cli media upload\` 上传并引用外链）`
+    );
+  }
   const treeLines = renderActiveTree(store);
   if (treeLines.length === 0) {
     lines.push("- 活跃项：无");
@@ -6544,6 +7778,7 @@ function renderStatusOutput(input) {
       path: WORKFLOW_REL_PATH,
       valid: true,
       specsPath: workflow.specsPath,
+      mediaStorage: workflow.mediaStorage ? { provider: workflow.mediaStorage.provider } : null,
       errors: []
     },
     doc: {
@@ -6764,8 +7999,8 @@ function collectCleanupWorktrees(repoRoot, store, pendingMerge) {
     if (!ent || ent.kind !== "change" && ent.kind !== "spike") continue;
     if (erroredEntities.has(`${ent.kind}/${ent.id}`)) continue;
     const plural = ent.kind === "change" ? "changes" : "spikes";
-    if (existsSync15(join17(store.docDir, plural, ent.id))) continue;
-    const relPath = relative3(repoRoot, wt.path).split("\\").join("/") || ".";
+    if (existsSync18(join20(store.docDir, plural, ent.id))) continue;
+    const relPath = relative5(repoRoot, wt.path).split("\\").join("/") || ".";
     const current = relPath === ".";
     if (ent.kind === "change") {
       if (pendingMergeIds.has(ent.id)) continue;
@@ -6923,8 +8158,8 @@ async function runStatus(argv, runtime) {
     );
   }
   const workflow = wfResult.config;
-  const docDir = join17(repoRoot, DOCS_REL_DIR);
-  if (!existsSync15(join17(docDir, ".git"))) {
+  const docDir = join20(repoRoot, DOCS_REL_DIR);
+  if (!existsSync18(join20(docDir, ".git"))) {
     actions.push("运行 `cli init` 初始化 `.spectrail/docs`。");
     appendCodeRepoTodos(actions, repoInfo);
     const pluginRes2 = await runLocalPluginCheck(repoRoot, actions);
@@ -6976,7 +8211,7 @@ async function runStatus(argv, runtime) {
 }
 
 // packages/cli/src/commands/topic.ts
-import { join as join18 } from "node:path";
+import { join as join21 } from "node:path";
 function resolveTopicId(parsedId, branch) {
   if (parsedId) return parsedId.trim();
   const ent = inferBranchEntity(branch);
@@ -7062,11 +8297,11 @@ async function topicCreate(argv, runtime) {
       createdRemoteSha = baseSha;
     }
     const relDir = `topics/${id}`;
-    const absJsonPath = join18(ctx.docDir, relDir, "topic.json");
+    const absJsonPath = join21(ctx.docDir, relDir, "topic.json");
     try {
       writeJsonClean(absJsonPath, state);
     } catch (writeErr) {
-      removeDir(join18(ctx.docDir, relDir));
+      removeDir(join21(ctx.docDir, relDir));
       if (branchName && createdRemoteSha) {
         const rb = deleteRemoteBranchCas(ctx.repoRoot, branchName, createdRemoteSha);
         if (rb.status !== 0) {
@@ -7239,7 +8474,7 @@ async function topicArchive(argv, runtime) {
       }
     }
     const archiveDirName = buildArchiveDirName(ctx.docDir, "topics", id);
-    const destAbs = join18(ctx.docDir, "archive", "topics", archiveDirName);
+    const destAbs = join21(ctx.docDir, "archive", "topics", archiveDirName);
     const next = { ...rec.state, status: "archived" };
     writeJsonClean(rec.absJsonPath, next);
     moveDir(rec.absDir, destAbs);
@@ -7329,7 +8564,7 @@ async function topicCancel(argv, runtime) {
       return { text: lines2.join("\n"), json: { id, mode: "delete", branch: rec.state.branch ?? null } };
     }
     const archiveDirName = buildArchiveDirName(ctx.docDir, "topics", id);
-    const destAbs = join18(ctx.docDir, "archive", "topics", archiveDirName);
+    const destAbs = join21(ctx.docDir, "archive", "topics", archiveDirName);
     const next = { ...rec.state, status: "cancelled", cancelReason: reason };
     writeJsonClean(rec.absJsonPath, next);
     moveDir(rec.absDir, destAbs);
@@ -7372,6 +8607,7 @@ var TOP_HELP = `用法: cli <命令> [子命令] [选项]
   change   create | update | handoff | stage | register-pr | archive | cancel
   spike    start | update | archive
   doc      publish
+  media    upload | update | list | info
 
 其他:
   plugin   status | install | disable | ignore-upstream
@@ -7647,7 +8883,7 @@ var HELP_TEXT = {
 
 子命令:
   publish              自动同步远端、定向校验提交并快进推送文档仓`,
-  "doc publish": `带本地目录锁定向暂存、校验对应 JSON Schema（含 prototypes.json 目标文件与单 Trail 体积上限）、提交并推送 .spectrail/docs 至远端（绝不强推）。
+  "doc publish": `带本地目录锁定向暂存、校验对应 JSON Schema（含 prototypes.json 目标文件、单 Trail 体积上限与媒体静态资源门禁）、提交并推送 .spectrail/docs 至远端（绝不强推）。
 
 用法:
   cli doc publish [选项]
@@ -7655,12 +8891,72 @@ var HELP_TEXT = {
 说明:
   - 在 change/<id>、spike/<id>、topic/<id> 工作区自动推导 --scope；在主工作区须显式传 --scope
   - 不隐含夹带其他 scope；若检测到关联对象存在未提交改动则直接拒绝，须在 --scope 用逗号显式合并发布
+  - 若 workflow.json 已配置 mediaStorage，默认拦截新增/修改的二进制图片、视频、音频文件（放行 .svg、纯移动与删除操作），引导改用 cli media upload 并替换文档引用；若本地凭据缺失，须先向用户确认再决定补 .env 或传 --allow-media
   - 并发遇非快进拒推（或本地已有分叉未推提交）时自动 fetch + rebase（最多重试 3 次）并重跑校验；有真实文件冲突则 rebase --abort 中止
   - 有未提交改动时必传 -m/--message；工作区干净仅存在未推提交时可省略 -m 直接推送
 
 选项:
   -m, --message <文本> 提交说明（有未提交改动时必填）
   --scope <范围>       提交范围：topic/<id> | change/<id|YYYY-MM-DD-<id>> | spike/<id> | prototypes（可逗号分隔）
+  --allow-media        显式跳过本次媒体静态资源拦截检查（凭据缺失时须先经用户确认）
+  --json               以 JSON 格式输出
+  -h, --help           显示帮助`,
+  media: `管理对象存储媒体素材（按 <仓库>/<kind>/<YYYY-MM-DD>-<id>/<trail内路径> 自动隔离存储，自动读取主工作区 .env 凭据）。
+
+用法:
+  cli media <子命令> [选项]
+
+子命令:
+  upload               上传一个或多个媒体文件（默认防覆盖、公网回读校验，可选 --rm 删除本地源文件）
+  update               显式覆盖更新已有媒体对象并做公网回读校验
+  list                 按当前 Trail 或指定前缀列举已上传媒体对象
+  info                 查询单个媒体对象的公开 URL 与元数据`,
+  "media upload": `上传一个或多个媒体文件到仓库配置的对象存储（默认防覆盖，遇同名对象报 ALREADY_EXISTS 并提示改用 update）。
+
+用法:
+  cli media upload <file...> [选项]
+
+说明:
+  - 自动从主工作区加载凭据（process.env > .env.local > .env）；任意 worktree 均无需重复复制 .env
+  - 传入 .spectrail/docs/<trail>/... 路径时自动识别所属 Trail 与相对路径；传入外部文件时按当前分支或 --scope 落到 assets/<文件名>
+  - 每个文件上传并经公开链接回读校验成功后，若指定 --rm 才删除对应本地源文件
+  - 若本地凭据缺失或非法，命令将报错并要求先向用户确认，禁止 Agent 擅自绕过
+
+选项:
+  --scope <范围>       可选：目标 Trail（change/<id> | topic/<id> | spike/<id>，支持已归档目录名）
+  --path <相对路径>    可选：单文件上传时自定义 Trail 内相对路径（如 assets/demo.png）
+  --rm                 上传并公开校验通过后自动删除本地源文件
+  --json               以 JSON 格式输出
+  -h, --help           显示帮助`,
+  "media update": `显式覆盖更新对象存储中的媒体文件并做公网回读校验。
+
+用法:
+  cli media update <file> [选项]
+
+选项:
+  --scope <范围>       可选：目标 Trail（与 --key 互斥）
+  --path <相对路径>    可选：自定义 Trail 内相对路径（与 --key 互斥）
+  --key <对象键>       可选：直接指定完整对象路径（与 --scope/--path 互斥）
+  --rm                 更新并公开校验通过后自动删除本地源文件
+  --json               以 JSON 格式输出
+  -h, --help           显示帮助`,
+  "media list": `列举当前 Trail 或指定前缀下已上传的媒体对象与公开 URL。
+
+用法:
+  cli media list [选项]
+
+选项:
+  --scope <范围>       可选：按指定 Trail 列举（与 --prefix 互斥；省略时按当前分支推导，主分支默认列仓库前缀）
+  --prefix <前缀>      可选：按自定义对象前缀列举（与 --scope 互斥）
+  --json               以 JSON 格式输出
+  -h, --help           显示帮助`,
+  "media info": `查询单个媒体对象的公开 URL、大小、类型与 ETag。
+
+用法:
+  cli media info <path|key> [选项]
+
+选项:
+  --scope <范围>       可选：当参数为 Trail 内相对路径时指定所属 Trail（省略时自动推导）
   --json               以 JSON 格式输出
   -h, --help           显示帮助`,
   plugin: `管理本机用户级 SpecTrail 插件偏好（~/.config/spectrail/config.json）与多宿主（antigravity / codex）安装更新。
@@ -7767,7 +9063,7 @@ var HELP_TEXT = {
 };
 
 // packages/cli/src/index.ts
-var GROUP_COMMANDS = /* @__PURE__ */ new Set(["topic", "change", "spike", "doc", "plugin", "hook", "ci"]);
+var GROUP_COMMANDS = /* @__PURE__ */ new Set(["topic", "change", "spike", "doc", "media", "plugin", "hook", "ci"]);
 function wantsHelp(args) {
   for (const arg of args) {
     if (arg === "--") break;
@@ -7841,6 +9137,9 @@ async function runCli(argv, options = {}) {
         break;
       case "doc":
         output = await runDoc(argv[1], argv.slice(2), runtime);
+        break;
+      case "media":
+        output = await runMedia(argv[1], argv.slice(2), runtime);
         break;
       case "plugin":
         output = await runPlugin(argv[1], argv.slice(2), runtime);

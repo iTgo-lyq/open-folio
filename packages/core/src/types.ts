@@ -9,6 +9,11 @@ export interface WorkflowDocumentRepo {
   branch: string;
 }
 
+export interface MediaStorageConfig {
+  provider: string;
+  [key: string]: unknown;
+}
+
 export interface WorkflowConfig {
   schemaVersion: 2;
   integrationBranch: string;
@@ -16,6 +21,7 @@ export interface WorkflowConfig {
   openfolioUrl: string;
   specsPath: string;
   maxTrailSizeMb?: number;
+  mediaStorage?: MediaStorageConfig;
   documentRepo: WorkflowDocumentRepo;
 }
 

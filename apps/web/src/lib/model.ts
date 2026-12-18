@@ -79,6 +79,10 @@ export type WorkflowConfig = {
   openfolioUrl: string;
   specsPath: string;
   maxTrailSizeMb?: number;
+  mediaStorage?: {
+    provider: string;
+    [key: string]: unknown;
+  };
   documentRepo: {
     repository: string;
     branch: string;
