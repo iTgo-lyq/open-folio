@@ -1363,3 +1363,166 @@ test("bundled skill plugin distribution, cli plugin commands, and cli status upd
     f.cleanup();
   }
 });
+
+test("prototypes.json publish, size gate, archive/unarchive/spike rewrite, and cancel delete guard", () => {
+  const f = createFixture();
+  try {
+    // 1. Write workflow, init, create change `proto-flow` + publish + handoff + add prototype HTML & publish with --scope change/proto-flow,prototypes
+    f.writeWorkflow();
+    assert.equal(f.cli(["init", "--json"]).status, 0);
+    assert.equal(f.cli(["change", "create", "--id", "proto-flow", "--title", "Prototype Flow", "--json"]).status, 0);
+    assert.equal(
+      f.cli(["doc", "publish", "--scope", "change/proto-flow", "-m", "create proto-flow", "--json"]).status,
+      0,
+    );
+    const ho = JSON.parse(f.cli(["change", "handoff", "--id", "proto-flow", "--json"]).stdout);
+    const wtDir = resolve(f.codeRepo, ho.worktree);
+    const wtDoc = join(wtDir, ".spectrail/docs");
+
+    mkdirSync(join(wtDoc, "changes/proto-flow/proto"), { recursive: true });
+    writeFileSync(join(wtDoc, "changes/proto-flow/requirement.md"), "# Prototype Flow\n", "utf8");
+    writeFileSync(join(wtDoc, "changes/proto-flow/proto/index.html"), "<h1>Prototype</h1>", "utf8");
+
+    const protoJsonPath = join(wtDoc, "prototypes.json");
+    // Missing target file must fail publish
+    writeFileSync(
+      protoJsonPath,
+      JSON.stringify({
+        schemaVersion: 2,
+        nodes: [
+          {
+            id: "flow-home",
+            title: "首页",
+            type: "html",
+            source: { kind: "change", id: "proto-flow" },
+            viewports: { pc: "proto/missing.html" },
+          },
+        ],
+      }),
+      "utf8",
+    );
+    const badPub = f.cli(["doc", "publish", "--scope", "change/proto-flow,prototypes", "-m", "bad proto", "--json"], { cwd: wtDir });
+    assert.equal(badPub.status, 1);
+    assert.equal(JSON.parse(badPub.stdout).error.code, "GATE_FAILED");
+
+    // Fix target path -> publish succeeds
+    writeFileSync(
+      protoJsonPath,
+      JSON.stringify(
+        {
+          schemaVersion: 2,
+          nodes: [
+            {
+              id: "flow-group",
+              title: "流程分组",
+              children: [
+                {
+                  id: "flow-home",
+                  title: "首页",
+                  type: "html",
+                  source: { kind: "change", id: "proto-flow" },
+                  viewports: { pc: "proto/index.html" },
+                },
+              ],
+            },
+          ],
+        },
+        null,
+        2,
+      ),
+      "utf8",
+    );
+    const okPub = f.cli(["doc", "publish", "--scope", "change/proto-flow,prototypes", "-m", "add proto", "--json"], { cwd: wtDir });
+    assert.equal(okPub.status, 0, okPub.stderr || okPub.stdout);
+
+    // 2. Unrelated WIP edit in prototypes.json & unrelated WIP prototype deletion must NOT block another independent change
+    assert.equal(f.cli(["change", "create", "--id", "other-ch", "--title", "Other Change", "--json"]).status, 0);
+    writeFileSync(join(f.codeRepo, ".spectrail/docs/changes/other-ch/requirement.md"), "# Other\n", "utf8");
+    writeFileSync(join(f.codeRepo, ".spectrail/docs/prototypes.json"), "{ invalid wip json", "utf8");
+    rmSync(join(f.codeRepo, ".spectrail/docs/changes/proto-flow/proto/index.html"));
+    const otherPub = f.cli(["doc", "publish", "--scope", "change/other-ch", "-m", "other change doc", "--json"]);
+    assert.equal(otherPub.status, 0, otherPub.stderr || otherPub.stdout);
+    // Restore clean prototypes.json and proto-flow file in primary repo
+    git(join(f.codeRepo, ".spectrail/docs"), ["checkout", "--", "prototypes.json", "changes/proto-flow/proto/index.html"]);
+
+    // 3. Trail size limit in workflow.json blocks oversized Trail publish
+    const wfPath = join(wtDir, ".spectrail/workflow.json");
+    const wfRaw = readFileSync(wfPath, "utf8");
+    const wf = JSON.parse(wfRaw);
+    writeFileSync(wfPath, JSON.stringify({ ...wf, maxTrailSizeMb: 0.1 }, null, 2) + "\n", "utf8");
+    writeFileSync(join(wtDoc, "changes/proto-flow/huge.bin"), Buffer.alloc(150_000, 1));
+    const overPub = f.cli(["doc", "publish", "--scope", "change/proto-flow", "-m", "oversize", "--json"], { cwd: wtDir });
+    assert.equal(overPub.status, 1);
+    assert.ok(JSON.parse(overPub.stdout).error.message.includes("huge.bin"));
+    rmSync(join(wtDoc, "changes/proto-flow/huge.bin"));
+    writeFileSync(wfPath, wfRaw, "utf8");
+
+    // 4. change cancel --mode delete is blocked while referenced in prototypes.json
+    const delBlocked = f.cli(["change", "cancel", "--id", "proto-flow", "--mode", "delete", "--json"], { cwd: wtDir });
+    assert.equal(delBlocked.status, 1);
+    assert.ok(JSON.parse(delBlocked.stdout).error.message.includes("flow-home"));
+
+    // 5. Advance to accept, register PR, push code, archive -> auto-rewrites prototypes.json to YYYY-MM-DD-proto-flow
+    assert.equal(f.cli(["change", "stage", "--to", "execute", "--json"], { cwd: wtDir }).status, 0);
+    assert.equal(f.cli(["change", "stage", "--to", "accept", "--json"], { cwd: wtDir }).status, 0);
+    const prUrl = "https://github.com/org/my-app/pull/501";
+    f.setPr(prUrl, "OPEN", true, { headBranch: "change/proto-flow", baseBranch: "develop" });
+    assert.equal(f.cli(["change", "register-pr", "--url", prUrl, "--json"], { cwd: wtDir }).status, 0);
+    assert.equal(f.cli(["doc", "publish", "-m", "accept + pr", "--json"], { cwd: wtDir }).status, 0);
+    writeFileSync(join(wtDir, "feature.txt"), "ok\n", "utf8");
+    git(wtDir, ["add", "feature.txt"]);
+    git(wtDir, ["commit", "-m", "feat: proto"]);
+    git(wtDir, ["push", "-u", "origin", "change/proto-flow"]);
+
+    const archRes = f.cli(["change", "archive", "--json"], { cwd: wtDir });
+    assert.equal(archRes.status, 0, archRes.stderr || archRes.stdout);
+    const archPayload = JSON.parse(archRes.stdout);
+    assert.equal(archPayload.prototypesRewritten, 1);
+    const afterArchProto = JSON.parse(readFileSync(protoJsonPath, "utf8"));
+    const archivedSourceId = afterArchProto.nodes[0].children[0].source.id;
+    assert.match(archivedSourceId, /^\d{4}-\d{2}-\d{2}-proto-flow$/);
+
+    // 6. Unarchive back to execute -> symmetrically rewrites YYYY-MM-DD-proto-flow back to proto-flow
+    const unarchRes = f.cli(["change", "stage", "--id", "proto-flow", "--to", "execute", "--json"], { cwd: wtDir });
+    assert.equal(unarchRes.status, 0, unarchRes.stderr || unarchRes.stdout);
+    assert.equal(JSON.parse(unarchRes.stdout).prototypesRewritten, 1);
+    const afterUnarchProto = JSON.parse(readFileSync(protoJsonPath, "utf8"));
+    assert.equal(afterUnarchProto.nodes[0].children[0].source.id, "proto-flow");
+
+    // 7. Spike archive rewrites spike ref locally, and omitting prototypes scope is caught by related dirty check
+    const spStart = JSON.parse(f.cli(["spike", "start", "--id", "ui-exp", "--title", "UI Exp", "--json"]).stdout);
+    const spWt = resolve(f.codeRepo, spStart.worktree);
+    const spDoc = join(spWt, ".spectrail/docs");
+    mkdirSync(join(spDoc, "spikes/ui-exp/assets"), { recursive: true });
+    writeFileSync(join(spDoc, "spikes/ui-exp/assets/shot.png"), Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]));
+    const spProto = JSON.parse(readFileSync(join(spDoc, "prototypes.json"), "utf8"));
+    spProto.nodes.push({
+      id: "ui-shot",
+      title: "探索截图",
+      type: "image",
+      source: { kind: "spike", id: "ui-exp" },
+      viewports: { pc: "assets/shot.png" },
+    });
+    writeFileSync(join(spDoc, "prototypes.json"), JSON.stringify(spProto, null, 2), "utf8");
+    assert.equal(
+      f.cli(["doc", "publish", "--scope", "spike/ui-exp,prototypes", "-m", "add spike proto", "--json"], { cwd: spWt }).status,
+      0,
+    );
+
+    const spArchText = f.cli(["spike", "archive", "--status", "settled", "--summary", "done"], { cwd: spWt });
+    assert.equal(spArchText.status, 0, spArchText.stderr || spArchText.stdout);
+    assert.ok(spArchText.stdout.includes("--scope spike/ui-exp,prototypes"), spArchText.stdout);
+    // Publishing spike alone without prototypes must be blocked by diff-based relation edge
+    const halfPub = f.cli(["doc", "publish", "--scope", "spike/ui-exp", "-m", "half", "--json"], { cwd: spWt });
+    assert.equal(halfPub.status, 1);
+    assert.ok(JSON.parse(halfPub.stdout).error.message.includes("prototypes"));
+    // Publishing both together with the printed scope succeeds and leaves zero dirty files
+    const bothPub = f.cli(["doc", "publish", "--scope", "spike/ui-exp,prototypes", "-m", "archive spike + proto", "--json"], {
+      cwd: spWt,
+    });
+    assert.equal(bothPub.status, 0, bothPub.stderr || bothPub.stdout);
+    assert.equal(git(spDoc, ["status", "--porcelain"]), "");
+  } finally {
+    f.cleanup();
+  }
+});

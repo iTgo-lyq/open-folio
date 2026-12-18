@@ -1,18 +1,22 @@
+import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
   DOCS_REL_DIR,
+  PROTOTYPES_FILENAME,
   SpecTrailError,
   assertDirectChildrenClosed,
   assertStoreHealthy,
   buildArchiveDirName,
   fetchBranch,
   findActiveChange,
+  findPrototypeReferencesByRelDir,
   getAheadBehind,
   getDirtyEntries,
   getLocalRefSha,
   loadStore,
   moveAndPublishTrail,
   moveDir,
+  planPrototypeIdRewrite,
   pruneEmptyKeys,
   removeDir,
   resolveDependencyStatus,
@@ -20,6 +24,7 @@ import {
   writeJsonClean,
   type ChangeState,
   type DocScope,
+  type ExtraFileRewrite,
   type StoredRecord,
 } from "@open-folio/core";
 import { assertNoExtraPositionals, getStringFlag, parseFlags, requireStringFlag } from "../../args.js";
@@ -130,6 +135,12 @@ export async function changeArchive(argv: string[], runtime: CliRuntime): Promis
       status: "archived",
     });
 
+    const protoPlan = planPrototypeIdRewrite(ctx.docDir, "change", id, archiveDirName);
+    const extraFileRewrites: ExtraFileRewrite[] =
+      protoPlan.changed && protoPlan.originalContent !== undefined && protoPlan.nextContent !== undefined
+        ? [{ relPath: PROTOTYPES_FILENAME, originalContent: protoPlan.originalContent, nextContent: protoPlan.nextContent }]
+        : [];
+
     await moveAndPublishTrail({
       docDir: ctx.docDir,
       docBranch: ctx.workflow.documentRepo.branch,
@@ -141,6 +152,8 @@ export async function changeArchive(argv: string[], runtime: CliRuntime): Promis
       originalState: { ...rec.state },
       nextState: archivedState,
       commitMessage: `${id}: archive Change (pending merge)`,
+      maxTrailSizeMb: ctx.workflow.maxTrailSizeMb,
+      extraFileRewrites,
     });
 
     const archiveTrail = `${DOCS_REL_DIR}/${archiveRelDir}`;
@@ -157,13 +170,24 @@ export async function changeArchive(argv: string[], runtime: CliRuntime): Promis
       });
     }
 
+    const lines = [
+      `已归档 Change \`${id}\`（状态：\`archived\`，待合入）`,
+      `- 归档 Trail：\`${archiveTrail}\``,
+      `- PR：${prUrl}（已转为非草稿，等待评审合入）`,
+    ];
+    if (protoPlan.changed) {
+      lines.push(`- 已同步更新 \`${PROTOTYPES_FILENAME}\` 中 ${protoPlan.count} 处引用为 \`${archiveDirName}\``);
+    }
+
     return {
-      text: [
-        `已归档 Change \`${id}\`（状态：\`archived\`，待合入）`,
-        `- 归档 Trail：\`${archiveTrail}\``,
-        `- PR：${prUrl}（已转为非草稿，等待评审合入）`,
-      ].join("\n"),
-      json: { change: archivedState, archiveTrail, pr: prUrl, prReadyMarked: true },
+      text: lines.join("\n"),
+      json: {
+        change: archivedState,
+        archiveTrail,
+        pr: prUrl,
+        prReadyMarked: true,
+        prototypesRewritten: protoPlan.count,
+      },
     };
   });
 }
@@ -230,6 +254,15 @@ export async function changeCancel(argv: string[], runtime: CliRuntime): Promise
     };
 
     if (mode === "delete") {
+      // Offline prototype reference guard BEFORE calling remote PR platform.
+      const protoRefs = findPrototypeReferencesByRelDir(ctx.docDir, "change", rec.relDir);
+      if (protoRefs.length > 0) {
+        throw new SpecTrailError({
+          code: "GATE_FAILED",
+          message: `Change \`${id}\` 仍被 \`${DOCS_REL_DIR}/${PROTOTYPES_FILENAME}\` 中的原型引用（${protoRefs.map((p) => `\`${p.id}\``).join("、")}），请先摘除对应引用，或改用 \`--mode keep\` 保留归档。`,
+        });
+      }
+
       // P0-16: Verify BOTH `pr` AND all `previousPrs` are CLOSED (none OPEN or MERGED).
       const allPrs = [...new Set([rec.state.pr, ...(rec.state.previousPrs ?? [])].filter((u): u is string => Boolean(u)))];
       for (const prUrl of allPrs) {
@@ -257,26 +290,42 @@ export async function changeCancel(argv: string[], runtime: CliRuntime): Promise
       status: "cancelled",
       cancelReason: reason,
     });
-    let archiveDirName = rec.dirName;
+    const archiveDirName = rec.archived ? rec.dirName : buildArchiveDirName(ctx.docDir, "changes", id);
+    // Validate & plan prototypes.json rewrite BEFORE mutating directories (fail-honest on malformed prototypes.json).
+    const protoPlan = rec.archived
+      ? planPrototypeIdRewrite(ctx.docDir, "change", id, archiveDirName, { onlyMatchingRelDir: rec.relDir })
+      : planPrototypeIdRewrite(ctx.docDir, "change", id, archiveDirName);
+
     if (rec.archived) {
       writeJsonClean(rec.absJsonPath, next);
     } else {
-      archiveDirName = buildArchiveDirName(ctx.docDir, "changes", id);
       const destAbs = join(ctx.docDir, "archive", "changes", archiveDirName);
       writeJsonClean(rec.absJsonPath, next);
       moveDir(rec.absDir, destAbs);
     }
+    if (protoPlan.changed && protoPlan.nextContent !== undefined) {
+      writeFileSync(join(ctx.docDir, PROTOTYPES_FILENAME), protoPlan.nextContent, "utf8");
+    }
     detachFromParent();
 
     const archiveTrail = `${DOCS_REL_DIR}/archive/changes/${archiveDirName}`;
+    const lines = [
+      `已取消 Change \`${id}\`（保留归档）`,
+      `- 归档 Trail：\`${archiveTrail}\``,
+      `- 原因：${reason}`,
+    ];
+    if (protoPlan.changed) {
+      const publishTarget = rec.archived ? archiveDirName : id;
+      lines.push(
+        `- 已同步更新 \`${PROTOTYPES_FILENAME}\` 中 ${protoPlan.count} 处引用为 \`${archiveDirName}\`（发布时请一并包含 \`--scope change/${publishTarget},prototypes\`）`,
+      );
+    }
+    lines.push(
+      `- 待清理分支：\`${rec.state.branch}\`（含远端 \`origin/${rec.state.branch}\`，请在发布文档仓并经用户确认后清理）`,
+    );
     return {
-      text: [
-        `已取消 Change \`${id}\`（保留归档）`,
-        `- 归档 Trail：\`${archiveTrail}\``,
-        `- 原因：${reason}`,
-        `- 待清理分支：\`${rec.state.branch}\`（含远端 \`origin/${rec.state.branch}\`，请在发布文档仓并经用户确认后清理）`,
-      ].join("\n"),
-      json: { change: next, mode: "keep", archiveTrail },
+      text: lines.join("\n"),
+      json: { change: next, mode: "keep", archiveTrail, prototypesRewritten: protoPlan.count },
     };
   });
 }

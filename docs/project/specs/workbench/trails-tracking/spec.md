@@ -18,7 +18,8 @@ Trails 统一追踪在[OpenFolio 工作台](../spec.md)中将独立文档仓内�
   - 桌面端可切至 **4 阶段看板**（`discuss 讨论` / `execute 执行` / `accept 验收` / `archive 待合入` 四列），顶栏附活跃 Topic 快捷聚焦条与未挂载到当前活跃 Change 的 Spike 快捷入口。
 - **URL 轻量筛选**：一键「与我相关」、对象类型、Topic（按 ID 去重）、状态、标签、紧急程度与排序均保存于 URL 查询参数；所有 Trail 链接携带真实查询地址并放行修饰键/中键新标签打开。
 
-## 统一 Trail 详情、动态材料与 PR 扩展
+## 统一 Trail 详情、第一层材料、HTML 渲染与 PR 扩展
 
-- **动态文档与资源画廊**：详情沿用三栏阅读布局，动态列出 Trail 目录内实际存在的 `.md` / `.json` 文件（推荐文件置顶，不报缺省材料错误）与原始状态 JSON；存在合法图片（如 Spike `assets/` 截图）时自动呈现「截图与资源」画廊及 Lightbox 放大查看。
+- **第一层全量材料与 HTML 渲染**：左侧材料目录严格仅收录 Trail **第一层**文件（不含 `change.json`/`topic.json`/`spike.json`；推荐文件按 `summary.md`、`requirement.md`、`technical.md`、`plan.md`、`acceptance.md`、`acceptance.html` 等顺序置顶），完整覆盖第一层 `.md`、`.html`/`.htm`、`.json`、顶层图片与不可预览文件（展示清晰格式与字节大小提示）；子目录文件不混入左侧主材料清单，仅子目录与顶层可读图片继续汇总于「截图与资源」画廊。点击第一层 `.html`/`.htm`（或在 Markdown 正文点击指向 Trail HTML 的相对链接打开 `DocumentSheet`）通过统一 `trail-files` 代理在全权限同源 `<iframe>` 中渲染，原生加载 Trail 子目录内的相对路径脚本、样式与图片（`.html` 与 `unsupported` 不落盘 `blobs/`，`/documents/[id]` 与 `useDocument` 均对其拦截）。
+- **关联原型直达**：当文档仓 `prototypes.json` 存在引用当前 Change / Spike 的原型条目时，Trail 概览自动呈现「关联原型」区块，点击直接跳转对应原型详情。
 - **PR 状态与内嵌扩展边界**：工作台不自研代码 Diff 解析与渲染。刷新时通过平台适配层批量读取登记的 `change.pr`、`previousPrs` 与 `topic.prs` 元信息，概览呈现 PR 状态卡与外链（`查看 PR` / `Files Diff`）。适配层可按平台支持情况返回 `embedUrl`（服务端与前端双向校验仅允许 `https:` 或本机 `http:`），存在时自动激活带 `sandbox` 属性的 `<iframe>`「PR 变更」页签（支持 Topic 多 PR 按序号切换）；GitHub.com 因强制 `X-Frame-Options: deny` 与 `frame-ancestors 'none'` 固定不返回 `embedUrl`。

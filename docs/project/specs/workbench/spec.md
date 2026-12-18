@@ -1,6 +1,6 @@
 # OpenFolio 工作台
 
-OpenFolio 是基于中心 Git 已推送记录的只读工程知识工作台（Next.js App Router + React 19 + Node.js 24，位于 `apps/web`，消费 [共享 UI 组件库](../ui-kit/spec.md)）。工作台不写入任何工程流程状态，聚焦 [Specs 阅读](./specs-reading/spec.md) 与 [Trails 统一追踪](./trails-tracking/spec.md)，仓库内一级导航收敛为 3 槽：`我的仓库`、`Specs`、`Trails`。
+OpenFolio 是基于中心 Git 已推送记录的只读工程知识工作台（Next.js App Router + React 19 + Node.js 24，位于 `apps/web`，消费 [共享 UI 组件库](../ui-kit/spec.md)）。工作台不写入任何工程流程状态，聚焦 [Specs 阅读](./specs-reading/spec.md)、[Trails 统一追踪](./trails-tracking/spec.md) 与按需原型预览：默认一级导航为 3 槽（`我的仓库`、`Specs`、`Trails`），当独立文档仓根目录存在 `prototypes.json` 时自动启用第 4 槽 **「原型」**（覆盖桌面展开侧栏、收起态浮动胶囊与移动端底栏）。
 
 ## 个人访问、凭据与权限边界
 
@@ -13,6 +13,10 @@ OpenFolio 是基于中心 Git 已推送记录的只读工程知识工作台（Ne
 - **平台适配层（`apps/web/src/server/providers/`）**：`RepositoryProvider` 封装认证、仓库枚举、`.spectrail/workflow.json` 探测、Git 传输与 `resolvePullRequests`。公开版默认提供 GitHub.com 适配与按账号共享的限流冷却（`GitHubCooldown`）；调用 GitHub `matching-refs` 时必须逐段编码分支名（`branch.split("/").map(encodeURIComponent).join("/")`），保留含 `/` 分支路径斜杠。
 - **纯 SpecTrail v2 发现**：仅识别集成分支（默认 `develop`，支持 HTTPS 地址与自定义集成分支手动检查，持久化 `manualRepos` 与限流中断时的 `pending` 队列）下的 `.spectrail/workflow.json`（`schemaVersion: 2`，且 `integrationBranch !== releaseBranch`），不兼容旧版 v1 配置或数据目录。
 - **共享 bare Git 采集、双仓解耦与不可变快照**：按仓库与集成分支键 `sourceKey = hash([repoKey, integrationBranch])` 在 `OPENFOLIO_DATA_DIR/repositories-v3/<sourceKey>/` 跨工作台共享单一实例，包含代码仓浅拉取 bare 缓存（`repo.git`，`--depth=1`）、文档仓 bare 缓存（`docs.git`）、按 SHA 去重的 `blobs/`、`trail-history.json` 与最多保留 3 份的不可变 `snapshots/<id>.json`（叠加每仓库上限 3 份的进程内热快照缓存；无数据库，单实例 `writer.lock` 防多进程写冲突）。代码仓与文档仓按各自 commit 独立复用已有扫描产物与磁盘 `blobs/`，仅对变化侧执行 Git 扫描。Git 执行严格隔离宿主凭据与配置（`protocol.allow=never` 白名单、`http.followRedirects=false`、临时 `GIT_CONFIG_*` 鉴权头、不 checkout、忽略符号链接与子模块）。共享刷新通过工作台级 `credentialLease` 串行队列执行，调用方私有认证/限流错误不写入共享错误表且不跨用户透传；后台刷新按 `(repoKey, integrationBranch)` 去重，按活跃 1 分钟 / 空闲 5 分钟自动扫描，并按 `RefreshOutcome.docStatus` 在候选工作台绑定间自动故障切换。
+- **路径鉴权 bare-Git 静态文件代理与原型工作台**：
+  - 提供 `GET|HEAD /api/repositories/[key]/trail-files/[ctx]/[snapshot]/[trailScope]/[...filePath]`，将 UTF-8 base64url 编码的连接/仓库上下文 `[ctx]`（上限 1024 字节）、快照 ID 与 `~` 编码的合法 Trail 根范围 `[trailScope]` 嵌入 URL 路径段而非 query string，确保 HTML 内部相对路径资源（ES Module `./*.js`、`./*.css`、`../assets/*`、`fetch('./data.json')`）原生继承鉴权与快照版本。
+  - 每次请求严格校验设备会话、代码仓与文档仓读权限（失权直接返回 `403`，不降级）；通过纯只读无 `mkdtemp` 流式 `readBareBlob` 直读共享 `docs.git`（不读写 `docs.git/config`、强制 `--literal-pathspecs` 与 `core.hooksPath=/dev/null`、逐段拒绝 `/` 与 `..` 穿越、仅放行 `100644`/`100755` 普通 blob、单文件上限 `25 MB`），按扩展名返回准确 MIME 与单一 `X-Frame-Options: SAMEORIGIN` + `Content-Security-Policy: frame-ancestors 'self'`（`apps/web/next.config.ts` 全局 `DENY` 规则仅豁免 `trail-files` 路径）。
+  - 刷新时解析文档仓根目录 `prototypes.json`（`schemaVersion: 2`，互斥分组/叶子递归树，深度 ≤ 16、节点 ≤ 500、全树 ID 唯一）并校验目标 Trail 与 blob 存在性，结果挂于 `Snapshot.prototypes`（含 `trailPrototypes` 反向索引；无文档仓权限时随 `withoutDocuments` 一并脱敏清除）。「原型」页采用 `<Reader layout="canvas" readingControls={false}>`，左侧渲染递归树，选中分组展示直接子原型多状态总览网格（HTML 采用前端 `ResizeObserver` CSS 缩放 `inert` mini `<iframe>`，不做服务端截图），选中叶子展示 PC 满宽 / iPad（`820px`）/ 手机（`390px`）已配置视口切换、来源 Trail 跳转与新标签页打开；失效 `?p=<id>` 深链显式展示恢复空态。
 
 ## 生产服务托管与运维约束
 

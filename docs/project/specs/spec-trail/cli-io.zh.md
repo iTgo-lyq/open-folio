@@ -533,7 +533,7 @@ $ cli change stage --id token-rotate --to execute
 已回流 Change `token-rotate`：`accept` -> `execute`
 
 # 已归档待合入（status: "archived"，按末尾 -<id> 查找唯一记录）时解归档回流：
-# 校验无同名活跃项且平台 PR 状态未合入（非 MERGED；无法查询时阻断），先将 PR 标回草稿（锁死合入），再将目录移回 changes/<id>/、恢复 status: "active" 并发布文档仓
+# 校验无同名活跃项、prototypes.json 合法/干净且目标文件与 Trail 体积达标、平台 PR 状态未合入（非 MERGED；无法查询时阻断），先将 PR 标回草稿（锁死合入），再将目录移回 changes/<id>/、恢复 status: "active"（同步将 prototypes.json 中 YYYY-MM-DD-<id> 还原为 <id>）并发布文档仓
 $ cli change stage --id token-rotate --to execute
 
 已解归档并回流 Change `token-rotate`：`archive` -> `execute`
@@ -554,8 +554,8 @@ $ cli change register-pr \
 
 ### `cli change archive` / `cancel`
 ```bash
-# 归档：校验 status 为 active 且 stage === "accept"、全部直接子项均已闭环（merged/cancelled）、当前分支匹配且代码工作区干净并已推送远端、全部 dependsOn 最新状态均为 merged（且无同名待合入）、无活跃关联 Spike、已登记 PR URL、且无阻塞的关联未提交文档
-# 执行顺序：按北京时间（UTC+8）日期移入 .spectrail/docs/archive/changes/YYYY-MM-DD-<id>/（写入 stage: "archive"、status: "archived"）-> 发布文档仓（提交前失败自动恢复现场）-> 自动将 PR 标为非草稿（触发 ready_for_review CI；若此步失败退出码 2，--json 遵循统一错误体并列出 completedSteps，提示手动切换）
+# 归档：校验 status 为 active 且 stage === "accept"、全部直接子项均已闭环（merged/cancelled）、当前分支匹配且代码工作区干净并已推送远端、全部 dependsOn 最新状态均为 merged（且无同名待合入）、无活跃关联 Spike、已登记 PR URL、Trail 体积未超限且无阻塞的关联未提交文档
+# 执行顺序：按北京时间（UTC+8）日期移入 .spectrail/docs/archive/changes/YYYY-MM-DD-<id>/（写入 stage: "archive"、status: "archived"；若 prototypes.json 引用该活跃 Change 则同次事务改写为 YYYY-MM-DD-<id>）-> 发布文档仓（提交前失败自动恢复现场）-> 自动将 PR 标为非草稿（触发 ready_for_review CI；若此步失败退出码 2，--json 遵循统一错误体并列出 completedSteps，提示手动切换）
 $ cli change archive --id token-rotate
 
 已归档 Change `token-rotate`（状态：`archived`，待合入）
@@ -565,8 +565,8 @@ $ cli change archive --id token-rotate
 
 ```bash
 # 取消 Change（公共前置：无活跃或待合入子 Change、无活跃关联 Spike、未被其他活跃 Change 的 dependsOn 引用；自动从父 Change 的 children 摘除自身）：
-#   - --mode delete：仅要求未向业务仓实际合入代码（非 merged）且全部已登记 PR（含历史 previousPrs）均处于已关闭状态，直接删除记录
-#   - --mode keep：必传 --reason，按北京时间（UTC+8）日期移入 archive/changes/YYYY-MM-DD-<id>/ 留存
+#   - --mode delete：先离线检查 prototypes.json 不得仍引用该 Change（按 relDir 精确匹配），再校验未向业务仓实际合入代码（非 merged）且全部已登记 PR（含历史 previousPrs）均处于已关闭状态，直接删除记录
+#   - --mode keep：必传 --reason，按北京时间（UTC+8）日期移入 archive/changes/YYYY-MM-DD-<id>/ 留存（若 prototypes.json 引用该项则本地同步改写为归档全名并提示合并 --scope change/<id>,prototypes 发布）
 # 分支清理均在取消记录发布后、经用户确认执行
 $ cli change cancel --id token-rotate --mode keep --reason '需求已被上级方案替代'
 
@@ -618,7 +618,7 @@ $ cli spike update \
 
 ### `cli spike archive`
 ```bash
-# 无论定型（settled）还是证伪废弃（dropped）一律按北京时间（UTC+8）日期移入 .spectrail/docs/archive/spikes/YYYY-MM-DD-<id>/，并提示待清理分支与 worktree
+# 无论定型（settled）还是证伪废弃（dropped）一律按北京时间（UTC+8）日期移入 .spectrail/docs/archive/spikes/YYYY-MM-DD-<id>/（若 prototypes.json 引用该活跃 Spike 则本地同步改写为归档全名并提示合并 --scope spike/<id>,prototypes 发布），并提示待清理分支与 worktree
 # 可选：--change <id>（若探索前未关联 Change，可在定型转正时顺手绑定并同步到对应 Change 的 spikes）
 $ cli spike archive \
   --id ui-mock \
@@ -637,14 +637,14 @@ $ cli spike archive \
 ## 5. `doc` 命令组（独立文档仓发布）
 
 ```bash
-# 带本地目录锁定向暂存、校验对应 JSON Schema、提交并推送文档仓至远端（绝不强推）：
+# 带本地目录锁定向暂存、校验对应 JSON Schema（含 prototypes.json 目标文件与单 Trail maxTrailSizeMb 体积上限）、提交并推送文档仓至远端（绝不强推）：
 # 约定：
 #   - 在 change/<id>、spike/<id>、topic/<id> 工作区运行时自动推导 --scope，主工作区运行时须显式传 --scope
-#   - 不再隐含夹带其他 scope；--scope 支持逗号分隔传入多个范围
-#   - 若检测到文档仓中还有与当前 --scope 存在关联关系（parent/children/topic/change/spikes）的未提交改动，直接拒绝（退出码 1）并提示合并一次性发布
+#   - 不再隐含夹带其他 scope；--scope 支持逗号分隔传入多个范围（含 `prototypes`）
+#   - 若检测到文档仓中还有与当前 --scope 存在关联关系（parent/children/topic/change/spikes 或 prototypes.json 引用签名发生变化）的未提交改动，直接拒绝（退出码 1）并提示合并一次性发布
 #   - 有未提交改动时必传 -m/--message；工作区干净仅存在未推提交时可省略 -m 直接推送
-#   - 并发推送遇非快进拒推（或本地已有未推提交与远端分叉）时：自动执行 fetch + rebase origin/<branch>（最多重试 3 次），变基后重跑受影响 JSON Schema 校验再推；若出现真实文件冲突立即 git rebase --abort 恢复现场并退出码 1 列出冲突文件
-#   - --scope 取值：topic/<id> | change/<id|YYYY-MM-DD-<id>> | spike/<id>（支持逗号分隔多个；活跃项存在时 `change/<id>` 仅匹配活跃目录，不夹带同名历史归档；修改历史归档元数据请传 `change/YYYY-MM-DD-<id>`）
+#   - 并发推送遇非快进拒推（或本地已有未推提交与远端分叉）时：自动执行 fetch + rebase origin/<branch>（最多重试 3 次），变基后重跑受影响 JSON Schema、原型引用与 Trail 体积校验再推；若出现真实文件冲突立即 git rebase --abort 恢复现场并退出码 1 列出冲突文件
+#   - --scope 取值：topic/<id> | change/<id|YYYY-MM-DD-<id>> | spike/<id> | prototypes（支持逗号分隔多个；活跃项存在时 `change/<id>` 仅匹配活跃目录，不夹带同名历史归档；修改历史归档元数据请传 `change/YYYY-MM-DD-<id>`）
 
 # 在 change/token-rotate 工作区提交并推送
 $ cli doc publish -m 'token-rotate: 登记 PR'

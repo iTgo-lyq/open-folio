@@ -1,6 +1,6 @@
 "use client";
 import { useEffect, useRef } from "react";
-import { FileText } from "lucide-react";
+import { ExternalLink, FileText } from "lucide-react";
 import { Button } from "@open-folio/ui/components/ui/button";
 import {
   Sheet,
@@ -13,7 +13,7 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from "@open-folio/ui/components/ui/tooltip";
-import type { DocumentRef } from "@/lib/model";
+import { parseTrailDocPath, type DocumentRef } from "@/lib/model";
 import { DocumentImage, Empty, Markdown, Source } from "./document";
 import { useWorkspace, useDocument } from "./context";
 
@@ -134,11 +134,16 @@ export function ReadingDocument({
 }
 
 export function DocumentSheet() {
-  const { q, nav, data, readUrl } = useWorkspace();
+  const { q, nav, data, readUrl, trailFileUrl } = useWorkspace();
   const doc = data?.documents.find((d) => d.id === q.doc);
-  const { value, error, loading } = useDocument(
-    doc?.kind === "image" ? undefined : q.doc,
-  );
+  const isTextDoc = doc?.kind === "markdown" || doc?.kind === "json";
+  const { value, error, loading } = useDocument(isTextDoc ? q.doc : undefined);
+  const parsedTrail =
+    doc?.source === "documents" ? parseTrailDocPath(doc.path) : null;
+  const staticUrl =
+    parsedTrail && data
+      ? trailFileUrl(parsedTrail.relDir, parsedTrail.relPath)
+      : "";
   const focus = useRef<HTMLElement | null>(null);
   const bodyRef = useRef<HTMLDivElement>(null);
 
@@ -180,11 +185,59 @@ export function DocumentSheet() {
             <>
               <DocumentImage
                 className="mx-auto mb-5"
-                src={readUrl(`assets/${doc.id}?snapshot=${data!.id}`)}
+                src={
+                  staticUrl ||
+                  readUrl(`assets/${doc.id}?snapshot=${data!.id}`)
+                }
                 alt={doc.title}
               />
               <Source document={doc} />
             </>
+          ) : doc?.kind === "html" ? (
+            !doc.readable || !staticUrl ? (
+              <Empty title="该 HTML 文档暂不可预览">
+                <p>
+                  {doc.diagnostics[0]?.message ??
+                    "文档体积超出限制或缺少有效静态文件路径。"}
+                </p>
+              </Empty>
+            ) : (
+              <div className="flex flex-col gap-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="min-w-0 flex-1">
+                    <Source document={doc} />
+                  </div>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    className="shrink-0"
+                    nativeButton={false}
+                    render={
+                      <a
+                        href={staticUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                      />
+                    }
+                  >
+                    在新标签页打开
+                    <ExternalLink data-icon="inline-end" aria-hidden="true" />
+                  </Button>
+                </div>
+                <iframe
+                  src={staticUrl}
+                  title={doc.title}
+                  referrerPolicy="no-referrer"
+                  className="h-[calc(100dvh-180px)] min-h-[460px] w-full rounded-xl border border-border bg-background"
+                />
+              </div>
+            )
+          ) : doc?.kind === "unsupported" ? (
+            <Empty title="此文件格式暂不支持在线预览">
+              <p>
+                文件 <code>{doc.path}</code>（{doc.bytes.toLocaleString()} B）暂不支持在工作台内直接渲染。
+              </p>
+            </Empty>
           ) : error ? (
             <Empty title="暂时无法读取文档">
               <p>{error}</p>

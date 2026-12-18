@@ -1,5 +1,5 @@
 "use client";
-import { useMemo, useRef } from "react";
+import { useMemo, useRef, useState } from "react";
 import {
   ArrowUpRight,
   CheckCircle2,
@@ -7,14 +7,19 @@ import {
   Circle,
   Compass,
   ExternalLink,
+  File,
   FileCode2,
   FileText,
   FlaskConical,
   GitBranch,
   GitPullRequest,
+  Globe,
+  Image as ImageIcon,
   Images,
   Info,
+  Layers,
   Link2,
+  RefreshCw,
   TriangleAlert,
 } from "lucide-react";
 import {
@@ -34,6 +39,7 @@ import {
   prStateLabel,
   trailStatusLabel,
   type ChangeRecord,
+  type DocumentRef,
   type PullRequestInfo,
   type SpikeRecord,
   type TopicRecord,
@@ -186,13 +192,23 @@ function safeEmbedUrl(input: string | undefined): string | undefined {
   }
 }
 
+function DocKindIcon({ kind }: { kind: DocumentRef["kind"] }) {
+  if (kind === "html") return <Globe size={15} aria-hidden="true" />;
+  if (kind === "json") return <FileCode2 size={15} aria-hidden="true" />;
+  if (kind === "image") return <ImageIcon size={15} aria-hidden="true" />;
+  if (kind === "unsupported") return <File size={15} aria-hidden="true" />;
+  return <FileText size={15} aria-hidden="true" />;
+}
+
 function PaneDocButton({
   relPath,
+  kind,
   active,
   className,
   onSelect,
 }: {
   relPath: string;
+  kind: DocumentRef["kind"];
   active: boolean;
   className: string;
   onSelect: () => void;
@@ -210,7 +226,7 @@ function PaneDocButton({
           aria-current={active ? "page" : undefined}
           onClick={onSelect}
         >
-          <FileText size={15} aria-hidden="true" />
+          <DocKindIcon kind={kind} />
           <span ref={textRef} className="min-w-0 flex-1 truncate">
             {relPath}
           </span>
@@ -221,7 +237,8 @@ function PaneDocButton({
 }
 
 export function TrailDetail({ trailRef }: { trailRef: string }) {
-  const { data, q, nav, openTrail, readUrl } = useWorkspace();
+  const { data, q, nav, openTrail, readUrl, trailFileUrl } = useWorkspace();
+  const [htmlReloadSeq, setHtmlReloadSeq] = useState(0);
   const trail = useMemo(() => findTrail(data, trailRef), [data, trailRef]);
 
   const activeDocKey = q.tdoc ?? "__overview__";
@@ -233,7 +250,14 @@ export function TrailDetail({ trailRef }: { trailRef: string }) {
       ? trail?.stateDocumentId
       : selectedDocEntry?.documentId;
 
-  const { value, error, loading } = useDocument(selectedDocId);
+  const isTextSelected =
+    activeDocKey === "__state__" ||
+    selectedDocEntry?.kind === "markdown" ||
+    selectedDocEntry?.kind === "json";
+
+  const { value, error, loading } = useDocument(
+    isTextSelected ? selectedDocId : undefined,
+  );
 
   const embeddablePrs = useMemo(() => {
     if (!trail) return [];
@@ -362,6 +386,7 @@ export function TrailDetail({ trailRef }: { trailRef: string }) {
           <li key={doc.relPath}>
             <PaneDocButton
               relPath={doc.relPath}
+              kind={doc.kind}
               active={activeDocKey === doc.relPath}
               className={paneButtonClass(activeDocKey === doc.relPath)}
               onSelect={() =>
@@ -437,6 +462,22 @@ export function TrailDetail({ trailRef }: { trailRef: string }) {
             ? `${trail.kind}.json`
             : activeDocKey;
 
+  const selectedStaticUrl =
+    selectedDocEntry &&
+    (selectedDocEntry.kind === "html" || selectedDocEntry.kind === "image")
+      ? trailFileUrl(trail.relDir, selectedDocEntry.relPath)
+      : "";
+
+  const isHtmlDoc = selectedDocEntry?.kind === "html";
+  const isImageDoc = selectedDocEntry?.kind === "image";
+  const isUnsupportedDoc = selectedDocEntry?.kind === "unsupported";
+  const readerLayout =
+    isHtmlDoc || isImageDoc || !!activeEmbedPr
+      ? "canvas"
+      : activeDocKey === "__assets__"
+        ? "wide"
+        : "prose";
+
   return (
     <>
       <ToolbarSlot side="left">
@@ -476,9 +517,19 @@ export function TrailDetail({ trailRef }: { trailRef: string }) {
           activeDocKey === "__overview__" ||
           activeDocKey === "__assets__" ||
           !!activeEmbedPr ||
+          isHtmlDoc ||
+          isImageDoc ||
+          isUnsupportedDoc ||
           !!value
         }
-        wide={!!activeEmbedPr || activeDocKey === "__assets__"}
+        layout={readerLayout}
+        readingControls={
+          !isHtmlDoc &&
+          !isImageDoc &&
+          !isUnsupportedDoc &&
+          activeDocKey !== "__assets__" &&
+          !activeEmbedPr
+        }
       >
         {activeDocKey === "__overview__" ? (
           <TrailOverview
@@ -559,6 +610,108 @@ export function TrailDetail({ trailRef }: { trailRef: string }) {
               referrerPolicy="no-referrer"
             />
           </div>
+        ) : isHtmlDoc && selectedDocEntry ? (
+          !selectedDocEntry.readable || !selectedStaticUrl ? (
+            <Empty title="该 HTML 文档暂不可预览">
+              <p>
+                {docObj?.diagnostics[0]?.message ??
+                  "文档体积超出代理上限或快照上下文不可用。"}
+              </p>
+            </Empty>
+          ) : (
+            <div className="flex flex-col gap-3">
+              <div className="flex flex-wrap items-center justify-between gap-2.5">
+                <div className="flex min-w-0 items-center gap-2">
+                  <Globe
+                    size={15}
+                    className="shrink-0 text-muted-foreground"
+                    aria-hidden="true"
+                  />
+                  <code className="truncate font-mono text-xs text-foreground-secondary">
+                    {trail.relDir}/{selectedDocEntry.relPath}
+                  </code>
+                </div>
+                <div className="flex items-center gap-2">
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    onClick={() => setHtmlReloadSeq((n) => n + 1)}
+                  >
+                    <RefreshCw data-icon="inline-start" aria-hidden="true" />
+                    刷新
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    nativeButton={false}
+                    render={
+                      <a
+                        href={selectedStaticUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                      />
+                    }
+                  >
+                    在新标签页打开
+                    <ExternalLink data-icon="inline-end" aria-hidden="true" />
+                  </Button>
+                </div>
+              </div>
+              <iframe
+                key={`${trail.key}:${selectedDocEntry.relPath}:${htmlReloadSeq}`}
+                src={selectedStaticUrl}
+                title={selectedDocEntry.relPath}
+                referrerPolicy="no-referrer"
+                className="h-[calc(100dvh-180px)] min-h-[540px] w-full rounded-xl border border-border bg-background"
+              />
+            </div>
+          )
+        ) : isImageDoc && selectedDocEntry ? (
+          <div className="flex flex-col gap-3">
+            <div className="flex flex-wrap items-center justify-between gap-2.5">
+              <code className="truncate font-mono text-xs text-foreground-secondary">
+                {trail.relDir}/{selectedDocEntry.relPath}
+              </code>
+              {selectedStaticUrl && (
+                <Button
+                  size="sm"
+                  variant="outline"
+                  nativeButton={false}
+                  render={
+                    <a
+                      href={selectedStaticUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                    />
+                  }
+                >
+                  在新标签页打开
+                  <ExternalLink data-icon="inline-end" aria-hidden="true" />
+                </Button>
+              )}
+            </div>
+            <div className="flex justify-center rounded-xl bg-surface-subtle p-4 shadow-[inset_0_0_0_0.5px_var(--border)]">
+              <DocumentImage
+                src={
+                  selectedStaticUrl ||
+                  readUrl(`assets/${selectedDocEntry.documentId}?snapshot=${data.id}`)
+                }
+                alt={selectedDocEntry.relPath}
+                className="max-w-full"
+              />
+            </div>
+          </div>
+        ) : isUnsupportedDoc && selectedDocEntry ? (
+          <Empty title="此文件格式暂不支持在线预览">
+            <p>
+              文件{" "}
+              <code className="rounded-sm bg-muted px-1.5 py-0.5 font-mono text-xs">
+                {selectedDocEntry.relPath}
+              </code>
+              {docObj ? `（${docObj.bytes.toLocaleString()} B）` : ""}
+              暂不支持在 OpenFolio 工作台内直接渲染。
+            </p>
+          </Empty>
         ) : (
           <ReadingDocument value={value} error={error} loading={loading} />
         )}
@@ -578,8 +731,9 @@ function TrailOverview({
   onOpenEmbed: (prUrl: string) => void;
   onOpenAssets: () => void;
 }) {
-  const { data, readUrl } = useWorkspace();
+  const { data, readUrl, openPrototype } = useWorkspace();
   if (!data) return null;
+  const linkedPrototypes = data.prototypes?.trailPrototypes[trail.key] ?? [];
 
   return (
     <div className="flex flex-col gap-6">
@@ -686,6 +840,56 @@ function TrailOverview({
           readUrl={readUrl}
           snapshotId={data.id}
         />
+      )}
+
+      {linkedPrototypes.length > 0 && (
+        <section className="flex flex-col gap-2 border-t-[0.5px] border-border pt-4">
+          <h2 className="type-section m-0 flex items-center gap-2 text-foreground">
+            <Layers
+              size={16}
+              className="text-muted-foreground"
+              aria-hidden="true"
+            />
+            关联原型（{linkedPrototypes.length}）
+          </h2>
+          <div className="flex flex-col">
+            {linkedPrototypes.map((proto) => (
+              <RelationRowButton
+                key={proto.id}
+                onClick={() => openPrototype(proto.id)}
+              >
+                <span className="flex min-w-0 items-center gap-2">
+                  {proto.type === "html" ? (
+                    <Globe
+                      size={14}
+                      className="shrink-0 text-muted-foreground"
+                      aria-hidden="true"
+                    />
+                  ) : (
+                    <ImageIcon
+                      size={14}
+                      className="shrink-0 text-muted-foreground"
+                      aria-hidden="true"
+                    />
+                  )}
+                  <span className="truncate font-medium text-foreground">
+                    {proto.title}
+                  </span>
+                </span>
+                <span className="flex shrink-0 items-center gap-1.5">
+                  <Badge variant="secondary">
+                    {proto.type === "html" ? "HTML" : "图片"}
+                  </Badge>
+                  <ArrowUpRight
+                    size={14}
+                    className="text-muted-foreground"
+                    aria-hidden="true"
+                  />
+                </span>
+              </RelationRowButton>
+            ))}
+          </div>
+        </section>
       )}
     </div>
   );
