@@ -13,7 +13,7 @@
    - 达成归档里程碑且其下无活跃或待合入 Change / Spike（若有专属分支还需批次 PR 均已合入）后，归档至 `archive/topics/`（若有专属分支再经用户确认清理）。
 2. **`Change`**（正式交付单元）
    - **取消规模档位枚举**（无 `small/medium/large/xlarge` 机选状态分支）。仅当整体方向已定、细节难以一次讨论清楚且明确部分可先行推进时，才拆分为**不限层级**的父子 Change（仅防成环；细节已明时不因代码体量大而拆分）；父 Change 只管整体需求、架构与拆分，子 Change 各自独立讨论、验收并逐层合入父分支。
-   - **统一 4 阶段**：`discuss`（需求澄清收敛后、进入技术方案与 Plan 前输出一屏决策摘要并经用户确认，长讨论中途同样输出一屏决策摘要收束；技术方案与 Plan 确定后再输出一次技术方案摘要，无阻断时直接 `handoff` 推进）→ `execute` ↔ `accept` → `archive`。
+   - **统一 4 阶段 + 轻量 `substage`**：`discuss`（出现明显迭代意图即先建 Change 写 `requirement.md` 梗概发布；需求澄清收敛后、进入技术方案与 Plan 前输出一屏决策摘要并经用户确认，长讨论中途同样输出一屏决策摘要收束；技术方案与 Plan 确定后再输出一次技术方案摘要，无阻断时直接 `handoff` 推进）→ `execute` ↔ `accept` → `archive`。活跃 Change 可按需设置可选 `substage: "agent"`（展示为 `Agent 主理中`，仅在进入高强度自主推进任务前设置，跨阶段未显式指定或归档/取消时自动清除，禁日常对话锁式占用）。
    - **归档与合入分离（4 态 `status`）**：`active`（推进中）→ `archived`（已归档待合入）→ `merged`（PR 已合入交付）或 `cancelled`。验收后**先归档再合入 PR**（归档先发布文档仓再自动将 PR 转为非草稿，触发代码仓 `ready_for_review` CI）；后续由 `cli status` 检查 `archived` 项的 PR 状态，确认合入后带锁同步定向更新为 `merged` 并推送。归档后 PR Review 不改行为的小修推代码后由 PR 平台 Review 审批把关；实质改行为则通过 `change stage` 解归档回流 `execute`/`discuss`（先把 PR 转回草稿锁死合入，再移回 `changes/`）。父项进 `accept`、`dependsOn` 归档门禁均以 `merged`（平台 PR 已合入）为交付判据；`dependsOn` 不阻塞并行开发与部分验收，仅在 `archive` 时强校验，并在创建/更新时对「父等待子 + 前置依赖」统一等待图做防环校验。
 3. **`Spike`**（有界探索与原型验证）
    - 是否切入由用户自主决定；当出现**画原型/看 UI 效果**或**验证某链路需大范围试改代码**时，Agent 主动询问是否先切出探索工作区（`spike/<id>`）。不设并发硬上限。
@@ -74,7 +74,7 @@ archive/                       # YYYY-MM-DD 统一使用北京时间（UTC+8）�
 完整 JSON 示例与字段说明见 [config-demos.md](./config-demos.md)。关键设计原则：
 - `workflow.json`：`openfolioUrl` 与 `specsPath` 为必填项，可选 `maxTrailSizeMb`（`(0, 500]`，默认 `20` MB，单 Trail 发布体积上限）与可选 `mediaStorage`（对象存储配置，通用层仅约束非空 `provider`，其余字段交由具体存储实现校验；内置 `r2` 支持 `bucket`、`publicBaseUrl` 与可选 `prefix`/`endpoint`，主工作区 `.env` 仅需 `R2_ACCOUNT_ID`/`R2_ACCESS_KEY_ID`/`R2_SECRET_ACCESS_KEY` 3 项，Web 端 `workflowV2Schema` 透传放行）；独立文档仓固定检出到 `.spectrail/docs`（仅支持独立文档仓模式）。
 - `prototypes.json`（文档仓根目录可选）：统一递归 `nodes` 树（深度 ≤ 16、总数 ≤ 500、全树 `id` 唯一），节点严格互斥为分组（`children`）或叶子（`type: "image" | "html"`、`source: { kind: "change" | "spike", id } | { kind: "url" }`、`viewports: { pc?, ipad?, mobile? }` 至少一项；每个视口值为单字符串或 `{ light, dark }` 成对双链接）；非外链路径须指向 Trail 内具体普通文件（禁目录、禁符号链接、禁 `..`，允许附带 `?query`/`#hash` 后缀，存在性校验仅检查剥离后缀后的真实文件），外链禁止嵌入凭据（长度 ≤ 2048）。
-- `change.json` 仅保留标识、层级/依赖/关联 Spike 关系、分支、阶段、4 态 `status`（`active` / `archived` / `merged` / `cancelled`）、`pr` URL 及可选 `previousPrs`/`types`/`urgency`/`cancelReason`；不存 `archive` 嵌套对象（无需 `codeCommit`/`path`）、时间戳、`tasks`、`specs`、`review`/`acceptance`。
+- `change.json` 仅保留标识、层级/依赖/关联 Spike 关系、分支、阶段、可选 `substage`（仅 `active` 时允许 `"agent"`，无值省略）、4 态 `status`（`active` / `archived` / `merged` / `cancelled`）、`pr` URL 及可选 `previousPrs`/`types`/`urgency`/`cancelReason`；不存 `archive` 嵌套对象（无需 `codeCommit`/`path`）、时间戳、`tasks`、`specs`、`review`/`acceptance`。
 - `topic.json`：`branch` 可选（默认省略，沿用 `integrationBranch`；启用 `--branch` 时为 `topic/<id>`），`prs` 仅在启用独立分支时存批次 PR URL 字符串数组，不存时间戳。
 - `spike.json`：仅记录标题、可选 `topic`/`change` 关联、分支、状态与顶层 `summary`（`active` 时省略，`settled` / `dropped` 时必填），不预设 `goal` / `exitCriteria` 与时间戳。
 
@@ -96,7 +96,7 @@ archive/                       # YYYY-MM-DD 统一使用北京时间（UTC+8）�
 ### B. 确定性状态、Git/PR 与门禁（默认紧凑中文纯文本，支持 `--json`）
 
 - `topic`：`create`, `update`, `register-pr`, `archive`, `cancel`
-- `change`：`create`, `update`, `handoff`, `stage`, `register-pr`, `archive`, `cancel`
+- `change`：`create`, `update`, `rename`（仅允许业务分支无 PR/worktree/独有提交且未被其他 Change/Spike/原型引用时原子迁移 Trail、更新活跃父 `children` 并 CAS 切换远端空分支）, `handoff`, `stage`（支持 `--to` 与 `--substage agent|none`，跨阶段自动清除；涉及 `substage` 设置或清除时自动定向提交推送 `change.json`）, `register-pr`, `archive`, `cancel`（`--mode delete` 在业务分支无变更时自动原子发布删除并 CAS 清理空分支）
 - `spike`：`start`, `update`, `archive`
 - `doc`：`publish`（带锁同步、多 `--scope` 含 `prototypes` 显式校验提交并推送；校验 `prototypes.json` Schema/文件存在性与单 Trail `maxTrailSizeMb` 体积上限，未发布 `prototypes.json` 时按 `HEAD:prototypes.json` 仅校验本次触及 Trail 防死链；按 `HEAD` 与工作区原始引用签名差异建立 `prototypes` 关联脏边；配置了 `mediaStorage` 且未传 `--allow-media` 时，在提交前检查待提交改动与未推送提交中的二进制图片/视频/音频文件，通过 `HEAD` blob SHA-1 比对自动豁免 `spike/topic archive`、`cancel --mode keep` 等纯目录移动，放行 `.svg`/`.html` 与删除操作，拦截时引导 `cli media upload ... --rm` 并在凭据缺失时强制要求 Agent 先向用户确认；遇非快进拒推时自动 `fetch + rebase` 最多重试 3 次并重跑校验；`change archive`/解归档同次事务同步改写 `source.id`，`spike archive`/`change cancel --mode keep` 本地同步改写，`change cancel --mode delete` 离线按 `relDir` 阻断仍被引用的 Change）
 - `media`：`upload`, `update`, `list`, `info`（对象存储媒体素材管理；自动从主工作区按 `process.env > .env.local > .env` 加载凭据，任意 worktree 无需重复复制 `.env`；按 `<repoPrefix>/<kind-plural>/<YYYY-MM-DD>-<id>/<trail内路径>` 隔离存储，活跃 Trail 由 `HEAD` 存在性校验 + 文档仓创建提交推导北京时间日期防止复用 ID 撞旧归档；`upload` 默认 `If-None-Match: "*"` 防覆盖、`update` 显式覆盖 upsert，均在公开链接回读校验通过后才按 `--rm` 删除本地源文件；缺凭据时报错并要求 Agent 先向用户确认）

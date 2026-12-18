@@ -457,3 +457,25 @@ test("plugin respects user config cliPriority over default upstream CLI path", a
   assert.equal(res.syncIssue, null);
   assert.equal(readFileSync(join(root, "used-cli"), "utf8"), "internal");
 });
+
+test("plugin formats active Change substage='agent' as Agent 主理中 across card, pill, and attach context", async (t) => {
+  const root = fixture("agent-substage");
+  write(join(root, ".spectrail/docs/changes/auth/change.json"), {
+    schemaVersion: 2,
+    id: "auth",
+    title: "Auth",
+    branch: "change/auth",
+    stage: "discuss",
+    substage: "agent",
+    status: "active",
+  });
+  const client = await connect(t, root, codex);
+  const res = (await client.callTool({ name: "sync_trails", arguments: {} })).structuredContent;
+  const authItem = res.items.find((i) => i.kind === "change" && i.id === "auth");
+  assert.ok(authItem);
+  assert.equal(authItem.substage, "agent");
+  assert.equal(authItem.stageLabel, "讨论中 · Agent 主理中");
+  assert.ok(authItem.pillLabel.includes("讨论中 · Agent 主理中"), authItem.pillLabel);
+  assert.ok(authItem.attachContextText.includes("讨论中 · Agent 主理中"), authItem.attachContextText);
+  assert.ok(authItem.inspectPrompt.includes("讨论中 · Agent 主理中"), authItem.inspectPrompt);
+});

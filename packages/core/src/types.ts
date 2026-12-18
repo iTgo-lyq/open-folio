@@ -1,6 +1,7 @@
 export type Urgency = "urgent" | "high" | "normal" | "low";
 export type TopicStatus = "active" | "archived" | "cancelled";
 export type ChangeStage = "discuss" | "execute" | "accept" | "archive";
+export type ChangeSubstage = "agent";
 export type ChangeStatus = "active" | "archived" | "merged" | "cancelled";
 export type SpikeStatus = "active" | "settled" | "dropped";
 
@@ -84,6 +85,7 @@ export interface ChangeState {
   dependsOn?: string[];
   branch: string;
   stage: ChangeStage;
+  substage?: ChangeSubstage;
   status: ChangeStatus;
   pr?: string;
   previousPrs?: string[];

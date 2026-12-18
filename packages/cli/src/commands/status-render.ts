@@ -130,7 +130,8 @@ export function renderActiveTree(store: LoadedStore): string[] {
   const activeTopicIds = new Set(store.activeTopics.map((t) => t.id));
 
   const renderChangeSubtree = (ch: StoredRecord<ChangeState>, indent: string) => {
-    lines.push(`${indent}- Change \`${ch.id}\`（${ch.state.stage}）`);
+    const subTag = ch.state.substage === "agent" ? " · Agent 主理中" : "";
+    lines.push(`${indent}- Change \`${ch.id}\`（${ch.state.stage}${subTag}）`);
     const children = store.activeChanges.filter((c) => c.state.parent === ch.id);
     for (const child of children) {
       renderChangeSubtree(child, `${indent}  `);
@@ -188,6 +189,7 @@ function buildFocusView(
     const ch = focusRecord.state as ChangeState;
     const targetBranch = resolveChangeTargetBranch(ch, store, workflow);
     const parts = [`阶段：\`${ch.stage}\``];
+    if (ch.substage === "agent") parts.push("子状态：`Agent 主理中`");
     if (ch.status !== "active") parts.push(`状态：\`${ch.status}\``);
     if (ch.topic) parts.push(`Topic：\`${ch.topic}\``);
     if (ch.parent) parts.push(`父 Change：\`${ch.parent}\``);
@@ -202,6 +204,7 @@ function buildFocusView(
         kind: "change",
         id: ch.id,
         stage: ch.stage,
+        substage: ch.substage ?? null,
         status: ch.status,
         topic: ch.topic ?? null,
         parent: ch.parent ?? null,
@@ -466,6 +469,7 @@ export function renderStatusOutput(input: StatusRenderInput): CommandOutput {
       changes: store.activeChanges.map((c) => ({
         id: c.id,
         stage: c.state.stage,
+        substage: c.state.substage ?? null,
         topic: c.state.topic ?? null,
         parent: c.state.parent ?? null,
       })),

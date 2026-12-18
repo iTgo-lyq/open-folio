@@ -36,10 +36,11 @@ description: 研发工作流，管控 Topic (长期项目)、Change（讨论 -> 
 讨论（需求 / 技术方案 / Plan） -> 执行 <-> 验收 -> 归档
 ```
 
-1. **讨论（`discuss`）**：不预设提问上限，先查清可验证事实再问实质取舍（必要时派生 `Spike`）。
+1. **讨论（`discuss`）**：出现明显迭代意图即先 `cli change create`、在 `requirement.md` 写梗概并发布，不必等细节澄清；方向偏移时及时 `update` / `rename` / `cancel`。不预设提问上限，先查清可验证事实再问实质取舍（必要时派生 `Spike`）。
 2. **执行（`execute`）**：在独立 worktree（`change/<id>`）按 Plan 推进并保持提交可运行；形成可比较提交后尽早建 Draft PR 并**立即登记 PR 链接到文档仓**。
 3. **验收（`accept`）**：开发完成、提请人工验收前须先完成自我检查（可并发派发独立 subagent 推进），主动结合环境与业务仓库已有的配套 Skill（如验收、各领域 Code Review、真实环境/E2E Skill 等），将结论与证据统一归口到验收入口文档后再交人验收（用户可显式免除）。发现问题或被打回时回到 `execute` / `discuss`，按需追加 Plan、调整文档并对受影响项复验。
 4. **归档（`archive`）**：验收与 Specs 同步通过后**先归档再合入 PR**（移入 `archive/changes/`、发布文档仓并将 PR 自动转为非草稿；合入后由 `cli status` 自动更新为 `merged` 并提示清理 worktree/分支）。
+- **`substage`**：仅在进入高强度自主推进（方案设计自审、成段开发、独立评审与黑盒自测）前用 `cli change stage --substage agent` 标记，交还人工时 `--substage none` 清除（自动推送，跨阶段自动清）；日常对话勿频繁切换。
 
 ## Trail 资料约定
 
@@ -85,7 +86,7 @@ Change 归档、更新代码仓 Specs（`<specsPath>/`）或处理归档后 PR �
 
 状态与 Git/PR:
   topic    create | update | register-pr | archive | cancel
-  change   create | update | handoff | stage | register-pr | archive | cancel
+  change   create | update | rename | handoff | stage | register-pr | archive | cancel
   spike    start | update | archive
   doc      publish
   media    upload | update | list | info

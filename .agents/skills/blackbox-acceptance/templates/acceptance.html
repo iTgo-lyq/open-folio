@@ -552,9 +552,10 @@ $ pnpm migrate:up
 
     卡片：<article class="card"><header><h3>标题</h3><p>说明</p></header>正文<footer class="hstack">按钮</footer></article>
 
-    提示：<div role="alert" data-variant="success|warning|danger">…</div>，不带 data-variant 为中性提示。
+    提示：<div role="alert" data-variant="success|warning|danger"><p>…</p></div>，不带 data-variant 为中性提示。
+      注意：Oat 的 [role="alert"] 默认为横向 flex，内含 strong/code/a 等内联混排时务必包在单个 <p> 内（多段则加 class="vstack"），切勿裸放多个内联节点以免被拆成多列。
       alert 内的链接会继承提示色，其中的按钮请用 outline 样式，避免实心按钮文字看不清。
-      例：全部通过时可用 <div role="alert" data-variant="success"><strong>验收通过</strong> 8 条验收标准全部实测通过。</div>
+      例：全部通过时可用 <div role="alert" data-variant="success"><p><strong>验收通过</strong> 8 条验收标准全部实测通过。</p></div>
 
     徽章：<span class="badge">默认</span>  data-variant="secondary|success|warning|danger"  class="badge outline"
       可放在链接上：<a class="badge outline" href="#ac-1">AC-1</a>

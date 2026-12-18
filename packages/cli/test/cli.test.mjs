@@ -215,10 +215,10 @@ test("help hides hook/ci and version matches root package.json", () => {
     assert.equal(ver.status, 0);
     assert.equal(ver.stdout.trim(), rootPkg.version);
 
-    // Verify ALL 41 `--help` blocks in docs/project/specs/spec-trail/cli-help.zh.md match bundled cli.mjs byte-for-byte!
+    // Verify ALL 42 `--help` blocks in docs/project/specs/spec-trail/cli-help.zh.md match bundled cli.mjs byte-for-byte!
     const helpDoc = readFileSync(join(ROOT, "docs/project/specs/spec-trail/cli-help.zh.md"), "utf8");
     const blocks = [...helpDoc.matchAll(/```text\n\$ cli ([^\n]+)\n\n([\s\S]*?)\n```/g)];
-    assert.equal(blocks.length, 41);
+    assert.equal(blocks.length, 42);
     for (const [, cmd, expected] of blocks) {
       const res = f.cli(cmd.split(/\s+/));
       assert.equal(res.status, 0, `cli ${cmd} failed`);
@@ -1612,6 +1612,239 @@ test("cli share link and default share hints in create/status work offline and d
       stJson.focus.share.webUrl,
       "https://folio.example.com/share?repository=https%3A%2F%2Fgithub.com%2Forg%2Fmy-app&kind=topic&trail=share-topic&integrationBranch=develop",
     );
+  } finally {
+    f.cleanup();
+  }
+});
+
+test("change substage lifecycle: set, clear, auto-clear on stage/archive/cancel, and status output", () => {
+  const f = createFixture();
+  try {
+    f.writeWorkflow();
+    assert.equal(f.cli(["init", "--json"]).status, 0);
+
+    assert.equal(f.cli(["change", "create", "--id", "agent-flow", "--title", "Agent Flow"]).status, 0);
+    writeFileSync(join(f.codeRepo, ".spectrail/docs/changes/agent-flow/requirement.md"), "# Req\n", "utf8");
+
+    // Toggle substage on in discuss -> auto-publishes ONLY change.json without committing untracked requirement.md
+    const setRes = f.cli(["change", "stage", "--id", "agent-flow", "--substage", "agent", "--json"]);
+    assert.equal(setRes.status, 0, setRes.stderr || setRes.stdout);
+    const setJson = JSON.parse(setRes.stdout);
+    assert.equal(setJson.changed, true);
+    assert.equal(setJson.published, true);
+    assert.equal(setJson.substage, "agent");
+    assert.equal(setJson.change.substage, "agent");
+    const docStatusAfterSet = git(join(f.codeRepo, ".spectrail/docs"), ["status", "--porcelain"]);
+    assert.ok(docStatusAfterSet.includes("changes/agent-flow/requirement.md"), docStatusAfterSet);
+    assert.ok(!docStatusAfterSet.includes("changes/agent-flow/change.json"), docStatusAfterSet);
+
+    // Idempotent repeat
+    const noopRes = f.cli(["change", "stage", "--id", "agent-flow", "--substage", "agent", "--json"]);
+    assert.equal(noopRes.status, 0);
+    assert.equal(JSON.parse(noopRes.stdout).changed, false);
+
+    // Status reflects Agent 主理中 in both text and JSON
+    const stText = f.cli(["status", "agent-flow"]);
+    assert.equal(stText.status, 0);
+    assert.ok(stText.stdout.includes("discuss · Agent 主理中"), stText.stdout);
+    assert.ok(stText.stdout.includes("子状态：`Agent 主理中`"), stText.stdout);
+    const stJson = JSON.parse(f.cli(["status", "agent-flow", "--json"]).stdout);
+    assert.equal(stJson.focus.substage, "agent");
+    assert.equal(stJson.active.changes.find((c) => c.id === "agent-flow").substage, "agent");
+
+    // Publish, handoff, then transition to execute WITHOUT --substage -> auto-clears substage
+    assert.equal(f.cli(["doc", "publish", "--scope", "change/agent-flow", "-m", "publish"]).status, 0);
+    const handoff = JSON.parse(f.cli(["change", "handoff", "--id", "agent-flow", "--json"]).stdout);
+    const wtDir = resolve(f.codeRepo, handoff.worktree);
+
+    const execRes = f.cli(["change", "stage", "--to", "execute", "--json"], { cwd: wtDir });
+    assert.equal(execRes.status, 0, execRes.stderr || execRes.stdout);
+    const execJson = JSON.parse(execRes.stdout);
+    assert.equal(execJson.substage, null);
+    assert.equal(execJson.published, true);
+    assert.equal(execJson.change.substage, undefined);
+
+    // Transition to accept WITH --substage agent, then clear with --substage none (both auto-push)
+    const accAgent = f.cli(["change", "stage", "--to", "accept", "--substage", "agent", "--json"], { cwd: wtDir });
+    assert.equal(accAgent.status, 0, accAgent.stderr || accAgent.stdout);
+    assert.equal(JSON.parse(accAgent.stdout).change.substage, "agent");
+    assert.equal(JSON.parse(accAgent.stdout).published, true);
+
+    const cleared = f.cli(["change", "stage", "--substage", "none", "--json"], { cwd: wtDir });
+    assert.equal(cleared.status, 0, cleared.stderr || cleared.stdout);
+    assert.equal(JSON.parse(cleared.stdout).change.substage, undefined);
+    assert.equal(JSON.parse(cleared.stdout).published, true);
+
+    // Re-set agent before archive -> archive MUST strip substage so archive JSON stays schema-valid
+    assert.equal(f.cli(["change", "stage", "--substage", "agent", "--json"], { cwd: wtDir }).status, 0);
+    const pr = "https://github.com/org/repo/pull/201";
+    f.setPr(pr, "OPEN", true);
+    assert.equal(f.cli(["change", "register-pr", "--url", pr], { cwd: wtDir }).status, 0);
+    assert.equal(f.cli(["doc", "publish", "--scope", "change/agent-flow", "-m", "ready"], { cwd: wtDir }).status, 0);
+    writeFileSync(join(wtDir, "feature.txt"), "ok\n", "utf8");
+    git(wtDir, ["add", "feature.txt"]);
+    git(wtDir, ["commit", "-m", "feat"]);
+    git(wtDir, ["push", "-u", "origin", "change/agent-flow"]);
+
+    const archRes = f.cli(["change", "archive", "--json"], { cwd: wtDir });
+    assert.equal(archRes.status, 0, archRes.stderr || archRes.stdout);
+    assert.equal(JSON.parse(archRes.stdout).change.substage, undefined);
+
+    // Setting substage alone on archived Change fails with GATE_FAILED; nonexistent fails with NOT_FOUND
+    const archSubErr = f.cli(["change", "stage", "--id", "agent-flow", "--substage", "agent", "--json"], { cwd: wtDir });
+    assert.equal(archSubErr.status, 1);
+    assert.equal(JSON.parse(archSubErr.stdout).error.code, "GATE_FAILED");
+
+    const missingSubErr = f.cli(["change", "stage", "--id", "no-such-change", "--substage", "agent", "--json"]);
+    assert.equal(missingSubErr.status, 1);
+    assert.equal(JSON.parse(missingSubErr.stdout).error.code, "NOT_FOUND");
+
+    // Cancel --mode keep strips substage so archived cancelled change.json remains schema-valid
+    assert.equal(f.cli(["change", "create", "--id", "cancel-sub", "--title", "Cancel Sub"]).status, 0);
+    assert.equal(f.cli(["change", "stage", "--id", "cancel-sub", "--substage", "agent"]).status, 0);
+    const keepRes = f.cli(["change", "cancel", "--id", "cancel-sub", "--mode", "keep", "--reason", "dropped", "--json"]);
+    assert.equal(keepRes.status, 0, keepRes.stderr || keepRes.stdout);
+    const keepJson = JSON.parse(keepRes.stdout);
+    assert.equal(keepJson.change.substage, undefined);
+    assert.equal(f.cli(["doc", "publish", "--scope", "change/cancel-sub", "-m", "cancel sub"]).status, 0);
+  } finally {
+    f.cleanup();
+  }
+});
+
+test("change rename and untouched cancel --mode delete handle parent children, branch cleanup, and all safety gates", () => {
+  const f = createFixture();
+  try {
+    f.writeWorkflow();
+    assert.equal(f.cli(["init", "--json"]).status, 0);
+
+    // 1. Published standalone Change rename -> migrates Trail, updates remote branch, cleans old branch
+    assert.equal(f.cli(["change", "create", "--id", "draft-old", "--title", "Old Title"]).status, 0);
+    writeFileSync(join(f.codeRepo, ".spectrail/docs/changes/draft-old/requirement.md"), "# Initial Outline\n", "utf8");
+    assert.equal(f.cli(["doc", "publish", "--scope", "change/draft-old", "-m", "outline"]).status, 0);
+
+    const renameOk = f.cli(["change", "rename", "--id", "draft-old", "--to", "draft-new", "--title", "New Title", "--json"]);
+    assert.equal(renameOk.status, 0, renameOk.stderr || renameOk.stdout);
+    const renameJson = JSON.parse(renameOk.stdout);
+    assert.equal(renameJson.newId, "draft-new");
+    assert.equal(renameJson.change.branch, "change/draft-new");
+    assert.equal(renameJson.change.title, "New Title");
+    assert.ok(!existsSync(join(f.codeRepo, ".spectrail/docs/changes/draft-old")));
+    assert.ok(existsSync(join(f.codeRepo, ".spectrail/docs/changes/draft-new/requirement.md")));
+    assert.equal(git(f.codeRepo, ["ls-remote", "--heads", "origin", "refs/heads/change/draft-old"]), "");
+    assert.ok(git(f.codeRepo, ["ls-remote", "--heads", "origin", "refs/heads/change/draft-new"]).length > 0);
+    assert.equal(git(join(f.codeRepo, ".spectrail/docs"), ["status", "--porcelain"]), "");
+
+    // 2. Immediate rename & delete of a brand-new unpublished child Change (parent dirty ONLY from child add)
+    assert.equal(f.cli(["change", "create", "--id", "parent-p", "--title", "Parent"]).status, 0);
+    assert.equal(f.cli(["doc", "publish", "--scope", "change/parent-p", "-m", "parent"]).status, 0);
+    assert.equal(f.cli(["change", "create", "--id", "child-a", "--title", "Child A", "--parent", "parent-p"]).status, 0);
+
+    // Parent has uncommitted children add; immediate rename must succeed without deadlocking
+    const childRename = f.cli(["change", "rename", "--id", "child-a", "--to", "child-b", "--json"]);
+    assert.equal(childRename.status, 0, childRename.stderr || childRename.stdout);
+    assert.equal(JSON.parse(childRename.stdout).parentUpdated, "parent-p");
+    const parentAfterRename = JSON.parse(
+      readFileSync(join(f.codeRepo, ".spectrail/docs/changes/parent-p/change.json"), "utf8"),
+    );
+    assert.deepEqual(parentAfterRename.children, ["child-b"]);
+    assert.equal(git(f.codeRepo, ["ls-remote", "--heads", "origin", "refs/heads/change/child-a"]), "");
+    assert.ok(git(f.codeRepo, ["ls-remote", "--heads", "origin", "refs/heads/change/child-b"]).length > 0);
+
+    // 3. Untouched published Change cancel --mode delete -> deletes Trail, updates parent, publishes, & deletes remote branch
+    const delChild = f.cli(["change", "cancel", "--id", "child-b", "--mode", "delete", "--json"]);
+    assert.equal(delChild.status, 0, delChild.stderr || delChild.stdout);
+    const delChildJson = JSON.parse(delChild.stdout);
+    assert.equal(delChildJson.branchDeleted, true);
+    assert.equal(delChildJson.published, true);
+    assert.ok(!existsSync(join(f.codeRepo, ".spectrail/docs/changes/child-b")));
+    assert.equal(git(f.codeRepo, ["ls-remote", "--heads", "origin", "refs/heads/change/child-b"]), "");
+    const parentAfterDel = JSON.parse(
+      readFileSync(join(f.codeRepo, ".spectrail/docs/changes/parent-p/change.json"), "utf8"),
+    );
+    assert.equal(parentAfterDel.children, undefined);
+
+    // 4. Brand-new unpublished local draft cancel --mode delete -> cleans local Trail & remote branch without unnecessary push
+    assert.equal(f.cli(["change", "create", "--id", "ephemeral-draft", "--title", "Ephemeral", "--parent", "parent-p"]).status, 0);
+    const delEphemeral = f.cli(["change", "cancel", "--id", "ephemeral-draft", "--mode", "delete", "--json"]);
+    assert.equal(delEphemeral.status, 0, delEphemeral.stderr || delEphemeral.stdout);
+    const delEphJson = JSON.parse(delEphemeral.stdout);
+    assert.equal(delEphJson.branchDeleted, true);
+    assert.equal(delEphJson.published, false);
+    assert.ok(!existsSync(join(f.codeRepo, ".spectrail/docs/changes/ephemeral-draft")));
+    assert.equal(git(f.codeRepo, ["ls-remote", "--heads", "origin", "refs/heads/change/ephemeral-draft"]), "");
+    assert.equal(git(join(f.codeRepo, ".spectrail/docs"), ["status", "--porcelain"]), "");
+
+    // 5. Rename safety gates: blocked when referenced by dependsOn, Spike, worktree, or unique commits
+    assert.equal(f.cli(["change", "create", "--id", "dep-holder", "--title", "Dep", "--depends-on", "draft-new"]).status, 0);
+    assert.equal(f.cli(["doc", "publish", "--scope", "change/dep-holder", "-m", "dep"]).status, 0);
+    const refBlocked = f.cli(["change", "rename", "--id", "draft-new", "--to", "draft-renamed", "--json"]);
+    assert.equal(refBlocked.status, 1);
+    assert.equal(JSON.parse(refBlocked.stdout).error.code, "GATE_FAILED");
+    assert.equal(git(f.codeRepo, ["ls-remote", "--heads", "origin", "refs/heads/change/draft-renamed"]), "");
+
+    // Clear dependency, then handoff (creates worktree) -> rename blocked & cancel --mode delete must NOT delete branch
+    assert.equal(f.cli(["change", "update", "--id", "dep-holder", "--depends-on", ""]).status, 0);
+    assert.equal(f.cli(["doc", "publish", "--scope", "change/dep-holder", "-m", "clear dep"]).status, 0);
+    const ho = JSON.parse(f.cli(["change", "handoff", "--id", "draft-new", "--json"]).stdout);
+    const wtDir = resolve(f.codeRepo, ho.worktree);
+
+    const wtBlocked = f.cli(["change", "rename", "--id", "draft-new", "--to", "draft-renamed", "--json"]);
+    assert.equal(wtBlocked.status, 1);
+    assert.match(JSON.parse(wtBlocked.stdout).error.message, /工作区/);
+
+    // Commit code on branch -> cancel --mode delete keeps Path B (does NOT auto-delete branch)
+    writeFileSync(join(wtDir, "work.txt"), "dirty\n", "utf8");
+    git(wtDir, ["add", "work.txt"]);
+    git(wtDir, ["commit", "-m", "wip"]);
+    git(wtDir, ["push", "-u", "origin", "change/draft-new"]);
+
+    const delTouched = f.cli(["change", "cancel", "--id", "draft-new", "--mode", "delete", "--json"]);
+    assert.equal(delTouched.status, 0, delTouched.stderr || delTouched.stdout);
+    assert.equal(JSON.parse(delTouched.stdout).branchDeleted, false);
+    assert.ok(git(f.codeRepo, ["ls-remote", "--heads", "origin", "refs/heads/change/draft-new"]).length > 0);
+    assert.equal(f.cli(["doc", "publish", "--scope", "change/draft-new", "-m", "drop draft-new"]).status, 0);
+
+    // 6. Clean-parent hub isolation (CR-001): sibling dirty doc does NOT block child rename or delete
+    assert.equal(f.cli(["change", "create", "--id", "sib-a", "--title", "Sib A", "--parent", "parent-p"]).status, 0);
+    assert.equal(f.cli(["change", "create", "--id", "sib-b", "--title", "Sib B", "--parent", "parent-p"]).status, 0);
+    assert.equal(
+      f.cli(["doc", "publish", "--scope", "change/parent-p,change/sib-a,change/sib-b", "-m", "siblings"]).status,
+      0,
+    );
+    writeFileSync(join(f.codeRepo, ".spectrail/docs/changes/sib-b/requirement.md"), "# Uncommitted sibling\n", "utf8");
+
+    const sibRename = f.cli(["change", "rename", "--id", "sib-a", "--to", "sib-a2", "--json"]);
+    assert.equal(sibRename.status, 0, sibRename.stderr || sibRename.stdout);
+    assert.ok(existsSync(join(f.codeRepo, ".spectrail/docs/changes/sib-b/requirement.md")));
+
+    const sibDel = f.cli(["change", "cancel", "--id", "sib-a2", "--mode", "delete", "--json"]);
+    assert.equal(sibDel.status, 0, sibDel.stderr || sibDel.stdout);
+    assert.equal(JSON.parse(sibDel.stdout).branchDeleted, true);
+    assert.equal(JSON.parse(sibDel.stdout).published, true);
+    assert.ok(existsSync(join(f.codeRepo, ".spectrail/docs/changes/sib-b/requirement.md")));
+
+    // 7. Purely local unpublished child under unpublished / multi-child parent can be deleted cleanly (CR-003)
+    assert.equal(f.cli(["change", "create", "--id", "unpub-p", "--title", "Unpub Parent"]).status, 0);
+    assert.equal(f.cli(["change", "create", "--id", "unpub-c1", "--title", "C1", "--parent", "unpub-p"]).status, 0);
+    assert.equal(f.cli(["change", "create", "--id", "unpub-c2", "--title", "C2", "--parent", "unpub-p"]).status, 0);
+    const delUnpubC1 = f.cli(["change", "cancel", "--id", "unpub-c1", "--mode", "delete", "--json"]);
+    assert.equal(delUnpubC1.status, 0, delUnpubC1.stderr || delUnpubC1.stdout);
+    assert.equal(JSON.parse(delUnpubC1.stdout).branchDeleted, true);
+    assert.equal(JSON.parse(delUnpubC1.stdout).published, false);
+    assert.equal(git(f.codeRepo, ["ls-remote", "--heads", "origin", "refs/heads/change/unpub-c1"]), "");
+    const unpubParentJson = JSON.parse(
+      readFileSync(join(f.codeRepo, ".spectrail/docs/changes/unpub-p/change.json"), "utf8"),
+    );
+    assert.deepEqual(unpubParentJson.children, ["unpub-c2"]);
+
+    // 8. cancel --mode delete falls back safely to Path B when upstream target branch is absent (CR-002)
+    git(f.codeRepo, ["push", "--no-verify", "origin", ":refs/heads/change/unpub-p"]);
+    const delMissingTarget = f.cli(["change", "cancel", "--id", "unpub-c2", "--mode", "delete", "--json"]);
+    assert.equal(delMissingTarget.status, 0, delMissingTarget.stderr || delMissingTarget.stdout);
+    assert.equal(JSON.parse(delMissingTarget.stdout).branchDeleted, false);
+    assert.ok(!existsSync(join(f.codeRepo, ".spectrail/docs/changes/unpub-c2")));
+    assert.ok(git(f.codeRepo, ["ls-remote", "--heads", "origin", "refs/heads/change/unpub-c2"]).length > 0);
   } finally {
     f.cleanup();
   }

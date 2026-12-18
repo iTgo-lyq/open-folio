@@ -31,6 +31,7 @@ export interface TrailItem {
   title: string;
   status: string;
   stage?: string;
+  substage?: "agent";
   stageLabel: string;
   branch?: string;
   pr?: string;
@@ -196,6 +197,10 @@ function buildItem(
   const title = typeof meta.title === "string" && meta.title.trim() ? meta.title.trim() : id;
   const status = typeof meta.status === "string" ? meta.status : "active";
   const stage = typeof meta.stage === "string" ? meta.stage : undefined;
+  const substage =
+    kind === "change" && group === "active" && status === "active" && meta.substage === "agent"
+      ? "agent"
+      : undefined;
   const branch = typeof meta.branch === "string" ? meta.branch : undefined;
   const pr = typeof meta.pr === "string" ? meta.pr : undefined;
   const topic = typeof meta.topic === "string" ? meta.topic : undefined;
@@ -203,8 +208,15 @@ function buildItem(
   const milestone = typeof meta.milestone === "string" ? meta.milestone : undefined;
 
   const kindTitle = kind === "topic" ? "Topic" : kind === "change" ? "Change" : "Spike";
+  const baseStageLabel = formatStageZh(stage);
   const stageLabel =
-    group === "pending_merge" ? "待合入" : kind === "change" ? formatStageZh(stage) : "进行中";
+    group === "pending_merge"
+      ? "待合入"
+      : kind === "change"
+        ? substage === "agent"
+          ? `${baseStageLabel} · Agent 主理中`
+          : baseStageLabel
+        : "进行中";
 
   const pillLabel =
     group === "pending_merge"
@@ -252,6 +264,7 @@ function buildItem(
     title,
     status,
     stage,
+    ...(substage ? { substage } : {}),
     stageLabel,
     branch,
     pr,

@@ -508,6 +508,20 @@ $ cli change update \
 - 归档 Trail：`.spectrail/docs/archive/changes/2026-12-12-fix-auth-2`
 ```
 
+### `cli change rename`
+```bash
+# 仅允许对活跃 Change 在业务仓库分支无任何变更（无 PR/previousPrs、无绑定 worktree、相对目标分支无独有提交）
+# 且 ID 未被其他 Change（parent/dependsOn/children）、Spike 或 prototypes.json 引用时执行；
+# 先做离线全校验、文档仓健康/体积/脏范围预检，再 CAS 建新远端分支、通过 moveAndPublishTrail 原子迁移发布文档仓
+# （若挂在活跃父 Change 下同步更新父 children），最后 CAS 清理旧空分支
+$ cli change rename --id draft-old --to draft-new --title '调整后的标题'
+
+已重命名 Change `draft-old` -> `draft-new`
+- 标题：调整后的标题
+- 分支：`change/draft-old` -> `change/draft-new`（已切换远端分支并清理旧空分支，目标分支：`develop`）
+- Trail 目录：`.spectrail/docs/changes/draft-new`（已自动发布文档仓）
+```
+
 ### `cli change handoff`
 ```bash
 # 进入开发时创建/复用本地同级 worktree（../<项目名>-worktrees/change-<id>）并初始化其 .spectrail/docs
@@ -523,10 +537,20 @@ $ cli change handoff --id token-rotate
 
 ### `cli change stage`
 ```bash
-# 阶段流转：discuss -> execute（校验已通过 handoff 绑定独立 worktree、且 Trail 目录下存在至少一份非空的过程资料或外部文档留痕；不因 dependsOn 未合入而阻塞并行开发）
+# 阶段流转与轻量子状态 substage（--to 与 --substage 至少传一个；跨阶段切换未显式传 --substage 时自动清除 substage）：
+# 1) discuss -> execute（校验已通过 handoff 绑定独立 worktree、且 Trail 目录下存在至少一份非空的过程资料或外部文档留痕；不因 dependsOn 未合入而阻塞并行开发）
 $ cli change stage --id token-rotate --to execute
 
 已推进 Change `token-rotate`：`discuss` -> `execute`
+
+# 2) 仅切换轻量子状态（高强度自主推进任务前标记，交还人工时清除；涉及 substage 变更时自动仅提交推送 change.json，不影响同目录未发布草稿）
+$ cli change stage --id token-rotate --substage agent
+
+已更新 Change `token-rotate`（阶段：`execute`）：标记为 `Agent 主理中`（已同步推送至 `main@<sha>`）
+
+$ cli change stage --id token-rotate --substage none
+
+已更新 Change `token-rotate`（阶段：`execute`）：已清除 `Agent 主理中`（已同步推送至 `main@<sha>`）
 ```
 
 ```bash
@@ -573,8 +597,8 @@ $ cli change archive --id token-rotate
 
 ```bash
 # 取消 Change（公共前置：无活跃或待合入子 Change、无活跃关联 Spike、未被其他活跃 Change 的 dependsOn 引用；自动从父 Change 的 children 摘除自身）：
-#   - --mode delete：先离线检查 prototypes.json 不得仍引用该 Change（按 relDir 精确匹配），再校验未向业务仓实际合入代码（非 merged）且全部已登记 PR（含历史 previousPrs）均处于已关闭状态，直接删除记录
-#   - --mode keep：必传 --reason，按北京时间（UTC+8）日期移入 archive/changes/YYYY-MM-DD-<id>/ 留存（若 prototypes.json 引用该项则本地同步改写为归档全名并提示合并 --scope change/<id>,prototypes 发布）
+#   - --mode delete：先离线检查 prototypes.json 不得仍引用该 Change（按 relDir 精确匹配），再校验未向业务仓实际合入代码（非 merged）且全部已登记 PR（含历史 previousPrs）均处于已关闭状态；若活跃 Change 业务分支完全无变更（无 PR/worktree/独有提交），自动通过同盘备份的 deleteAndPublishTrail 原子发布文档仓删除并 CAS 清理空远端/本地分支（纯本地未发布新建草稿直接清理不误推）；否则仅删除本地 Trail 并提示人工清理分支
+#   - --mode keep：必传 --reason，自动清除 substage 并按北京时间（UTC+8）日期移入 archive/changes/YYYY-MM-DD-<id>/ 留存（若 prototypes.json 引用该项则本地同步改写为归档全名并提示合并 --scope change/<id>,prototypes 发布）
 # 分支清理均在取消记录发布后、经用户确认执行
 $ cli change cancel --id token-rotate --mode keep --reason '需求已被上级方案替代'
 

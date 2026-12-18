@@ -2,6 +2,7 @@
 import { useMemo, useRef, useState } from "react";
 import {
   ArrowUpRight,
+  Bot,
   CheckCircle2,
   ChevronLeft,
   Circle,
@@ -40,6 +41,7 @@ import {
   CHANGE_STAGES,
   KIND_LABELS,
   STAGE_LABELS,
+  SUBSTAGE_LABELS,
   URGENCY_LABELS,
   prStateLabel,
   trailStatusLabel,
@@ -838,6 +840,14 @@ function TrailOverview({
             {trailStatusLabel(trail)}
           </Badge>
           {trail.kind === "change" &&
+            trail.state?.status === "active" &&
+            trail.state.substage && (
+              <Badge variant="accent">
+                <Bot aria-hidden="true" />
+                {SUBSTAGE_LABELS[trail.state.substage]}
+              </Badge>
+            )}
+          {trail.kind === "change" &&
             trail.state?.urgency &&
             trail.state.urgency !== "normal" && (
               <Badge
@@ -1097,36 +1107,50 @@ function ChangeOverviewBody({
   return (
     <>
       {(state.status === "active" || state.status === "archived") && (
-        <div
-          aria-label="Change 阶段进度"
-          className="grid grid-cols-4 gap-2 max-[640px]:grid-cols-2"
-        >
-          {CHANGE_STAGES.map((stage, i) => {
-            const past = i < stageIdx;
-            const current = i === stageIdx;
-            return (
-              <div
-                key={stage}
-                data-past={past || undefined}
-                data-current={current || undefined}
-                className={cn(
-                  "flex items-center gap-2 rounded-lg px-3 py-2.5 text-[12.5px]",
-                  current
-                    ? "bg-primary-soft font-semibold text-primary-text shadow-[inset_0_0_0_0.5px_var(--primary-line)]"
-                    : past
-                      ? "bg-surface-subtle text-foreground-secondary shadow-[inset_0_0_0_0.5px_var(--border)]"
-                      : "bg-surface-subtle/60 text-muted-foreground shadow-[inset_0_0_0_0.5px_var(--border)]",
-                )}
-              >
-                {past ? (
-                  <CheckCircle2 size={15} aria-hidden="true" />
-                ) : (
-                  <Circle size={15} aria-hidden="true" />
-                )}
-                <span>{STAGE_LABELS[stage]}</span>
-              </div>
-            );
-          })}
+        <div className="@container">
+          <div
+            aria-label="Change 阶段进度"
+            className="grid grid-cols-2 gap-2 @[560px]:grid-cols-4"
+          >
+            {CHANGE_STAGES.map((stage, i) => {
+              const past = i < stageIdx;
+              const current = i === stageIdx;
+              const activeSubstage =
+                current && state.status === "active"
+                  ? state.substage
+                  : undefined;
+              return (
+                <div
+                  key={stage}
+                  data-past={past || undefined}
+                  data-current={current || undefined}
+                  className={cn(
+                    "flex flex-wrap items-center justify-between gap-x-2 gap-y-1 rounded-lg px-3 py-2.5 text-[12.5px]",
+                    current
+                      ? "bg-primary-soft font-semibold text-primary-text shadow-[inset_0_0_0_0.5px_var(--primary-line)]"
+                      : past
+                        ? "bg-surface-subtle text-foreground-secondary shadow-[inset_0_0_0_0.5px_var(--border)]"
+                        : "bg-surface-subtle/60 text-muted-foreground shadow-[inset_0_0_0_0.5px_var(--border)]",
+                  )}
+                >
+                  <span className="inline-flex items-center gap-2">
+                    {past ? (
+                      <CheckCircle2 size={15} aria-hidden="true" />
+                    ) : (
+                      <Circle size={15} aria-hidden="true" />
+                    )}
+                    <span>{STAGE_LABELS[stage]}</span>
+                  </span>
+                  {activeSubstage && (
+                    <Badge variant="accent">
+                      <Bot aria-hidden="true" />
+                      {SUBSTAGE_LABELS[activeSubstage]}
+                    </Badge>
+                  )}
+                </div>
+              );
+            })}
+          </div>
         </div>
       )}
 

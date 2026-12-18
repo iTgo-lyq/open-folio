@@ -36,10 +36,11 @@ description: Engineering workflow governing Topics (long-lived initiatives), Cha
 discuss (requirement / technical / plan) -> execute <-> accept -> archive
 ```
 
-1. **Discuss (`discuss`)**: No preset question cap—verify checkable facts first, then ask substantive trade-offs (spawn a `Spike` if needed).
+1. **Discuss (`discuss`)**: Once clear iteration intent emerges, run `cli change create`, write a brief `requirement.md` outline, and publish without waiting for full clarification; adjust via `update` / `rename` / `cancel` if direction shifts. No preset question cap—verify checkable facts first, then ask substantive trade-offs (spawn a `Spike` if needed).
 2. **Execute (`execute`)**: Implement in the isolated worktree (`change/<id>`) per plan keeping commits runnable; once comparable commits exist, open a Draft PR early and **immediately register its URL** in the doc repo.
 3. **Accept (`accept`)**: Before requesting human acceptance, complete self-checks (may dispatch independent subagents in parallel), proactively combining companion skills in the environment or repo (e.g., acceptance, domain code review, live-env/E2E skills), and consolidate conclusions and evidence into the unified acceptance entry doc before handing off to the user (who may explicitly waive). On issues or rejection, loop back to `execute`/`discuss`, update the plan/docs as needed, and re-verify affected items.
 4. **Archive (`archive`)**: After acceptance and Specs sync pass, **archive before merging the PR** (moves Trail to `archive/changes/`, publishes doc repo, and auto-marks PR Ready; `cli status` later flips status to `merged` and prompts worktree/branch cleanup).
+- **`substage`**: Mark `cli change stage --substage agent` only before high-intensity autonomous stretches (design & self-review, sustained coding, independent review & black-box acceptance) and clear via `--substage none` when handing back (auto-pushes; auto-clears on stage change); never toggle on routine chat.
 
 ## Trail Material Conventions
 
@@ -85,7 +86,7 @@ Guidance & Inspection:
 
 State & Git/PR:
   topic    create | update | register-pr | archive | cancel
-  change   create | update | handoff | stage | register-pr | archive | cancel
+  change   create | update | rename | handoff | stage | register-pr | archive | cancel
   spike    start | update | archive
   doc      publish
   media    upload | update | list | info

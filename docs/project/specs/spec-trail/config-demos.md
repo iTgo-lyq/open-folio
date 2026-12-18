@@ -107,6 +107,7 @@
   "dependsOn": ["key-store"],   // 可选：前置交付依赖（可并行开发与部分验收，前置 status 须为 merged 方可 archive）
   "branch": "change/token-rotate",
   "stage": "execute",
+  "substage": "agent",          // 可选：仅 active 状态允许设为 "agent"（表示 Agent 自主推进中；跨阶段未显式指定或归档/取消时自动清除）
   "status": "active",
   "pr": "https://github.com/org/repo/pull/101", // 建 Draft PR 后立即登记 URL（重开替换时旧 URL 自动写入可选 previousPrs）
   // "previousPrs": ["https://github.com/org/repo/pull/95"], // 可选：换 PR 时自动留存历史 PR URL（未替换时省略）

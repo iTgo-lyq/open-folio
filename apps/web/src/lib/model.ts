@@ -2,6 +2,7 @@ export type EntityKind = "topic" | "change" | "spike";
 export type Urgency = "urgent" | "high" | "normal" | "low";
 export type TopicStatus = "active" | "archived" | "cancelled";
 export type ChangeStage = "discuss" | "execute" | "accept" | "archive";
+export type ChangeSubstage = "agent";
 export type ChangeStatus = "active" | "archived" | "merged" | "cancelled";
 export type SpikeStatus = "active" | "settled" | "dropped";
 
@@ -17,6 +18,10 @@ export const STAGE_LABELS: Record<ChangeStage, string> = {
   execute: "执行",
   accept: "验收",
   archive: "待合入",
+};
+
+export const SUBSTAGE_LABELS: Record<ChangeSubstage, string> = {
+  agent: "Agent 主理中",
 };
 
 export const URGENCY_LABELS: Record<Urgency, string> = {
@@ -185,6 +190,7 @@ export type ChangeState = {
   dependsOn?: string[];
   branch: string;
   stage: ChangeStage;
+  substage?: ChangeSubstage;
   status: ChangeStatus;
   pr?: string;
   previousPrs?: string[];

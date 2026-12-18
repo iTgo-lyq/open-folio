@@ -525,3 +525,35 @@ test("normalizeCodeRepoWebUrl and buildShareLinks support HTTPS/SSH, subpaths, a
     /第一层文件名/,
   );
 });
+
+test("validateChange accepts substage='agent' on active changes and rejects invalid or non-active substage", () => {
+  const base = {
+    schemaVersion: 2,
+    id: "substage-test",
+    title: "Substage Test",
+    branch: "change/substage-test",
+    stage: "discuss",
+    status: "active",
+  };
+  assert.deepEqual(validateChange(base), []);
+  assert.deepEqual(validateChange({ ...base, substage: "agent" }), []);
+
+  const badVal = validateChange({ ...base, substage: "design" });
+  assert.ok(badVal.some((e) => e.includes('substage 必须为 "agent"')));
+
+  const archivedWithSubstage = validateChange({
+    ...base,
+    stage: "archive",
+    status: "archived",
+    substage: "agent",
+  });
+  assert.ok(archivedWithSubstage.some((e) => e.includes("active")));
+
+  const cancelledWithSubstage = validateChange({
+    ...base,
+    status: "cancelled",
+    cancelReason: "drop",
+    substage: "agent",
+  });
+  assert.ok(cancelledWithSubstage.some((e) => e.includes("active")));
+});

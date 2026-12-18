@@ -532,6 +532,7 @@ var ARCHIVE_DIR_RE = /^(\d{4}-\d{2}-\d{2})-([a-z0-9]+(?:-[a-z0-9]+)*)$/;
 var VALID_URGENCY = /* @__PURE__ */ new Set(["urgent", "high", "normal", "low"]);
 var VALID_TOPIC_STATUS = /* @__PURE__ */ new Set(["active", "archived", "cancelled"]);
 var VALID_CHANGE_STAGE = /* @__PURE__ */ new Set(["discuss", "execute", "accept", "archive"]);
+var VALID_CHANGE_SUBSTAGE = /* @__PURE__ */ new Set(["agent"]);
 var VALID_CHANGE_STATUS = /* @__PURE__ */ new Set(["active", "archived", "merged", "cancelled"]);
 var VALID_SPIKE_STATUS = /* @__PURE__ */ new Set(["active", "settled", "dropped"]);
 function isValidId(value) {
@@ -665,6 +666,7 @@ var CHANGE_KEYS = /* @__PURE__ */ new Set([
   "dependsOn",
   "branch",
   "stage",
+  "substage",
   "status",
   "pr",
   "previousPrs",
@@ -701,6 +703,13 @@ function validateChange(value) {
   }
   if (typeof value.stage !== "string" || !VALID_CHANGE_STAGE.has(value.stage)) {
     errors.push('stage 必须为 "discuss" | "execute" | "accept" | "archive"');
+  }
+  if (value.substage !== void 0) {
+    if (typeof value.substage !== "string" || !VALID_CHANGE_SUBSTAGE.has(value.substage)) {
+      errors.push('substage 必须为 "agent"');
+    } else if (value.status !== "active") {
+      errors.push('仅 status 为 "active" 时允许设置 substage');
+    }
   }
   if (typeof value.status !== "string" || !VALID_CHANGE_STATUS.has(value.status)) {
     errors.push('status 必须为 "active" | "archived" | "merged" | "cancelled"');
@@ -2646,7 +2655,7 @@ async function syncDocRepo(options) {
 
 // packages/core/src/publish.ts
 import { createHash as createHash2 } from "node:crypto";
-import { existsSync as existsSync9, lstatSync as lstatSync2, readFileSync as readFileSync6, writeFileSync as writeFileSync3 } from "node:fs";
+import { existsSync as existsSync9, lstatSync as lstatSync2, mkdtempSync, readFileSync as readFileSync6, writeFileSync as writeFileSync3 } from "node:fs";
 import { join as join9 } from "node:path";
 
 // packages/core/src/media.ts
@@ -3271,12 +3280,24 @@ async function autoCommitAndPush(docDir, docBranch, scopes, message, explicitPat
     maxTrailSizeMb
   });
 }
+function dedupeDocScopes(scopes) {
+  const seen = /* @__PURE__ */ new Set();
+  const out = [];
+  for (const s of scopes) {
+    if (!seen.has(s.raw)) {
+      seen.add(s.raw);
+      out.push(s);
+    }
+  }
+  return out;
+}
 async function moveAndPublishTrail(options) {
   const {
     docDir,
     docBranch,
     docRepository,
     scope,
+    extraScopes = [],
     fromRelDir,
     toRelDir,
     jsonFileName,
@@ -3284,35 +3305,40 @@ async function moveAndPublishTrail(options) {
     nextState,
     commitMessage,
     maxTrailSizeMb,
-    extraFileRewrites = []
+    extraFileRewrites = [],
+    mediaGate
   } = options;
   const extraPaths = extraFileRewrites.map((r) => r.relPath);
   const preDirty = new Set(getDirtyEntries(docDir).map((e) => e.path));
-  for (const relPath of extraPaths) {
-    if (preDirty.has(relPath)) {
+  for (const rw of extraFileRewrites) {
+    if (!rw.allowDirty && preDirty.has(rw.relPath)) {
       throw new SpecTrailError({
         code: "GATE_FAILED",
-        message: `检测到 \`${DOCS_REL_DIR}/${relPath}\` 存在未提交本地改动，请先发布或清理后再执行当前操作。`,
-        nextCommand: relPath === PROTOTYPES_FILENAME ? 'cli doc publish --scope prototypes -m "docs: update prototypes"' : void 0
+        message: `检测到 \`${DOCS_REL_DIR}/${rw.relPath}\` 存在未提交本地改动，请先发布或清理后再执行当前操作。`,
+        nextCommand: rw.relPath === PROTOTYPES_FILENAME ? 'cli doc publish --scope prototypes -m "docs: update prototypes"' : void 0
       });
     }
   }
-  const scopes = [scope];
-  if (extraPaths.includes(PROTOTYPES_FILENAME)) {
-    scopes.push({
-      kind: "prototypes",
-      target: "prototypes",
-      id: "prototypes",
-      explicitArchive: false,
-      raw: "prototypes"
-    });
-  }
+  const scopes = dedupeDocScopes([
+    scope,
+    ...extraScopes,
+    ...extraPaths.includes(PROTOTYPES_FILENAME) ? [
+      {
+        kind: "prototypes",
+        target: "prototypes",
+        id: "prototypes",
+        explicitArchive: false,
+        raw: "prototypes"
+      }
+    ] : []
+  ]);
   const explicitPrefixes = [fromRelDir, toRelDir, ...extraPaths];
   assertNoRelatedDirtyScopes(docDir, scopes, commitMessage, explicitPrefixes);
   const fromAbs = join9(docDir, fromRelDir);
   const toAbs = join9(docDir, toRelDir);
   const fromJsonAbs = join9(fromAbs, jsonFileName);
   const toJsonAbs = join9(toAbs, jsonFileName);
+  const headBefore = getLocalRefSha(docDir, "HEAD");
   let wroteJson = false;
   let moved = false;
   const writtenExtras = [];
@@ -3325,41 +3351,124 @@ async function moveAndPublishTrail(options) {
       writeFileSync3(join9(docDir, rw.relPath), rw.nextContent, "utf8");
       writtenExtras.push(rw);
     }
-    return await autoCommitAndPush(
+    return await publishDocScopes({
       docDir,
       docBranch,
-      scopes,
-      commitMessage,
-      explicitPrefixes,
       docRepository,
-      maxTrailSizeMb
-    );
+      scopes,
+      message: commitMessage,
+      explicitPathPrefixes: explicitPrefixes,
+      maxTrailSizeMb,
+      mediaGate
+    });
   } catch (err) {
-    const dirtyNow = new Set(getDirtyEntries(docDir).map((e) => e.path));
-    const dirStillDirty = [...dirtyNow].some(
-      (p) => p.startsWith(`${fromRelDir}/`) || p.startsWith(`${toRelDir}/`)
-    );
-    if (moved && dirStillDirty && existsSync9(toAbs) && !existsSync9(fromAbs)) {
-      try {
-        writeJsonClean(toJsonAbs, originalState);
-        moveDir(toAbs, fromAbs);
-      } catch {
+    const committedLocally = getLocalRefSha(docDir, "HEAD") !== headBefore;
+    if (!committedLocally) {
+      if (moved && existsSync9(toAbs) && !existsSync9(fromAbs)) {
+        try {
+          writeJsonClean(toJsonAbs, originalState);
+          moveDir(toAbs, fromAbs);
+        } catch {
+        }
+      } else if (!moved && wroteJson && existsSync9(fromAbs)) {
+        try {
+          writeJsonClean(fromJsonAbs, originalState);
+        } catch {
+        }
       }
-    } else if (!moved && wroteJson && dirStillDirty && existsSync9(fromAbs)) {
-      try {
-        writeJsonClean(fromJsonAbs, originalState);
-      } catch {
-      }
-    }
-    for (const rw of writtenExtras) {
-      if (dirtyNow.has(rw.relPath)) {
+      for (const rw of writtenExtras) {
         try {
           writeFileSync3(join9(docDir, rw.relPath), rw.originalContent, "utf8");
         } catch {
         }
       }
+      runGit(docDir, ["reset", "--", ...explicitPrefixes], { allowNonZero: true });
     }
     throw err;
+  }
+}
+async function deleteAndPublishTrail(options) {
+  const {
+    docDir,
+    docBranch,
+    docRepository,
+    scopes: inputScopes,
+    targetRelDir,
+    commitMessage,
+    maxTrailSizeMb,
+    extraFileRewrites = []
+  } = options;
+  assertDocCheckoutHealthy(docDir, docBranch, docRepository);
+  const extraPaths = extraFileRewrites.map((r) => r.relPath);
+  const preDirty = new Set(getDirtyEntries(docDir).map((e) => e.path));
+  for (const rw of extraFileRewrites) {
+    if (!rw.allowDirty && preDirty.has(rw.relPath)) {
+      throw new SpecTrailError({
+        code: "GATE_FAILED",
+        message: `检测到 \`${DOCS_REL_DIR}/${rw.relPath}\` 存在未提交本地改动，请先发布或清理后再执行当前操作。`
+      });
+    }
+  }
+  const scopes = dedupeDocScopes(inputScopes);
+  const explicitPrefixes = [targetRelDir, ...extraPaths];
+  assertNoRelatedDirtyScopes(docDir, scopes, commitMessage, explicitPrefixes);
+  const targetAbs = join9(docDir, targetRelDir);
+  const headBefore = getLocalRefSha(docDir, "HEAD");
+  const backupRoot = mkdtempSync(join9(getGitDir(docDir), "spectrail-del-"));
+  const backupAbs = join9(backupRoot, "trail");
+  let movedToBackup = false;
+  const writtenExtras = [];
+  try {
+    if (existsSync9(targetAbs)) {
+      moveDir(targetAbs, backupAbs);
+      movedToBackup = true;
+    }
+    for (const rw of extraFileRewrites) {
+      writeFileSync3(join9(docDir, rw.relPath), rw.nextContent, "utf8");
+      writtenExtras.push(rw);
+    }
+    const matchingDirty = getDirtyEntries(docDir).map((e) => e.path).filter((p) => explicitPrefixes.some((prefix) => p === prefix || p.startsWith(`${prefix}/`)));
+    if (matchingDirty.length === 0) {
+      const sha = headBefore ? headBefore.slice(0, 7) : "";
+      return {
+        scopes: scopes.map((s) => s.raw),
+        committed: false,
+        pushed: false,
+        commitSha: sha,
+        fileCount: 0,
+        branch: docBranch,
+        rebasedRetries: 0
+      };
+    }
+    return await publishDocScopes({
+      docDir,
+      docBranch,
+      docRepository,
+      scopes,
+      message: commitMessage,
+      explicitPathPrefixes: explicitPrefixes,
+      maxTrailSizeMb
+    });
+  } catch (err) {
+    const committedLocally = getLocalRefSha(docDir, "HEAD") !== headBefore;
+    if (!committedLocally) {
+      if (movedToBackup && existsSync9(backupAbs) && !existsSync9(targetAbs)) {
+        try {
+          moveDir(backupAbs, targetAbs);
+        } catch {
+        }
+      }
+      for (const rw of writtenExtras) {
+        try {
+          writeFileSync3(join9(docDir, rw.relPath), rw.originalContent, "utf8");
+        } catch {
+        }
+      }
+      runGit(docDir, ["reset", "--", ...explicitPrefixes], { allowNonZero: true });
+    }
+    throw err;
+  } finally {
+    removeDir(backupRoot);
   }
 }
 async function commitAndPushSingleArchiveMerge(docDir, docBranch, relJsonPath, expectedId, expectedPr, commitMessage) {
@@ -5061,6 +5170,115 @@ ${snippet}
   return { installed, hooksDir };
 }
 
+// packages/cli/src/commands/change/branch-guard.ts
+import { readFileSync as readFileSync10 } from "node:fs";
+function inspectUntouchedChangeBranch(repoRoot, rec, targetBranch, options = {}) {
+  const { throwOnFetchError = true } = options;
+  const reasons = [];
+  if (rec.state.pr || rec.state.previousPrs && rec.state.previousPrs.length > 0) {
+    reasons.push("已登记 PR（含历史 previousPrs）");
+  }
+  const boundWt = findWorktreeForBranch(repoRoot, rec.state.branch);
+  if (boundWt) {
+    reasons.push(`分支 \`${rec.state.branch}\` 已绑定工作区`);
+  }
+  if (reasons.length > 0) {
+    return { untouched: false, targetBranch, reasons };
+  }
+  const fTarget = fetchBranch(repoRoot, targetBranch);
+  if (fTarget.status !== 0) {
+    const msg = `无法拉取目标分支 \`origin/${targetBranch}\` 以核对分支提交状态：${fTarget.stderr.trim() || "远端分支不存在"}`;
+    if (!throwOnFetchError) return { untouched: false, targetBranch, reasons: [msg] };
+    throw new SpecTrailError({ code: "GIT_ERROR", message: msg });
+  }
+  const targetSha = getLocalRefSha(repoRoot, `origin/${targetBranch}`);
+  if (!targetSha) {
+    const msg = `无法解析目标分支 \`origin/${targetBranch}\` 提交，无法确认分支是否无变更。`;
+    if (!throwOnFetchError) return { untouched: false, targetBranch, reasons: [msg] };
+    throw new SpecTrailError({ code: "GIT_ERROR", message: msg });
+  }
+  let remoteBranchSha = null;
+  const fBranch = fetchBranch(repoRoot, rec.state.branch);
+  if (fBranch.status === 0) {
+    remoteBranchSha = getLocalRefSha(repoRoot, `origin/${rec.state.branch}`);
+  } else if (getRemoteBranchSha(repoRoot, rec.state.branch)) {
+    const msg = `无法拉取分支 \`origin/${rec.state.branch}\`：${fBranch.stderr.trim()}`;
+    if (!throwOnFetchError) return { untouched: false, targetBranch, reasons: [msg] };
+    throw new SpecTrailError({ code: "GIT_ERROR", message: msg });
+  }
+  const localBranchSha = localBranchExists(repoRoot, rec.state.branch) ? getLocalRefSha(repoRoot, rec.state.branch) : null;
+  const remoteUnique = remoteBranchSha ? revCount(repoRoot, `${targetSha}..${remoteBranchSha}`, true) : 0;
+  const localUnique = localBranchSha ? revCount(repoRoot, `${targetSha}..${localBranchSha}`, true) : 0;
+  if (remoteUnique > 0 || localUnique > 0) {
+    reasons.push(`分支 \`${rec.state.branch}\` 存在相对目标分支 \`${targetBranch}\` 的独有提交`);
+  }
+  if (reasons.length > 0) {
+    return { untouched: false, targetBranch, reasons };
+  }
+  return {
+    untouched: true,
+    targetBranch,
+    targetSha,
+    remoteBranchSha,
+    localBranchSha
+  };
+}
+function deleteEmptyLocalBranchCas(repoRoot, branch, expectedSha) {
+  const res = runGit(repoRoot, ["update-ref", "-d", `refs/heads/${branch}`, expectedSha], { allowNonZero: true });
+  return res.status === 0;
+}
+function stableJson(value) {
+  if (Array.isArray(value)) {
+    return `[${value.map(stableJson).join(",")}]`;
+  }
+  if (value !== null && typeof value === "object") {
+    const entries = Object.entries(value).filter(([, v]) => v !== void 0).sort(([a], [b]) => a.localeCompare(b));
+    return `{${entries.map(([k, v]) => `${JSON.stringify(k)}:${stableJson(v)}`).join(",")}}`;
+  }
+  return JSON.stringify(value);
+}
+function isParentDirtyOnlyForChildAdd(docDir, parentRec, childId) {
+  const headRes = runGit(docDir, ["show", `HEAD:${parentRec.relJsonPath}`], { allowNonZero: true });
+  if (headRes.status !== 0 || !headRes.stdout.trim()) return false;
+  let headState;
+  try {
+    headState = JSON.parse(headRes.stdout);
+  } catch {
+    return false;
+  }
+  const headChildren = headState.children ?? [];
+  const currChildren = parentRec.state.children ?? [];
+  if (headChildren.includes(childId) || !currChildren.includes(childId)) return false;
+  const withoutChild = currChildren.filter((c) => c !== childId);
+  const normalizedCurr = pruneEmptyKeys({
+    ...parentRec.state,
+    children: withoutChild.length > 0 ? withoutChild : void 0
+  });
+  return stableJson(headState) === stableJson(normalizedCurr);
+}
+function buildParentChildrenRewrite(docDir, parentRec, oldChildId, newChildId, parentDirty) {
+  const current = parentRec.state.children ?? [];
+  if (!current.includes(oldChildId)) return null;
+  const nextChildren = newChildId === null ? current.filter((c) => c !== oldChildId) : [...new Set(current.map((c) => c === oldChildId ? newChildId : c))];
+  const nextParentState = pruneEmptyKeys({
+    ...parentRec.state,
+    children: nextChildren.length > 0 ? nextChildren : void 0
+  });
+  const originalContent = readFileSync10(parentRec.absJsonPath, "utf8");
+  const nextContent = `${JSON.stringify(nextParentState, null, 2)}
+`;
+  const allowDirty = parentDirty && isParentDirtyOnlyForChildAdd(docDir, parentRec, oldChildId);
+  return {
+    rewrite: {
+      relPath: parentRec.relJsonPath,
+      originalContent,
+      nextContent,
+      allowDirty
+    },
+    nextParentState
+  };
+}
+
 // packages/cli/src/commands/change/shared.ts
 var VALID_URGENCY2 = /* @__PURE__ */ new Set(["urgent", "high", "normal", "low"]);
 function resolveChangeId(parsedId, branch) {
@@ -5193,6 +5411,7 @@ async function changeArchive(argv, runtime) {
     const archivedState = pruneEmptyKeys({
       ...rec.state,
       stage: "archive",
+      substage: void 0,
       status: "archived"
     });
     const protoPlan = planPrototypeIdRewrite(ctx.docDir, "change", id, archiveDirName);
@@ -5315,6 +5534,104 @@ async function changeCancel(argv, runtime) {
           });
         }
       }
+      if (!rec.archived) {
+        const targetBranch = resolveChangeTargetBranch(rec.state, store, ctx.workflow);
+        const branchCheck = inspectUntouchedChangeBranch(ctx.repoRoot, rec, targetBranch, {
+          throwOnFetchError: false
+        });
+        if (branchCheck.untouched) {
+          const trackedInHead = runGit(ctx.docDir, ["ls-tree", "-r", "--name-only", "HEAD", "--", rec.relDir], {
+            allowNonZero: true
+          }).stdout.trim().length > 0;
+          let published = false;
+          let pubBranch = ctx.workflow.documentRepo.branch;
+          let pubCommitSha = "";
+          if (!trackedInHead) {
+            detachFromParent();
+            removeDir(rec.absDir);
+          } else {
+            const scopes = [makeActiveScope("change", id)];
+            const extraFileRewrites = [];
+            const parentRec = rec.state.parent ? findActiveChange(store, rec.state.parent) : void 0;
+            if (parentRec) {
+              const parentDirty = getDirtyEntries(ctx.docDir).some((e) => e.path === parentRec.relJsonPath);
+              const built = buildParentChildrenRewrite(ctx.docDir, parentRec, id, null, parentDirty);
+              if (built) {
+                if (parentDirty && !built.rewrite.allowDirty) {
+                  throw new SpecTrailError({
+                    code: "GATE_FAILED",
+                    message: `检测到父 Change \`${DOCS_REL_DIR}/${parentRec.relJsonPath}\` 存在其他未提交本地改动，请先发布或清理后再执行删除。`
+                  });
+                }
+                extraFileRewrites.push(built.rewrite);
+              }
+            }
+            const docHeadBefore = getLocalRefSha(ctx.docDir, "HEAD");
+            let pubRes;
+            try {
+              pubRes = await deleteAndPublishTrail({
+                docDir: ctx.docDir,
+                docBranch: ctx.workflow.documentRepo.branch,
+                docRepository: ctx.workflow.documentRepo.repository,
+                scopes,
+                targetRelDir: rec.relDir,
+                commitMessage: `${id}: cancel and delete Change`,
+                maxTrailSizeMb: ctx.workflow.maxTrailSizeMb,
+                extraFileRewrites
+              });
+            } catch (docErr) {
+              const committedLocally = getLocalRefSha(ctx.docDir, "HEAD") !== docHeadBefore;
+              if (committedLocally) {
+                const errCode = docErr instanceof SpecTrailError ? docErr.code : "GIT_ERROR";
+                throw new SpecTrailError({
+                  code: errCode,
+                  exitCode: 2,
+                  retryable: true,
+                  completedSteps: [`committed local doc deletion for ${DOCS_REL_DIR}/${rec.relDir}`],
+                  nextCommand: "cli doc publish",
+                  message: `已在本地提交 Change \`${id}\` 删除，但推送文档仓失败（尚未删除远端分支 \`origin/${rec.state.branch}\`）：${docErr.message}。请先完成文档仓推送，再手工清理空分支 \`origin/${rec.state.branch}\`。`
+                });
+              }
+              throw docErr;
+            }
+            published = pubRes.pushed;
+            pubBranch = pubRes.branch;
+            pubCommitSha = pubRes.commitSha;
+          }
+          if (branchCheck.localBranchSha) {
+            deleteEmptyLocalBranchCas(ctx.repoRoot, rec.state.branch, branchCheck.localBranchSha);
+          }
+          if (branchCheck.remoteBranchSha) {
+            const delRes = deleteRemoteBranchCas(ctx.repoRoot, rec.state.branch, branchCheck.remoteBranchSha);
+            if (delRes.status !== 0) {
+              throw new SpecTrailError({
+                code: "GIT_ERROR",
+                exitCode: 2,
+                retryable: true,
+                completedSteps: [
+                  `deleted Trail ${DOCS_REL_DIR}/${rec.relDir}`,
+                  ...published ? ["published doc repo deletion"] : []
+                ],
+                message: `已删除 Change \`${id}\` Trail${published ? "并发布文档仓" : ""}，但删除远端空分支 \`origin/${rec.state.branch}\` 失败（可能发生并发推送或网络错误）：${delRes.stderr.trim() || delRes.stdout.trim()}。请人工核实后清理。`
+              });
+            }
+          }
+          return {
+            text: [
+              `已删除取消 Change \`${id}\``,
+              `- 文档仓：已删除 \`${DOCS_REL_DIR}/${rec.relDir}\`${published ? ` 并推送至 \`${pubBranch}@${pubCommitSha}\`` : "（纯本地未发布草稿，无需推送）"}`,
+              `- 分支：已自动清理未变更空分支 \`${rec.state.branch}\`${branchCheck.remoteBranchSha ? `（含远端 \`origin/${rec.state.branch}\`）` : ""}`
+            ].join("\n"),
+            json: {
+              id,
+              mode: "delete",
+              branch: rec.state.branch,
+              branchDeleted: true,
+              published
+            }
+          };
+        }
+      }
       detachFromParent();
       removeDir(rec.absDir);
       return {
@@ -5322,11 +5639,12 @@ async function changeCancel(argv, runtime) {
           `已删除取消 Change \`${id}\``,
           `- 待清理分支：\`${rec.state.branch}\`（含远端 \`origin/${rec.state.branch}\`，请在发布文档仓并经用户确认后清理）`
         ].join("\n"),
-        json: { id, mode: "delete", branch: rec.state.branch }
+        json: { id, mode: "delete", branch: rec.state.branch, branchDeleted: false, published: false }
       };
     }
     const next = pruneEmptyKeys({
       ...rec.state,
+      substage: void 0,
       status: "cancelled",
       cancelReason: reason
     });
@@ -5643,7 +5961,7 @@ async function changeHandoff(argv, runtime) {
     };
   });
 }
-async function unarchiveChange(ctx, store, runtime, id, toStage) {
+async function unarchiveChange(ctx, store, runtime, id, toStage, nextSubstage) {
   const archivedPending = store.archivedChanges.filter((c) => c.id === id && c.state.status === "archived");
   if (archivedPending.length === 0) {
     const mergedOrCancelled = findArchivedChanges(store, id);
@@ -5735,6 +6053,7 @@ ${fileIssues.map((e) => `  - ${e}`).join("\n")}`
   const restored = pruneEmptyKeys({
     ...rec.state,
     stage: toStage,
+    substage: nextSubstage,
     status: "active"
   });
   await moveAndPublishTrail({
@@ -5752,8 +6071,9 @@ ${fileIssues.map((e) => `  - ${e}`).join("\n")}`
     extraFileRewrites
   });
   const trailDir = `${DOCS_REL_DIR}/${toRelDir}`;
+  const substageSuffix = restored.substage === "agent" ? "（Agent 主理中）" : "";
   const lines = [
-    `已解归档并回流 Change \`${id}\`：\`archive\` -> \`${toStage}\``,
+    `已解归档并回流 Change \`${id}\`：\`archive\` -> \`${toStage}\`${substageSuffix}`,
     `- PR：${prState.state === "OPEN" ? `已转回草稿（${prUrl}）` : `${prUrl}（当前 ${prState.state}）`}`,
     `- Trail 目录：\`${trailDir}\``
   ];
@@ -5766,6 +6086,8 @@ ${fileIssues.map((e) => `  - ${e}`).join("\n")}`
       change: restored,
       from: "archive",
       to: toStage,
+      substage: restored.substage ?? null,
+      fromSubstage: null,
       unarchived: true,
       pr: prUrl,
       trailDir,
@@ -5776,15 +6098,37 @@ ${fileIssues.map((e) => `  - ${e}`).join("\n")}`
 async function changeStage(argv, runtime) {
   const parsed = parseFlags(argv, {
     id: { type: "string" },
-    to: { type: "string" }
+    to: { type: "string" },
+    substage: { type: "string" }
   });
   assertNoExtraPositionals(parsed, 0);
-  const toStage = requireStringFlag(parsed, "to", "discuss|execute|accept");
-  if (toStage !== "discuss" && toStage !== "execute" && toStage !== "accept") {
+  const toRaw = getStringFlag(parsed, "to")?.trim();
+  const substageRaw = getStringFlag(parsed, "substage")?.trim();
+  if (!toRaw && !substageRaw) {
     throw new SpecTrailError({
       code: "INVALID_ARGS",
-      message: `--to 必须为 discuss | execute | accept，收到 "${toStage}"。`
+      message: "请至少传入 `--to <discuss|execute|accept>` 或 `--substage <agent|none>`。"
     });
+  }
+  let toStage;
+  if (toRaw !== void 0) {
+    if (toRaw !== "discuss" && toRaw !== "execute" && toRaw !== "accept") {
+      throw new SpecTrailError({
+        code: "INVALID_ARGS",
+        message: `--to 必须为 discuss | execute | accept，收到 "${toRaw}"。`
+      });
+    }
+    toStage = toRaw;
+  }
+  let substageOption;
+  if (substageRaw !== void 0) {
+    if (substageRaw !== "agent" && substageRaw !== "none") {
+      throw new SpecTrailError({
+        code: "INVALID_ARGS",
+        message: `--substage 必须为 agent | none，收到 "${substageRaw}"。`
+      });
+    }
+    substageOption = substageRaw;
   }
   const explicitId = getStringFlag(parsed, "id");
   const targetScopes = explicitId ? [makeActiveScope("change", explicitId)] : [];
@@ -5794,22 +6138,54 @@ async function changeStage(argv, runtime) {
     assertStoreHealthy(store);
     const activeRec = findActiveChange(store, id);
     if (!activeRec) {
-      return unarchiveChange(ctx, store, runtime, id, toStage);
+      if (!toStage) {
+        const archivedMatches = findArchivedChanges(store, id);
+        if (archivedMatches.length === 0) {
+          throw new SpecTrailError({ code: "NOT_FOUND", message: `未找到 Change \`${id}\`。` });
+        }
+        throw new SpecTrailError({
+          code: "GATE_FAILED",
+          message: `归档 Change \`${id}\` 不能单独设置 \`--substage\`，请通过 \`--to execute|discuss\` 解归档回流。`
+        });
+      }
+      const restoredSubstage = substageOption === "agent" ? "agent" : void 0;
+      return unarchiveChange(ctx, store, runtime, id, toStage, restoredSubstage);
     }
     const fromStage = activeRec.state.stage;
-    if (fromStage === toStage) {
+    const fromSubstage = activeRec.state.substage;
+    const nextStage = toStage ?? fromStage;
+    const stageChanged = nextStage !== fromStage;
+    let nextSubstage;
+    if (substageOption === "agent") {
+      nextSubstage = "agent";
+    } else if (substageOption === "none") {
+      nextSubstage = void 0;
+    } else if (stageChanged) {
+      nextSubstage = void 0;
+    } else {
+      nextSubstage = fromSubstage;
+    }
+    if (nextStage === fromStage && nextSubstage === fromSubstage) {
+      const subLabel = nextSubstage === "agent" ? "（Agent 主理中）" : "";
       return {
-        text: `Change \`${id}\` 已处于 \`${toStage}\` 阶段（无需变更）`,
-        json: { change: activeRec.state, from: fromStage, to: toStage, changed: false }
+        text: `Change \`${id}\` 已处于 \`${nextStage}\` 阶段${subLabel}（无需变更）`,
+        json: {
+          change: activeRec.state,
+          from: fromStage,
+          to: nextStage,
+          substage: nextSubstage ?? null,
+          fromSubstage: fromSubstage ?? null,
+          changed: false
+        }
       };
     }
-    if (fromStage === "discuss" && toStage === "accept") {
+    if (fromStage === "discuss" && nextStage === "accept") {
       throw new SpecTrailError({
         code: "GATE_FAILED",
         message: "不能从 `discuss` 跳过 `execute` 直接进入 `accept`。"
       });
     }
-    if (fromStage === "discuss" && toStage === "execute") {
+    if (fromStage === "discuss" && nextStage === "execute") {
       const boundWt = findWorktreeForBranch(ctx.repoRoot, activeRec.state.branch);
       if (!boundWt) {
         throw new SpecTrailError({
@@ -5825,16 +6201,82 @@ async function changeStage(argv, runtime) {
         });
       }
     }
-    if (toStage === "accept") {
+    if (stageChanged && nextStage === "accept") {
       assertDirectChildrenClosed(store, activeRec.state, "进入 `accept` ");
     }
-    const next = pruneEmptyKeys({ ...activeRec.state, stage: toStage });
-    writeJsonClean(activeRec.absJsonPath, next);
-    const isBackward = fromStage === "accept" && (toStage === "execute" || toStage === "discuss") || fromStage === "execute" && toStage === "discuss";
-    const verb = isBackward ? "已回流" : "已推进";
+    const next = pruneEmptyKeys({
+      ...activeRec.state,
+      stage: nextStage,
+      substage: nextSubstage
+    });
+    const shouldAutoPublish = substageOption !== void 0 || fromSubstage !== nextSubstage;
+    let published = false;
+    let pubBranch = ctx.workflow.documentRepo.branch;
+    let pubCommitSha = "";
+    if (shouldAutoPublish) {
+      const originalState = { ...activeRec.state };
+      const docHeadBefore = getLocalRefSha(ctx.docDir, "HEAD");
+      const commitMessage = stageChanged ? `${id}: move stage ${fromStage} -> ${nextStage}${nextSubstage === "agent" ? " (agent)" : ""}` : `${id}: ${nextSubstage === "agent" ? "set" : "clear"} substage`;
+      writeJsonClean(activeRec.absJsonPath, next);
+      try {
+        const pubRes = await publishDocScopes({
+          docDir: ctx.docDir,
+          docBranch: ctx.workflow.documentRepo.branch,
+          docRepository: ctx.workflow.documentRepo.repository,
+          scopes: [makeActiveScope("change", id)],
+          message: commitMessage,
+          explicitPathPrefixes: [activeRec.relJsonPath],
+          maxTrailSizeMb: ctx.workflow.maxTrailSizeMb
+        });
+        published = pubRes.pushed;
+        pubBranch = pubRes.branch;
+        pubCommitSha = pubRes.commitSha;
+      } catch (docErr) {
+        const committedLocally = getLocalRefSha(ctx.docDir, "HEAD") !== docHeadBefore;
+        if (!committedLocally) {
+          try {
+            writeJsonClean(activeRec.absJsonPath, originalState);
+            runGit(ctx.docDir, ["reset", "--", activeRec.relJsonPath], { allowNonZero: true });
+          } catch {
+          }
+          throw docErr;
+        }
+        const errCode = docErr instanceof SpecTrailError ? docErr.code : "GIT_ERROR";
+        throw new SpecTrailError({
+          code: errCode,
+          exitCode: 2,
+          retryable: true,
+          completedSteps: [`committed local state update for ${DOCS_REL_DIR}/${activeRec.relJsonPath}`],
+          nextCommand: "cli doc publish",
+          message: `已在本地提交 Change \`${id}\` 状态更新，但推送文档仓失败：${docErr.message}。请稍后执行 \`cli doc publish\` 补推。`
+        });
+      }
+    } else {
+      writeJsonClean(activeRec.absJsonPath, next);
+    }
+    const pushNote = published ? `（已同步推送至 \`${pubBranch}@${pubCommitSha}\`）` : "";
+    let text;
+    if (stageChanged) {
+      const isBackward = fromStage === "accept" && (nextStage === "execute" || nextStage === "discuss") || fromStage === "execute" && nextStage === "discuss";
+      const verb = isBackward ? "已回流" : "已推进";
+      const subSuffix = nextSubstage === "agent" ? "（Agent 主理中）" : fromSubstage === "agent" ? "（已自动清除 Agent 主理中）" : "";
+      text = `${verb} Change \`${id}\`：\`${fromStage}\` -> \`${nextStage}\`${subSuffix}${pushNote}`;
+    } else if (nextSubstage === "agent") {
+      text = `已更新 Change \`${id}\`（阶段：\`${nextStage}\`）：标记为 \`Agent 主理中\`${pushNote}`;
+    } else {
+      text = `已更新 Change \`${id}\`（阶段：\`${nextStage}\`）：已清除 \`Agent 主理中\`${pushNote}`;
+    }
     return {
-      text: `${verb} Change \`${id}\`：\`${fromStage}\` -> \`${toStage}\``,
-      json: { change: next, from: fromStage, to: toStage, changed: true }
+      text,
+      json: {
+        change: next,
+        from: fromStage,
+        to: nextStage,
+        substage: nextSubstage ?? null,
+        fromSubstage: fromSubstage ?? null,
+        changed: true,
+        published
+      }
     };
   });
 }
@@ -5880,6 +6322,289 @@ async function changeRegisterPr(argv, runtime) {
     return {
       text: lines.join("\n"),
       json: { change: next, pr: url, replaced }
+    };
+  });
+}
+
+// packages/cli/src/commands/change/rename.ts
+function assertNoInboundReferences(docDir, store, rec) {
+  const oldId = rec.id;
+  if (rec.state.children && rec.state.children.length > 0) {
+    throw new SpecTrailError({
+      code: "GATE_FAILED",
+      message: `Change \`${oldId}\` 存在子 Change（${rec.state.children.map((c) => `\`${c}\``).join("、")}），禁止重命名。`
+    });
+  }
+  const allChanges = [...store.activeChanges, ...store.archivedChanges];
+  const referencingChanges = [];
+  for (const other of allChanges) {
+    if (other.id === oldId && !other.archived) continue;
+    const refs = [];
+    if (other.state.parent === oldId) refs.push("parent");
+    if ((other.state.dependsOn ?? []).includes(oldId)) refs.push("dependsOn");
+    const isOwnActiveParent = !other.archived && rec.state.parent === other.id;
+    if (!isOwnActiveParent && (other.state.children ?? []).includes(oldId)) refs.push("children");
+    if (refs.length > 0) {
+      const label = other.archived ? other.dirName : other.id;
+      referencingChanges.push(`\`${label}\`(${refs.join("/")})`);
+    }
+  }
+  if (referencingChanges.length > 0) {
+    throw new SpecTrailError({
+      code: "GATE_FAILED",
+      message: `Change \`${oldId}\` 已被其他 Change 引用，禁止重命名：${referencingChanges.join("、")}。`
+    });
+  }
+  if (rec.state.spikes && rec.state.spikes.length > 0) {
+    throw new SpecTrailError({
+      code: "GATE_FAILED",
+      message: `Change \`${oldId}\` 已关联 Spike（${rec.state.spikes.map((s) => `\`${s}\``).join("、")}），禁止重命名。`
+    });
+  }
+  const referencingSpikes = [...store.activeSpikes, ...store.archivedSpikes].filter((s) => s.state.change === oldId);
+  if (referencingSpikes.length > 0) {
+    throw new SpecTrailError({
+      code: "GATE_FAILED",
+      message: `Change \`${oldId}\` 已被 Spike 引用，禁止重命名：${referencingSpikes.map((s) => `\`${s.archived ? s.dirName : s.id}\``).join("、")}。`
+    });
+  }
+  const protoRefs = findPrototypeReferencesByRelDir(docDir, "change", rec.relDir);
+  if (protoRefs.length > 0) {
+    throw new SpecTrailError({
+      code: "GATE_FAILED",
+      message: `Change \`${oldId}\` 已被 \`${DOCS_REL_DIR}/${PROTOTYPES_FILENAME}\` 中的原型引用（${protoRefs.map((p) => `\`${p.id}\``).join("、")}），禁止重命名。`
+    });
+  }
+}
+async function changeRename(argv, runtime) {
+  const parsed = parseFlags(argv, {
+    id: { type: "string" },
+    to: { type: "string" },
+    title: { type: "string" }
+  });
+  assertNoExtraPositionals(parsed, 0);
+  const oldId = requireStringFlag(parsed, "id", "原 Change id");
+  const newId = requireStringFlag(parsed, "to", "新 Change id");
+  const titleRaw = getStringFlag(parsed, "title");
+  if (!isValidId(oldId)) {
+    throw new SpecTrailError({ code: "INVALID_ARGS", message: `原 Change id "${oldId}" 必须为小写 kebab-case。` });
+  }
+  if (!isValidId(newId)) {
+    throw new SpecTrailError({ code: "INVALID_ARGS", message: `新 Change id "${newId}" 必须为小写 kebab-case。` });
+  }
+  if (oldId === newId) {
+    throw new SpecTrailError({ code: "INVALID_ARGS", message: `新旧 Change id 相同（"${oldId}"），无需重命名。` });
+  }
+  if (titleRaw !== void 0 && !titleRaw.trim()) {
+    throw new SpecTrailError({ code: "INVALID_ARGS", message: "--title 不能为空。" });
+  }
+  const targetScopes = [makeActiveScope("change", oldId), makeActiveScope("change", newId)];
+  return withSyncedWorkspace(runtime.cwd, { targetScopes }, async (ctx) => {
+    const store = loadStore(ctx.docDir);
+    assertStoreHealthy(store);
+    const rec = findActiveChange(store, oldId);
+    if (!rec) {
+      const archived = findArchivedChanges(store, oldId);
+      if (archived.length > 0) {
+        throw new SpecTrailError({
+          code: "GATE_FAILED",
+          message: `Change \`${oldId}\` 已归档（\`${archived[0].dirName}\`），仅活跃 Change 允许重命名。`
+        });
+      }
+      throw new SpecTrailError({ code: "NOT_FOUND", message: `未找到活跃 Change \`${oldId}\`。` });
+    }
+    assertActiveIdAvailable(store, newId);
+    const oldBranch = rec.state.branch;
+    const newBranch = `change/${newId}`;
+    assertBranchAbsent(ctx.repoRoot, newBranch, "重命名");
+    let parentRec;
+    if (rec.state.parent) {
+      parentRec = findActiveChange(store, rec.state.parent);
+      if (!parentRec) {
+        throw new SpecTrailError({
+          code: "GATE_FAILED",
+          message: `Change \`${oldId}\` 的父 Change \`${rec.state.parent}\` 非活跃状态，禁止重命名。`
+        });
+      }
+    }
+    assertNoInboundReferences(ctx.docDir, store, rec);
+    const nextState = pruneEmptyKeys({
+      ...rec.state,
+      id: newId,
+      branch: newBranch,
+      ...titleRaw !== void 0 ? { title: titleRaw.trim() } : {}
+    });
+    const stateIssues = validateChange(nextState);
+    if (stateIssues.length > 0) {
+      throw new SpecTrailError({ code: "GATE_FAILED", message: `重命名后的 change.json 校验失败：${stateIssues.join("；")}` });
+    }
+    const dirtySet = new Set(getDirtyEntries(ctx.docDir).map((e) => e.path));
+    const extraFileRewrites = [];
+    const extraScopes = [makeActiveScope("change", newId)];
+    let nextParentState = null;
+    if (parentRec) {
+      const parentDirty = dirtySet.has(parentRec.relJsonPath);
+      const built = buildParentChildrenRewrite(ctx.docDir, parentRec, oldId, newId, parentDirty);
+      if (built) {
+        if (parentDirty && !built.rewrite.allowDirty) {
+          throw new SpecTrailError({
+            code: "GATE_FAILED",
+            message: `检测到父 Change \`${DOCS_REL_DIR}/${parentRec.relJsonPath}\` 存在其他未提交本地改动，请先发布或清理后再执行重命名。`
+          });
+        }
+        const parentIssues = validateChange(built.nextParentState);
+        if (parentIssues.length > 0) {
+          throw new SpecTrailError({
+            code: "GATE_FAILED",
+            message: `父 Change \`${parentRec.id}\` 更新校验失败：${parentIssues.join("；")}`
+          });
+        }
+        extraFileRewrites.push(built.rewrite);
+        nextParentState = built.nextParentState;
+      }
+    }
+    const simulatedStates = [
+      ...store.activeChanges.map((c) => {
+        if (c.id === oldId) return nextState;
+        if (parentRec && nextParentState && c.id === parentRec.id) return nextParentState;
+        return c.state;
+      }),
+      ...store.archivedChanges.map((c) => c.state)
+    ];
+    const cycle = detectWaitGraphCycle(simulatedStates);
+    if (cycle) {
+      throw new SpecTrailError({
+        code: "CYCLE_DETECTED",
+        message: `检测到工作流等待环路，已拒绝重命名：${cycle.join(" -> ")}`
+      });
+    }
+    const targetBranch = resolveChangeTargetBranch(rec.state, store, ctx.workflow);
+    const branchCheck = inspectUntouchedChangeBranch(ctx.repoRoot, rec, targetBranch);
+    if (!branchCheck.untouched) {
+      throw new SpecTrailError({
+        code: "GATE_FAILED",
+        message: `Change \`${oldId}\` 业务仓库分支已有变更，禁止重命名：${branchCheck.reasons.join("；")}。`
+      });
+    }
+    assertDocCheckoutHealthy(ctx.docDir, ctx.workflow.documentRepo.branch, ctx.workflow.documentRepo.repository);
+    const maxTrailSizeMb = ctx.workflow.maxTrailSizeMb ?? DEFAULT_MAX_TRAIL_SIZE_MB;
+    const sizeCheck = checkTrailSizeLimit(ctx.docDir, rec.relDir, maxTrailSizeMb);
+    if (!sizeCheck.ok) {
+      const topLines = sizeCheck.topFiles.map(
+        (f) => `  - ${DOCS_REL_DIR}/${rec.relDir}/${f.relPath}（${formatByteSize(f.bytes)}）`
+      );
+      throw new SpecTrailError({
+        code: "GATE_FAILED",
+        message: [
+          `Trail 目录 \`${DOCS_REL_DIR}/${rec.relDir}\` 总体积为 ${formatByteSize(sizeCheck.totalBytes)}，超过上限 ${maxTrailSizeMb} MB，已中止重命名。`,
+          ...topLines.length > 0 ? ["占用最大的文件：", ...topLines] : []
+        ].join("\n")
+      });
+    }
+    const toRelDir = `changes/${newId}`;
+    const commitMessage = `${oldId}: rename Change to ${newId}`;
+    const checkScopes = [makeActiveScope("change", oldId)];
+    const checkPrefixes = [rec.relDir, toRelDir, ...extraFileRewrites.map((r) => r.relPath)];
+    assertNoRelatedDirtyScopes(ctx.docDir, checkScopes, commitMessage, checkPrefixes);
+    const mediaGate = ctx.workflow.mediaStorage ? (() => {
+      const primaryRoot = resolvePrimaryWorktreeRoot(ctx.repoRoot);
+      const adapter = createMediaStorageAdapter(ctx.workflow.mediaStorage, primaryRoot);
+      return {
+        provider: adapter.provider,
+        credentials: adapter.checkCredentials()
+      };
+    })() : void 0;
+    createRemoteBranchAtomic(ctx.repoRoot, branchCheck.targetSha, newBranch);
+    const docHeadBefore = getLocalRefSha(ctx.docDir, "HEAD");
+    try {
+      await moveAndPublishTrail({
+        docDir: ctx.docDir,
+        docBranch: ctx.workflow.documentRepo.branch,
+        docRepository: ctx.workflow.documentRepo.repository,
+        scope: makeActiveScope("change", oldId),
+        extraScopes,
+        fromRelDir: rec.relDir,
+        toRelDir,
+        jsonFileName: "change.json",
+        originalState: { ...rec.state },
+        nextState,
+        commitMessage,
+        maxTrailSizeMb: ctx.workflow.maxTrailSizeMb,
+        extraFileRewrites,
+        mediaGate
+      });
+    } catch (docErr) {
+      const committedLocally = getLocalRefSha(ctx.docDir, "HEAD") !== docHeadBefore;
+      if (!committedLocally) {
+        const rb = deleteRemoteBranchCas(ctx.repoRoot, newBranch, branchCheck.targetSha);
+        if (rb.status !== 0) {
+          throw new SpecTrailError({
+            code: "ROLLBACK_FAILED",
+            completedSteps: [`created remote branch origin/${newBranch}`],
+            message: `迁移并发布文档仓失败，且自动回滚删除新远端分支 \`origin/${newBranch}\`（基线 ${branchCheck.targetSha.slice(0, 7)}）亦失败，请人工确认后清理：${docErr.message}`
+          });
+        }
+        throw docErr;
+      }
+      const errCode = docErr instanceof SpecTrailError ? docErr.code : "GIT_ERROR";
+      throw new SpecTrailError({
+        code: errCode,
+        exitCode: 2,
+        retryable: true,
+        completedSteps: [
+          `created remote branch origin/${newBranch}`,
+          `committed local doc rename ${oldId} -> ${newId}`
+        ],
+        nextCommand: "cli doc publish",
+        message: `已建远端新分支 \`origin/${newBranch}\` 并在本地提交文档仓重命名，但推送文档仓失败（已保留新分支防脑裂）：${docErr.message}。请先完成文档仓推送，再手工清理旧远端分支 \`origin/${oldBranch}\`。`
+      });
+    }
+    if (branchCheck.localBranchSha) {
+      deleteEmptyLocalBranchCas(ctx.repoRoot, oldBranch, branchCheck.localBranchSha);
+    }
+    if (branchCheck.remoteBranchSha) {
+      const delRes = deleteRemoteBranchCas(ctx.repoRoot, oldBranch, branchCheck.remoteBranchSha);
+      if (delRes.status !== 0) {
+        throw new SpecTrailError({
+          code: "GIT_ERROR",
+          exitCode: 2,
+          retryable: true,
+          completedSteps: [
+            `created remote branch origin/${newBranch}`,
+            `published doc rename ${oldId} -> ${newId}`
+          ],
+          message: `已完成 Change \`${oldId}\` -> \`${newId}\` 重命名并发布文档仓，但删除旧远端分支 \`origin/${oldBranch}\` 失败（可能发生并发推送或网络错误）：${delRes.stderr.trim() || delRes.stdout.trim()}。请人工核实后清理旧分支。`
+        });
+      }
+    }
+    const trailDir = `${DOCS_REL_DIR}/${toRelDir}`;
+    const share = tryBuildRepoShareLinks(ctx.repoRoot, ctx.workflow, {
+      kind: "change",
+      trail: newId
+    });
+    const lines = [
+      `已重命名 Change \`${oldId}\` -> \`${newId}\``,
+      `- 标题：${nextState.title}`,
+      `- 分支：\`${oldBranch}\` -> \`${newBranch}\`（已切换远端分支并清理旧空分支，目标分支：\`${targetBranch}\`）`,
+      `- Trail 目录：\`${trailDir}\`（已自动发布文档仓）`
+    ];
+    if (parentRec && nextParentState) {
+      lines.push(`- 已同步更新父 Change \`${parentRec.id}\` 的 children`);
+    }
+    if (share) lines.push(`- 分享链接：${share.webUrl}`);
+    return {
+      text: lines.join("\n"),
+      json: {
+        change: nextState,
+        oldId,
+        newId,
+        oldBranch,
+        newBranch,
+        targetBranch,
+        trailDir,
+        parentUpdated: parentRec && nextParentState ? parentRec.id : null,
+        ...share ? { share: { webUrl: share.webUrl, agentUrl: share.agentUrl } } : {}
+      }
     };
   });
 }
@@ -6188,6 +6913,8 @@ async function runChange(subcommand, argv, runtime) {
       return changeCreate(argv, runtime);
     case "update":
       return changeUpdate(argv, runtime);
+    case "rename":
+      return changeRename(argv, runtime);
     case "handoff":
       return changeHandoff(argv, runtime);
     case "stage":
@@ -6201,7 +6928,7 @@ async function runChange(subcommand, argv, runtime) {
     default:
       throw new SpecTrailError({
         code: "INVALID_ARGS",
-        message: subcommand ? `未知 change 子命令：${subcommand}` : "缺少 change 子命令（支持：create | update | handoff | stage | register-pr | archive | cancel）。"
+        message: subcommand ? `未知 change 子命令：${subcommand}` : "缺少 change 子命令（支持：create | update | rename | handoff | stage | register-pr | archive | cancel）。"
       });
   }
 }
@@ -6412,7 +7139,7 @@ async function runDoc(subcommand, argv, runtime) {
 }
 
 // packages/cli/src/commands/hook.ts
-import { readFileSync as readFileSync10 } from "node:fs";
+import { readFileSync as readFileSync11 } from "node:fs";
 import { join as join16 } from "node:path";
 var SKIP_MARKER2 = "[skip-spectrail]";
 function parsePrePushStdin(raw) {
@@ -6443,7 +7170,7 @@ async function runPrePush(argv, runtime) {
   const repoRoot = getRepoRoot(runtime.cwd);
   const workflow = requireWorkflowConfig(repoRoot);
   const currentBranch = getCurrentBranch(repoRoot);
-  const rawStdin = runtime.stdin !== void 0 ? runtime.stdin : process.stdin.isTTY ? "" : readFileSync10(0, "utf8");
+  const rawStdin = runtime.stdin !== void 0 ? runtime.stdin : process.stdin.isTTY ? "" : readFileSync11(0, "utf8");
   const updates = parsePrePushStdin(rawStdin);
   const formalPushes = [];
   const directProtectedPushes = [];
@@ -6624,7 +7351,7 @@ async function runInit(argv, runtime) {
 }
 
 // packages/cli/src/commands/media.ts
-import { existsSync as existsSync15, lstatSync as lstatSync3, readFileSync as readFileSync11, unlinkSync } from "node:fs";
+import { existsSync as existsSync15, lstatSync as lstatSync3, readFileSync as readFileSync12, unlinkSync } from "node:fs";
 import { basename as basename3, join as join17, relative as relative4, resolve as resolve5, sep as sep2 } from "node:path";
 function prepareMediaWorkspace(cwd) {
   const repoRoot = getRepoRoot(cwd);
@@ -6779,7 +7506,7 @@ async function runUpload(argv, runtime) {
   const completedSteps = [];
   for (const item of planned) {
     try {
-      const bytes = readFileSync11(item.absPath);
+      const bytes = readFileSync12(item.absPath);
       const info = await ctx.adapter.upload({
         key: item.key,
         body: bytes,
@@ -6892,7 +7619,7 @@ async function runUpdate(argv, runtime) {
     const explicitScope = scopeRaw ? parseScope(scopeRaw) : null;
     item = planTrailUploadItem(ctx, runtime.cwd, rawArg, explicitScope, customPath);
   }
-  const bytes = readFileSync11(item.absPath);
+  const bytes = readFileSync12(item.absPath);
   const info = await ctx.adapter.upload({
     key: item.key,
     body: bytes,
@@ -7810,7 +8537,8 @@ function renderActiveTree(store) {
   const activeChangeIds = new Set(store.activeChanges.map((c) => c.id));
   const activeTopicIds = new Set(store.activeTopics.map((t) => t.id));
   const renderChangeSubtree = (ch, indent) => {
-    lines.push(`${indent}- Change \`${ch.id}\`（${ch.state.stage}）`);
+    const subTag = ch.state.substage === "agent" ? " · Agent 主理中" : "";
+    lines.push(`${indent}- Change \`${ch.id}\`（${ch.state.stage}${subTag}）`);
     const children = store.activeChanges.filter((c) => c.state.parent === ch.id);
     for (const child of children) {
       renderChangeSubtree(child, `${indent}  `);
@@ -7857,6 +8585,7 @@ function buildFocusView(focusRecord, store, workflow) {
     const ch = focusRecord.state;
     const targetBranch = resolveChangeTargetBranch(ch, store, workflow);
     const parts = [`阶段：\`${ch.stage}\``];
+    if (ch.substage === "agent") parts.push("子状态：`Agent 主理中`");
     if (ch.status !== "active") parts.push(`状态：\`${ch.status}\``);
     if (ch.topic) parts.push(`Topic：\`${ch.topic}\``);
     if (ch.parent) parts.push(`父 Change：\`${ch.parent}\``);
@@ -7871,6 +8600,7 @@ function buildFocusView(focusRecord, store, workflow) {
         kind: "change",
         id: ch.id,
         stage: ch.stage,
+        substage: ch.substage ?? null,
         status: ch.status,
         topic: ch.topic ?? null,
         parent: ch.parent ?? null,
@@ -8106,6 +8836,7 @@ function renderStatusOutput(input) {
       changes: store.activeChanges.map((c) => ({
         id: c.id,
         stage: c.state.stage,
+        substage: c.state.substage ?? null,
         topic: c.state.topic ?? null,
         parent: c.state.parent ?? null
       })),
@@ -8930,7 +9661,7 @@ var TOP_HELP = `用法: cli <命令> [子命令] [选项]
 
 状态与 Git/PR:
   topic    create | update | register-pr | archive | cancel
-  change   create | update | handoff | stage | register-pr | archive | cancel
+  change   create | update | rename | handoff | stage | register-pr | archive | cancel
   spike    start | update | archive
   doc      publish
   media    upload | update | list | info
@@ -9076,14 +9807,15 @@ var HELP_TEXT = {
 子命令:
   create               在 discuss 阶段创建 Change 并在远端建好 change/<id> 分支
   update               编辑活跃 Change 元数据与关联关系
+  rename               在业务分支无变更且未被引用时重命名 Change ID 与 change/<id> 分支
   handoff              为 change/<id> 创建/复用本地同级 worktree 并初始化文档仓
-  stage                在 discuss / execute / accept 之间推进、回流或解归档回流
+  stage                在 discuss / execute / accept 之间推进、回流、切换 substage 或解归档回流
   register-pr          登记或更新 Change 的 PR URL
   archive              校验 accept 阶段、工作区干净已推、关联 Spike 与 PR，归档发布并将 PR 转为非草稿
-  cancel               取消 Change（删除记录或归档留存）
+  cancel               取消 Change（删除记录并清理未变更空分支，或归档留存）
 
 说明:
-  在 change/<id> 工作区运行时，除 create 外各子命令的 --id 均可省略。`,
+  在 change/<id> 工作区运行时，除 create / rename 外各子命令的 --id 均可省略。`,
   "change create": `在 discuss 阶段新建 Change（仅写 change.json 并同步父 children，不建占位正文）：校验不与活跃项重名、本地/远端无同名 change/<id> 历史分支及「父等待子 + dependsOn」统一等待图无环，按递归目标分支建好远端分支（不切换主工作区；本地写失败自动条件回滚删除刚建远端分支）。
 
 用法:
@@ -9117,6 +9849,17 @@ var HELP_TEXT = {
   --force              改挂改变目标分支且已有独有提交或 PR 时，手动对齐代码与 PR 后强制更新关系
   --json               以 JSON 格式输出
   -h, --help           显示帮助`,
+  "change rename": `重命名活跃 Change 的 id 与 change/<id> 分支（可选同步改标题）：仅允许在业务分支无变更（无 PR/previousPrs、无绑定 worktree、相对目标分支无独有提交）且 ID 未被其他 Change（parent/dependsOn/children）、Spike 或 prototypes.json 引用时执行；先做全量离线与文档仓预检，再 CAS 建新远端分支、原子迁移并发布文档仓（含同步活跃父项 children），最后 CAS 清理旧空分支。
+
+用法:
+  cli change rename --id <old-id> --to <new-id> [选项]
+
+选项:
+  --id <old-id>        必填：当前活跃 Change id
+  --to <new-id>        必填：新小写 kebab-case Change id
+  --title <文本>       可选：同步更新标题
+  --json               以 JSON 格式输出
+  -h, --help           显示帮助`,
   "change handoff": `进入开发时为 change/<id> 创建/复用本地同级 worktree（../<项目名>-worktrees/change-<id>）并初始化其 .spectrail/docs（前置要求目标及关联文档范围干净且已推送远端，不阻塞无关未提交讨论；若分支尚无独有提交则自动快进对齐最新目标分支）。
 
 用法:
@@ -9126,20 +9869,23 @@ var HELP_TEXT = {
   --id <id>            Change id（在 change/<id> 工作区可省略）
   --json               以 JSON 格式输出
   -h, --help           显示帮助`,
-  "change stage": `在 discuss、execute、accept 之间推进或回流阶段。
+  "change stage": `在 discuss、execute、accept 之间推进或回流阶段，或切换轻量子状态 substage（Agent 主理中）。
 
 用法:
-  cli change stage [--id <id>] --to <discuss|execute|accept> [选项]
+  cli change stage [--id <id>] [--to <discuss|execute|accept>] [--substage <agent|none>] [选项]
 
 说明:
+  - --to 与 --substage 至少传入一个；跨阶段切换且未显式传 --substage 时自动清除 substage
+  - 凡涉及 substage 设置或清除（含 --substage agent|none 或跨阶段自动清除），自动仅提交并推送该 Change 的 change.json（不影响同目录未发布草稿）
   - discuss -> execute：校验已通过 handoff 绑定独立 worktree、且 Trail 目录下存在至少一份非空过程资料或外部文档留痕（不强制固定文件名；不阻塞并行开发）
   - execute -> accept：父 Change 要求全部直接子 Change 为 merged 或 cancelled
   - accept -> execute/discuss：验收打回或修复时自然回流
-  - archive -> execute/discuss：按末尾 -<id> 匹配唯一 status === "archived" 记录，要求无同名活跃项且平台 PR 未合入；先将 PR 转回草稿，再移回 changes/<id>/、恢复 active 并发布文档仓
+  - archive -> execute/discuss：必须显式传 --to；按末尾 -<id> 匹配唯一 status === "archived" 记录，要求无同名活跃项且平台 PR 未合入；先将 PR 转回草稿，再移回 changes/<id>/、恢复 active 并发布文档仓
 
 选项:
   --id <id>            Change id（在 change/<id> 工作区可省略）
-  --to <阶段>          必填：discuss | execute | accept
+  --to <阶段>          目标阶段：discuss | execute | accept（传 --substage 时可省略）
+  --substage <值>      子状态：agent（标记 Agent 主理中）| none（清除子状态）
   --json               以 JSON 格式输出
   -h, --help           显示帮助`,
   "change register-pr": `创建 Draft PR 后立即登记 PR URL 到 change.json（同一 URL 幂等；替换为不同 URL 时自动将旧链接留存到 previousPrs）。
@@ -9161,14 +9907,14 @@ var HELP_TEXT = {
   --id <id>            Change id（在 change/<id> 工作区可省略）
   --json               以 JSON 格式输出
   -h, --help           显示帮助`,
-  "change cancel": `取消 Change（无活跃或待合入子项、无活跃关联 Spike、未被其他活跃项 dependsOn 引用；自动从父 children 摘除自身）：删除记录或按北京时间（UTC+8）日期移入 archive/changes/ 留存。
+  "change cancel": `取消 Change（无活跃或待合入子项、无活跃关联 Spike、未被其他活跃项 dependsOn 引用；自动从父 children 摘除自身）：删除记录或按北京时间（UTC+8）日期移入 archive/changes/ 留存。当 --mode delete 且活跃 Change 业务分支无任何变更（无 PR/worktree/独有提交）时，自动原子发布文档仓删除并 CAS 清理空分支。
 
 用法:
   cli change cancel [--id <id>] --mode <delete|keep> [选项]
 
 选项:
   --id <id>            Change id（在 change/<id> 工作区可省略）
-  --mode <值>          必填：delete（未合入业务仓代码且已登记 PR 含 previousPrs 均已关闭时直接删除）| keep（归档留存）
+  --mode <值>          必填：delete（未合入业务仓代码且已登记 PR 含 previousPrs 均已关闭时直接删除；分支无变更时同步清理空分支并发布）| keep（归档留存）
   --reason <文本>      --mode keep 时必填：取消原因（写入 cancelReason）
   --json               以 JSON 格式输出
   -h, --help           显示帮助`,
