@@ -16,27 +16,15 @@ import {
 } from "../lib/model.ts";
 import { inspectMarkdown, resolveDocumentLink } from "../lib/markdown.ts";
 import {
+  DEFAULT_TRAIL_DOC_RULES,
+  orderTrailDocuments,
+} from "../lib/trail-doc-rules.ts";
+import {
   changeStateSchema,
   spikeStateSchema,
   topicStateSchema,
 } from "./schema.ts";
 import type { TrailHistoryInfo } from "./git.ts";
-
-const DOC_PRIORITY: Record<EntityKind, readonly string[]> = {
-  change: [
-    "summary.md",
-    "requirement.md",
-    "technical.md",
-    "plan.md",
-    "acceptance.md",
-    "acceptance.html",
-    "execution.md",
-    "review.md",
-    "research.md",
-  ],
-  topic: ["overview.md"],
-  spike: ["summary.md", "notes.md"],
-};
 
 const STATE_FILE: Record<EntityKind, string> = {
   topic: "topic.json",
@@ -44,30 +32,10 @@ const STATE_FILE: Record<EntityKind, string> = {
   spike: "spike.json",
 };
 
-const KIND_SORT_RANK: Record<DocumentRef["kind"], number> = {
-  markdown: 0,
-  html: 1,
-  json: 2,
-  image: 3,
-  unsupported: 4,
-};
-
 function sortTrailDocuments(
-  kind: EntityKind,
   entries: TrailDocumentEntry[],
 ): TrailDocumentEntry[] {
-  const order = DOC_PRIORITY[kind];
-  return [...entries].sort((a, b) => {
-    const ia = order.indexOf(a.relPath);
-    const ib = order.indexOf(b.relPath);
-    if (ia >= 0 && ib >= 0) return ia - ib;
-    if (ia >= 0) return -1;
-    if (ib >= 0) return 1;
-    if (a.kind !== b.kind) {
-      return KIND_SORT_RANK[a.kind] - KIND_SORT_RANK[b.kind];
-    }
-    return a.relPath.localeCompare(b.relPath);
-  });
+  return orderTrailDocuments(entries, DEFAULT_TRAIL_DOC_RULES);
 }
 
 function defaultPullInfo(url: string): PullRequestInfo {
@@ -311,7 +279,7 @@ export function indexTrails(input: {
       createdAt: hist?.createdAt,
       creator: hist?.creator,
       collaborators: hist?.collaborators ?? [],
-      documents: sortTrailDocuments(bucket.kind, trailDocs),
+      documents: sortTrailDocuments(trailDocs),
       assets,
       stateDocumentId: stateDoc?.id,
       diagnostics,
