@@ -120,7 +120,7 @@ function PrPill({ pr }: { pr: PullRequestInfo }) {
     <span className="inline-flex max-w-full flex-wrap items-center gap-1.5">
       <Badge
         variant={variant}
-        className="font-mono"
+        className="font-mono leading-none"
         render={
           <a
             href={pr.url}
@@ -132,8 +132,12 @@ function PrPill({ pr }: { pr: PullRequestInfo }) {
         }
       >
         <GitPullRequest aria-hidden="true" />
-        <span>{pr.number ? `#${pr.number}` : "PR"}</span>
-        <span>{prStateLabel(pr.state)}</span>
+        <span className="[text-box:trim-both_cap_alphabetic]">
+          {pr.number ? `#${pr.number}` : "PR"}
+        </span>
+        <span className="[text-box:trim-both_cap_alphabetic]">
+          {prStateLabel(pr.state)}
+        </span>
         <ArrowUpRight aria-hidden="true" />
       </Badge>
       <PrDiffStats pr={pr} />
