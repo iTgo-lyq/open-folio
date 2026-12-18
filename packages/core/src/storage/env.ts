@@ -1,5 +1,5 @@
 import { existsSync, readFileSync } from "node:fs";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { SpecTrailError } from "../errors.ts";
 
 export function parseDotEnv(content: string): Record<string, string> {
@@ -45,26 +45,50 @@ function readEnvFile(absPath: string): Record<string, string> {
     if (code === "ENOENT") return {};
     throw new SpecTrailError({
       code: "CONFIG_ERROR",
-      message: `无法读取主工作区环境文件 \`${absPath}\`：${(err as Error)?.message ?? String(err)}`,
+      message: `无法读取环境文件 \`${absPath}\`：${(err as Error)?.message ?? String(err)}`,
     });
+  }
+}
+
+function mergeNonEmptyEnv(
+  target: Record<string, string | undefined>,
+  source: Record<string, string | undefined>,
+): void {
+  for (const [key, value] of Object.entries(source)) {
+    if (typeof value === "string" && value.trim().length > 0) {
+      target[key] = value;
+    }
   }
 }
 
 /**
  * Loads env values with precedence: non-empty processEnv > `<primaryRoot>/.env.local` > `<primaryRoot>/.env`.
+ * Blank values in `.env.local` do not clobber non-empty values in `.env`.
  */
 export function loadPrimaryWorkspaceEnv(
   primaryRoot: string,
   processEnv: NodeJS.ProcessEnv = process.env,
 ): Record<string, string | undefined> {
-  const merged: Record<string, string | undefined> = {
-    ...readEnvFile(join(primaryRoot, ".env")),
-    ...readEnvFile(join(primaryRoot, ".env.local")),
-  };
-  for (const [key, value] of Object.entries(processEnv)) {
-    if (typeof value === "string" && value.trim().length > 0) {
-      merged[key] = value;
-    }
+  return loadWorkspaceEnv(primaryRoot, primaryRoot, processEnv);
+}
+
+/**
+ * Loads workspace env values with precedence:
+ * non-empty processEnv > `<repoRoot>/.env.local` > `<repoRoot>/.env` > `<primaryRoot>/.env.local` > `<primaryRoot>/.env`.
+ * Blank values in higher-precedence `.env` files do not clobber non-empty values from the primary workspace.
+ */
+export function loadWorkspaceEnv(
+  repoRoot: string,
+  primaryRoot: string,
+  processEnv: NodeJS.ProcessEnv = process.env,
+): Record<string, string | undefined> {
+  const merged: Record<string, string | undefined> = {};
+  mergeNonEmptyEnv(merged, readEnvFile(join(primaryRoot, ".env")));
+  mergeNonEmptyEnv(merged, readEnvFile(join(primaryRoot, ".env.local")));
+  if (resolve(repoRoot) !== resolve(primaryRoot)) {
+    mergeNonEmptyEnv(merged, readEnvFile(join(repoRoot, ".env")));
+    mergeNonEmptyEnv(merged, readEnvFile(join(repoRoot, ".env.local")));
   }
+  mergeNonEmptyEnv(merged, processEnv);
   return merged;
 }

@@ -1,20 +1,29 @@
 import { execFile } from "node:child_process";
-import { existsSync, readdirSync, readFileSync } from "node:fs";
-import { dirname, join, resolve, sep } from "node:path";
+import { existsSync, lstatSync, readdirSync, readFileSync } from "node:fs";
+import { basename, dirname, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import {
   DEFAULT_CLI_REL_PATH,
   isSafeRelativePath,
+  isValidHttpUrlNoCredentials,
+  isValidId,
   normalizeSafeRelativePath,
+  parseArchiveDirName,
   readUserConfig,
 } from "@open-folio/core";
 
 const execFileAsync = promisify(execFile);
 export const CLI_REL_PATH = DEFAULT_CLI_REL_PATH;
 
-type TrailKind = "change" | "topic" | "spike";
+export type TrailKind = "change" | "topic" | "spike";
 type TrailGroup = "active" | "pending_merge";
+
+export type CliShareLinkResult =
+  | { ok: true; webUrl: string }
+  | { ok: false; error: string };
+
+const VALID_TRAIL_KINDS = new Set<string>(["change", "topic", "spike"]);
 
 export interface SyncIssue {
   severity: "error" | "warning";
@@ -40,6 +49,7 @@ export interface TrailItem {
   parent?: string;
   milestone?: string;
   relDir: string;
+  trailRef: string;
   pillLabel: string;
   attachContextText: string;
   inspectPrompt: string;
@@ -256,8 +266,10 @@ function buildItem(
     inspectPrompt = `查看 Spike \`${id}\`（${title}${branchPart}，目录：\`${relDir}/\`）。请阅读探索记录与分支现状，简要同步当前进展与待验证问题，等我下一步指令。`;
   }
 
+  const trailRef = basename(relDir);
+
   return {
-    key: `${group}:${kind}:${id}`,
+    key: `${group}:${kind}:${trailRef}`,
     kind,
     group,
     id,
@@ -273,6 +285,7 @@ function buildItem(
     parent,
     milestone,
     relDir,
+    trailRef,
     pillLabel,
     attachContextText: attachLines.join("\n"),
     inspectPrompt,
@@ -416,6 +429,95 @@ export function parseCliExecResult(
 
 export const CLI_STATUS_ARGS = ["status", "--json", "--skip-plugin-check"] as const;
 
+function parseCliShareLinkResult(result: {
+  ok: boolean;
+  stdout: string;
+  stderr: string;
+  message?: string;
+  killed?: boolean;
+}): CliShareLinkResult {
+  if (result.ok) {
+    const parsed = tryParseJson(result.stdout);
+    const webUrl = typeof parsed?.webUrl === "string" ? parsed.webUrl.trim() : "";
+    if (!webUrl) {
+      return { ok: false, error: "cli share link --json 未返回有效的 webUrl。" };
+    }
+    if (!isValidHttpUrlNoCredentials(webUrl)) {
+      return { ok: false, error: "生成的分享链接协议不受支持或包含凭据，已拒绝打开。" };
+    }
+    return { ok: true, webUrl };
+  }
+
+  const extractStructuredMessage = (raw: string): string | null => {
+    const parsed = tryParseJson(raw);
+    const errObj = parsed?.error as { message?: unknown } | undefined;
+    return typeof errObj?.message === "string" && errObj.message.trim() ? errObj.message.trim() : null;
+  };
+  const structuredMessage = extractStructuredMessage(result.stdout || "") ?? extractStructuredMessage(result.stderr || "");
+  if (structuredMessage) {
+    return { ok: false, error: structuredMessage };
+  }
+
+  if (result.killed) {
+    return { ok: false, error: "生成分享链接超时（超过 10 秒），请手动运行 cli share link 排查。" };
+  }
+
+  const combined = `${result.stdout || ""}\n${result.stderr || ""}`.trim();
+  return {
+    ok: false,
+    error: (combined || result.message || "执行 cli share link 失败。").slice(0, 400),
+  };
+}
+
+export async function runCliShareLink(
+  workspacePath: string,
+  input: { kind: string; trailRef: string },
+): Promise<CliShareLinkResult> {
+  const kind = input.kind.trim();
+  const trailRef = input.trailRef.trim();
+  if (!VALID_TRAIL_KINDS.has(kind)) {
+    return { ok: false, error: `不支持的 Trail 类型：${kind || "(空)"}。` };
+  }
+  if (!isValidId(trailRef) && !parseArchiveDirName(trailRef)) {
+    return { ok: false, error: `非法的 Trail 标识：${trailRef || "(空)"}。` };
+  }
+
+  const resolved = resolveRepoCliPath(workspacePath);
+  if (!resolved) {
+    return {
+      ok: false,
+      error: `未找到 SpecTrail CLI（缺少 ${getPrimaryCliRelPath()}），无法生成分享链接。`,
+    };
+  }
+
+  try {
+    const { stdout } = await execFileAsync(
+      "node",
+      [resolved.absPath, "share", "link", "--id", trailRef, "--kind", kind, "--json"],
+      {
+        cwd: workspacePath,
+        timeout: 10_000,
+        maxBuffer: 1024 * 1024,
+      },
+    );
+    return parseCliShareLinkResult({ ok: true, stdout, stderr: "" });
+  } catch (err: unknown) {
+    const execErr = err as {
+      stdout?: string;
+      stderr?: string;
+      message?: string;
+      killed?: boolean;
+    };
+    return parseCliShareLinkResult({
+      ok: false,
+      stdout: execErr.stdout || "",
+      stderr: execErr.stderr || "",
+      message: execErr.message,
+      killed: Boolean(execErr.killed),
+    });
+  }
+}
+
 export async function runCliStatus(workspacePath: string) {
   const resolved = resolveRepoCliPath(workspacePath);
   if (!resolved) {
@@ -452,6 +554,69 @@ export async function runCliStatus(workspacePath: string) {
       cliRelPath: resolved.relPath,
     });
   }
+}
+
+const SNAPSHOT_LOCATIONS: Record<
+  `${TrailGroup}:${TrailKind}`,
+  { relBase: string; jsonFile: string } | undefined
+> = {
+  "active:change": { relBase: "changes", jsonFile: "change.json" },
+  "pending_merge:change": { relBase: "archive/changes", jsonFile: "change.json" },
+  "active:topic": { relBase: "topics", jsonFile: "topic.json" },
+  "active:spike": { relBase: "spikes", jsonFile: "spike.json" },
+  "pending_merge:topic": undefined,
+  "pending_merge:spike": undefined,
+};
+
+/** O(1) point lookup for a single Trail item without scanning historical archive directories. */
+export function loadLocalSnapshotItem(
+  workspacePath: string,
+  input: { group: string; kind: string; dirName: string; includeMergedArchive?: boolean },
+): TrailItem | null {
+  const loc = SNAPSHOT_LOCATIONS[`${input.group}:${input.kind}` as `${TrailGroup}:${TrailKind}`];
+  if (!loc) return null;
+
+  const { dirName } = input;
+  if (
+    !dirName ||
+    dirName === "." ||
+    dirName === ".." ||
+    dirName.includes("/") ||
+    dirName.includes("\\") ||
+    dirName.includes("\0") ||
+    basename(dirName) !== dirName
+  ) {
+    return null;
+  }
+
+  const absBase = resolve(workspacePath, ".spectrail", "docs", loc.relBase);
+  const absDir = resolve(absBase, dirName);
+  if (!absDir.startsWith(`${absBase}${sep}`)) return null;
+
+  try {
+    if (!lstatSync(absDir).isDirectory()) return null;
+  } catch {
+    return null;
+  }
+
+  const meta = readJsonSafe<Record<string, unknown> & { id: string }>(join(absDir, loc.jsonFile));
+  if (!meta || typeof meta.id !== "string") return null;
+
+  if (loc.relBase === "archive/changes") {
+    if (meta.status !== "archived" && !(input.includeMergedArchive && meta.status === "merged")) {
+      return null;
+    }
+  } else if (meta.id !== dirName || meta.status !== "active") {
+    return null;
+  }
+
+  return buildItem(
+    workspacePath,
+    input.kind as TrailKind,
+    input.group as TrailGroup,
+    `.spectrail/docs/${loc.relBase}/${dirName}`,
+    meta,
+  );
 }
 
 // CLI status returns active references and PR states, not the archive directory.

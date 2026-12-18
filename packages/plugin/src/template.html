@@ -249,11 +249,24 @@
         margin-top: 2px;
       }
 
-      .banner-cmd code {
+      .banner-cmd code,
+      .banner-url code {
         font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
         padding: 1px 5px;
         border-radius: 4px;
         background: rgba(0, 0, 0, 0.06);
+      }
+
+      .banner-url {
+        font-size: 11.5px;
+        margin-top: 2px;
+        word-break: break-all;
+      }
+
+      .banner-url code {
+        display: inline-block;
+        padding: 3px 6px;
+        user-select: all;
       }
 
       .body {
@@ -303,6 +316,58 @@
         display: flex;
         flex-direction: column;
         gap: 3px;
+      }
+
+      button.row-main.is-clickable {
+        appearance: none;
+        align-items: stretch;
+        background: transparent;
+        border: none;
+        padding: 3px 5px;
+        margin: -3px -5px;
+        border-radius: 6px;
+        text-align: left;
+        font: inherit;
+        color: inherit;
+        cursor: pointer;
+        transition: color 120ms ease, opacity 120ms ease;
+      }
+
+      button.row-main.is-clickable:hover:not(:disabled) .row-title,
+      button.row-main.is-clickable:focus-visible .row-title {
+        color: var(--accent);
+      }
+
+      button.row-main.is-clickable:hover:not(:disabled) .row-open-icon,
+      button.row-main.is-clickable:focus-visible .row-open-icon {
+        opacity: 1;
+        color: var(--accent);
+      }
+
+      button.row-main.is-clickable:focus-visible {
+        outline: 1.5px solid var(--accent-border);
+        outline-offset: 1px;
+      }
+
+      button.row-main.is-clickable:disabled {
+        cursor: default;
+      }
+
+      .row.is-opening .row-main {
+        opacity: 0.72;
+      }
+
+      .row-open-icon {
+        flex-shrink: 0;
+        color: var(--fg-subtle);
+        opacity: 0.55;
+        transition: opacity 120ms ease, color 120ms ease;
+      }
+
+      .row-opening {
+        font-size: 11px;
+        color: var(--accent);
+        white-space: nowrap;
       }
 
       .row-title-line {
@@ -366,6 +431,7 @@
       }
 
       .row-sub {
+        display: block;
         font-size: 11.5px;
         color: var(--fg-muted);
         white-space: nowrap;

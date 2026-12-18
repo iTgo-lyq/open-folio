@@ -6,9 +6,11 @@ import {
   findSpecTrailWorkspaceBounded,
   getPrimaryCliRelPath,
   loadBundledUiHtml,
+  loadLocalSnapshotItem,
   loadLocalSnapshotItems,
   mentionOrder,
   resolveRepoCliPath,
+  runCliShareLink,
   runCliStatus,
   type TrailItem,
 } from "./trails.ts";
@@ -88,6 +90,43 @@ export function startCodexServer(version: string): void {
     },
   });
 
+  async function resolveMentionTarget(
+    rawUri: string | URL,
+    options?: { allowMergedArchive?: boolean },
+  ): Promise<{ project: Project; item: TrailItem } | null> {
+    let uri: URL;
+    if (rawUri instanceof URL) {
+      uri = rawUri;
+    } else {
+      try {
+        uri = new URL(rawUri);
+      } catch {
+        return null;
+      }
+    }
+    if (uri.protocol !== "spectrail:" || uri.host !== "trails") return null;
+    const parts = uri.pathname.split("/").filter(Boolean);
+    if (parts.length !== 4) return null;
+    const [wsId, group, kind, encodedDir] = parts;
+    if (!wsId || !group || !kind || !encodedDir) return null;
+    let dirName: string;
+    try {
+      dirName = decodeURIComponent(encodedDir);
+    } catch {
+      return null;
+    }
+    const project = (await mentionProjects()).find((p) => p.id === wsId);
+    if (!project) return null;
+    const item = loadLocalSnapshotItem(project.path, {
+      group,
+      kind,
+      dirName,
+      includeMergedArchive: options?.allowMergedArchive,
+    });
+    if (!item || mentionUri(item, project.id) !== uri.href) return null;
+    return { project, item };
+  }
+
   server.registerResourceTemplate(
     {
       uriTemplate: "spectrail://trails/{workspace}/{group}/{kind}/{directory}",
@@ -96,18 +135,11 @@ export function startCodexServer(version: string): void {
     },
     async (uri) => {
       if (uri.protocol !== "spectrail:" || uri.host !== "trails") return null;
-      const parts = uri.pathname.split("/").filter(Boolean);
-      const wsId = parts[0];
-      if (!wsId) {
+      const target = await resolveMentionTarget(uri);
+      if (!target) {
         throw new McpStdioError(JSONRPC_INVALID_PARAMS, "该引用已失效或不属于当前工作区，请重新选择。");
       }
-      const project = (await mentionProjects()).find((p) => p.id === wsId);
-      const item = project && loadLocalSnapshotItems(project.path)
-        .find((candidate) => mentionUri(candidate, project.id) === uri.href);
-      if (!item) {
-        throw new McpStdioError(JSONRPC_INVALID_PARAMS, "该引用已失效或不属于当前工作区，请重新选择。");
-      }
-      return { contents: [{ uri: uri.href, mimeType: "text/plain", text: item.attachContextText }] };
+      return { contents: [{ uri: uri.href, mimeType: "text/plain", text: target.item.attachContextText }] };
     },
   );
 
@@ -207,6 +239,43 @@ export function startCodexServer(version: string): void {
     annotations: { readOnlyHint: false, destructiveHint: false },
     _meta: { ui: { visibility: ["app"] } },
     handler: () => paneResult(true),
+  });
+
+  server.registerTool({
+    name: "resolve_trail_share_link",
+    title: "生成 Trail OpenFolio 分享链接",
+    description: "在受信项目范围内按需运行目标仓库的 cli share link --json 获取 OpenFolio 详情页链接。",
+    inputSchema: {
+      type: "object",
+      properties: { key: { type: "string" } },
+      required: ["key"],
+      additionalProperties: false,
+    },
+    annotations: { readOnlyHint: true, openWorldHint: false },
+    _meta: { ui: { visibility: ["app"] } },
+    handler: async (args) => {
+      const target = await resolveMentionTarget(String(args.key), { allowMergedArchive: true });
+      if (!target) {
+        return {
+          isError: true,
+          content: [{ type: "text", text: "该 Trail 已失效或不属于当前允许的仓库范围，请刷新后重试。" }],
+        };
+      }
+      const res = await runCliShareLink(target.project.path, {
+        kind: target.item.kind,
+        trailRef: target.item.trailRef,
+      });
+      if (!res.ok) {
+        return {
+          isError: true,
+          content: [{ type: "text", text: res.error }],
+        };
+      }
+      return {
+        content: [{ type: "text", text: res.webUrl }],
+        structuredContent: { webUrl: res.webUrl },
+      };
+    },
   });
 
   server.connect();
