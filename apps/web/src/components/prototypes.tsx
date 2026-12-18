@@ -49,6 +49,7 @@ import { OverflowTooltip } from "./overflow-tooltip";
 import { Reader } from "./reader";
 import { useTheme } from "./theme";
 import { ToolbarSlot } from "./toolbar-slot";
+import { useMediaQuery } from "./use-media";
 
 const EMPTY_NODES: readonly IndexedPrototypeNode[] = [];
 
@@ -551,10 +552,10 @@ function PrototypeLeafView({
         title={`${leaf.title} (${VIEWPORT_META[activeVp].label})`}
         referrerPolicy="no-referrer"
         className={cn(
-          "block w-full bg-background",
+          "block w-full flex-1 bg-background",
           activeVp === "pc"
-            ? "h-full flex-1 border-0"
-            : "h-full min-h-[560px] rounded-xl border border-border shadow-surface",
+            ? "h-full border-0"
+            : "min-h-[560px] rounded-xl border border-border shadow-surface",
         )}
       />
     );
@@ -569,9 +570,11 @@ function PrototypeLeafView({
     }
 
     return (
-      <div className="relative flex min-h-0 flex-1 flex-col overflow-auto bg-surface-subtle px-4 py-4 max-[760px]:pb-[calc(88px+env(safe-area-inset-bottom))]">
-        <div className={cn(stageFrameClass, "flex min-h-0 flex-1 flex-col")}>
-          {iframe}
+      <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden bg-surface-subtle">
+        <div className="flex min-h-0 flex-1 flex-col overflow-auto px-4 py-4 max-[760px]:pb-[calc(88px+env(safe-area-inset-bottom))]">
+          <div className={cn(stageFrameClass, "flex min-h-full flex-1 flex-col")}>
+            {iframe}
+          </div>
         </div>
         <FloatingOpenLink href={resolved.url} />
       </div>
@@ -643,6 +646,7 @@ export default function Prototypes() {
   } = useWorkspace();
   const personal = usePersonal();
   const [theme] = useTheme();
+  const compactToolbar = useMediaQuery("(max-width: 900px)");
   const [closed, setClosed] = useState<string[]>([]);
 
   const protoIndex = data?.prototypes;
@@ -810,39 +814,56 @@ export default function Prototypes() {
               {leafViewports.map((vp) => {
                 const Icon = VIEWPORT_META[vp].icon;
                 const label = VIEWPORT_META[vp].label;
-                return (
+                const item = (
                   <ToggleGroupItem
-                    key={vp}
                     value={vp}
                     aria-label={label}
-                    title={label}
+                    className="max-[760px]:px-1.5"
                   >
-                    <Icon className="size-3.5" aria-hidden="true" />
-                    <span className="max-[900px]:sr-only">{label}</span>
+                    <Icon aria-hidden="true" />
+                    {!compactToolbar && <span>{label}</span>}
                   </ToggleGroupItem>
+                );
+                return compactToolbar ? (
+                  <Tooltip key={vp}>
+                    <TooltipTrigger render={item} />
+                    <TooltipContent>{label}</TooltipContent>
+                  </Tooltip>
+                ) : (
+                  <span key={vp} className="contents">
+                    {item}
+                  </span>
                 );
               })}
             </ToggleGroup>
           )}
-          {selectedLeaf.trailKey && (
-            <Tooltip>
-              <TooltipTrigger
-                render={
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    aria-label="查看来源 Trail"
-                    className="max-[900px]:size-7 max-[900px]:px-0"
-                    onClick={() => openTrail(selectedLeaf.trailKey!)}
-                  />
-                }
+          {selectedLeaf.trailKey &&
+            (compactToolbar ? (
+              <Tooltip>
+                <TooltipTrigger
+                  render={
+                    <Button
+                      size="icon-sm"
+                      variant="outline"
+                      aria-label="查看来源 Trail"
+                      onClick={() => openTrail(selectedLeaf.trailKey!)}
+                    />
+                  }
+                >
+                  <GitPullRequest aria-hidden="true" />
+                </TooltipTrigger>
+                <TooltipContent>查看来源 Trail</TooltipContent>
+              </Tooltip>
+            ) : (
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={() => openTrail(selectedLeaf.trailKey!)}
               >
-                <GitPullRequest aria-hidden="true" />
-                <span className="max-[900px]:hidden">查看来源 Trail</span>
-              </TooltipTrigger>
-              <TooltipContent>查看来源 Trail</TooltipContent>
-            </Tooltip>
-          )}
+                <GitPullRequest data-icon="inline-start" aria-hidden="true" />
+                <span>查看来源 Trail</span>
+              </Button>
+            ))}
         </ToolbarSlot>
       )}
       <Reader
@@ -861,16 +882,17 @@ export default function Prototypes() {
       >
         {protoIndex.diagnostics.length > 0 &&
           (isBleedHtmlLeaf ? (
-            <div
+            <Alert
+              variant="warning"
               role="status"
-              className="flex shrink-0 items-center gap-2 border-b-[0.5px] border-border bg-warning-soft px-4 py-1.5 text-xs text-warning"
+              className="shrink-0 rounded-none border-b-[0.5px] border-border py-2"
             >
-              <TriangleAlert size={14} className="shrink-0" aria-hidden="true" />
-              <span className="min-w-0 truncate">
+              <TriangleAlert aria-hidden="true" />
+              <AlertDescription className="truncate">
                 prototypes.json 存在 {protoIndex.diagnostics.length} 条诊断：
                 {protoIndex.diagnostics[0]?.message}
-              </span>
-            </div>
+              </AlertDescription>
+            </Alert>
           ) : (
             <Alert variant="warning" role="status" className="mb-4">
               <TriangleAlert aria-hidden="true" />

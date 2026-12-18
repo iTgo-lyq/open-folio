@@ -7,6 +7,7 @@ import {
   TooltipTrigger,
 } from "@open-folio/ui/components/ui/tooltip";
 import { cn } from "@open-folio/ui/lib/utils";
+import { useMediaQuery } from "./use-media";
 
 export function FloatingOpenLink({
   href,
@@ -17,6 +18,24 @@ export function FloatingOpenLink({
   label?: string;
   avoidMobileNav?: boolean;
 }) {
+  const compact = useMediaQuery("(max-width: 480px)");
+  const button = (
+    <Button
+      variant="ghost"
+      size={compact ? "icon-sm" : "sm"}
+      aria-label={label}
+      className="rounded-full"
+      nativeButton={false}
+      render={<a href={href} target="_blank" rel="noopener noreferrer" />}
+    >
+      <ExternalLink
+        data-icon={compact ? undefined : "inline-start"}
+        aria-hidden="true"
+      />
+      {!compact && <span>{label}</span>}
+    </Button>
+  );
+
   return (
     <div
       className={cn(
@@ -25,26 +44,14 @@ export function FloatingOpenLink({
           "max-[760px]:bottom-[calc(76px+env(safe-area-inset-bottom))]",
       )}
     >
-      <Tooltip>
-        <TooltipTrigger
-          render={
-            <Button
-              variant="ghost"
-              size="sm"
-              aria-label={label}
-              className="rounded-full px-3 max-[480px]:size-7 max-[480px]:px-0"
-              nativeButton={false}
-              render={
-                <a href={href} target="_blank" rel="noopener noreferrer" />
-              }
-            />
-          }
-        >
-          <ExternalLink aria-hidden="true" />
-          <span className="max-[480px]:sr-only">{label}</span>
-        </TooltipTrigger>
-        <TooltipContent side="left">{label}</TooltipContent>
-      </Tooltip>
+      {compact ? (
+        <Tooltip>
+          <TooltipTrigger render={button} />
+          <TooltipContent side="left">{label}</TooltipContent>
+        </Tooltip>
+      ) : (
+        button
+      )}
     </div>
   );
 }

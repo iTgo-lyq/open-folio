@@ -23,6 +23,7 @@ import {
   type RepositoryProvider,
 } from "../src/server/providers/types.ts";
 import { repositoryResponse } from "../src/server/repository-api.ts";
+import { parsePrototypesV2 } from "../src/server/schema.ts";
 import { sessionCookieName } from "../src/server/personal-http.ts";
 import { AppError } from "../src/server/errors.ts";
 
@@ -390,6 +391,64 @@ describe("Prototypes indexing, Trail first-level materials, and bare-Git trail-f
       // Verify workbench strips prototypes when doc repo is unauthorized
       const wb = await storeWithDeny.workbench(snapshot.id);
       assert.equal(wb.snapshot?.prototypes, undefined);
+
+      // 7. Server Zod schema rejects incomplete, extra-key, and traversal dual-link targets
+      assert.equal(
+        parsePrototypesV2({
+          schemaVersion: 2,
+          nodes: [
+            {
+              id: "missing-dark",
+              title: "缺暗色",
+              type: "html",
+              source: { kind: "change", id: "demo" },
+              viewports: { pc: { light: "proto/index.html" } },
+            },
+          ],
+        }).ok,
+        false,
+      );
+      assert.equal(
+        parsePrototypesV2({
+          schemaVersion: 2,
+          nodes: [
+            {
+              id: "extra-key",
+              title: "多余字段",
+              type: "image",
+              source: { kind: "url" },
+              viewports: {
+                pc: {
+                  light: "https://example.com/a.png",
+                  dark: "https://example.com/b.png",
+                  auto: "https://example.com/c.png",
+                },
+              },
+            },
+          ],
+        }).ok,
+        false,
+      );
+      assert.equal(
+        parsePrototypesV2({
+          schemaVersion: 2,
+          nodes: [
+            {
+              id: "traversal-query",
+              title: "非法路径带参数",
+              type: "html",
+              source: { kind: "change", id: "demo" },
+              viewports: {
+                pc: {
+                  light: "../secret.html?theme=light",
+                  dark: "proto/index.html?theme=dark",
+                },
+              },
+            },
+          ],
+        }).ok,
+        false,
+      );
     } finally {
       await rm(root, { recursive: true, force: true });
     }

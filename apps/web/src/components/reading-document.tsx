@@ -104,7 +104,7 @@ export function ReadingDocument({
         <SheetContent
           aria-describedby={undefined}
           finalFocus={trigger}
-          className="w-[min(960px,calc(100vw-48px))] max-[760px]:top-6 max-[760px]:max-h-none max-[760px]:w-screen"
+          className="data-[side=right]:w-[min(960px,calc(100vw-48px))] max-md:data-[side=right]:top-6 max-md:data-[side=right]:max-h-none max-md:data-[side=right]:w-screen"
         >
           <SheetHeader className="pt-4 pr-12 pb-3 pl-7 max-[760px]:pt-3.5 max-[760px]:pl-5">
             <SheetTitle>原文</SheetTitle>
@@ -173,7 +173,7 @@ export function DocumentSheet() {
     >
       <SheetContent
         aria-describedby={undefined}
-        className="w-[min(1120px,calc(100vw-48px))] overflow-hidden max-md:top-6 max-md:max-h-none max-md:w-screen"
+        className="overflow-hidden data-[side=right]:w-[min(1120px,calc(100vw-48px))] max-md:data-[side=right]:top-6 max-md:data-[side=right]:max-h-none max-md:data-[side=right]:w-screen"
         initialFocus={() => {
           focus.current = window.document.activeElement as HTMLElement;
           return true;

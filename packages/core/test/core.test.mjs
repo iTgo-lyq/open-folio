@@ -6,6 +6,7 @@ import test from "node:test";
 import {
   PlatformRegistry,
   checkTrailSizeLimit,
+  collectPrototypeEntitySignatures,
   detectWaitGraphCycle,
   formatBeijingDate,
   stripGitEnv,
@@ -339,6 +340,28 @@ test("prototypes.json schema, file validation, and workflow maxTrailSizeMb enfor
   assert.ok(themeIssues.some((e) => e.includes("viewports.pc.dark")));
   assert.ok(themeIssues.some((e) => e.includes('未定义字段 "system"')));
   assert.ok(themeIssues.some((e) => e.includes("viewports.pc.light")));
+
+  // Dirty-edge signatures reflect single-theme light/dark edits
+  const sigBefore = collectPrototypeEntitySignatures(validCfg).get("change/pay-flow");
+  const sigAfter = collectPrototypeEntitySignatures({
+    ...validCfg,
+    nodes: [
+      {
+        ...validCfg.nodes[0],
+        children: [
+          {
+            ...validCfg.nodes[0].children[0],
+            viewports: {
+              pc: { light: "proto/index.html?theme=light", dark: "proto/index.html?theme=dark-v2" },
+              mobile: "proto/index.html#mobile",
+            },
+          },
+          validCfg.nodes[0].children[1],
+        ],
+      },
+    ],
+  }).get("change/pay-flow");
+  assert.notDeepEqual(sigBefore, sigAfter);
 
   // Rejects duplicate IDs, mixed group/leaf, traversal path, credentialed URL
   const invalidIssues = validatePrototypesConfig({
