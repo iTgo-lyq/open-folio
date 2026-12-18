@@ -7,6 +7,7 @@ import { PersonalSessions } from "../src/server/personal-sessions.ts";
 import { ProviderRegistry } from "../src/server/providers/registry.ts";
 import { GitHubProvider } from "../src/server/providers/github.ts";
 import {
+  ProviderError,
   SecretHandle,
   type RepositoryIdentity,
   type RepositoryProvider,
@@ -218,12 +219,12 @@ describe("GitHubProvider v2", () => {
     const tree2 = "c".repeat(40);
     const blobSha = "d".repeat(40);
 
-    const mockFetch: typeof fetch = async (input) => {
+    const mockFetch: typeof fetch = async (input, init) => {
       const url = String(input);
-      const json = (body: unknown) =>
+      const json = (body: unknown, headers?: Record<string, string>) =>
         new Response(JSON.stringify(body), {
           status: 200,
-          headers: { "Content-Type": "application/json" },
+          headers: { "Content-Type": "application/json", ...headers },
         });
       if (url.endsWith("/repos/org/app")) {
         return json({ id: 1001, full_name: "org/app", name: "app", default_branch: "master" });
@@ -256,20 +257,102 @@ describe("GitHubProvider v2", () => {
           content: wfContent,
         });
       }
-      if (url.includes("/pulls?state=all")) {
-        return json([
-          {
-            number: 42,
-            title: "feat: workbench v2",
-            html_url: "https://github.com/org/app/pull/42",
-            state: "open",
-            draft: true,
-            base: { ref: "develop" },
-            head: { ref: "change/workbench-v2" },
-            merged_at: null,
-            updated_at: "2026-12-16T04:00:00Z",
-          },
-        ]);
+      if (url.endsWith("/graphql") && init?.method === "POST") {
+        const payload = JSON.parse(String(init.body)) as {
+          query: string;
+          variables: { owner: string; name: string };
+        };
+        assert.equal(payload.variables.owner, "org");
+        assert.equal(payload.variables.name, "app");
+        const repository: Record<string, unknown> = {};
+        const errors: Array<{ type: string; message: string; path?: Array<string | number> }> = [];
+        for (const m of payload.query.matchAll(/(p\d+):\s*pullRequest\(number:\s*(\d+)\)/g)) {
+          const alias = m[1]!;
+          const num = Number(m[2]);
+          if (num === 42) {
+            repository[alias] = {
+              number: 42,
+              title: "feat: workbench v2",
+              url: "https://github.com/org/app/pull/42",
+              state: "OPEN",
+              isDraft: true,
+              baseRefName: "develop",
+              headRefName: "change/workbench-v2",
+              mergedAt: null,
+              updatedAt: "2026-12-16T04:00:00Z",
+              additions: 120,
+              deletions: 35,
+              changedFiles: 7,
+            };
+          } else if (num === 43) {
+            repository[alias] = {
+              number: 43,
+              title: "fix: zero diff",
+              url: "https://github.com/org/app/pull/43",
+              state: "MERGED",
+              isDraft: false,
+              baseRefName: "develop",
+              headRefName: "change/zero-diff",
+              mergedAt: "2026-12-17T08:00:00Z",
+              updatedAt: "2026-12-17T08:00:00Z",
+              additions: 0,
+              deletions: 0,
+              changedFiles: 0,
+            };
+          } else if (num === 44) {
+            repository[alias] = {
+              number: 44,
+              title: "chore: closed pr",
+              url: "https://github.com/org/app/pull/44",
+              state: "CLOSED",
+              isDraft: false,
+              baseRefName: "develop",
+              headRefName: "change/closed",
+              mergedAt: null,
+              updatedAt: "2026-12-17T09:00:00Z",
+              additions: 10,
+              deletions: 2,
+              changedFiles: 1,
+            };
+          } else if (num === 404) {
+            repository[alias] = null;
+            errors.push({
+              type: "NOT_FOUND",
+              message: "Could not resolve to a PullRequest with the number of 404.",
+              path: ["repository", alias],
+            });
+          } else if (num === 403) {
+            repository[alias] = null;
+            errors.push({
+              type: "INSUFFICIENT_SCOPES",
+              message: "Resource not accessible by personal access token",
+              path: ["repository", alias],
+            });
+          } else if (num === 500) {
+            repository[alias] = null;
+            errors.push({
+              type: "INTERNAL",
+              message: "Something went wrong while executing your query.",
+              path: ["repository", alias],
+            });
+          } else {
+            repository[alias] = {
+              number: num,
+              title: `pr #${num}`,
+              url: `https://github.com/org/app/pull/${num}`,
+              state: "OPEN",
+              isDraft: false,
+              baseRefName: "develop",
+              headRefName: `change/pr-${num}`,
+              mergedAt: null,
+              updatedAt: "2026-12-17T10:00:00Z",
+              additions: num,
+              deletions: 1,
+              changedFiles: 2,
+            };
+          }
+        }
+        return json({ data: { repository }, ...(errors.length ? { errors } : {}) });
       }
       return new Response("not found", { status: 404 });
     };
@@ -297,11 +380,131 @@ describe("GitHubProvider v2", () => {
 
     const prs = await provider.resolvePullRequests(ctx, repo, [
       "https://github.com/org/app/pull/42",
+      "https://github.com/org/app/pull/42/files",
+      "https://github.com/org/app/pull/43",
+      "https://github.com/org/app/pull/44",
+      "https://github.com/org/app/pull/404/files",
+      "https://github.com/org/app/pull/403",
+      "https://github.com/org/app/pull/500",
+      "https://github.com/other/repo/pull/9",
     ]);
     const pr42 = prs.get("https://github.com/org/app/pull/42")!;
     assert.equal(pr42.state, "draft");
     assert.equal(pr42.number, 42);
+    assert.equal(pr42.additions, 120);
+    assert.equal(pr42.deletions, 35);
+    assert.equal(pr42.changedFiles, 7);
     assert.equal(pr42.diffUrl, "https://github.com/org/app/pull/42/files");
     assert.equal(pr42.embedUrl, undefined);
+
+    // Duplicate URL variant pointing to same PR number is also hydrated
+    assert.equal(prs.get("https://github.com/org/app/pull/42/files")?.additions, 120);
+
+    const pr43 = prs.get("https://github.com/org/app/pull/43")!;
+    assert.equal(pr43.state, "merged");
+    assert.equal(pr43.additions, 0);
+    assert.equal(pr43.deletions, 0);
+    assert.equal(pr43.changedFiles, 0);
+
+    assert.equal(prs.get("https://github.com/org/app/pull/44")?.state, "closed");
+
+    // Partial NOT_FOUND does not poison valid PRs and avoids /files/files
+    const pr404 = prs.get("https://github.com/org/app/pull/404/files")!;
+    assert.equal(pr404.state, "unknown");
+    assert.equal(pr404.diffUrl, "https://github.com/org/app/pull/404/files");
+    assert.equal(pr404.error, undefined);
+
+    // Per-alias INSUFFICIENT_SCOPES surfaces permission error
+    const pr403 = prs.get("https://github.com/org/app/pull/403")!;
+    assert.equal(pr403.state, "unknown");
+    assert.match(pr403.error ?? "", /Pull requests: read/);
+
+    // Per-alias non-NOT_FOUND transient GraphQL error surfaces unreadable error
+    const pr500 = prs.get("https://github.com/org/app/pull/500")!;
+    assert.equal(pr500.state, "unknown");
+    assert.equal(pr500.error, "PR 状态暂时无法获取");
+
+    // Foreign repo PR stays unknown
+    assert.equal(prs.get("https://github.com/other/repo/pull/9")?.state, "unknown");
+
+    // Batching > 50 PRs splits cleanly across multiple GraphQL requests and maps non-draft OPEN -> "open"
+    let gqlCalls = 0;
+    const batchProvider = new GitHubProvider(async (input, init) => {
+      if (String(input).endsWith("/graphql")) gqlCalls++;
+      return mockFetch(input, init);
+    });
+    const manyUrls = Array.from({ length: 55 }, (_, i) => `https://github.com/org/app/pull/${100 + i}`);
+    const manyPrs = await batchProvider.resolvePullRequests(ctx, repo, [
+      ...manyUrls,
+      // Out-of-32-bit-int PR number degrades individually without breaking the GraphQL batch
+      "https://github.com/org/app/pull/9999999999",
+    ]);
+    assert.equal(gqlCalls, 2);
+    assert.equal(manyPrs.get("https://github.com/org/app/pull/154")?.state, "open");
+    assert.equal(manyPrs.get("https://github.com/org/app/pull/154")?.additions, 154);
+    assert.equal(manyPrs.get("https://github.com/org/app/pull/9999999999")?.state, "unknown");
+
+    // HTTP 401 rethrows TOKEN_INVALID from resolvePullRequests
+    const unauthProvider = new GitHubProvider(async () => new Response("Unauthorized", { status: 401 }));
+    await assert.rejects(
+      () => unauthProvider.resolvePullRequests(ctx, repo, ["https://github.com/org/app/pull/42"]),
+      (err: unknown) => err instanceof ProviderError && err.code === "TOKEN_INVALID",
+    );
+
+    // data.repository === null with FORBIDDEN degrades batch with permission error
+    const forbiddenRepoProvider = new GitHubProvider(
+      async () =>
+        new Response(
+          JSON.stringify({
+            data: { repository: null },
+            errors: [{ type: "FORBIDDEN", message: "Resource not accessible" }],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        ),
+    );
+    const forbiddenPrs = await forbiddenRepoProvider.resolvePullRequests(ctx, repo, [
+      "https://github.com/org/app/pull/42",
+    ]);
+    assert.equal(forbiddenPrs.get("https://github.com/org/app/pull/42")?.state, "unknown");
+    assert.match(forbiddenPrs.get("https://github.com/org/app/pull/42")?.error ?? "", /Pull requests: read/);
+
+    // GraphQL HTTP-200 RATE_LIMITED triggers GitHubCooldown and throws RATE_LIMITED with retryAfter
+    const deadlines = new Map<string, number>();
+    let nowMs = 1_700_000_000_000;
+    const rlProvider = new GitHubProvider(
+      async () =>
+        new Response(
+          JSON.stringify({
+            data: null,
+            errors: [{ type: "RATE_LIMITED", message: "API rate limit exceeded" }],
+          }),
+          {
+            status: 200,
+            headers: { "Content-Type": "application/json", "retry-after": "30" },
+          },
+        ),
+      { now: () => nowMs, deadlines },
+    );
+    await assert.rejects(
+      () => rlProvider.resolvePullRequests(ctx, repo, ["https://github.com/org/app/pull/42"]),
+      (err: unknown) =>
+        err instanceof ProviderError && err.code === "RATE_LIMITED" && err.retryAfter === "30",
+    );
+    assert.equal(deadlines.size, 1);
+
+    // Mid-batch abort rethrows OPERATION_CANCELLED and stops subsequent batches
+    const abortCtrl = new AbortController();
+    let abortedBatchCalls = 0;
+    const abortProvider = new GitHubProvider(async () => {
+      abortedBatchCalls++;
+      abortCtrl.abort();
+      throw new DOMException("Aborted", "AbortError");
+    });
+    await assert.rejects(
+      () =>
+        abortProvider.resolvePullRequests({ ...ctx, signal: abortCtrl.signal }, repo, manyUrls),
+      (err: unknown) => err instanceof ProviderError && err.code === "OPERATION_CANCELLED",
+    );
+    assert.equal(abortedBatchCalls, 1);
   });
 });

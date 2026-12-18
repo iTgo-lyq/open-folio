@@ -132,16 +132,69 @@ function sanitizePullMap(
   return clean;
 }
 
+function isImmutableMergedPr(pr: PullRequestInfo): boolean {
+  return (
+    pr.state === "merged" &&
+    pr.additions !== undefined &&
+    pr.deletions !== undefined &&
+    pr.changedFiles !== undefined
+  );
+}
+
 function pullRequestsFromSnapshot(snapshot: Snapshot): Map<string, PullRequestInfo> {
   const map = new Map<string, PullRequestInfo>();
   for (const t of snapshot.topics) {
-    for (const pr of t.prs) map.set(pr.url, pr);
+    const statePrs = t.state?.prs ?? [];
+    for (let i = 0; i < t.prs.length; i++) {
+      const pr = t.prs[i]!;
+      map.set(pr.url, pr);
+      const rawUrl = statePrs[i];
+      if (rawUrl) map.set(rawUrl, pr);
+    }
   }
   for (const c of snapshot.changes) {
-    if (c.pr) map.set(c.pr.url, c.pr);
-    for (const pr of c.previousPrs) map.set(pr.url, pr);
+    if (c.pr) {
+      map.set(c.pr.url, c.pr);
+      if (c.state?.pr) map.set(c.state.pr, c.pr);
+    }
+    const statePrev = c.state?.previousPrs ?? [];
+    for (let i = 0; i < c.previousPrs.length; i++) {
+      const pr = c.previousPrs[i]!;
+      map.set(pr.url, pr);
+      const rawUrl = statePrev[i];
+      if (rawUrl) map.set(rawUrl, pr);
+    }
   }
   return map;
+}
+
+async function resolvePullRequestsIncremental(
+  urls: string[],
+  previous: Snapshot | null,
+  resolvePullRequests: (urls: string[]) => Promise<Map<string, PullRequestInfo>>,
+): Promise<Map<string, PullRequestInfo>> {
+  const uniqueUrls = [...new Set(urls.filter(Boolean))];
+  const result = new Map<string, PullRequestInfo>();
+  if (!uniqueUrls.length) return result;
+
+  const previousPrs = previous ? pullRequestsFromSnapshot(previous) : null;
+  const toFetch: string[] = [];
+  for (const url of uniqueUrls) {
+    const cached = previousPrs?.get(url);
+    if (cached && isImmutableMergedPr(cached)) {
+      result.set(url, cached);
+    } else {
+      toFetch.push(url);
+    }
+  }
+
+  if (toFetch.length > 0) {
+    const fetched = sanitizePullMap(await resolvePullRequests(toFetch));
+    for (const [url, pr] of fetched) {
+      result.set(url, pr);
+    }
+  }
+  return result;
 }
 
 function withoutDocuments(
@@ -742,8 +795,10 @@ export class SnapshotStore {
       }
 
       if (prUrls.size > 0 && context.resolvePullRequests) {
-        const prMap = sanitizePullMap(
-          await context.resolvePullRequests([...prUrls]),
+        const prMap = await resolvePullRequestsIncremental(
+          [...prUrls],
+          previous,
+          context.resolvePullRequests,
         );
         const updatedTopics = previous.topics.map((t) => ({
           ...t,
@@ -913,7 +968,11 @@ export class SnapshotStore {
       const prUrls = collectRegisteredPrUrls(allDocuments, indexingBlobs);
       pullRequests =
         prUrls.length > 0 && context.resolvePullRequests
-          ? sanitizePullMap(await context.resolvePullRequests(prUrls))
+          ? await resolvePullRequestsIncremental(
+              prUrls,
+              previous,
+              context.resolvePullRequests,
+            )
           : new Map<string, PullRequestInfo>();
     }
 
