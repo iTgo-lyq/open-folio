@@ -414,6 +414,8 @@ export function parseCliExecResult(
   };
 }
 
+export const CLI_STATUS_ARGS = ["status", "--json", "--skip-plugin-check"] as const;
+
 export async function runCliStatus(workspacePath: string) {
   const resolved = resolveRepoCliPath(workspacePath);
   if (!resolved) {
@@ -428,9 +430,8 @@ export async function runCliStatus(workspacePath: string) {
     };
   }
   try {
-    const { stdout } = await execFileAsync("node", [resolved.absPath, "status", "--json"], {
+    const { stdout } = await execFileAsync("node", [resolved.absPath, ...CLI_STATUS_ARGS], {
       cwd: workspacePath,
-      env: { ...process.env, SPECTRAIL_SKIP_PLUGIN_CHECK: "1" },
       timeout: 20_000,
       maxBuffer: 4 * 1024 * 1024,
     });

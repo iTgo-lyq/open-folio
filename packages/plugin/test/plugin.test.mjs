@@ -142,6 +142,21 @@ test("Antigravity retains both UI resources, binding, aux_pane and hooks", async
   assert.ok(existsSync(join(antigravity, "dist/hook.mjs")));
   const result = await client.callTool({ name: "show_active_trails", arguments: { workspacePath: root } });
   assert.equal(result.structuredContent.items.length, 5);
+
+  // Hook prefetch worker invokes cli status with --skip-plugin-check and does not inject SPECTRAIL_SKIP_PLUGIN_CHECK
+  const hookRoot = fixture("ag-hook-prefetch");
+  const hookCli = join(hookRoot, ".agents/skills/spec-trail/cli.mjs");
+  write(hookCli, `
+    import fs from "node:fs";
+    fs.writeFileSync("hook-args", JSON.stringify(process.argv.slice(2)));
+    fs.writeFileSync("hook-env", String(process.env.SPECTRAIL_SKIP_PLUGIN_CHECK || ""));
+    console.log(JSON.stringify({ active: { topics: [], changes: [], spikes: [] }, pendingMerge: [], autoMerged: [] }));
+  `);
+  const hookEnv = { ...process.env, PLUGIN_DATA: join(tmp, "ag-hook-data"), SPECTRAIL_CONFIG: join(tmp, "isolated-user-config.json") };
+  delete hookEnv.SPECTRAIL_SKIP_PLUGIN_CHECK;
+  execFileSync(process.execPath, [join(antigravity, "dist/hook.mjs"), "--prefetch", hookRoot], { env: hookEnv });
+  assert.deepEqual(JSON.parse(readFileSync(join(hookRoot, "hook-args"), "utf8")), ["status", "--json", "--skip-plugin-check"]);
+  assert.equal(readFileSync(join(hookRoot, "hook-env"), "utf8"), "");
 });
 
 test("Codex exposes one thread UI, accepts empty arguments and rejects workspace overrides", async (t) => {
@@ -194,8 +209,8 @@ test("pane first paints locally, then reconciles actual CLI JSON and keeps offli
   assert.equal(existsSync(join(root, "args")), false);
   const sync = async () => (await client.callTool({ name: "sync_trails", arguments: {} })).structuredContent;
   const result = await sync();
-  assert.deepEqual(JSON.parse(readFileSync(join(root, "args"), "utf8")), ["status", "--json"]);
-  assert.equal(readFileSync(join(root, "skip-flag"), "utf8"), "1");
+  assert.deepEqual(JSON.parse(readFileSync(join(root, "args"), "utf8")), ["status", "--json", "--skip-plugin-check"]);
+  assert.equal(readFileSync(join(root, "skip-flag"), "utf8"), "");
   assert.equal(result.syncIssue, null);
   assert.equal(result.syncing, false);
   assert.deepEqual(result.autoMerged, ["done"]);
