@@ -18,12 +18,12 @@
 3. **`Spike`**（有界探索与原型验证）
    - 是否切入由用户自主决定；当出现**画原型/看 UI 效果**或**验证某链路需大范围试改代码**时，Agent 主动询问是否先切出探索工作区（`spike/<id>`）。不设并发硬上限。
    - 可独立创建、归属某个 `Topic`，或直接关联某个已有 `Change`（一个 Change 允许关联多个 Spike，双向记录在 `change.json.spikes` 与 `spike.json.change`）；也可在探索结束定型后再关联到新开 Change。
-   - **严禁直接合入集成分支**；结论转入 Change 正式落地时，Spike 分支代码仅供参考、严禁照搬或直接复用，须按正式工程标准重新评估实现方案。原型不再维护独立托管系统，直接**截图留档**在 `spikes/<id>/assets/`。
+   - **严禁直接合入集成分支**；结论转入 Change 正式落地时，Spike 分支代码仅供参考、严禁照搬或直接复用，须按正式工程标准重新评估实现方案。静态截图或多文件 HTML 原型存放于 Trail 子目录（如 `assets/`、`proto/`），并可按需在文档仓根目录 `prototypes.json` 登记供 OpenFolio 聚合预览。
    - 无论定型转正还是证伪废弃，结束时一律归档至 `archive/spikes/` 并清理分支与 worktree。
 4. **`Specs`**（代码仓 `<specsPath>/<capability-path>/spec.md`，路径在 `workflow.json.specsPath` 配置）
    - 面向 Agent 的高密度长期契约、业务口径、并发/权限不变量与真实历史坑点（静态现状）；每个能力节点的入口文件名固定为 `spec.md`（禁止随意命名替代），其余中间目录仅作命名空间且不建占位文件，附属文档与配图由对应 `spec.md` 相对引用；每次同步须主动删改过期旧口径，防只增不减。
 5. **`Trail`**（独立文档仓 `.spectrail/docs/` 下每个 Topic / Change / Spike 对应的过程目录）
-   - 承载某项工作的动态过程现场（状态 JSON、需求/技术/计划、调研笔记、原型截图等），与代码仓静态 `Specs` 彻底隔离；换人接手时查看对应 Trail 目录即可无缝衔接，结束后整体移入 `archive/`。
+   - 承载某项工作的动态过程现场（状态 JSON、需求/技术/计划、验收报告、调研笔记、原型材料等），与代码仓静态 `Specs` 彻底隔离；**仅第一层文件作为主阅读材料加载展示**，子目录（如 `assets/`、`proto/`）仅作附件与静态资源引用；换人接手时查看对应 Trail 目录即可无缝衔接，结束后整体移入 `archive/`。
 
 ### 递归分支合流与 PR 追溯
 
@@ -59,9 +59,10 @@ flowchart LR
 ### 独立文档仓（Trail 仓：单一长期分支，高频检查点推送）
 
 ```text
-topics/<id>/                   # Topic Trail：topic.json（默认推荐 overview.md 等，优先遵守业务仓约定）
-changes/<id>/                  # Change Trail：change.json（默认推荐 requirement/technical/plan/execution/review/research.md，优先遵守业务仓约定但须留痕）
-spikes/<id>/                   # Spike Trail：spike.json（默认推荐 notes.md 与 assets/ 原型截图）
+prototypes.json                # 可选：原型目录清单（schemaVersion: 2，嵌套分组/叶子树，引用 Change/Spike 具体文件或外链）
+topics/<id>/                   # Topic Trail：topic.json（第一层主资料 + 子目录附件）
+changes/<id>/                  # Change Trail：change.json（第一层主资料如 summary/requirement/technical/plan/acceptance.md|html + 子目录附件）
+spikes/<id>/                   # Spike Trail：spike.json（第一层主资料如 notes.md + 子目录 assets/ proto/）
 archive/                       # YYYY-MM-DD 统一使用北京时间（UTC+8），CLI 查找始终按末尾 -<id> 匹配
 ├── topics/YYYY-MM-DD-<id>/
 ├── changes/YYYY-MM-DD-<id>/
@@ -71,7 +72,8 @@ archive/                       # YYYY-MM-DD 统一使用北京时间（UTC+8）�
 ## 3. 核心 JSON Schema（`schemaVersion: 2`）
 
 完整 JSON 示例与字段说明见 [config-demos.md](./config-demos.md)。关键设计原则：
-- `workflow.json`：`openfolioUrl` 与 `specsPath` 为必填项，独立文档仓固定检出到 `.spectrail/docs`（仅支持独立文档仓模式）。
+- `workflow.json`：`openfolioUrl` 与 `specsPath` 为必填项，可选 `maxTrailSizeMb`（`(0, 500]`，默认 `20` MB，单 Trail 发布体积上限）；独立文档仓固定检出到 `.spectrail/docs`（仅支持独立文档仓模式）。
+- `prototypes.json`（文档仓根目录可选）：统一递归 `nodes` 树（深度 ≤ 16、总数 ≤ 500、全树 `id` 唯一），节点严格互斥为分组（`children`）或叶子（`type: "image" | "html"`、`source: { kind: "change" | "spike", id } | { kind: "url" }`、`viewports: { pc?, ipad?, mobile? }` 至少一项）；非外链路径必须指向 Trail 内具体普通文件（禁目录、禁符号链接、禁 `..`），外链禁止嵌入凭据。
 - `change.json` 仅保留标识、层级/依赖/关联 Spike 关系、分支、阶段、4 态 `status`（`active` / `archived` / `merged` / `cancelled`）、`pr` URL 及可选 `previousPrs`/`types`/`urgency`/`cancelReason`；不存 `archive` 嵌套对象（无需 `codeCommit`/`path`）、时间戳、`tasks`、`specs`、`review`/`acceptance`。
 - `topic.json`：`branch` 可选（默认省略，沿用 `integrationBranch`；启用 `--branch` 时为 `topic/<id>`），`prs` 仅在启用独立分支时存批次 PR URL 字符串数组，不存时间戳。
 - `spike.json`：仅记录标题、可选 `topic`/`change` 关联、分支、状态与顶层 `summary`（`active` 时省略，`settled` / `dropped` 时必填），不预设 `goal` / `exitCriteria` 与时间戳。
@@ -96,6 +98,6 @@ archive/                       # YYYY-MM-DD 统一使用北京时间（UTC+8）�
 - `topic`：`create`, `update`, `register-pr`, `archive`, `cancel`
 - `change`：`create`, `update`, `handoff`, `stage`, `register-pr`, `archive`, `cancel`
 - `spike`：`start`, `update`, `archive`
-- `doc`：`publish`（带锁同步、多 `--scope` 显式校验提交并推送；遇非快进拒推时对无文件冲突的提交自动 `fetch + rebase` 最多重试 3 次，有冲突即 `rebase --abort` 中止；检测到关联未提交 scope 直接拒绝）
+- `doc`：`publish`（带锁同步、多 `--scope` 含 `prototypes` 显式校验提交并推送；校验 `prototypes.json` Schema/文件存在性与单 Trail `maxTrailSizeMb` 体积上限，未发布 `prototypes.json` 时按 `HEAD:prototypes.json` 仅校验本次触及 Trail 防死链；按 `HEAD` 与工作区原始引用签名差异建立 `prototypes` 关联脏边；遇非快进拒推时自动 `fetch + rebase` 最多重试 3 次并重跑校验；`change archive`/解归档同次事务同步改写 `source.id`，`spike archive`/`change cancel --mode keep` 本地同步改写，`change cancel --mode delete` 离线按 `relDir` 阻断仍被引用的 Change）
 - `hook`：`pre-push`（先解析 stdin 全部待推引用并剥离继承的 `GIT_*` 环境变量；`spike/*` 与纯删分支跳过文档同步直放；正式 `change/*`/`topic/*` 要求与当前工作区匹配且文档仓干净已推；直推 `integrationBranch`/`releaseBranch` 要求全部新增提交带 `[skip-spectrail]`）, `pre-commit`
 - `ci`：`check-pr`（拦截 `spike/*`；核验 Change PR 与 `archived` 状态/源分支/递归目标分支/PR URL；放行已登记活跃 `Topic` 批次 PR、发版 PR、仅修改 `<specsPath>/` 的 PR 与全部新增提交带 `[skip-spectrail]` 的免建 PR）
