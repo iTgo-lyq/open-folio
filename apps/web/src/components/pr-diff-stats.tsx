@@ -1,6 +1,6 @@
 "use client";
 
-import { FileDiff } from "lucide-react";
+import { Files } from "lucide-react";
 import { cn } from "@open-folio/ui/lib/utils";
 import type { PullRequestInfo } from "../lib/model";
 
@@ -43,8 +43,10 @@ export function PrDiffStats({
   return (
     <span
       className={cn(
-        "inline-flex shrink-0 items-center whitespace-nowrap",
-        variant === "detailed" ? "gap-2.5 text-xs" : "gap-1.5 text-[11px]",
+        "inline-flex shrink-0 whitespace-nowrap",
+        variant === "detailed"
+          ? "items-baseline gap-2.5 text-xs/none"
+          : "items-center gap-1.5 text-[11px]/none",
         className,
       )}
       title={label}
@@ -56,16 +58,34 @@ export function PrDiffStats({
             {pr.changedFiles} 个文件
           </span>
         ) : (
-          <span className="inline-flex items-center gap-0.5 font-mono tabular-nums text-muted-foreground">
-            <FileDiff className="size-3 shrink-0" aria-hidden="true" />
-            <span>{pr.changedFiles}</span>
+          <span className="inline-flex items-center gap-[3px] font-mono tabular-nums text-muted-foreground">
+            <Files className="size-[11px] shrink-0" aria-hidden="true" />
+            <span className="[text-box:trim-both_cap_alphabetic]">
+              {pr.changedFiles}
+            </span>
           </span>
         ))}
       {hasLines && (
         <span className="inline-flex items-center gap-1 font-mono tabular-nums">
-          {hasAdditions && <span className="text-success">+{pr.additions}</span>}
+          {hasAdditions && (
+            <span
+              className={cn(
+                "text-success",
+                variant === "compact" && "[text-box:trim-both_cap_alphabetic]",
+              )}
+            >
+              +{pr.additions}
+            </span>
+          )}
           {hasDeletions && (
-            <span className="text-destructive">-{pr.deletions}</span>
+            <span
+              className={cn(
+                "text-destructive",
+                variant === "compact" && "[text-box:trim-both_cap_alphabetic]",
+              )}
+            >
+              -{pr.deletions}
+            </span>
           )}
         </span>
       )}
