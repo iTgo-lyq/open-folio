@@ -12,6 +12,7 @@ import type {
   SessionSummary,
   ConnectionSummary,
   WorkspacePreferences,
+  WorkspacePreferencesPatch,
 } from "@/server/personal-sessions";
 import type { ConnectionDescriptor } from "@/server/providers/types";
 import type { DiscoveredRepository } from "@/server/discovery";
@@ -28,7 +29,9 @@ type PersonalValue = {
   restoringConnection: boolean;
   connectionError: string;
   connection: ConnectionSummary | undefined;
-  updatePreferences: (patch: WorkspacePreferences) => Promise<void>;
+  updatePreferences: (
+    patch: WorkspacePreferencesPatch,
+  ) => Promise<WorkspacePreferences | undefined>;
   reloadSession: (select?: string, listOnly?: boolean) => Promise<void>;
   items: DiscoveredRepository[];
   discovery: DiscoverySummary | null;
@@ -214,23 +217,32 @@ export function PersonalProvider({ children }: { children: React.ReactNode }) {
   }, [recover]);
 
   const updatePreferences = useCallback(
-    async (patch: WorkspacePreferences) => {
+    async (
+      patch: WorkspacePreferencesPatch,
+    ): Promise<WorkspacePreferences | undefined> => {
       const current = snapshot.current?.workspace;
       const seq = sequence.current;
-      if (!current) return;
+      if (!current) return undefined;
+      let saved: WorkspacePreferences;
       try {
-        await api("/api/session/preferences", {
-          method: "PATCH",
-          headers: {
-            "Content-Type": "application/json",
-            "X-OpenFolio-Workspace": current.id,
+        const res = await api<{ preferences: WorkspacePreferences }>(
+          "/api/session/preferences",
+          {
+            method: "PATCH",
+            headers: {
+              "Content-Type": "application/json",
+              "X-OpenFolio-Workspace": current.id,
+            },
+            body: JSON.stringify(patch),
           },
-          body: JSON.stringify(patch),
-        });
+        );
+        saved = res.preferences;
       } catch (e) {
-        if (e instanceof ApiError && e.code === "SESSION_CHANGED") {
-          await recover(true);
-          return;
+        if (
+          e instanceof ApiError &&
+          (e.code === "SESSION_CHANGED" || e.code === "WORKSPACE_CHANGED")
+        ) {
+          await recover();
         }
         throw e;
       }
@@ -242,15 +254,13 @@ export function PersonalProvider({ children }: { children: React.ReactNode }) {
           ...snapshot.current,
           workspace: {
             ...snapshot.current.workspace,
-            preferences: {
-              ...snapshot.current.workspace.preferences,
-              ...patch,
-            },
+            preferences: saved,
           },
         };
         snapshot.current = next;
         setSession(next);
       }
+      return saved;
     },
     [recover],
   );
