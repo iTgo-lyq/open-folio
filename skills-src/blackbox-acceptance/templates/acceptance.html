@@ -31,8 +31,11 @@
     .shot[data-missing] img { display: none; }
     .shot[data-missing]::before { content: "缺少附件：" attr(data-missing); display: grid; place-items: center; aspect-ratio: 16 / 9; border: 1px dashed var(--input); border-radius: var(--radius-large); color: var(--muted-foreground); }
     ot-tabs > [role="tablist"] { max-width: 100%; overflow-x: auto; }
-    dialog.lightbox { width: min(94vw, 1200px); }
-    dialog.lightbox img { display: block; max-height: 75vh; margin-inline: auto; }
+    dialog.lightbox { width: min(94vw, 1280px); max-height: 92vh; }
+    dialog.lightbox > header { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); }
+    dialog.lightbox .lb-stage { position: relative; }
+    dialog.lightbox img { display: block; max-width: 100%; max-height: 82vh; margin-inline: auto; }
+    dialog.lightbox .lb-open { position: absolute; right: var(--space-3); bottom: var(--space-3); backdrop-filter: blur(8px); background: color-mix(in srgb, var(--background) 85%, transparent); }
     @media print {
       ot-tabs > [role="tablist"], dialog { display: none; }
       ot-tabs [role="tabpanel"][hidden] { display: block; }
@@ -452,12 +455,14 @@ $ pnpm migrate:up
 
   <!-- 图片放大预览：closedby="any" 点击遮罩关闭，commandfor + command 免脚本关闭 -->
   <dialog id="img-lightbox" class="lightbox" closedby="any">
-    <header><h3 id="lb-caption">图片预览</h3></header>
-    <div><img id="lb-img" alt=""></div>
-    <footer>
-      <a id="lb-open" class="button outline" target="_blank" rel="noopener">查看原图</a>
-      <button type="button" commandfor="img-lightbox" command="close">关闭</button>
-    </footer>
+    <header>
+      <h3 id="lb-caption">图片预览</h3>
+      <button type="button" class="ghost small" commandfor="img-lightbox" command="close" aria-label="关闭">✕</button>
+    </header>
+    <div class="lb-stage">
+      <img id="lb-img" alt="">
+      <a id="lb-open" class="button outline small lb-open" target="_blank" rel="noopener">查看原图 ↗</a>
+    </div>
   </dialog>
 
   <script>

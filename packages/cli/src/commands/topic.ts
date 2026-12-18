@@ -17,6 +17,7 @@ import {
   moveDir,
   pruneEmptyKeys,
   removeDir,
+  tryBuildRepoShareLinks,
   validateTopic,
   writeJsonClean,
   type DocScope,
@@ -154,6 +155,10 @@ async function topicCreate(argv: string[], runtime: CliRuntime): Promise<Command
     const branchLine = branchName
       ? `- 分支：\`${branchName}\`（已建远端 \`origin/${branchName}\`）`
       : `- 分支：无（沿用集成分支 \`${ctx.workflow.integrationBranch}\`）`;
+    const share = tryBuildRepoShareLinks(ctx.repoRoot, ctx.workflow, {
+      kind: "topic",
+      trail: id,
+    });
 
     return {
       text: [
@@ -161,8 +166,13 @@ async function topicCreate(argv: string[], runtime: CliRuntime): Promise<Command
         branchLine,
         `- 里程碑：${milestone}`,
         `- Trail 目录：\`${trailDir}\``,
+        ...(share ? [`- 分享链接：${share.webUrl}`] : []),
       ].join("\n"),
-      json: { topic: state, trailDir },
+      json: {
+        topic: state,
+        trailDir,
+        ...(share ? { share: { webUrl: share.webUrl, agentUrl: share.agentUrl } } : {}),
+      },
     };
   });
 }

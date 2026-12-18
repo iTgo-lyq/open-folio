@@ -22,6 +22,7 @@ import {
   revCount,
   runGit,
   syncDocRepo,
+  tryBuildRepoShareLinks,
   type ChangeState,
   type CodeRepoInspection,
   type CodeRepoState,
@@ -526,6 +527,12 @@ export async function runStatus(argv: string[], runtime: CliRuntime): Promise<Co
   await inspectActiveTopics(repoRoot, store, workflow, runtime, actions);
 
   const focusRecord = resolveFocusRecord(store, explicitId, repoInfo.branch);
+  const focusShare = focusRecord
+    ? tryBuildRepoShareLinks(repoRoot, workflow, {
+        kind: focusRecord.kind,
+        trail: focusRecord.archived ? focusRecord.dirName : focusRecord.id,
+      })
+    : null;
   appendSyncAndWorkflowTodos(repoRoot, docDir, repoInfo, docSync, focusRecord, store, workflow, actions);
   const cleanupWorktrees = collectCleanupWorktrees(repoRoot, store, pendingMerge);
   appendCleanupWorktreeTodos(actions, cleanupWorktrees);
@@ -545,6 +552,7 @@ export async function runStatus(argv: string[], runtime: CliRuntime): Promise<Co
     showRecent,
     recentMerged,
     focusRecord,
+    focusShare,
     actions,
   });
 }

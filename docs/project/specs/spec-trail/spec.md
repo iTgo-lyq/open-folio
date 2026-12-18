@@ -85,7 +85,7 @@ archive/                       # YYYY-MM-DD 统一使用北京时间（UTC+8）�
 
 ## 5. CLI 命令面与契约
 
-详细输入输出规范见 [cli-io.zh.md](./cli-io.zh.md)，全部顶层与子命令 `--help` 契约见 [cli-help.zh.md](./cli-help.zh.md)，配套多宿主任务选择插件契约见 [plugin/spec.md](./plugin/spec.md)。调用入口：`node .agents/skills/spec-trail/cli.mjs <command> ...`。PR 平台交互收敛在 `packages/core/src/platform/`，对象存储交互收敛在轻量薄层 `packages/core/src/storage/`（默认提供零第三方依赖的 Cloudflare R2 SigV4 + `fetch` 实现，不建重型插件框架，下游 fork 可直接替换存储实现或连同 `media` 命令重写）。除 `version`、`--help`、`plugin`、`media`、纯离线门禁与 `pre-push` 放行路径外，所有命令执行前均带本地目录锁自动快进同步远端文档仓（离线/认证失败时只读 `status` 降级、写命令退出码 1）；若远端修改了当前目标 Trail（含上游父项），`status` 高亮提醒、写命令与 `pre-push` 直接退出码 1 阻断交由 Agent 核对。
+详细输入输出规范见 [cli-io.zh.md](./cli-io.zh.md)，全部顶层与子命令 `--help` 契约见 [cli-help.zh.md](./cli-help.zh.md)，配套多宿主任务选择插件契约见 [plugin/spec.md](./plugin/spec.md)。调用入口：`node .agents/skills/spec-trail/cli.mjs <command> ...`。PR 平台交互收敛在 `packages/core/src/platform/`，对象存储交互收敛在轻量薄层 `packages/core/src/storage/`（默认提供零第三方依赖的 Cloudflare R2 SigV4 + `fetch` 实现，不建重型插件框架，下游 fork 可直接替换存储实现或连同 `media` 命令重写）。除 `version`、`--help`、`plugin`、`media`、`share`、纯离线门禁与 `pre-push` 放行路径外，所有命令执行前均带本地目录锁自动快进同步远端文档仓（离线/认证失败时只读 `status` 降级、写命令退出码 1）；若远端修改了当前目标 Trail（含上游父项），`status` 高亮提醒、写命令与 `pre-push` 直接退出码 1 阻断交由 Agent 核对。
 
 ### A. Agent 引导与查询（默认紧凑纯文本，支持 `--json`）
 
@@ -100,5 +100,6 @@ archive/                       # YYYY-MM-DD 统一使用北京时间（UTC+8）�
 - `spike`：`start`, `update`, `archive`
 - `doc`：`publish`（带锁同步、多 `--scope` 含 `prototypes` 显式校验提交并推送；校验 `prototypes.json` Schema/文件存在性与单 Trail `maxTrailSizeMb` 体积上限，未发布 `prototypes.json` 时按 `HEAD:prototypes.json` 仅校验本次触及 Trail 防死链；按 `HEAD` 与工作区原始引用签名差异建立 `prototypes` 关联脏边；配置了 `mediaStorage` 且未传 `--allow-media` 时，在提交前检查待提交改动与未推送提交中的二进制图片/视频/音频文件，通过 `HEAD` blob SHA-1 比对自动豁免 `spike/topic archive`、`cancel --mode keep` 等纯目录移动，放行 `.svg`/`.html` 与删除操作，拦截时引导 `cli media upload ... --rm` 并在凭据缺失时强制要求 Agent 先向用户确认；遇非快进拒推时自动 `fetch + rebase` 最多重试 3 次并重跑校验；`change archive`/解归档同次事务同步改写 `source.id`，`spike archive`/`change cancel --mode keep` 本地同步改写，`change cancel --mode delete` 离线按 `relDir` 阻断仍被引用的 Change）
 - `media`：`upload`, `update`, `list`, `info`（对象存储媒体素材管理；自动从主工作区按 `process.env > .env.local > .env` 加载凭据，任意 worktree 无需重复复制 `.env`；按 `<repoPrefix>/<kind-plural>/<YYYY-MM-DD>-<id>/<trail内路径>` 隔离存储，活跃 Trail 由 `HEAD` 存在性校验 + 文档仓创建提交推导北京时间日期防止复用 ID 撞旧归档；`upload` 默认 `If-None-Match: "*"` 防覆盖、`update` 显式覆盖 upsert，均在公开链接回读校验通过后才按 `--rm` 删除本地源文件；缺凭据时报错并要求 Agent 先向用户确认）
+- `share`：`link`（离线基于 `workflow.json.openfolioUrl` 与 `origin` 规范仓库地址生成任意 Topic / Change / Spike 的网页 `/share?...` 与 Agent 文本 `/share/agent?...` 分享链接，支持 `--id`、`--kind` 与第一层 `--doc`，保留 `openfolioUrl` 子路径部署前缀；同时 `change create`、`topic create`、`spike start` 与 `status [id]` 聚焦时在 `origin` 可规范化时默认附带输出分享链接）
 - `hook`：`pre-push`（先解析 stdin 全部待推引用并剥离继承的 `GIT_*` 环境变量；`spike/*` 与纯删分支跳过文档同步直放；正式 `change/*`/`topic/*` 要求与当前工作区匹配且文档仓干净已推；直推 `integrationBranch`/`releaseBranch` 要求全部新增提交带 `[skip-spectrail]`）, `pre-commit`
 - `ci`：`check-pr`（拦截 `spike/*`；核验 Change PR 与 `archived` 状态/源分支/递归目标分支/PR URL；放行已登记活跃 `Topic` 批次 PR、发版 PR、仅修改 `<specsPath>/` 的 PR 与全部新增提交带 `[skip-spectrail]` 的免建 PR）

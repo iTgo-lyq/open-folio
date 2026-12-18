@@ -17,6 +17,7 @@ import {
   type Snapshot,
   type Workbench,
 } from "@/lib/model";
+import type { SharedTrailRelations } from "@/lib/shared-trail";
 import { NETWORK_ERROR } from "@/lib/sync-status";
 import type { RepositoryIdentity } from "@/server/providers/types";
 import { api, ApiError } from "./api";
@@ -31,11 +32,15 @@ export type ProjectOption = {
   repository: RepositoryIdentity;
 };
 
-type WorkspaceValue = {
+export type WorkspaceValue = {
   q: Query;
   nav: (patch: Record<string, string | null | undefined>, replace?: boolean) => void;
   projects: ProjectOption[];
   projectId: string;
+  repositoryWebUrl?: string;
+  sharing?: boolean;
+  spacePath?: string;
+  sharedRelations?: SharedTrailRelations;
   data: Snapshot | null;
   loading: boolean;
   refreshing: boolean;
@@ -70,7 +75,7 @@ function encodeBase64UrlUtf8(text: string): string {
     .replace(/=+$/g, "");
 }
 
-const WorkspaceContext = createContext<WorkspaceValue | null>(null);
+export const WorkspaceContext = createContext<WorkspaceValue | null>(null);
 export const useWorkspace = () => useContext(WorkspaceContext)!;
 
 function readQuery(): Query {
@@ -495,6 +500,8 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
         nav,
         projects,
         projectId,
+        repositoryWebUrl: selectedProject?.repository.webUrl ?? data?.repositoryUrl,
+        sharing: false,
         data,
         loading,
         refreshing,
