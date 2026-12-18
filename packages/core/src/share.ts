@@ -126,7 +126,9 @@ export function buildShareLinks(input: {
     trail: input.trail,
     integrationBranch: input.integrationBranch,
   });
-  if (input.document) agentParams.set("document", input.document);
+  if (input.document && /\.(?:md|markdown|json)$/i.test(input.document)) {
+    agentParams.set("document", input.document);
+  }
   agent.search = agentParams.toString();
 
   return {

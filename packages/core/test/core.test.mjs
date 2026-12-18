@@ -477,6 +477,18 @@ test("normalizeCodeRepoWebUrl and buildShareLinks support HTTPS/SSH, subpaths, a
     "https://folio.example.com/openfolio/share/agent?repository=https%3A%2F%2Fgithub.com%2Forg%2Fmy-app&kind=change&trail=token-rotate&integrationBranch=develop&document=requirement.md",
   );
 
+  // Non-text first-level docs (e.g. HTML) keep tdoc on webUrl but omit document on agentUrl
+  const htmlDocLinks = buildShareLinks({
+    openfolioUrl: "https://folio.example.com",
+    repositoryUrl: "https://github.com/org/my-app.git",
+    integrationBranch: "develop",
+    kind: "change",
+    trail: "token-rotate",
+    document: "acceptance.html",
+  });
+  assert.ok(htmlDocLinks.webUrl.includes("tdoc=acceptance.html"));
+  assert.ok(!htmlDocLinks.agentUrl.includes("document="));
+
   // Archived trail directory names are accepted
   const archived = buildShareLinks({
     openfolioUrl: "https://folio.example.com",

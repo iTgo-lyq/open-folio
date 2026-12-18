@@ -649,10 +649,16 @@ export function TrailDetail({ trailRef }: { trailRef: string }) {
                 key={`${trail.key}:${selectedDocEntry.relPath}:${refreshVersion}`}
                 src={selectedStaticUrl}
                 title={selectedDocEntry.relPath}
+                sandbox={
+                  sharing ? "allow-scripts allow-forms allow-popups" : undefined
+                }
                 referrerPolicy="no-referrer"
                 className="block h-full w-full flex-1 border-0 bg-background"
               />
-              <FloatingOpenLink href={selectedStaticUrl} />
+              <FloatingOpenLink
+                href={selectedStaticUrl}
+                avoidMobileNav={!sharing}
+              />
             </div>
           )
         ) : isImageDoc && selectedDocEntry ? (

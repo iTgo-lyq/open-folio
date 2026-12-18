@@ -111,13 +111,13 @@ export function ShareManager({ trail }: { trail: TrailRecord }) {
   const compact = useMediaQuery("(max-width: 760px)");
   const [open, setOpen] = useState(false);
   const [origin, setOrigin] = useState("");
-  const [links, setLinks] = useState<{
+  const [requestState, setRequestState] = useState<{
     key: string;
-    web: string;
-    agent: string;
+    status: "loading" | "ready" | "error";
+    web?: string;
+    agent?: string;
+    error?: string;
   } | null>(null);
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState("");
   const [attempt, setAttempt] = useState(0);
 
   const connectionId = personal.connection?.id ?? "";
@@ -133,16 +133,17 @@ export function ShareManager({ trail }: { trail: TrailRecord }) {
     trailRef,
     locationJson,
   ]);
+  const isReadyForKey =
+    requestState?.key === reqKey && requestState.status === "ready";
 
   useEffect(() => {
     if (!open || !connectionId || !projectId || !repositoryWebUrl) return;
-    if (links?.key === reqKey) return;
+    if (isReadyForKey) return;
 
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), 15_000);
     let cancelled = false;
-    setLoading(true);
-    setError("");
+    setRequestState({ key: reqKey, status: "loading" });
 
     const selector =
       q.repositoryId && q.fullName
@@ -168,27 +169,37 @@ export function ShareManager({ trail }: { trail: TrailRecord }) {
     })
       .then((value) => {
         if (!cancelled) {
-          setLinks({ key: reqKey, web: value.web, agent: value.agent });
+          setRequestState({
+            key: reqKey,
+            status: "ready",
+            web: value.web,
+            agent: value.agent,
+          });
         }
       })
       .catch((cause) => {
         if (!cancelled) {
-          setError(
-            (cause as Error).name === "AbortError"
-              ? "短链接生成超时，请重试。"
-              : (cause as Error).message || "短链接生成失败，请重试。",
-          );
+          setRequestState({
+            key: reqKey,
+            status: "error",
+            error:
+              (cause as Error).name === "AbortError"
+                ? "短链接生成超时，请重试。"
+                : (cause as Error).message || "短链接生成失败，请重试。",
+          });
         }
       })
       .finally(() => {
         clearTimeout(timeout);
-        if (!cancelled) setLoading(false);
       });
 
     return () => {
       cancelled = true;
       clearTimeout(timeout);
       controller.abort();
+      setRequestState((prev) =>
+        prev?.key === reqKey && prev.status === "loading" ? null : prev,
+      );
     };
   }, [
     open,
@@ -202,11 +213,15 @@ export function ShareManager({ trail }: { trail: TrailRecord }) {
     trailRef,
     q.repositoryId,
     q.fullName,
-    links?.key,
+    isReadyForKey,
   ]);
 
-  const webPath = links?.key === reqKey ? links.web : "";
-  const agentPath = links?.key === reqKey ? links.agent : "";
+  const activeState = requestState?.key === reqKey ? requestState : null;
+  const loading = activeState?.status === "loading";
+  const error = activeState?.status === "error" ? (activeState.error ?? "") : "";
+  const webPath = activeState?.status === "ready" ? (activeState.web ?? "") : "";
+  const agentPath =
+    activeState?.status === "ready" ? (activeState.agent ?? "") : "";
   const kindLabel = KIND_LABELS[trail.kind];
 
   const triggerButton = (
@@ -249,7 +264,7 @@ export function ShareManager({ trail }: { trail: TrailRecord }) {
       <PopoverContent
         aria-label={`分享这个 ${kindLabel}`}
         align="end"
-        className="w-[min(400px,calc(100vw-24px))] gap-3.5"
+        className="w-[min(400px,calc(100vw-24px))] max-w-[min(400px,calc(100vw-24px))] gap-3.5"
       >
         <PopoverHeader>
           <PopoverTitle>分享这个 {kindLabel}</PopoverTitle>
@@ -292,29 +307,31 @@ export function ShareManager({ trail }: { trail: TrailRecord }) {
           />
         </FieldGroup>
 
-        <div className="flex items-center justify-between pt-0.5">
-          {loading ? (
-            <span className="inline-flex items-center gap-1.5 text-xs text-muted-foreground">
-              <Spinner />
-              正在生成短链接…
-            </span>
-          ) : (
-            <span />
-          )}
-          {webPath && (
-            <Button
-              size="sm"
-              variant="outline"
-              nativeButton={false}
-              render={
-                <a href={webPath} target="_blank" rel="noopener noreferrer" />
-              }
-            >
-              打开分享页
-              <ExternalLink data-icon="inline-end" aria-hidden="true" />
-            </Button>
-          )}
-        </div>
+        {(loading || webPath) && (
+          <div className="flex items-center justify-between pt-0.5">
+            {loading ? (
+              <span className="inline-flex items-center gap-1.5 text-xs text-muted-foreground">
+                <Spinner />
+                正在生成短链接…
+              </span>
+            ) : (
+              <span />
+            )}
+            {webPath && (
+              <Button
+                size="sm"
+                variant="outline"
+                nativeButton={false}
+                render={
+                  <a href={webPath} target="_blank" rel="noopener noreferrer" />
+                }
+              >
+                打开分享页
+                <ExternalLink data-icon="inline-end" aria-hidden="true" />
+              </Button>
+            )}
+          </div>
+        )}
       </PopoverContent>
     </Popover>
   );

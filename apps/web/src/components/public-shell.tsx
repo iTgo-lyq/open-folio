@@ -56,11 +56,12 @@ export function PublicShell({
               {titleHref ? (
                 <a
                   href={titleHref}
+                  aria-label={`在工作台打开 ${title}`}
                   title={`在工作台打开 ${title}`}
                   className="inline-flex min-w-0 shrink-0 items-center gap-2 text-foreground no-underline hover:text-primary-text"
                 >
                   <span className="inline-flex shrink-0 items-center text-foreground">
-                    <BrandMark size={22} label="OpenFolio" />
+                    <BrandMark size={22} />
                   </span>
                   <span className="max-w-[220px] truncate text-[13.5px] font-semibold max-[760px]:hidden">
                     {title}

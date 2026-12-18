@@ -9,6 +9,7 @@ import {
   PopoverTitle,
   PopoverTrigger,
 } from "@open-folio/ui/components/ui/popover";
+import { Spinner } from "@open-folio/ui/components/ui/spinner";
 import { Toaster } from "@open-folio/ui/components/ui/toast";
 import {
   Tooltip,
@@ -200,8 +201,13 @@ function SharedReader({ target }: { target: ShareTarget }) {
             {!loading && (
               <>
                 <p>请向分享者确认链接，或稍后重试。</p>
-                <Button variant="outline" onClick={() => void refresh()}>
-                  重试
+                <Button
+                  variant="outline"
+                  disabled={refreshing}
+                  onClick={() => void refresh()}
+                >
+                  {refreshing && <Spinner data-icon="inline-start" />}
+                  {refreshing ? "正在重试…" : "重试"}
                 </Button>
               </>
             )}
@@ -210,7 +216,7 @@ function SharedReader({ target }: { target: ShareTarget }) {
       ) : (
         <>
           {error && (
-            <div className="px-4 pt-[calc(var(--bar-h)+8px)]">
+            <div className="px-4 pt-[calc(var(--bar-h)+8px)] pb-2">
               <Alert variant="warning" role="alert">
                 <TriangleAlert aria-hidden="true" />
                 <AlertDescription className="flex flex-wrap items-center justify-between gap-2">
@@ -229,7 +235,14 @@ function SharedReader({ target }: { target: ShareTarget }) {
               </Alert>
             </div>
           )}
-          <TrailDetail trailRef={activeTrail.key} />
+          <div
+            className={cn(
+              "flex min-h-0 flex-1 flex-col",
+              error && "[--bar-h:0px]",
+            )}
+          >
+            <TrailDetail trailRef={activeTrail.key} />
+          </div>
         </>
       )}
       {data && <DocumentSheet />}

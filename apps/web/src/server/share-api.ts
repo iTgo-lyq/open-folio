@@ -69,7 +69,7 @@ const CREATE_SHARE_LINK_SCHEMA = z
   .strict();
 
 const versionChanged = () =>
-  new AppError("SHARE_VERSION_CHANGED", "内容已更新，正在重新读取。", 409);
+  new AppError("SHARE_VERSION_CHANGED", "内容已更新，请重新读取最新版本。", 409);
 
 async function loadAuthorizedSnapshot(
   ctx: ReadContext,
@@ -85,18 +85,23 @@ async function loadAuthorizedSnapshot(
     return outcome.snapshot;
   }
 
-  try {
-    const existing = await ctx.store.snapshotWithDocuments(options.snapshotId);
-    if (existing) return existing;
-  } catch (error) {
-    if (error instanceof AppError && error.code === "SNAPSHOT_EXPIRED") {
-      throw versionChanged();
+  if (options.snapshotId) {
+    try {
+      const existing = await ctx.store.snapshotWithDocuments(options.snapshotId);
+      if (existing) return existing;
+    } catch (error) {
+      if (error instanceof AppError && error.code === "SNAPSHOT_EXPIRED") {
+        throw versionChanged();
+      }
+      throw error;
     }
-    throw error;
+    throw versionChanged();
   }
 
-  if (options.snapshotId) {
-    throw versionChanged();
+  const cached = await ctx.store.loadSnapshot();
+  if (cached && !cached.documentStorage.message && cached.documentStorage.commit) {
+    await ctx.store.assertDocumentsAccess(cached);
+    return cached;
   }
 
   const outcome = await ctx.refresh(limits, true);
@@ -251,22 +256,42 @@ export async function sharedResponse(
             ctx.project.name,
           );
           const fullDocPath = `${data.trail.relDir}/${parsed.relFilePath}`;
-          const { size, body } = await ctx.store.readTrailFile(
-            parsed.snapshotId,
-            fullDocPath,
-            request.signal,
-            { metadataOnly: request.method === "HEAD" },
-          );
+          let fileData;
+          try {
+            fileData = await ctx.store.readTrailFile(
+              parsed.snapshotId,
+              fullDocPath,
+              request.signal,
+              { metadataOnly: request.method === "HEAD" },
+            );
+          } catch (error) {
+            if (
+              error instanceof AppError &&
+              (error.code === "SNAPSHOT_EXPIRED" ||
+                error.code === "BLOB_MISSING")
+            ) {
+              throw versionChanged();
+            }
+            throw error;
+          }
+          const { size, body } = fileData;
           await ctx.assertRead();
           await ctx.store.assertDocumentsAccess(snapshot);
+          const contentType = mimeForTrailFile(fullDocPath);
+          const csp = contentType.startsWith("image/svg+xml")
+            ? "default-src 'none'; style-src 'unsafe-inline'; sandbox; base-uri 'none'; form-action 'none'; frame-ancestors 'self'"
+            : contentType.startsWith("text/html")
+              ? "sandbox allow-scripts allow-forms allow-popups; frame-ancestors 'self'"
+              : "frame-ancestors 'self'";
           return new Response(
             request.method === "HEAD" ? null : new Uint8Array(body),
             {
               headers: {
-                "Content-Type": mimeForTrailFile(fullDocPath),
+                "Content-Type": contentType,
                 "Content-Length": String(size),
                 "X-Frame-Options": "SAMEORIGIN",
-                "Content-Security-Policy": "frame-ancestors 'self'",
+                "Content-Security-Policy": csp,
+                "Access-Control-Allow-Origin": "*",
               },
             },
           );
@@ -403,8 +428,20 @@ export async function sharedResponse(
               },
               origin: requestOrigin(request),
               document: q.has("document") ? q.get("document")! : undefined,
-              readDocument: async (id) =>
-                (await ctx.store.document(id, snapshot.id)).body,
+              readDocument: async (id) => {
+                try {
+                  return (await ctx.store.document(id, snapshot.id)).body;
+                } catch (error) {
+                  if (
+                    error instanceof AppError &&
+                    (error.code === "SNAPSHOT_EXPIRED" ||
+                      error.code === "BLOB_MISSING")
+                  ) {
+                    throw versionChanged();
+                  }
+                  throw error;
+                }
+              },
             });
             value = new Response(body, {
               headers: { "Content-Type": "text/plain; charset=utf-8" },

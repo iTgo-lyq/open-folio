@@ -29,6 +29,14 @@ const config: NextConfig = {
           "/((?!diagram-renderer$|api/repositories/[^/]+/trail-files/|api/shared-trails/trail-files/).*)",
         headers: [{ key: "X-Frame-Options", value: "DENY" }],
       },
+      {
+        source: "/share/:path*",
+        headers: [{ key: "X-Robots-Tag", value: "noindex, nofollow" }],
+      },
+      {
+        source: "/s/:path*",
+        headers: [{ key: "X-Robots-Tag", value: "noindex, nofollow" }],
+      },
     ];
   },
 };

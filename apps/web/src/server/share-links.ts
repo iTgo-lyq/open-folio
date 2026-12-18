@@ -90,7 +90,13 @@ export class ShareLinks {
       if ((error as NodeJS.ErrnoException).code === "ENOENT") throw missing();
       throw error;
     }
-    const parsed = targetSchema.safeParse(JSON.parse(body));
+    let raw: unknown;
+    try {
+      raw = JSON.parse(body);
+    } catch {
+      throw missing();
+    }
+    const parsed = targetSchema.safeParse(raw);
     if (!parsed.success) throw missing();
     return { ...parsed.data, shortId: id };
   }

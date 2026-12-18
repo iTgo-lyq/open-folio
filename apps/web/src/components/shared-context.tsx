@@ -19,7 +19,11 @@ import {
 } from "@/lib/share-link";
 import type { SharedTrail, SharedTrailRelations } from "@/lib/shared-trail";
 import { api, ApiError } from "./api";
-import { WorkspaceContext, type Query } from "./context";
+import {
+  WorkspaceContext,
+  type Query,
+  type WorkspaceValue,
+} from "./context";
 import { ReadingCache } from "./reading-cache";
 
 const ALLOWED_READING_KEYS = new Set<string>(SHARE_READING_KEYS);
@@ -138,17 +142,21 @@ export function SharedProvider({
         new URLSearchParams(window.location.search),
         target.location,
       );
-      let urlChanged = false;
+      let touchedReadingKey = false;
       for (const [key, value] of Object.entries(patch)) {
         if (!ALLOWED_READING_KEYS.has(key)) continue;
-        urlChanged = true;
+        touchedReadingKey = true;
         if (value === null || value === undefined || value === "") {
-          params.delete(key);
+          if (key === "tdoc" && target.location?.tdoc) {
+            params.set("tdoc", "__overview__");
+          } else {
+            params.delete(key);
+          }
         } else {
           params.set(key, value);
         }
       }
-      if (!urlChanged) return;
+      if (!touchedReadingKey) return;
 
       for (const key of [...params.keys()]) {
         if (!ALLOWED_READING_KEYS.has(key)) params.delete(key);
@@ -162,8 +170,11 @@ export function SharedProvider({
       const nextUrl = nextSearch
         ? `${window.location.pathname}?${nextSearch}`
         : window.location.pathname;
-      if (replace) window.history.replaceState(null, "", nextUrl);
-      else window.history.pushState(null, "", nextUrl);
+      const currentUrl = `${window.location.pathname}${window.location.search}`;
+      if (nextUrl !== currentUrl) {
+        if (replace) window.history.replaceState(null, "", nextUrl);
+        else window.history.pushState(null, "", nextUrl);
+      }
       setUrlQuery(
         Object.fromEntries(
           [...params.entries()].filter(([k]) => ALLOWED_READING_KEYS.has(k)),
@@ -206,11 +217,6 @@ export function SharedProvider({
           await apply("trail?refresh=1");
         } else {
           await apply("trail");
-          setLoading(false);
-          setRefreshing(true);
-          if (currentSeq === seq.current && !controller.signal.aborted) {
-            await apply("trail?refresh=1");
-          }
         }
         if (triggerRefresh && !automatic && currentSeq === seq.current) {
           setRefreshVersion((v) => v + 1);
@@ -336,35 +342,59 @@ export function SharedProvider({
     };
   }, [urlQuery, data, sheetState]);
 
+  const contextValue = useMemo<WorkspaceValue>(
+    () => ({
+      q: mergedQuery,
+      nav,
+      projects: [],
+      projectId: scopeId,
+      repositoryWebUrl: target.repository,
+      sharing: true,
+      spacePath,
+      sharedRelations,
+      data,
+      loading,
+      refreshing,
+      error,
+      errorCode,
+      notice,
+      refresh,
+      selectRepository: () => {},
+      readUrl,
+      trailFileUrl,
+      openDocument,
+      openTrail,
+      openPrototype,
+      revealVersion: 0,
+      refreshVersion,
+      cache,
+    }),
+    [
+      mergedQuery,
+      nav,
+      scopeId,
+      target.repository,
+      spacePath,
+      sharedRelations,
+      data,
+      loading,
+      refreshing,
+      error,
+      errorCode,
+      notice,
+      refresh,
+      readUrl,
+      trailFileUrl,
+      openDocument,
+      openTrail,
+      openPrototype,
+      refreshVersion,
+      cache,
+    ],
+  );
+
   return (
-    <WorkspaceContext.Provider
-      value={{
-        q: mergedQuery,
-        nav,
-        projects: [],
-        projectId: scopeId,
-        repositoryWebUrl: target.repository,
-        sharing: true,
-        spacePath,
-        sharedRelations,
-        data,
-        loading,
-        refreshing,
-        error,
-        errorCode,
-        notice,
-        refresh,
-        selectRepository: () => {},
-        readUrl,
-        trailFileUrl,
-        openDocument,
-        openTrail,
-        openPrototype,
-        revealVersion: 0,
-        refreshVersion,
-        cache,
-      }}
-    >
+    <WorkspaceContext.Provider value={contextValue}>
       {children}
     </WorkspaceContext.Provider>
   );

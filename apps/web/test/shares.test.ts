@@ -345,6 +345,19 @@ describe("Anonymous Trail sharing, durable short links, trail-files proxy, and A
       );
       assert.equal(badRevCreate.status, 409);
 
+      // 0. Cold-start anonymous failover BEFORE any full-access snapshot exists:
+      // low-priv workspace (code-only) may persist a doc-less current.json, and
+      // failover must still refresh with full-access workspace instead of failing closed.
+      const coldFailoverRes = await sharedResponse(
+        new Request(
+          "http://127.0.0.1:11117/api/shared-trails/trail?repository=https%3A%2F%2Fgithub.com%2Forg%2Fapp&kind=change&trail=public-feat&integrationBranch=develop",
+        ),
+        ["trail"],
+        repos,
+        DEFAULT_LIMITS,
+      );
+      assert.equal(coldFailoverRes.status, 200);
+
       const createRes = await createShareLinkResponse(
         new Request("http://127.0.0.1:11117/api/share-links", {
           method: "POST",
@@ -451,8 +464,24 @@ describe("Anonymous Trail sharing, durable short links, trail-files proxy, and A
       assert.equal(htmlRes.status, 200);
       assert.equal(htmlRes.headers.get("content-type"), "text/html; charset=utf-8");
       assert.equal(htmlRes.headers.get("x-frame-options"), "SAMEORIGIN");
-      assert.equal(htmlRes.headers.get("content-security-policy"), "frame-ancestors 'self'");
+      assert.equal(
+        htmlRes.headers.get("content-security-policy"),
+        "sandbox allow-scripts allow-forms allow-popups; frame-ancestors 'self'",
+      );
+      assert.equal(htmlRes.headers.get("access-control-allow-origin"), "*");
+      assert.equal(htmlRes.headers.get("access-control-allow-credentials"), null);
       assert.ok((await htmlRes.text()).includes("<h1>OK</h1>"));
+
+      // Corrupted short-link JSON file degrades to 404 SHARE_LINK_NOT_FOUND instead of 500
+      const corruptId = "aaaaaaaaaaaaaaaaaaaaaa";
+      await writeFile(join(dataRoot, "share-links", `${corruptId}.json`), "{corrupt json", "utf8");
+      const corruptRes = await sharedResponse(
+        new Request(`http://127.0.0.1:11117/s/${corruptId}/agent`),
+        ["agent", corruptId],
+        repos,
+        DEFAULT_LIMITS,
+      );
+      assert.equal(corruptRes.status, 404);
 
       // Attempt traversal out of trail relDir
       const escapeRes = await sharedResponse(
