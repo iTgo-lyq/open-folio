@@ -54,4 +54,4 @@ jobs:
 
       - name: Verify release version bumped for master PR
         if: github.event_name == 'pull_request' && github.base_ref == 'master'
-        run: node scripts/release-prepare.mjs --check
+        run: node scripts/release-prepare.mjs --check --base-ref "${{ github.event.pull_request.base.sha }}"
