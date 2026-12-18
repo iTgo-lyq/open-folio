@@ -80,8 +80,8 @@ archive/                       # YYYY-MM-DD 统一使用北京时间（UTC+8）�
 
 ## 4. Skill 维护与对外分发管道
 
-- **源码权威**：仓库根 `skills/<name>/` 目录中英双语同目录维护（`*.md` 英文 + `*.zh.md` 中文），不直接对外分发；SpecTrail 位于 `skills/spec-trail/`。
-- **对外分发**：`pnpm build:skill` 全量同步构建 `skills/<name>/` 到 `.agents/skills/<name>/`，剔除所有 `*.zh.md` 只保留纯英文对外版，并为 `spec-trail` 生成 `version.json` 及未混淆的单文件自包含 `.agents/skills/spec-trail/cli.mjs`（保留清晰行级 diff 与可审计性）。
+- **源码权威**：仓库根 `skills-src/<name>/` 目录中英双语同目录维护（`*.md` 英文 + `*.zh.md` 中文），不直接对外分发（避开 `skills/` 目录名以免被 `npx skills add` 优先扫描）；SpecTrail 位于 `skills-src/spec-trail/`。
+- **对外分发**：`pnpm build:skill` 全量同步构建 `skills-src/<name>/` 到 `.agents/skills/<name>/`，剔除所有 `*.zh.md` 只保留纯英文对外版，并为 `spec-trail` 生成 `version.json`、统一插件包 `plugin/` 及未混淆的单文件自包含 `.agents/skills/spec-trail/cli.mjs`（保留清晰行级 diff 与可审计性）。本仓自用的第三方 Skill 通过根目录 `skills-lock.json` 登记，使 `npx skills add` 对外仅暴露自建 Skill。
 
 ## 5. CLI 命令面与契约
 

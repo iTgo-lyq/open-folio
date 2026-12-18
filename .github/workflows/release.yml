@@ -57,7 +57,6 @@ jobs:
           set -euo pipefail
           VERSION=$(node -p 'JSON.parse(require("node:fs").readFileSync("package.json", "utf8")).version')
           TAG="v${VERSION}"
-          ARCHIVE="spec-trail-${TAG}.tar.gz"
 
           if git rev-parse -q --verify "refs/tags/${TAG}" >/dev/null; then
             if gh release view "${TAG}" >/dev/null 2>&1; then
@@ -72,17 +71,41 @@ jobs:
             git push origin "refs/tags/${TAG}"
           fi
 
-          git archive --prefix="spec-trail/" --format=tar.gz -o "${ARCHIVE}" "${GITHUB_SHA}:.agents/skills/spec-trail"
+          SKILLS_LIST=$(node -e '
+            const fs = require("node:fs");
+            const path = require("node:path");
+            const names = fs.readdirSync("skills-src", { withFileTypes: true })
+              .filter((e) => e.isDirectory() && !e.name.startsWith("."))
+              .map((e) => e.name)
+              .sort((a, b) => (a === "spec-trail" ? -1 : b === "spec-trail" ? 1 : a.localeCompare(b)));
+            for (const name of names) {
+              if (!fs.existsSync(path.join(".agents/skills", name, "SKILL.md"))) {
+                console.error(`Missing built skill: .agents/skills/${name}/SKILL.md`);
+                process.exit(1);
+              }
+              console.log(`- \`${name}\``);
+            }
+          ')
 
           NOTES=$(printf '%s\n' \
-            '### Install SpecTrail Skill' \
+            '### Included Skills' \
+            '' \
+            "${SKILLS_LIST}" \
+            '' \
+            '### Install All Skills' \
             '' \
             '```bash' \
-            'npx skills add iTgo-lyq/open-folio --skill spec-trail --agent codex --copy -y' \
+            "npx skills add iTgo-lyq/open-folio --skill '*' --agent codex --copy -y" \
+            "npx skills add iTgo-lyq/open-folio --skill '*' --agent universal claude-code --copy -y" \
+            '```' \
+            '' \
+            '### Install Selected Skills' \
+            '' \
+            '```bash' \
             'npx skills add iTgo-lyq/open-folio --skill spec-trail --agent universal claude-code --copy -y' \
             '```')
 
-          gh release create "${TAG}" "${ARCHIVE}" \
+          gh release create "${TAG}" \
             --verify-tag \
             --title "${TAG}" \
             --generate-notes \
@@ -91,5 +114,6 @@ jobs:
           {
             echo "### Published ${TAG}"
             echo "- Commit: \`${GITHUB_SHA}\`"
-            echo "- Skill bundle: \`.agents/skills/spec-trail/\` (asset \`${ARCHIVE}\`)"
+            echo "- Skills:"
+            echo "${SKILLS_LIST}"
           } >> "$GITHUB_STEP_SUMMARY"

@@ -1,6 +1,6 @@
 # SpecTrail CLI 帮助输出设计（`--help`）
 
-本文件定义顶层、各命令组与全部 30 个子命令的 `--help` 输出文本，与 [cli-io.zh.md](./cli-io.zh.md) 及 [SKILL.zh.md](../../../../skills/spec-trail/SKILL.zh.md) 保持逐字一致。
+本文件定义顶层、各命令组与全部 30 个子命令的 `--help` 输出文本，与 [cli-io.zh.md](./cli-io.zh.md) 及 [SKILL.zh.md](../../../../skills-src/spec-trail/SKILL.zh.md) 保持逐字一致。
 
 ---
 

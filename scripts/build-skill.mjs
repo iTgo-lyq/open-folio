@@ -5,7 +5,7 @@ import { build } from "esbuild";
 import { buildUnifiedPluginBundle } from "./lib/build-plugin-bundle.mjs";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
-const SRC_SKILLS_ROOT = join(ROOT, "skills");
+const SRC_SKILLS_ROOT = join(ROOT, "skills-src");
 const DIST_SKILLS_ROOT = join(ROOT, ".agents/skills");
 const CLI_ENTRY = join(ROOT, "packages/cli/src/index.ts");
 
@@ -17,7 +17,7 @@ if (typeof pkg.version !== "string" || !/^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?$/
 }
 
 if (!existsSync(SRC_SKILLS_ROOT)) {
-  console.error("Missing skills/ source directory.");
+  console.error("Missing skills-src/ source directory.");
   process.exit(1);
 }
 
@@ -27,7 +27,7 @@ const skillNames = readdirSync(SRC_SKILLS_ROOT, { withFileTypes: true })
   .sort((a, b) => a.localeCompare(b));
 
 if (skillNames.length === 0) {
-  console.error("No skill directories found under skills/.");
+  console.error("No skill directories found under skills-src/.");
   process.exit(1);
 }
 
