@@ -21,7 +21,7 @@ Antigravity 与 Codex 共用零 `zod`/`ajv`/MCP SDK 运行时依赖的统一插�
 ## 宿主边界
 
 - **Antigravity（`--host antigravity`）**：安装至 `~/.gemini/config/plugins/spectrail-trails`，提供 `show_active_trails` 内联卡片及 `aux_pane` 入口；Hook 记录会话工作区并预取（同样传入 `--skip-plugin-check`），支持手动绑定；`resolve_trail_share_link` 只读解析工作区，不改写当前会话绑定。
-- **Codex（`--host codex`）**：安装至 `~/.local/share/spectrail-trails/codex` 并注册本地市场 `spectrail-local`（`.mcp.json` 默认 `env_vars` 透传 `CODEX_HOME`、`XDG_CONFIG_HOME`、`SPECTRAIL_CONFIG`、代理变量及 `extraCodexEnvVars`；外部 `codex` CLI 注册失败降级为非致命告警不阻断文件更新）。
+- **Codex（`--host codex`）**：安装至 `~/.local/share/spectrail-trails/codex` 并注册本地市场 `spectrail-local`（`.mcp.json` 默认 `env_vars` 透传 `CODEX_HOME`、`XDG_CONFIG_HOME`、`SPECTRAIL_CONFIG`、`OPENFOLIO_URL`、代理变量及 `extraCodexEnvVars`；外部 `codex` CLI 注册失败降级为非致命告警不阻断文件更新）。
   - 在 SSH 开发机使用线程 cwd 启动 stdio。就近识别 `.spectrail/workflow.json`，止于 Git 根，不从插件位置推断仓库或接受工具覆盖路径。未接入的项目候选列表为空，面板显示未接入提示。
   - 通过 `openai/mentions` 声明 `search_trails`，接收字符串 `query`，去除首尾空白后按项目目录名做不区分大小写的子串匹配。空查询或无匹配任务时返回允许范围内全部任务。`structuredContent.items` 按活跃 Change、待合入 Change、Topic、Spike 的顺序返回 MCP 资源链接。列出和读取引用只用本地快照。引用读取重新核验范围和完整 URI，拒绝过期、已撤信和超出当前范围的引用。
   - 桌面输入框和新聊天侧栏可能使用主目录共享线程。主目录没有工作区且宿主未声明 MCP roots 或返回空根时，两个入口可读取 `$CODEX_HOME/config.toml`（默认 `~/.codex/config.toml`）中显式受信且根目录有 `.spectrail/workflow.json` 的项目；唯一受信根限定单个项目，多根、无效根或查询失败时不返回候选或项目清单。

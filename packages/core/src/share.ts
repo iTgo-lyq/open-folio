@@ -1,13 +1,44 @@
 import { SpecTrailError } from "./errors.ts";
-import { runGit } from "./git.ts";
+import { resolvePrimaryWorktreeRoot, runGit } from "./git.ts";
 import { isValidId, parseArchiveDirName } from "./schema.ts";
+import { loadWorkspaceEnv } from "./storage/env.ts";
 import type { EntityKind, WorkflowConfig } from "./types.ts";
 import { isNonEmptyString, isValidHttpUrlNoCredentials } from "./validation.ts";
+
+export const OPENFOLIO_URL_ENV_KEY = "OPENFOLIO_URL";
 
 export interface ShareLinksResult {
   webUrl: string;
   agentUrl: string;
   repository: string;
+}
+
+export interface EffectiveOpenfolioUrl {
+  url: string;
+  source: "env" | "workflow";
+}
+
+/**
+ * Resolves the effective OpenFolio base URL for a workspace:
+ * non-empty `OPENFOLIO_URL` (`process.env` > `<repoRoot>/.env.local` > `<repoRoot>/.env` > `<primaryRoot>/.env.local` > `<primaryRoot>/.env`)
+ * falls back to `.spectrail/workflow.json`'s `openfolioUrl`.
+ */
+export function resolveEffectiveOpenfolioUrl(
+  repoRoot: string,
+  workflowOpenfolioUrl: string,
+  processEnv: NodeJS.ProcessEnv = process.env,
+): EffectiveOpenfolioUrl {
+  const directOverride = processEnv[OPENFOLIO_URL_ENV_KEY]?.trim();
+  if (directOverride) {
+    return { url: directOverride, source: "env" };
+  }
+  const primaryRoot = resolvePrimaryWorktreeRoot(repoRoot);
+  const env = loadWorkspaceEnv(repoRoot, primaryRoot, processEnv);
+  const override = env[OPENFOLIO_URL_ENV_KEY]?.trim();
+  if (override) {
+    return { url: override, source: "env" };
+  }
+  return { url: workflowOpenfolioUrl, source: "workflow" };
 }
 
 const VALID_KINDS = new Set<EntityKind>(["topic", "change", "spike"]);
@@ -58,6 +89,7 @@ export function isSafeFirstLevelDocName(value: unknown): value is string {
 
 export function buildShareLinks(input: {
   openfolioUrl: string;
+  openfolioUrlSource?: "env" | "workflow";
   repositoryUrl: string;
   integrationBranch: string;
   kind: EntityKind;
@@ -83,17 +115,22 @@ export function buildShareLinks(input: {
     });
   }
 
+  const urlLabel =
+    input.openfolioUrlSource === "env"
+      ? `环境配置 ${OPENFOLIO_URL_ENV_KEY}`
+      : "workflow.json 中的 openfolioUrl";
+
   if (!isValidHttpUrlNoCredentials(input.openfolioUrl)) {
     throw new SpecTrailError({
       code: "CONFIG_ERROR",
-      message: `workflow.json 中的 openfolioUrl "${input.openfolioUrl}" 须为不含凭据的 http/https 地址。`,
+      message: `${urlLabel} 须为不含凭据的 http/https 地址。`,
     });
   }
   const baseUrl = new URL(input.openfolioUrl);
   if (baseUrl.search || baseUrl.hash) {
     throw new SpecTrailError({
       code: "CONFIG_ERROR",
-      message: "workflow.json 中的 openfolioUrl 不能包含查询参数或片段（#）。",
+      message: `${urlLabel} 不能包含查询参数或片段（#）。`,
     });
   }
 
@@ -150,8 +187,10 @@ export function tryBuildRepoShareLinks(
   const res = runGit(repoRoot, ["remote", "get-url", "origin"], { allowNonZero: true });
   if (res.status !== 0 || !res.stdout.trim()) return null;
   try {
+    const effective = resolveEffectiveOpenfolioUrl(repoRoot, workflow.openfolioUrl);
     return buildShareLinks({
-      openfolioUrl: workflow.openfolioUrl,
+      openfolioUrl: effective.url,
+      openfolioUrlSource: effective.source,
       repositoryUrl: res.stdout.trim(),
       integrationBranch: workflow.integrationBranch,
       kind: target.kind,

@@ -79,6 +79,7 @@ test("Codex marketplace launches the correct bundle without pinning the thread c
   assert.ok(spectrail.env_vars.includes("CODEX_HOME"));
   assert.ok(spectrail.env_vars.includes("XDG_CONFIG_HOME"));
   assert.ok(spectrail.env_vars.includes("SPECTRAIL_CONFIG"));
+  assert.ok(spectrail.env_vars.includes("OPENFOLIO_URL"));
   assert.equal(existsSync(join(codex, "hooks.json")), false);
 });
 

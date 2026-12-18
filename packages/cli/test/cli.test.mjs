@@ -169,6 +169,7 @@ process.exit(1);
       GIT_AUTHOR_EMAIL: "test@example.com",
       GIT_COMMITTER_NAME: "SpecTrail Test",
       GIT_COMMITTER_EMAIL: "test@example.com",
+      OPENFOLIO_URL: "",
       ...(opts.env ?? {}),
     };
     try {
@@ -1637,6 +1638,69 @@ test("cli share link and default share hints in create/status work offline and d
       stJson.focus.share.webUrl,
       "https://folio.example.com/share?repository=https%3A%2F%2Fgithub.com%2Forg%2Fmy-app&kind=topic&trail=share-topic&integrationBranch=develop",
     );
+
+    // 4. OPENFOLIO_URL .env/.env.local override: primary fallback, .env.local precedence, blank non-clobber, worktree override, process.env wins
+    writeFileSync(join(f.codeRepo, ".env"), "OPENFOLIO_URL=https://primary.folio.example.com/portal\n", "utf8");
+    const wtFromPrimary = JSON.parse(f.cli(["share", "link", "--json"], { cwd: wtDir }).stdout);
+    assert.equal(
+      wtFromPrimary.webUrl,
+      "https://primary.folio.example.com/portal/share?repository=https%3A%2F%2Fgithub.com%2Forg%2Fmy-app&kind=change&trail=share-demo&integrationBranch=develop",
+    );
+    // `status <id>` share hint also honors primary .env override
+    const stOverride = JSON.parse(f.cli(["status", "share-demo", "--json"], { cwd: wtDir }).stdout);
+    assert.ok(stOverride.focus.share.webUrl.startsWith("https://primary.folio.example.com/portal/share?"));
+
+    // Blank OPENFOLIO_URL= placeholder in primary .env.local does not clobber primary .env
+    writeFileSync(join(f.codeRepo, ".env.local"), "OPENFOLIO_URL=\n", "utf8");
+    const primaryLocalBlank = JSON.parse(f.cli(["share", "link", "--json"], { cwd: wtDir }).stdout);
+    assert.ok(primaryLocalBlank.webUrl.startsWith("https://primary.folio.example.com/portal/share?"));
+
+    // Non-empty primary .env.local overrides primary .env
+    writeFileSync(join(f.codeRepo, ".env.local"), "OPENFOLIO_URL=https://primary-local.folio.example.com\n", "utf8");
+    const primaryLocalOverride = JSON.parse(f.cli(["share", "link", "--json"], { cwd: wtDir }).stdout);
+    assert.ok(primaryLocalOverride.webUrl.startsWith("https://primary-local.folio.example.com/share?"));
+
+    // Blank OPENFOLIO_URL= placeholder in worktree .env does not clobber primary .env.local
+    writeFileSync(join(wtDir, ".env"), "OPENFOLIO_URL=\n", "utf8");
+    const wtBlankFallback = JSON.parse(f.cli(["share", "link", "--json"], { cwd: wtDir }).stdout);
+    assert.ok(wtBlankFallback.webUrl.startsWith("https://primary-local.folio.example.com/share?"));
+
+    // Non-empty worktree .env overrides primary .env.local, and worktree .env.local overrides worktree .env
+    writeFileSync(join(wtDir, ".env"), "OPENFOLIO_URL=https://worktree.folio.example.com\n", "utf8");
+    const wtOverride = JSON.parse(f.cli(["share", "link", "--json"], { cwd: wtDir }).stdout);
+    assert.ok(wtOverride.webUrl.startsWith("https://worktree.folio.example.com/share?"));
+
+    writeFileSync(join(wtDir, ".env.local"), "OPENFOLIO_URL=https://worktree-local.folio.example.com\n", "utf8");
+    const wtLocalOverride = JSON.parse(f.cli(["share", "link", "--json"], { cwd: wtDir }).stdout);
+    assert.ok(wtLocalOverride.webUrl.startsWith("https://worktree-local.folio.example.com/share?"));
+
+    // process.env overrides all .env files
+    const envOverride = JSON.parse(
+      f.cli(["share", "link", "--json"], {
+        cwd: wtDir,
+        env: { OPENFOLIO_URL: "https://env.folio.example.com" },
+      }).stdout,
+    );
+    assert.ok(envOverride.webUrl.startsWith("https://env.folio.example.com/share?"));
+
+    // Invalid OPENFOLIO_URL fails fast with CONFIG_ERROR mentioning OPENFOLIO_URL without leaking embedded credentials,
+    // while `status <id>` degrades cleanly instead of aborting
+    const badEnvRes = f.cli(["share", "link", "--json"], {
+      cwd: wtDir,
+      env: { OPENFOLIO_URL: "https://user:top-secret-pass@bad.example.com" },
+    });
+    assert.equal(badEnvRes.status, 1);
+    const badEnvJson = JSON.parse(badEnvRes.stdout);
+    assert.equal(badEnvJson.error.code, "CONFIG_ERROR");
+    assert.match(badEnvJson.error.message, /OPENFOLIO_URL/);
+    assert.doesNotMatch(badEnvJson.error.message, /top-secret-pass/);
+
+    const stBadEnv = f.cli(["status", "share-demo", "--json"], {
+      cwd: wtDir,
+      env: { OPENFOLIO_URL: "https://user:top-secret-pass@bad.example.com" },
+    });
+    assert.equal(stBadEnv.status, 0, stBadEnv.stderr || stBadEnv.stdout);
+    assert.equal(JSON.parse(stBadEnv.stdout).focus.share, undefined);
   } finally {
     f.cleanup();
   }

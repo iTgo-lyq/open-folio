@@ -9,7 +9,7 @@ import {
 import type { MediaStorageAdapter } from "./types.ts";
 
 export * from "./types.ts";
-export { loadPrimaryWorkspaceEnv, parseDotEnv } from "./env.ts";
+export { loadPrimaryWorkspaceEnv, loadWorkspaceEnv, parseDotEnv } from "./env.ts";
 export { createR2MediaStorageAdapter, validateR2MediaStorageConfig, type R2MediaStorageConfig } from "./r2.ts";
 
 /**

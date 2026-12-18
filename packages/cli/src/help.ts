@@ -67,7 +67,7 @@ export const HELP_TEXT: Record<string, string> = {
 子命令:
   link                 生成指定或当前分支对应 Trail 的网页与 Agent 文本分享链接`,
 
-  "share link": `离线生成指定 Topic / Change / Spike 的 OpenFolio 网页与 Agent 文本分享链接（基于 .spectrail/workflow.json 的 openfolioUrl 与 origin 远端地址）。
+  "share link": `离线生成指定 Topic / Change / Spike 的 OpenFolio 网页与 Agent 文本分享链接（基于 .spectrail/workflow.json 的 openfolioUrl 与 origin 远端地址；支持通过环境变量或 .env/.env.local 的 OPENFOLIO_URL 覆盖，worktree 未配置时自动复用主工作区）。
 
 用法:
   cli share link [选项]

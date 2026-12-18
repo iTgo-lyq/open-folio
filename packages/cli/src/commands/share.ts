@@ -9,6 +9,7 @@ import {
   loadStore,
   parseArchiveDirName,
   requireWorkflowConfig,
+  resolveEffectiveOpenfolioUrl,
   runGit,
   type EntityKind,
 } from "@open-folio/core";
@@ -117,8 +118,10 @@ export async function runShare(
     });
   }
 
+  const effectiveOpenfolio = resolveEffectiveOpenfolioUrl(repoRoot, workflow.openfolioUrl);
   const links = buildShareLinks({
-    openfolioUrl: workflow.openfolioUrl,
+    openfolioUrl: effectiveOpenfolio.url,
+    openfolioUrlSource: effectiveOpenfolio.source,
     repositoryUrl: remoteRes.stdout.trim(),
     integrationBranch: workflow.integrationBranch,
     kind,
