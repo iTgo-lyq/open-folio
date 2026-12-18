@@ -136,8 +136,35 @@ flowchart TB
 OpenFolio 是与 SpecTrail 配套的只读 Web 工作台，直接面向已推送的中心 Git 仓库构建不可变快照（无需外部数据库，支持多账号与加密 Token 隔离授权）：
 
 - **Specs 阅读**：按业务能力树集中浏览各仓库的长期规格契约、业务口径与历史注意事项。
-- **Trails 统一追踪**：按 Topic / Change / Spike 全景浏览进行中与历史归档的过程文档、白盒评审结论与原生渲染的 `acceptance.html` 验收报告。
+- **Trails 统一追踪**：按 Topic / Change / Spike 以关联视图或四阶段看板全景追踪研发轨迹，集中阅读需求、方案、白盒评审与 `acceptance.html` 验收报告。
+- **匿名只读分享**：支持一键生成免登录只读网页短链与面向 Agent 的纯文本链接，方便跨团队评审与交接。
 - **Prototypes 原型工作台**：当文档仓配置 `prototypes.json` 时自动启用，支持分组网格总览、PC / iPad / 手机多视口切换与浅/深色双主题交互原型预览。
+
+#### 工作台界面预览
+
+**Specs 能力阅读** — 左侧能力树、居中长文档渲染与右侧页内大纲及关联 Trails：
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="https://pub-cc623a99ce8e4606a3491cc2d4b4436c.r2.dev/open-folio/changes/2026-12-18-workbench-share-and-prototypes/assets/specs-reading-pc-dark.png" />
+  <source media="(prefers-color-scheme: light)" srcset="https://pub-cc623a99ce8e4606a3491cc2d4b4436c.r2.dev/open-folio/changes/2026-12-18-workbench-share-and-prototypes/assets/specs-reading-pc-light.png" />
+  <img alt="OpenFolio Specs 能力阅读" src="https://pub-cc623a99ce8e4606a3491cc2d4b4436c.r2.dev/open-folio/changes/2026-12-18-workbench-share-and-prototypes/assets/specs-reading-pc-light.png" width="100%" />
+</picture>
+
+**Trails 四阶段看板** — 按「讨论 / 执行 / 验收 / 待合入」追踪进行中的 Change 与关联 PR：
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="https://pub-cc623a99ce8e4606a3491cc2d4b4436c.r2.dev/open-folio/topics/2026-12-16-openfolio-service/assets/readme-trails-board-pc-dark.png" />
+  <source media="(prefers-color-scheme: light)" srcset="https://pub-cc623a99ce8e4606a3491cc2d4b4436c.r2.dev/open-folio/topics/2026-12-16-openfolio-service/assets/readme-trails-board-pc-light.png" />
+  <img alt="OpenFolio Trails 四阶段看板" src="https://pub-cc623a99ce8e4606a3491cc2d4b4436c.r2.dev/open-folio/topics/2026-12-16-openfolio-service/assets/readme-trails-board-pc-light.png" width="100%" />
+</picture>
+
+**Trail 概览与免登录只读分享** — 一览阶段进度、PR 与 Diff 入口及完整过程文档目录：
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="https://pub-cc623a99ce8e4606a3491cc2d4b4436c.r2.dev/open-folio/topics/2026-12-16-openfolio-service/assets/readme-shared-trail-page-pc-dark.png" />
+  <source media="(prefers-color-scheme: light)" srcset="https://pub-cc623a99ce8e4606a3491cc2d4b4436c.r2.dev/open-folio/topics/2026-12-16-openfolio-service/assets/readme-shared-trail-page-pc-light.png" />
+  <img alt="OpenFolio Trail 概览与免登录只读分享" src="https://pub-cc623a99ce8e4606a3491cc2d4b4436c.r2.dev/open-folio/topics/2026-12-16-openfolio-service/assets/readme-shared-trail-page-pc-light.png" width="100%" />
+</picture>
 
 ---
 
