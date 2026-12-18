@@ -674,6 +674,51 @@ $ cli doc publish
 $ cli doc publish
 
 文档仓无待发布改动（已是最新：`main@e8123a0`）
+
+# 配置了 mediaStorage 时拦截新增二进制媒体（exit 1，stderr；若本地缺凭据会额外提示先向用户确认）：
+$ cli doc publish -m 'add screenshot'
+SpecTrail：检测到待发布范围包含二进制媒体静态资源，已阻止发布以防文档仓膨胀：
+待提交媒体文件：
+  - .spectrail/docs/changes/token-rotate/assets/demo.png（42.3 KB）
+建议操作：先执行 `cli media upload .spectrail/docs/changes/token-rotate/assets/demo.png --rm` 上传至对象存储，再将文档中的相对引用替换为返回的公开 URL。
+如确有必要直接提交进文档仓，可显式追加 `--allow-media` 强制跳过本次检查。
+```
+
+---
+
+## 5.2. `media` 命令组（对象存储媒体素材）
+
+```bash
+# 按 `<repoPrefix>/<kind-plural>/<YYYY-MM-DD>-<id>/<trail内路径>` 隔离存储；自动读取主工作区 .env（process.env > .env.local > .env）
+
+# 上传并经公开回读校验通过后删除本地源文件（默认 If-None-Match: "*" 防覆盖）
+$ cli media upload .spectrail/docs/changes/token-rotate/assets/demo.png --rm
+
+已上传 1 个媒体文件（provider: `r2`）：
+- `.spectrail/docs/changes/token-rotate/assets/demo.png` -> https://pub-example.r2.dev/my-app/changes/2026-12-17-token-rotate/assets/demo.png（42.3 KB，已删除本地文件）
+请将文档/原型中的相对引用替换为上述公开 URL。
+
+# 显式覆盖更新已有媒体对象
+$ cli media update .spectrail/docs/changes/token-rotate/assets/demo.png --rm
+
+已覆盖更新媒体对象（provider: `r2`）：
+- `.spectrail/docs/changes/token-rotate/assets/demo.png` -> https://pub-example.r2.dev/my-app/changes/2026-12-17-token-rotate/assets/demo.png（45.1 KB，已删除本地文件）
+- Key：`my-app/changes/2026-12-17-token-rotate/assets/demo.png`
+
+# 列举当前 Trail 下已上传对象
+$ cli media list
+
+前缀 `my-app/changes/2026-12-17-token-rotate/` 共 1 个媒体对象：
+- `my-app/changes/2026-12-17-token-rotate/assets/demo.png`（45.1 KB） https://pub-example.r2.dev/my-app/changes/2026-12-17-token-rotate/assets/demo.png
+
+# 查询单个对象元数据（支持已删除的 Trail 内本地路径词法映射或完整对象 key）
+$ cli media info .spectrail/docs/changes/token-rotate/assets/demo.png
+
+媒体对象 `my-app/changes/2026-12-17-token-rotate/assets/demo.png`
+- URL：https://pub-example.r2.dev/my-app/changes/2026-12-17-token-rotate/assets/demo.png
+- 大小：45.1 KB
+- 类型：image/png
+- ETag：d41d8cd98f00b204e9800998ecf8427e
 ```
 
 ---

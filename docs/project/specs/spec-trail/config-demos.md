@@ -15,6 +15,11 @@
   "openfolioUrl": "https://folio.example.com", // 必填：OpenFolio 实例地址（http/https）
   "specsPath": "docs/project/specs",           // 必填：业务代码仓 Specs 根目录（仓库相对路径）
   "maxTrailSizeMb": 20,                        // 可选：单 Trail 目录发布体积上限（MB，范围 (0, 500]，默认 20）
+  "mediaStorage": {                            // 可选：对象存储非敏感配置（未配置时 doc publish 不拦截媒体文件）
+    "provider": "r2",                          // 必填：存储提供方标识（内置支持 "r2"，其余字段由具体实现校验）
+    "bucket": "open-folio-prototypes",         // R2 桶名
+    "publicBaseUrl": "https://pub-example.r2.dev" // 公开访问 HTTPS 地址（可选 prefix、endpoint）
+  },
   "documentRepo": {                            // 必填：独立文档仓坐标（固定检出在 .spectrail/docs，须被 .gitignore 忽略）
     "repository": "git@github.com:org/app-docs.git",
     "branch": "main"                           // 独立文档仓单一长期分支

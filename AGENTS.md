@@ -18,9 +18,11 @@
 
 ## CLI 开发约定
 
-- **平台适配可扩展**：PR 平台交互必须收敛在独立的平台适配层接口中，禁止将 GitHub 特定逻辑散落到主流程，确保下游 fork 可方便替换为 GitLab 或企业内部平台（默认提供 GitHub 适配实现，不强限零 HTTP 依赖）。
+- **平台与存储适配可扩展**：PR 平台交互收敛在 `packages/core/src/platform/`，对象存储交互收敛在轻量薄层 `packages/core/src/storage/`（默认提供零第三方依赖的 Cloudflare R2 实现，provider 专属配置由各实现自行校验），禁止将特定平台/存储逻辑散落到主流程，确保下游 fork 可方便替换为 GitLab 或企业内部平台/存储。
 - **产物精简自包含**：CLI 打包为未混淆单文件 `.agents/skills/spec-trail/cli.mjs`（保持干净行级 diff 与可审计性），控制依赖规模，避免引入无必要的重型依赖。
 - **接口与契约一致**：命令默认输出紧凑纯文本并支持 `--json`，所有输出路径统一使用相对路径，与对应 Specs 及 `skills/spec-trail/SKILL.md` 保持一致。
+
+- **文档仓静态媒体素材规范**：图片、录屏、音频等二进制静态素材不要无脑堆砌进独立文档仓（`.spectrail/docs`），须优先通过 `node .agents/skills/spec-trail/cli.mjs media upload <file...> --rm` 上传至对象存储并在文档/原型中引用公开 URL；本地 `.env` 凭据（见 `.env.example`，仅 3 项 `R2_*`）放主工作区根目录（`chmod 600`，严禁入库或输出日志）；若凭据缺失，**必须先向用户确认**（补齐 `.env` 或经明确授权后再使用 `doc publish --allow-media`），严禁 Agent 擅自跳过检查。
 
 ## OpenFolio 开发机常驻服务运维
 
