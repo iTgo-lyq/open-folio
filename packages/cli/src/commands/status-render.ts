@@ -9,6 +9,7 @@ import {
   type DocRepoState,
   type LoadedStore,
   type PluginStatusSummary,
+  type ShareLinksResult,
   type SpikeState,
   type StoredRecord,
   type SyncDocResult,
@@ -57,6 +58,7 @@ export interface StatusRenderInput {
   showRecent: boolean;
   recentMerged?: RecentMergedItem[];
   focusRecord?: FocusRecord;
+  focusShare?: ShareLinksResult | null;
   actions: string[];
 }
 
@@ -427,6 +429,13 @@ export function renderStatusOutput(input: StatusRenderInput): CommandOutput {
   if (focusRecord) {
     const focusView = buildFocusView(focusRecord, store, workflow);
     lines.push(...focusView.lines);
+    if (input.focusShare) {
+      lines.push(`- 分享链接：${input.focusShare.webUrl}`);
+      focusView.json.share = {
+        webUrl: input.focusShare.webUrl,
+        agentUrl: input.focusShare.agentUrl,
+      };
+    }
     focusJson = focusView.json;
   }
 

@@ -427,6 +427,31 @@ export class SnapshotStore {
     }
   }
 
+  async assertDocumentsAccess(snapshot: Snapshot): Promise<void> {
+    if (snapshot.documentStorage.message || !snapshot.documentStorage.commit) {
+      throw new AppError("READ_DENIED", "当前工作台无权读取文档仓库。", 403);
+    }
+    if (!this.authorizeDocuments) return;
+    try {
+      await this.authorizeDocuments(snapshot.documentStorage);
+    } catch (e) {
+      if (
+        e instanceof AppError &&
+        ["TOKEN_INVALID", "IDENTITY_CHANGED"].includes(e.code)
+      ) {
+        throw e;
+      }
+      throw new AppError("READ_DENIED", "当前工作台无权读取文档仓库。", 403);
+    }
+  }
+
+  async snapshotWithDocuments(snapshotId?: string): Promise<Snapshot | null> {
+    const raw = await this.loadSnapshot(snapshotId);
+    if (!raw) return null;
+    await this.assertDocumentsAccess(raw);
+    return raw;
+  }
+
   async workbench(snapshotId?: string) {
     const raw = await this.loadSnapshot(snapshotId);
     const snapshot = raw ? await this.authorizedSnapshot(raw) : null;

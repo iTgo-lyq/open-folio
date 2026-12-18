@@ -51,6 +51,7 @@ import { FloatingOpenLink } from "./floating-open-link";
 import { OverflowTooltip } from "./overflow-tooltip";
 import { Reader } from "./reader";
 import { ReadingDocument } from "./reading-document";
+import { ShareManager } from "./share-manager";
 import { ToolbarSlot } from "./toolbar-slot";
 import { TrailCollaborators } from "./trail-collaborators";
 
@@ -237,8 +238,16 @@ function PaneDocButton({
 }
 
 export function TrailDetail({ trailRef }: { trailRef: string }) {
-  const { data, q, nav, openTrail, readUrl, trailFileUrl, refreshVersion } =
-    useWorkspace();
+  const {
+    data,
+    q,
+    nav,
+    openTrail,
+    readUrl,
+    trailFileUrl,
+    refreshVersion,
+    sharing,
+  } = useWorkspace();
   const trail = useMemo(() => findTrail(data, trailRef), [data, trailRef]);
 
   const activeDocKey = q.tdoc ?? "__overview__";
@@ -485,15 +494,17 @@ export function TrailDetail({ trailRef }: { trailRef: string }) {
   return (
     <>
       <ToolbarSlot side="left">
-        <Button
-          variant="ghost"
-          size="sm"
-          onClick={backToList}
-          aria-label="返回 Trails 列表"
-        >
-          <ChevronLeft data-icon="inline-start" aria-hidden="true" />
-          <span>Trails</span>
-        </Button>
+        {!sharing && (
+          <Button
+            variant="ghost"
+            size="sm"
+            onClick={backToList}
+            aria-label="返回 Trails 列表"
+          >
+            <ChevronLeft data-icon="inline-start" aria-hidden="true" />
+            <span>Trails</span>
+          </Button>
+        )}
         <span className="inline-flex min-w-0 items-center gap-1.5">
           <KindIcon
             size={15}
@@ -508,6 +519,11 @@ export function TrailDetail({ trailRef }: { trailRef: string }) {
           </span>
         </span>
       </ToolbarSlot>
+      {!sharing && (
+        <ToolbarSlot side="right">
+          <ShareManager trail={trail} />
+        </ToolbarSlot>
+      )}
       <Reader
         paneLabel="Trail 目录"
         paneTitle={KIND_LABELS[trail.kind]}
@@ -699,7 +715,7 @@ function TrailOverview({
   onOpenEmbed: (prUrl: string) => void;
   onOpenAssets: () => void;
 }) {
-  const { data, readUrl, openPrototype } = useWorkspace();
+  const { data, readUrl, openPrototype, sharing } = useWorkspace();
   if (!data) return null;
   const linkedPrototypes = data.prototypes?.trailPrototypes[trail.key] ?? [];
 
@@ -821,41 +837,70 @@ function TrailOverview({
             关联原型（{linkedPrototypes.length}）
           </h2>
           <div className="flex flex-col">
-            {linkedPrototypes.map((proto) => (
-              <RelationRowButton
-                key={proto.id}
-                onClick={() => openPrototype(proto.id)}
-              >
-                <span className="flex min-w-0 items-center gap-2">
-                  {proto.type === "html" ? (
-                    <Globe
-                      size={14}
-                      className="shrink-0 text-muted-foreground"
-                      aria-hidden="true"
-                    />
-                  ) : (
-                    <ImageIcon
-                      size={14}
-                      className="shrink-0 text-muted-foreground"
-                      aria-hidden="true"
-                    />
-                  )}
-                  <span className="truncate font-medium text-foreground">
-                    {proto.title}
+            {linkedPrototypes.map((proto) =>
+              sharing ? (
+                <div
+                  key={proto.id}
+                  className="flex items-center justify-between gap-2.5 py-2 text-[13.5px] text-foreground"
+                >
+                  <span className="flex min-w-0 items-center gap-2">
+                    {proto.type === "html" ? (
+                      <Globe
+                        size={14}
+                        className="shrink-0 text-muted-foreground"
+                        aria-hidden="true"
+                      />
+                    ) : (
+                      <ImageIcon
+                        size={14}
+                        className="shrink-0 text-muted-foreground"
+                        aria-hidden="true"
+                      />
+                    )}
+                    <span className="truncate font-medium text-foreground">
+                      {proto.title}
+                    </span>
                   </span>
-                </span>
-                <span className="flex shrink-0 items-center gap-1.5">
                   <Badge variant="secondary">
                     {proto.type === "html" ? "HTML" : "图片"}
                   </Badge>
-                  <ArrowUpRight
-                    size={14}
-                    className="text-muted-foreground"
-                    aria-hidden="true"
-                  />
-                </span>
-              </RelationRowButton>
-            ))}
+                </div>
+              ) : (
+                <RelationRowButton
+                  key={proto.id}
+                  onClick={() => openPrototype(proto.id)}
+                >
+                  <span className="flex min-w-0 items-center gap-2">
+                    {proto.type === "html" ? (
+                      <Globe
+                        size={14}
+                        className="shrink-0 text-muted-foreground"
+                        aria-hidden="true"
+                      />
+                    ) : (
+                      <ImageIcon
+                        size={14}
+                        className="shrink-0 text-muted-foreground"
+                        aria-hidden="true"
+                      />
+                    )}
+                    <span className="truncate font-medium text-foreground">
+                      {proto.title}
+                    </span>
+                  </span>
+                  <span className="flex shrink-0 items-center gap-1.5">
+                    <Badge variant="secondary">
+                      {proto.type === "html" ? "HTML" : "图片"}
+                    </Badge>
+                    <ArrowUpRight
+                      size={14}
+                      className="text-muted-foreground"
+                      aria-hidden="true"
+                    />
+                  </span>
+                </RelationRowButton>
+              ),
+            )}
           </div>
         </section>
       )}
@@ -881,6 +926,21 @@ function RelationRowButton({
   );
 }
 
+function ReadOnlyRelationRow({
+  label,
+  statusLabel,
+}: {
+  label: string;
+  statusLabel: string;
+}) {
+  return (
+    <div className="flex items-center justify-between gap-2.5 py-2 text-[13.5px] text-foreground">
+      <span className="truncate">{label}</span>
+      <Badge variant="secondary">{statusLabel}</Badge>
+    </div>
+  );
+}
+
 function ChangeOverviewBody({
   change,
   onOpenTrail,
@@ -890,29 +950,39 @@ function ChangeOverviewBody({
   onOpenTrail: (key: string) => void;
   onOpenEmbed: (prUrl: string) => void;
 }) {
-  const { data } = useWorkspace();
+  const { data, sharing, sharedRelations } = useWorkspace();
   const state = change.state;
   if (!data || !state) return null;
 
   const stageIdx =
     state.status === "archived" ? 3 : CHANGE_STAGES.indexOf(state.stage);
 
-  const topicRecord = state.topic
+  const topicRecord = !sharing && state.topic
     ? resolveLatestById(data.topics, state.topic)
     : undefined;
-  const parentRecord = state.parent
+  const parentRecord = !sharing && state.parent
     ? resolveLatestById(data.changes, state.parent)
     : undefined;
-  const childRecords = (state.children ?? []).map((cid) =>
-    resolveLatestById(data.changes, cid),
-  );
-  const depRecords = (state.dependsOn ?? []).map((did) => ({
-    id: did,
-    record: resolveLatestById(data.changes, did),
-  }));
-  const spikeRecords = (state.spikes ?? [])
-    .map((sid) => resolveLatestById(data.spikes, sid))
-    .filter((s): s is SpikeRecord => !!s);
+  const childRecords = !sharing
+    ? (state.children ?? []).map((cid) => resolveLatestById(data.changes, cid))
+    : [];
+  const depRecords = !sharing
+    ? (state.dependsOn ?? []).map((did) => ({
+        id: did,
+        record: resolveLatestById(data.changes, did),
+      }))
+    : [];
+  const spikeRecords = !sharing
+    ? (state.spikes ?? [])
+        .map((sid) => resolveLatestById(data.spikes, sid))
+        .filter((s): s is SpikeRecord => !!s)
+    : [];
+
+  const sharedTopic = sharing ? sharedRelations?.topic : undefined;
+  const sharedParent = sharing ? sharedRelations?.parent : undefined;
+  const sharedChildren = sharing ? (sharedRelations?.children ?? []) : [];
+  const sharedDeps = sharing ? (sharedRelations?.dependsOn ?? []) : [];
+  const sharedSpikes = sharing ? (sharedRelations?.spikes ?? []) : [];
 
   return (
     <>
@@ -1003,9 +1073,14 @@ function ChangeOverviewBody({
         parentRecord ||
         childRecords.some(Boolean) ||
         depRecords.length > 0 ||
-        spikeRecords.length > 0) && (
+        spikeRecords.length > 0 ||
+        sharedTopic ||
+        sharedParent ||
+        sharedChildren.length > 0 ||
+        sharedDeps.length > 0 ||
+        sharedSpikes.length > 0) && (
         <div className="flex flex-col gap-6 border-t-[0.5px] border-border pt-5">
-          {(topicRecord || parentRecord) && (
+          {(topicRecord || parentRecord || sharedTopic || sharedParent) && (
             <section className="flex flex-col gap-1.5">
               <h2 className="type-card-title m-0 flex items-center gap-1.5 text-foreground">
                 <Link2
@@ -1030,6 +1105,14 @@ function ChangeOverviewBody({
                     </RelationRowButton>
                   </li>
                 )}
+                {sharedTopic && (
+                  <li>
+                    <ReadOnlyRelationRow
+                      label={`Topic：${sharedTopic.title}`}
+                      statusLabel={sharedTopic.statusLabel}
+                    />
+                  </li>
+                )}
                 {parentRecord && (
                   <li>
                     <RelationRowButton
@@ -1044,14 +1127,26 @@ function ChangeOverviewBody({
                     </RelationRowButton>
                   </li>
                 )}
+                {sharedParent && (
+                  <li>
+                    <ReadOnlyRelationRow
+                      label={`父 Change：${sharedParent.title}`}
+                      statusLabel={sharedParent.statusLabel}
+                    />
+                  </li>
+                )}
               </ul>
             </section>
           )}
 
-          {childRecords.some(Boolean) && (
+          {(childRecords.some(Boolean) || sharedChildren.length > 0) && (
             <section className="flex flex-col gap-1.5">
               <h2 className="type-card-title m-0 text-foreground">
-                子 Change ({childRecords.filter(Boolean).length})
+                子 Change (
+                {sharing
+                  ? sharedChildren.length
+                  : childRecords.filter(Boolean).length}
+                )
               </h2>
               <ul className="m-0 flex list-none flex-col p-0">
                 {childRecords
@@ -1066,14 +1161,22 @@ function ChangeOverviewBody({
                       </RelationRowButton>
                     </li>
                   ))}
+                {sharedChildren.map((child) => (
+                  <li key={child.key}>
+                    <ReadOnlyRelationRow
+                      label={child.title}
+                      statusLabel={child.statusLabel}
+                    />
+                  </li>
+                ))}
               </ul>
             </section>
           )}
 
-          {depRecords.length > 0 && (
+          {(depRecords.length > 0 || sharedDeps.length > 0) && (
             <section className="flex flex-col gap-1.5">
               <h2 className="type-card-title m-0 text-foreground">
-                前置依赖 ({depRecords.length})
+                前置依赖 ({sharing ? sharedDeps.length : depRecords.length})
               </h2>
               <ul className="m-0 flex list-none flex-col p-0">
                 {depRecords.map(({ id, record }) => (
@@ -1095,11 +1198,19 @@ function ChangeOverviewBody({
                     )}
                   </li>
                 ))}
+                {sharedDeps.map((dep) => (
+                  <li key={dep.key}>
+                    <ReadOnlyRelationRow
+                      label={dep.title}
+                      statusLabel={dep.statusLabel}
+                    />
+                  </li>
+                ))}
               </ul>
             </section>
           )}
 
-          {spikeRecords.length > 0 && (
+          {(spikeRecords.length > 0 || sharedSpikes.length > 0) && (
             <section className="flex flex-col gap-1.5">
               <h2 className="type-card-title m-0 flex items-center gap-1.5 text-foreground">
                 <FlaskConical
@@ -1107,7 +1218,7 @@ function ChangeOverviewBody({
                   className="text-warning"
                   aria-hidden="true"
                 />
-                关联 Spike ({spikeRecords.length})
+                关联 Spike ({sharing ? sharedSpikes.length : spikeRecords.length})
               </h2>
               <ul className="m-0 flex list-none flex-col p-0">
                 {spikeRecords.map((spike) => (
@@ -1125,6 +1236,14 @@ function ChangeOverviewBody({
                         {trailStatusLabel(spike)}
                       </Badge>
                     </RelationRowButton>
+                  </li>
+                ))}
+                {sharedSpikes.map((spike) => (
+                  <li key={spike.key}>
+                    <ReadOnlyRelationRow
+                      label={spike.title}
+                      statusLabel={spike.statusLabel}
+                    />
                   </li>
                 ))}
               </ul>
@@ -1145,12 +1264,20 @@ function TopicOverviewBody({
   onOpenTrail: (key: string) => void;
   onOpenEmbed: (prUrl: string) => void;
 }) {
-  const { data } = useWorkspace();
+  const { data, sharing, sharedRelations } = useWorkspace();
   const state = topic.state;
   if (!data || !state) return null;
 
-  const topicChanges = data.changes.filter((c) => c.state?.topic === topic.id);
-  const topicSpikes = data.spikes.filter((s) => s.state?.topic === topic.id);
+  const topicChanges = sharing
+    ? []
+    : data.changes.filter((c) => c.state?.topic === topic.id);
+  const topicSpikes = sharing
+    ? []
+    : data.spikes.filter((s) => s.state?.topic === topic.id);
+  const sharedTopicChanges = sharing ? (sharedRelations?.topicChanges ?? []) : [];
+  const sharedTopicSpikes = sharing ? (sharedRelations?.topicSpikes ?? []) : [];
+  const changeCount = sharing ? sharedTopicChanges.length : topicChanges.length;
+  const spikeCount = sharing ? sharedTopicSpikes.length : topicSpikes.length;
 
   return (
     <>
@@ -1195,9 +1322,9 @@ function TopicOverviewBody({
               className="text-muted-foreground"
               aria-hidden="true"
             />
-            关联 Change ({topicChanges.length})
+            关联 Change ({changeCount})
           </h2>
-          {topicChanges.length ? (
+          {changeCount ? (
             <ul className="m-0 flex list-none flex-col p-0">
               {topicChanges.map((c) => (
                 <li key={c.key}>
@@ -1207,6 +1334,14 @@ function TopicOverviewBody({
                       {trailStatusLabel(c)}
                     </Badge>
                   </RelationRowButton>
+                </li>
+              ))}
+              {sharedTopicChanges.map((c) => (
+                <li key={c.key}>
+                  <ReadOnlyRelationRow
+                    label={c.title}
+                    statusLabel={c.statusLabel}
+                  />
                 </li>
               ))}
             </ul>
@@ -1224,9 +1359,9 @@ function TopicOverviewBody({
               className="text-warning"
               aria-hidden="true"
             />
-            关联 Spike ({topicSpikes.length})
+            关联 Spike ({spikeCount})
           </h2>
-          {topicSpikes.length ? (
+          {spikeCount ? (
             <ul className="m-0 flex list-none flex-col p-0">
               {topicSpikes.map((s) => (
                 <li key={s.key}>
@@ -1243,6 +1378,14 @@ function TopicOverviewBody({
                       {trailStatusLabel(s)}
                     </Badge>
                   </RelationRowButton>
+                </li>
+              ))}
+              {sharedTopicSpikes.map((s) => (
+                <li key={s.key}>
+                  <ReadOnlyRelationRow
+                    label={s.title}
+                    statusLabel={s.statusLabel}
+                  />
                 </li>
               ))}
             </ul>
@@ -1270,16 +1413,18 @@ function SpikeOverviewBody({
   readUrl: (path: string) => string;
   snapshotId: string;
 }) {
-  const { data } = useWorkspace();
+  const { data, sharing, sharedRelations } = useWorkspace();
   const state = spike.state;
   if (!data || !state) return null;
 
-  const topicRecord = state.topic
+  const topicRecord = !sharing && state.topic
     ? resolveLatestById(data.topics, state.topic)
     : undefined;
-  const changeRecord = state.change
+  const changeRecord = !sharing && state.change
     ? resolveLatestById(data.changes, state.change)
     : undefined;
+  const sharedTopic = sharing ? sharedRelations?.topic : undefined;
+  const sharedChange = sharing ? sharedRelations?.change : undefined;
 
   return (
     <>
@@ -1293,7 +1438,7 @@ function SpikeOverviewBody({
         </p>
       </section>
 
-      {(topicRecord || changeRecord) && (
+      {(topicRecord || changeRecord || sharedTopic || sharedChange) && (
         <section className="flex flex-col gap-1.5 border-t-[0.5px] border-border pt-5">
           <h2 className="type-card-title m-0 flex items-center gap-1.5 text-foreground">
             <Link2
@@ -1314,6 +1459,14 @@ function SpikeOverviewBody({
                 </RelationRowButton>
               </li>
             )}
+            {sharedTopic && (
+              <li>
+                <ReadOnlyRelationRow
+                  label={`Topic：${sharedTopic.title}`}
+                  statusLabel={sharedTopic.statusLabel}
+                />
+              </li>
+            )}
             {changeRecord && (
               <li>
                 <RelationRowButton
@@ -1324,6 +1477,14 @@ function SpikeOverviewBody({
                     {trailStatusLabel(changeRecord)}
                   </Badge>
                 </RelationRowButton>
+              </li>
+            )}
+            {sharedChange && (
+              <li>
+                <ReadOnlyRelationRow
+                  label={`Change：${sharedChange.title}`}
+                  statusLabel={sharedChange.statusLabel}
+                />
               </li>
             )}
           </ul>

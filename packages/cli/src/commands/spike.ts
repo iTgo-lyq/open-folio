@@ -26,6 +26,7 @@ import {
   removeDir,
   resolveChangeTargetBranch,
   runGit,
+  tryBuildRepoShareLinks,
   updateChangeArrayField,
   validateSpike,
   writeJsonClean,
@@ -273,15 +274,27 @@ async function spikeStart(argv: string[], runtime: CliRuntime): Promise<CommandO
     if (topicId) ownerParts.push(`Topic \`${topicId}\``);
     if (changeId) ownerParts.push(`关联 Change \`${changeId}\``);
 
+    const share = tryBuildRepoShareLinks(ctx.repoRoot, ctx.workflow, {
+      kind: "spike",
+      trail: id,
+    });
+
     const lines = [`已启动探索 Spike \`${id}\``];
     if (ownerParts.length > 0) lines.push(`- 归属：${ownerParts.join(" / ")}`);
     lines.push(`- 分支：\`${spikeBranch}\`（基于 \`${baseBranch}\`，严禁直接合入）`);
     lines.push(`- 工作区：\`${wt.relPath}\``);
     lines.push(`- Trail 目录：\`${trailDir}\`（已自动发布至文档仓）`);
+    if (share) lines.push(`- 分享链接：${share.webUrl}`);
 
     return {
       text: lines.join("\n"),
-      json: { spike: spikeState, baseBranch, worktree: wt.relPath, trailDir },
+      json: {
+        spike: spikeState,
+        baseBranch,
+        worktree: wt.relPath,
+        trailDir,
+        ...(share ? { share: { webUrl: share.webUrl, agentUrl: share.agentUrl } } : {}),
+      },
     };
   });
 }

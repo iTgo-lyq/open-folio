@@ -5,10 +5,13 @@ import { join } from "node:path";
 import test from "node:test";
 import {
   PlatformRegistry,
+  buildShareLinks,
   checkTrailSizeLimit,
   collectPrototypeEntitySignatures,
   detectWaitGraphCycle,
   formatBeijingDate,
+  isSafeFirstLevelDocName,
+  normalizeCodeRepoWebUrl,
   stripGitEnv,
   validateChange,
   validatePrototypesConfig,
@@ -440,4 +443,73 @@ test("prototypes.json schema, file validation, and workflow maxTrailSizeMb enfor
   } finally {
     rmSync(docDir, { recursive: true, force: true });
   }
+});
+
+test("normalizeCodeRepoWebUrl and buildShareLinks support HTTPS/SSH, subpaths, and reject unsafe inputs", () => {
+  assert.equal(normalizeCodeRepoWebUrl("git@github.com:Org/Repo.git"), "https://github.com/Org/Repo");
+  assert.equal(normalizeCodeRepoWebUrl("ssh://git@github.com/org/repo.git"), "https://github.com/org/repo");
+  assert.equal(normalizeCodeRepoWebUrl("https://GitHub.com/org/repo/"), "https://github.com/org/repo");
+  assert.equal(normalizeCodeRepoWebUrl("/tmp/local-bare.git"), null);
+  assert.equal(normalizeCodeRepoWebUrl("https://user:pass@github.com/org/repo.git"), null);
+  assert.equal(normalizeCodeRepoWebUrl("https://github.com/org/repo/extra/path"), null);
+
+  assert.equal(isSafeFirstLevelDocName("requirement.md"), true);
+  assert.equal(isSafeFirstLevelDocName("acceptance.html"), true);
+  assert.equal(isSafeFirstLevelDocName("sub/doc.md"), false);
+  assert.equal(isSafeFirstLevelDocName("../secret.md"), false);
+  assert.equal(isSafeFirstLevelDocName("doc.md?raw=1"), false);
+
+  const links = buildShareLinks({
+    openfolioUrl: "https://folio.example.com/openfolio/",
+    repositoryUrl: "git@github.com:org/my-app.git",
+    integrationBranch: "develop",
+    kind: "change",
+    trail: "token-rotate",
+    document: "requirement.md",
+  });
+  assert.equal(links.repository, "https://github.com/org/my-app");
+  assert.equal(
+    links.webUrl,
+    "https://folio.example.com/openfolio/share?repository=https%3A%2F%2Fgithub.com%2Forg%2Fmy-app&kind=change&trail=token-rotate&integrationBranch=develop&tdoc=requirement.md",
+  );
+  assert.equal(
+    links.agentUrl,
+    "https://folio.example.com/openfolio/share/agent?repository=https%3A%2F%2Fgithub.com%2Forg%2Fmy-app&kind=change&trail=token-rotate&integrationBranch=develop&document=requirement.md",
+  );
+
+  // Archived trail directory names are accepted
+  const archived = buildShareLinks({
+    openfolioUrl: "https://folio.example.com",
+    repositoryUrl: "https://github.com/org/my-app.git",
+    integrationBranch: "main",
+    kind: "spike",
+    trail: "2026-12-18-ui-mock",
+  });
+  assert.ok(archived.webUrl.includes("kind=spike&trail=2026-12-18-ui-mock"));
+  assert.ok(!archived.webUrl.includes("tdoc="));
+
+  assert.throws(
+    () =>
+      buildShareLinks({
+        openfolioUrl: "https://folio.example.com?bad=1",
+        repositoryUrl: "https://github.com/org/my-app.git",
+        integrationBranch: "develop",
+        kind: "change",
+        trail: "token-rotate",
+      }),
+    /查询参数/,
+  );
+
+  assert.throws(
+    () =>
+      buildShareLinks({
+        openfolioUrl: "https://folio.example.com",
+        repositoryUrl: "https://github.com/org/my-app.git",
+        integrationBranch: "develop",
+        kind: "change",
+        trail: "token-rotate",
+        document: "nested/file.md",
+      }),
+    /第一层文件名/,
+  );
 });

@@ -10,6 +10,7 @@ export const TOP_HELP = `用法: cli <命令> [子命令] [选项]
   spike    start | update | archive
   doc      publish
   media    upload | update | list | info
+  share    link
 
 其他:
   plugin   status | install | disable | ignore-upstream
@@ -56,6 +57,30 @@ export const HELP_TEXT: Record<string, string> = {
 选项:
   --json               以 JSON 格式输出
   -h, --help           显示帮助`,
+
+  share: `离线构造 OpenFolio 匿名只读分享链接（网页与 Agent 文本入口），无需连接 OpenFolio 服务端或同步文档仓。
+
+用法:
+  cli share <子命令> [选项]
+
+子命令:
+  link                 生成指定或当前分支对应 Trail 的网页与 Agent 文本分享链接`,
+
+  "share link": `离线生成指定 Topic / Change / Spike 的 OpenFolio 网页与 Agent 文本分享链接（基于 .spectrail/workflow.json 的 openfolioUrl 与 origin 远端地址）。
+
+用法:
+  cli share link [选项]
+
+选项:
+  --id <id>            可选：Trail 标识（支持活跃 <id> 与归档 YYYY-MM-DD-<id>；在 change/topic/spike 分支下可省略）
+  --kind <类型>        可选：change | topic | spike（省略时按当前分支或本地文档仓唯一匹配推导）
+  --doc <文件名>       可选：定位 Trail 第一层文档文件名（如 requirement.md、acceptance.html）
+  --json               以 JSON 格式输出
+  -h, --help           显示帮助
+
+示例:
+  cli share link
+  cli share link --id token-rotate --kind change --doc requirement.md`,
 
   topic: `管理长周期 Topic（默认沿用集成分支，可选启用独立分支 topic/<id> 与批次 PR 追溯、归档里程碑）。
 

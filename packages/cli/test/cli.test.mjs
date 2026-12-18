@@ -215,10 +215,10 @@ test("help hides hook/ci and version matches root package.json", () => {
     assert.equal(ver.status, 0);
     assert.equal(ver.stdout.trim(), rootPkg.version);
 
-    // Verify ALL 39 `--help` blocks in docs/project/specs/spec-trail/cli-help.zh.md match bundled cli.mjs byte-for-byte!
+    // Verify ALL 41 `--help` blocks in docs/project/specs/spec-trail/cli-help.zh.md match bundled cli.mjs byte-for-byte!
     const helpDoc = readFileSync(join(ROOT, "docs/project/specs/spec-trail/cli-help.zh.md"), "utf8");
     const blocks = [...helpDoc.matchAll(/```text\n\$ cli ([^\n]+)\n\n([\s\S]*?)\n```/g)];
-    assert.equal(blocks.length, 39);
+    assert.equal(blocks.length, 41);
     for (const [, cmd, expected] of blocks) {
       const res = f.cli(cmd.split(/\s+/));
       assert.equal(res.status, 0, `cli ${cmd} failed`);
@@ -1522,6 +1522,96 @@ test("prototypes.json publish, size gate, archive/unarchive/spike rewrite, and c
     });
     assert.equal(bothPub.status, 0, bothPub.stderr || bothPub.stdout);
     assert.equal(git(spDoc, ["status", "--porcelain"]), "");
+  } finally {
+    f.cleanup();
+  }
+});
+
+test("cli share link and default share hints in create/status work offline and degrade gracefully on local remotes", () => {
+  const f = createFixture();
+  try {
+    f.writeWorkflow();
+    assert.equal(f.cli(["init", "--json"]).status, 0);
+
+    // Seed a change & spike while origin is still local bare remote
+    const chLocal = f.cli(["change", "create", "--id", "share-demo", "--title", "Share Demo", "--json"]);
+    assert.equal(chLocal.status, 0, chLocal.stderr || chLocal.stdout);
+    // Local file remote gracefully omits share link instead of failing
+    assert.equal(JSON.parse(chLocal.stdout).share, undefined);
+
+    // Explicitly running `cli share link` on a local bare remote returns CONFIG_ERROR
+    const localShareErr = f.cli(["share", "link", "--id", "share-demo", "--kind", "change", "--json"]);
+    assert.equal(localShareErr.status, 1);
+    assert.equal(JSON.parse(localShareErr.stdout).error.code, "CONFIG_ERROR");
+
+    // Handoff to change/share-demo worktree so we can verify branch-based inference
+    assert.equal(f.cli(["doc", "publish", "--scope", "change/share-demo", "-m", "seed", "--json"]).status, 0);
+    const handoffRes = f.cli(["change", "handoff", "--id", "share-demo", "--json"]);
+    assert.equal(handoffRes.status, 0, handoffRes.stderr || handoffRes.stdout);
+    const handoff = JSON.parse(handoffRes.stdout);
+    const wtDir = resolve(f.codeRepo, handoff.worktree);
+
+    // Switch origin to a GitHub SSH remote (worktree shares repo config with primary repo)
+    git(f.codeRepo, ["remote", "set-url", "origin", "git@github.com:org/my-app.git"]);
+
+    // 1. Offline `cli share link` inside change/<id> worktree infers both id and kind automatically
+    const inferredShare = f.cli(["share", "link", "--doc", "requirement.md", "--json"], { cwd: wtDir });
+    assert.equal(inferredShare.status, 0, inferredShare.stderr || inferredShare.stdout);
+    const inferredJson = JSON.parse(inferredShare.stdout);
+    assert.equal(inferredJson.kind, "change");
+    assert.equal(inferredJson.trail, "share-demo");
+    assert.equal(inferredJson.repository, "https://github.com/org/my-app");
+    assert.equal(
+      inferredJson.webUrl,
+      "https://folio.example.com/share?repository=https%3A%2F%2Fgithub.com%2Forg%2Fmy-app&kind=change&trail=share-demo&integrationBranch=develop&tdoc=requirement.md",
+    );
+    assert.equal(
+      inferredJson.agentUrl,
+      "https://folio.example.com/share/agent?repository=https%3A%2F%2Fgithub.com%2Forg%2Fmy-app&kind=change&trail=share-demo&integrationBranch=develop&document=requirement.md",
+    );
+
+    // Plain-text output renders web & agent URLs cleanly
+    const plainShare = f.cli(["share", "link", "--id", "share-demo"], { cwd: f.codeRepo });
+    assert.equal(plainShare.status, 0, plainShare.stderr || plainShare.stdout);
+    assert.ok(plainShare.stdout.includes("网页链接：https://folio.example.com/share?"));
+    assert.ok(plainShare.stdout.includes("Agent 文本：https://folio.example.com/share/agent?"));
+
+    // Rejects invalid --doc containing slashes or traversal
+    const badDoc = f.cli(["share", "link", "--id", "share-demo", "--doc", "../secret.md", "--json"]);
+    assert.equal(badDoc.status, 1);
+    assert.equal(JSON.parse(badDoc.stdout).error.code, "INVALID_ARGS");
+
+    // On develop without --id fails with INVALID_ARGS
+    const missingId = f.cli(["share", "link", "--json"]);
+    assert.equal(missingId.status, 1);
+    assert.equal(JSON.parse(missingId.stdout).error.code, "INVALID_ARGS");
+
+    // 2. `topic create` (default no-branch) prints default share link in both text and JSON
+    const topicRes = f.cli([
+      "topic",
+      "create",
+      "--id",
+      "share-topic",
+      "--title",
+      "Share Topic",
+      "--milestone",
+      "Done",
+    ]);
+    assert.equal(topicRes.status, 0, topicRes.stderr || topicRes.stdout);
+    assert.ok(topicRes.stdout.includes("分享链接：https://folio.example.com/share?"));
+    assert.ok(topicRes.stdout.includes("kind=topic&trail=share-topic"));
+
+    // 3. `status <id>` outputs share link in both text and JSON
+    const stText = f.cli(["status", "share-demo"]);
+    assert.equal(stText.status, 0, stText.stderr || stText.stdout);
+    assert.ok(stText.stdout.includes("分享链接：https://folio.example.com/share?"));
+    assert.ok(stText.stdout.includes("kind=change&trail=share-demo"));
+
+    const stJson = JSON.parse(f.cli(["status", "share-topic", "--json"]).stdout);
+    assert.equal(
+      stJson.focus.share.webUrl,
+      "https://folio.example.com/share?repository=https%3A%2F%2Fgithub.com%2Forg%2Fmy-app&kind=topic&trail=share-topic&integrationBranch=develop",
+    );
   } finally {
     f.cleanup();
   }

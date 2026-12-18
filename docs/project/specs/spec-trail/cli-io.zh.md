@@ -4,7 +4,7 @@
 所有命令默认输出紧凑中文纯文本（加 `--json` 输出单个 JSON 对象），错误诊断输出到 stderr；所有输出路径统一使用相对路径（如 `.spectrail/docs/...`、`../project-worktrees/...`）。
 所有命令均以当前工作目录（`cwd`）所在 Git 仓库工作区为操作目标。
 退出码：`0` 成功，`1` 参数错误、前置校验失败、同步冲突或网络/权限异常，`2` 主动作完成但有清理遗留。
-顶层、各命令组与全部 22 个子命令的 `--help` 文案见 [cli-help.zh.md](./cli-help.zh.md)。
+顶层、各命令组与全部 31 个子命令的 `--help` 文案见 [cli-help.zh.md](./cli-help.zh.md)。
 
 ```jsonc
 // 任意命令加 --json 且失败（非 0 退出码）时，stderr/stdout 统一返回稳定结构化错误体（默认纯文本输出不变）
@@ -22,7 +22,7 @@
 
 ## 全局前置：自动同步远端文档仓
 
-除 `version`、`--help`、`hook pre-commit`、`ci check-pr`（纯离线门禁）以及 `hook pre-push` 仅推 `spike/*` 或纯删除远端分支外，**所有命令执行前都会加本地目录锁（串行化同一 `.spectrail/docs` 的同步与写操作）自动 `fetch` 并尝试快进同步 `.spectrail/docs/`**。目标 Trail 检测范围包括当前工作区分支对应项、命令显式传入的 `--id`/`--scope` 及其上游父项（`parent` / `topic`）：
+除 `version`、`--help`、`share link`、`plugin`、`hook pre-commit`、`ci check-pr`（纯离线命令）以及 `hook pre-push` 仅推 `spike/*` 或纯删除远端分支外，**所有命令执行前都会加本地目录锁（串行化同一 `.spectrail/docs` 的同步与写操作）自动 `fetch` 并尝试快进同步 `.spectrail/docs/`**。目标 Trail 检测范围包括当前工作区分支对应项、命令显式传入的 `--id`/`--scope` 及其上游父项（`parent` / `topic`）：
 
 ```bash
 # 情况 A：远端无更新，或可干净快进且未触及当前目标 Trail（含上游父项）-> 静默快进后继续执行命令
@@ -94,6 +94,7 @@ $ cli status
   - Change `key-store`（PR：https://github.com/org/repo/pull/98）
 - 当前聚焦：Change `token-rotate`（阶段：`execute`，Topic：`auth-v2`，父 Change：`token-core`，目标分支：`change/token-core`，PR：https://github.com/org/repo/pull/101）
 - Trail 目录：`.spectrail/docs/changes/token-rotate`（查看此目录了解当前进展；上游 Trail：`.spectrail/docs/changes/token-core`、`.spectrail/docs/topics/auth-v2`）
+- 分享链接：https://folio.example.com/share?repository=https%3A%2F%2Fgithub.com%2Forg%2Frepo&kind=change&trail=token-rotate&integrationBranch=develop（当 `origin` 为可规整托管地址时输出，否则省略）
 
 # 显式传 --recent 时，在「已归档待合入」之后附带「近期已合入（最近 20 条）」与归档目录提示：
 $ cli status --recent
@@ -163,6 +164,7 @@ $ cli status token-rotate
   - Change `fix-login`（discuss）
 - 当前聚焦：Change `token-rotate`（阶段：`execute`，Topic：`auth-v2`，父 Change：`token-core`，目标分支：`change/token-core`，PR：https://github.com/org/repo/pull/101）
 - Trail 目录：`.spectrail/docs/changes/token-rotate`（查看此目录了解当前进展；上游 Trail：`.spectrail/docs/changes/token-core`、`.spectrail/docs/topics/auth-v2`）
+- 分享链接：https://folio.example.com/share?repository=https%3A%2F%2Fgithub.com%2Forg%2Frepo&kind=change&trail=token-rotate&integrationBranch=develop（当 `origin` 为可规整托管地址时输出，否则省略）
 
 # 3b) 聚焦 Spike（当前在 spike/ui-mock 分支，或执行 `cli status ui-mock`）
 $ cli status ui-mock
@@ -304,7 +306,11 @@ $ cli status token-rotate --recent --json
       ".spectrail/docs/changes/token-core",
       ".spectrail/docs/topics/auth-v2"
     ],
-    "pr": "https://github.com/org/repo/pull/101"
+    "pr": "https://github.com/org/repo/pull/101",
+    "share": {
+      "webUrl": "https://folio.example.com/share?repository=https%3A%2F%2Fgithub.com%2Forg%2Frepo&kind=change&trail=token-rotate&integrationBranch=develop",
+      "agentUrl": "https://folio.example.com/share/agent?repository=https%3A%2F%2Fgithub.com%2Forg%2Frepo&kind=change&trail=token-rotate&integrationBranch=develop"
+    }
   },
   "actions": []
 }
@@ -376,6 +382,7 @@ $ cli topic create \
 - 分支：无（沿用集成分支 `develop`）
 - 里程碑：登录相关线上故障连续两周归零且关键路径补齐单测
 - Trail 目录：`.spectrail/docs/topics/login-stability`
+- 分享链接：https://folio.example.com/share?repository=https%3A%2F%2Fgithub.com%2Forg%2Frepo&kind=topic&trail=login-stability&integrationBranch=develop（`origin` 有效时输出；可用 `cli share link` 获取或指定文档）
 
 # 可选：启用专属集成分支 topic/<id>
 $ cli topic create \
@@ -464,6 +471,7 @@ $ cli change create \
 - 归属：Topic `auth-v2` / 父 Change `token-core`
 - 分支：`change/token-rotate`（已建远端 `origin/change/token-rotate`，目标分支：`change/token-core`）
 - Trail 目录：`.spectrail/docs/changes/token-rotate`
+- 分享链接：https://folio.example.com/share?repository=https%3A%2F%2Fgithub.com%2Forg%2Frepo&kind=change&trail=token-rotate&integrationBranch=develop（`origin` 有效时输出；可用 `cli share link` 获取或指定文档）
 ```
 
 ### `cli change update`
@@ -599,6 +607,7 @@ $ cli spike start \
 - 分支：`spike/ui-mock`（基于 `change/token-rotate`，严禁直接合入）
 - 工作区：`../project-worktrees/spike-ui-mock`
 - Trail 目录：`.spectrail/docs/spikes/ui-mock`（已自动发布至文档仓）
+- 分享链接：https://folio.example.com/share?repository=https%3A%2F%2Fgithub.com%2Forg%2Frepo&kind=spike&trail=ui-mock&integrationBranch=develop（`origin` 有效时输出；可用 `cli share link` 获取或指定文档）
 ```
 
 ### `cli spike update`
@@ -719,6 +728,32 @@ $ cli media info .spectrail/docs/changes/token-rotate/assets/demo.png
 - 大小：45.1 KB
 - 类型：image/png
 - ETag：d41d8cd98f00b204e9800998ecf8427e
+```
+
+---
+
+## 5.3. `share` 命令组（离线 OpenFolio 分享链接）
+
+```bash
+# 纯离线构造 OpenFolio 匿名只读网页与 Agent 文本分享链接（不访问服务端、不同步文档仓）
+# 基于 workflow.json.openfolioUrl（保留子路径前缀）、workflow.json.integrationBranch 与 git remote origin（自动规整 HTTPS/SSH）
+$ cli share link --id token-rotate --kind change --doc requirement.md
+
+OpenFolio 分享链接（Change `token-rotate` · requirement.md）
+- 网页链接：https://folio.example.com/share?repository=https%3A%2F%2Fgithub.com%2Forg%2Frepo&kind=change&trail=token-rotate&integrationBranch=develop&tdoc=requirement.md
+- Agent 文本：https://folio.example.com/share/agent?repository=https%3A%2F%2Fgithub.com%2Forg%2Frepo&kind=change&trail=token-rotate&integrationBranch=develop&document=requirement.md
+
+# JSON 输出：
+$ cli share link --id token-rotate --kind change --doc requirement.md --json
+{
+  "kind": "change",
+  "trail": "token-rotate",
+  "integrationBranch": "develop",
+  "repository": "https://github.com/org/repo",
+  "webUrl": "https://folio.example.com/share?repository=https%3A%2F%2Fgithub.com%2Forg%2Frepo&kind=change&trail=token-rotate&integrationBranch=develop&tdoc=requirement.md",
+  "agentUrl": "https://folio.example.com/share/agent?repository=https%3A%2F%2Fgithub.com%2Forg%2Frepo&kind=change&trail=token-rotate&integrationBranch=develop&document=requirement.md",
+  "document": "requirement.md"
+}
 ```
 
 ---
