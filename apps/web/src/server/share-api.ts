@@ -278,11 +278,9 @@ export async function sharedResponse(
           await ctx.assertRead();
           await ctx.store.assertDocumentsAccess(snapshot);
           const contentType = mimeForTrailFile(fullDocPath);
-          const csp = contentType.startsWith("image/svg+xml")
-            ? "default-src 'none'; style-src 'unsafe-inline'; sandbox; base-uri 'none'; form-action 'none'; frame-ancestors 'self'"
-            : contentType.startsWith("text/html")
-              ? "sandbox allow-scripts allow-forms allow-popups; frame-ancestors 'self'"
-              : "frame-ancestors 'self'";
+          const csp = contentType.startsWith("text/html")
+            ? "sandbox allow-scripts allow-forms allow-popups; frame-ancestors 'self'"
+            : "default-src 'none'; style-src 'unsafe-inline'; sandbox; base-uri 'none'; form-action 'none'; frame-ancestors 'self'";
           return new Response(
             request.method === "HEAD" ? null : new Uint8Array(body),
             {

@@ -129,6 +129,14 @@ describe("Anonymous Trail sharing, durable short links, trail-files proxy, and A
         "window.__sharedOk = true;",
       );
       await writeFile(join(docWork, "changes/public-feat/assets/shot.png"), PNG_BYTES);
+      await writeFile(
+        join(docWork, "changes/public-feat/assets/icon.svg"),
+        "<svg xmlns='http://www.w3.org/2000/svg'><script>alert(1)</script></svg>",
+      );
+      await writeFile(
+        join(docWork, "changes/public-feat/assets/feed.xml"),
+        "<?xml version='1.0'?><root xmlns:h='http://www.w3.org/1999/xhtml'><h:script>alert(1)</h:script></root>",
+      );
 
       await writeFile(
         join(docWork, "changes/secret-other/change.json"),
@@ -345,9 +353,21 @@ describe("Anonymous Trail sharing, durable short links, trail-files proxy, and A
       );
       assert.equal(badRevCreate.status, 409);
 
-      // 0. Cold-start anonymous failover BEFORE any full-access snapshot exists:
-      // low-priv workspace (code-only) may persist a doc-less current.json, and
-      // failover must still refresh with full-access workspace instead of failing closed.
+      // 0. Deterministically prime a doc-less current.json using low-priv workspace
+      // (code-only access), then verify cold-start anonymous failover still refreshes
+      // with full-access workspace instead of failing closed on cached doc-less snapshot.
+      await repos.read(
+        regLow.cookie,
+        boundLow.connection.id,
+        repoKey,
+        async (ctx) => {
+          const outcome = await ctx.refresh(DEFAULT_LIMITS, true);
+          assert.ok(outcome.snapshot.documentStorage.message);
+        },
+        undefined,
+        undefined,
+        "develop",
+      );
       const coldFailoverRes = await sharedResponse(
         new Request(
           "http://127.0.0.1:11117/api/shared-trails/trail?repository=https%3A%2F%2Fgithub.com%2Forg%2Fapp&kind=change&trail=public-feat&integrationBranch=develop",
@@ -471,6 +491,32 @@ describe("Anonymous Trail sharing, durable short links, trail-files proxy, and A
       assert.equal(htmlRes.headers.get("access-control-allow-origin"), "*");
       assert.equal(htmlRes.headers.get("access-control-allow-credentials"), null);
       assert.ok((await htmlRes.text()).includes("<h1>OK</h1>"));
+
+      // Non-HTML active formats (.svg, .xml) receive strict no-script sandbox CSP
+      for (const relAsset of ["assets/icon.svg", "assets/feed.xml"]) {
+        const assetPath = sharedTrailFileUrl(
+          {
+            repository: "https://github.com/org/app",
+            kind: "change",
+            trail: "public-feat",
+            integrationBranch: "develop",
+          },
+          projected.snapshotId,
+          relAsset,
+        );
+        const assetSegs = assetPath.replace(/^\/api\/shared-trails\//, "").split("/");
+        const assetRes = await sharedResponse(
+          new Request(`http://127.0.0.1:11117${assetPath}`),
+          assetSegs,
+          repos,
+          DEFAULT_LIMITS,
+        );
+        assert.equal(assetRes.status, 200);
+        assert.equal(
+          assetRes.headers.get("content-security-policy"),
+          "default-src 'none'; style-src 'unsafe-inline'; sandbox; base-uri 'none'; form-action 'none'; frame-ancestors 'self'",
+        );
+      }
 
       // Corrupted short-link JSON file degrades to 404 SHARE_LINK_NOT_FOUND instead of 500
       const corruptId = "aaaaaaaaaaaaaaaaaaaaaa";
