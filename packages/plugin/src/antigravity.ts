@@ -11,6 +11,7 @@ import {
   parseCliExecResult,
   readJsonSafe,
   resolveRepoCliPath,
+  runCliShareLink,
   runCliStatus,
   type SyncIssue,
   type TrailItem,
@@ -235,7 +236,9 @@ async function resolveWorkspace(
   mcpServer: McpStdioServer,
   explicitPath: string | undefined,
   extra: ToolExtra | undefined,
+  options?: { persistSession?: boolean; strictExplicit?: boolean },
 ): Promise<ResolvedWorkspaceResult> {
+  const persistSession = options?.persistSession ?? true;
   const metaInfo = collectMetaCandidates(extra?._meta);
   const conversationId = metaInfo.conversationId;
 
@@ -243,18 +246,21 @@ async function resolveWorkspace(
     const expanded = normalizeFsCandidate(explicitPath);
     const match = expanded ? findSpecTrailRootUpwards(expanded) : null;
     if (match) {
-      saveSessionWorkspace(conversationId, match, true);
+      if (persistSession) saveSessionWorkspace(conversationId, match, true);
       return { workspacePath: match, nonSpecTrailWorkspace: null, conversationId };
     }
     if (expanded && existsSync(expanded)) {
       return { workspacePath: null, nonSpecTrailWorkspace: expanded, conversationId };
+    }
+    if (options?.strictExplicit) {
+      return { workspacePath: null, nonSpecTrailWorkspace: null, conversationId };
     }
   }
 
   for (const candidate of metaInfo.paths) {
     const match = findSpecTrailRootUpwards(candidate);
     if (match) {
-      saveSessionWorkspace(conversationId, match, true);
+      if (persistSession) saveSessionWorkspace(conversationId, match, true);
       return { workspacePath: match, nonSpecTrailWorkspace: null, conversationId };
     }
   }
@@ -280,7 +286,7 @@ async function resolveWorkspace(
   for (const rootPath of await getClientRootPaths(mcpServer)) {
     const match = findSpecTrailRootUpwards(rootPath);
     if (match) {
-      saveSessionWorkspace(conversationId, match, true);
+      if (persistSession) saveSessionWorkspace(conversationId, match, true);
       return { workspacePath: match, nonSpecTrailWorkspace: null, conversationId };
     }
   }
@@ -702,6 +708,52 @@ export function startAntigravityServer(version: string): void {
           autoMerged,
           syncing: false,
         },
+      };
+    },
+  });
+
+  server.registerTool({
+    name: "resolve_trail_share_link",
+    title: "生成 Trail OpenFolio 分享链接",
+    description: "由插件界面调用，按需运行目标仓库的 cli share link --json 获取 OpenFolio 详情页链接。",
+    inputSchema: {
+      type: "object",
+      properties: {
+        kind: { type: "string" },
+        trailRef: { type: "string" },
+        workspacePath: { type: "string" },
+      },
+      required: ["kind", "trailRef"],
+      additionalProperties: false,
+    },
+    _meta: {
+      ui: { visibility: ["app"] },
+    },
+    handler: async (args, extra) => {
+      const workspaceArg = typeof args.workspacePath === "string" ? args.workspacePath : undefined;
+      const resolution = await resolveWorkspace(server, workspaceArg, extra, {
+        persistSession: false,
+        strictExplicit: true,
+      });
+      if (!resolution.workspacePath) {
+        return {
+          isError: true,
+          content: [{ type: "text" as const, text: "当前尚未绑定有效 SpecTrail 仓库，无法生成分享链接。" }],
+        };
+      }
+      const res = await runCliShareLink(resolution.workspacePath, {
+        kind: String(args.kind),
+        trailRef: String(args.trailRef),
+      });
+      if (!res.ok) {
+        return {
+          isError: true,
+          content: [{ type: "text" as const, text: res.error }],
+        };
+      }
+      return {
+        content: [{ type: "text" as const, text: res.webUrl }],
+        structuredContent: { webUrl: res.webUrl },
       };
     },
   });

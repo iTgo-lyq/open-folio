@@ -96,7 +96,7 @@ import { join as join2 } from "node:path";
 
 // packages/core/src/storage/env.ts
 import { existsSync, readFileSync } from "node:fs";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 function parseDotEnv(content) {
   const result = {};
   for (const rawLine of content.split(/\r?\n/)) {
@@ -136,20 +136,29 @@ function readEnvFile(absPath) {
     if (code === "ENOENT") return {};
     throw new SpecTrailError({
       code: "CONFIG_ERROR",
-      message: `无法读取主工作区环境文件 \`${absPath}\`：${err?.message ?? String(err)}`
+      message: `无法读取环境文件 \`${absPath}\`：${err?.message ?? String(err)}`
     });
   }
 }
-function loadPrimaryWorkspaceEnv(primaryRoot, processEnv = process.env) {
-  const merged = {
-    ...readEnvFile(join(primaryRoot, ".env")),
-    ...readEnvFile(join(primaryRoot, ".env.local"))
-  };
-  for (const [key, value] of Object.entries(processEnv)) {
+function mergeNonEmptyEnv(target, source) {
+  for (const [key, value] of Object.entries(source)) {
     if (typeof value === "string" && value.trim().length > 0) {
-      merged[key] = value;
+      target[key] = value;
     }
   }
+}
+function loadPrimaryWorkspaceEnv(primaryRoot, processEnv = process.env) {
+  return loadWorkspaceEnv(primaryRoot, primaryRoot, processEnv);
+}
+function loadWorkspaceEnv(repoRoot, primaryRoot, processEnv = process.env) {
+  const merged = {};
+  mergeNonEmptyEnv(merged, readEnvFile(join(primaryRoot, ".env")));
+  mergeNonEmptyEnv(merged, readEnvFile(join(primaryRoot, ".env.local")));
+  if (resolve(repoRoot) !== resolve(primaryRoot)) {
+    mergeNonEmptyEnv(merged, readEnvFile(join(repoRoot, ".env")));
+    mergeNonEmptyEnv(merged, readEnvFile(join(repoRoot, ".env.local")));
+  }
+  mergeNonEmptyEnv(merged, processEnv);
   return merged;
 }
 
@@ -1601,7 +1610,7 @@ function getDiffNameOnly(repoRoot, range, options = {}) {
 // packages/core/src/lock.ts
 import { randomBytes } from "node:crypto";
 import { existsSync as existsSync4, mkdirSync, readFileSync as readFileSync3, rmSync, statSync, writeFileSync } from "node:fs";
-import { join as join5, resolve } from "node:path";
+import { join as join5, resolve as resolve2 } from "node:path";
 var CORRUPT_LOCK_GRACE_MS = 5e3;
 var DEFAULT_WAIT_MS = 5e3;
 var RETRY_INTERVAL_MS = 50;
@@ -1642,7 +1651,7 @@ function sleepSync(ms) {
   Atomics.wait(view, 0, 0, ms);
 }
 async function withDirLock(lockDirInput, fn, waitMs = DEFAULT_WAIT_MS, busyMessage = "目标目录正被另一进程占用（获取本地锁超时），请稍后重试。") {
-  const lockDir = resolve(lockDirInput);
+  const lockDir = resolve2(lockDirInput);
   const held = activeLocks.get(lockDir);
   if (held) {
     held.depth += 1;
@@ -1652,7 +1661,7 @@ async function withDirLock(lockDirInput, fn, waitMs = DEFAULT_WAIT_MS, busyMessa
       held.depth -= 1;
     }
   }
-  mkdirSync(resolve(lockDir, ".."), { recursive: true });
+  mkdirSync(resolve2(lockDir, ".."), { recursive: true });
   const token = randomBytes(12).toString("hex");
   const deadline = Date.now() + waitMs;
   let acquired = false;
@@ -1700,7 +1709,7 @@ async function withDirLock(lockDirInput, fn, waitMs = DEFAULT_WAIT_MS, busyMessa
 async function withDocLock(docDir, fn, waitMs = DEFAULT_WAIT_MS) {
   const gitDir = join5(docDir, ".git");
   const lockBase = existsSync4(gitDir) ? gitDir : docDir;
-  const lockDir = resolve(join5(lockBase, "spectrail.lock"));
+  const lockDir = resolve2(join5(lockBase, "spectrail.lock"));
   return withDirLock(
     lockDir,
     fn,
@@ -2660,7 +2669,7 @@ import { join as join9 } from "node:path";
 
 // packages/core/src/media.ts
 import { existsSync as existsSync8 } from "node:fs";
-import { basename, extname, relative, resolve as resolve2, sep } from "node:path";
+import { basename, extname, relative, resolve as resolve3, sep } from "node:path";
 var MANAGED_MEDIA_EXTENSIONS = /* @__PURE__ */ new Set([
   ".png",
   ".jpg",
@@ -2840,7 +2849,7 @@ function resolveTrailMediaTarget(docDir, repoPrefix, scope, now = /* @__PURE__ *
   });
 }
 function parseTrailFileFromDocDir(docDir, absFilePath) {
-  const rel = relative(resolve2(docDir), resolve2(absFilePath));
+  const rel = relative(resolve3(docDir), resolve3(absFilePath));
   if (!rel || rel === ".." || rel.startsWith(`..${sep}`) || rel.startsWith("/")) {
     return null;
   }
@@ -3546,6 +3555,20 @@ async function commitAndPushSingleArchiveMerge(docDir, docBranch, relJsonPath, e
 }
 
 // packages/core/src/share.ts
+var OPENFOLIO_URL_ENV_KEY = "OPENFOLIO_URL";
+function resolveEffectiveOpenfolioUrl(repoRoot, workflowOpenfolioUrl, processEnv = process.env) {
+  const directOverride = processEnv[OPENFOLIO_URL_ENV_KEY]?.trim();
+  if (directOverride) {
+    return { url: directOverride, source: "env" };
+  }
+  const primaryRoot = resolvePrimaryWorktreeRoot(repoRoot);
+  const env = loadWorkspaceEnv(repoRoot, primaryRoot, processEnv);
+  const override = env[OPENFOLIO_URL_ENV_KEY]?.trim();
+  if (override) {
+    return { url: override, source: "env" };
+  }
+  return { url: workflowOpenfolioUrl, source: "workflow" };
+}
 var VALID_KINDS = /* @__PURE__ */ new Set(["topic", "change", "spike"]);
 function normalizeCodeRepoWebUrl(remoteUrl) {
   const trimmed = remoteUrl.trim();
@@ -3593,17 +3616,18 @@ function buildShareLinks(input) {
       message: `--doc 须为 Trail 第一层文件名（不含 /、.. 或查询参数），收到 "${input.document}"。`
     });
   }
+  const urlLabel = input.openfolioUrlSource === "env" ? `环境配置 ${OPENFOLIO_URL_ENV_KEY}` : "workflow.json 中的 openfolioUrl";
   if (!isValidHttpUrlNoCredentials(input.openfolioUrl)) {
     throw new SpecTrailError({
       code: "CONFIG_ERROR",
-      message: `workflow.json 中的 openfolioUrl "${input.openfolioUrl}" 须为不含凭据的 http/https 地址。`
+      message: `${urlLabel} 须为不含凭据的 http/https 地址。`
     });
   }
   const baseUrl = new URL(input.openfolioUrl);
   if (baseUrl.search || baseUrl.hash) {
     throw new SpecTrailError({
       code: "CONFIG_ERROR",
-      message: "workflow.json 中的 openfolioUrl 不能包含查询参数或片段（#）。"
+      message: `${urlLabel} 不能包含查询参数或片段（#）。`
     });
   }
   const repository = normalizeCodeRepoWebUrl(input.repositoryUrl);
@@ -3646,8 +3670,10 @@ function tryBuildRepoShareLinks(repoRoot, workflow, target) {
   const res = runGit(repoRoot, ["remote", "get-url", "origin"], { allowNonZero: true });
   if (res.status !== 0 || !res.stdout.trim()) return null;
   try {
+    const effective = resolveEffectiveOpenfolioUrl(repoRoot, workflow.openfolioUrl);
     return buildShareLinks({
-      openfolioUrl: workflow.openfolioUrl,
+      openfolioUrl: effective.url,
+      openfolioUrlSource: effective.source,
       repositoryUrl: res.stdout.trim(),
       integrationBranch: workflow.integrationBranch,
       kind: target.kind,
@@ -3662,7 +3688,7 @@ function tryBuildRepoShareLinks(repoRoot, workflow, target) {
 // packages/core/src/user-config.ts
 import { existsSync as existsSync10, mkdirSync as mkdirSync3, readFileSync as readFileSync7, renameSync as renameSync2, rmSync as rmSync3, writeFileSync as writeFileSync4 } from "node:fs";
 import { homedir } from "node:os";
-import { dirname as dirname2, join as join10, posix, resolve as resolve3 } from "node:path";
+import { dirname as dirname2, join as join10, posix, resolve as resolve4 } from "node:path";
 var PLUGIN_HOSTS = ["antigravity", "codex"];
 var DEFAULT_CLI_REL_PATH = ".agents/skills/spec-trail/cli.mjs";
 var UPSTREAM_ORIGIN = "upstream";
@@ -3754,14 +3780,14 @@ function parsePluginHostList(values, label = "hosts") {
 }
 function getUserConfigPath(overridePath) {
   if (overridePath && overridePath.trim()) {
-    return resolve3(overridePath.trim());
+    return resolve4(overridePath.trim());
   }
   const envPath = process.env.SPECTRAIL_CONFIG?.trim();
   if (envPath) {
-    return resolve3(envPath);
+    return resolve4(envPath);
   }
   const xdg = process.env.XDG_CONFIG_HOME?.trim();
-  const base = xdg ? resolve3(xdg) : join10(homedir(), ".config");
+  const base = xdg ? resolve4(xdg) : join10(homedir(), ".config");
   return join10(base, "spectrail", "config.json");
 }
 function getUserPluginLockDir(configPath) {
@@ -3928,13 +3954,14 @@ function writeUserConfig(config, overridePath) {
 import { execFileSync as execFileSync2 } from "node:child_process";
 import { existsSync as existsSync11, mkdirSync as mkdirSync4, readFileSync as readFileSync8, renameSync as renameSync3, rmSync as rmSync4, writeFileSync as writeFileSync5 } from "node:fs";
 import { homedir as homedir2 } from "node:os";
-import { dirname as dirname3, join as join11, resolve as resolve4 } from "node:path";
+import { dirname as dirname3, join as join11, resolve as resolve5 } from "node:path";
 var PLUGIN_NAME = "spectrail-trails";
 var CODEX_MARKETPLACE_NAME = "spectrail-local";
 var DEFAULT_CODEX_ENV_VARS = [
   "CODEX_HOME",
   "XDG_CONFIG_HOME",
   "SPECTRAIL_CONFIG",
+  "OPENFOLIO_URL",
   "HTTP_PROXY",
   "HTTPS_PROXY",
   "NO_PROXY",
@@ -4036,7 +4063,7 @@ function readPluginMeta(filePath) {
   }
 }
 function getHostInstallDir(host, homeDir = homedir2()) {
-  const home = resolve4(homeDir);
+  const home = resolve5(homeDir);
   if (host === "antigravity") {
     return join11(home, ".gemini", "config", "plugins", PLUGIN_NAME);
   }
@@ -4896,8 +4923,8 @@ import { chmodSync, existsSync as existsSync12, mkdirSync as mkdirSync5, readFil
 import { basename as basename2, dirname as dirname4, join as join12, relative as relative2 } from "node:path";
 import { fileURLToPath } from "node:url";
 function getCliVersion() {
-  if ("1.5.0") {
-    return "1.5.0";
+  if ("1.6.0") {
+    return "1.6.0";
   }
   const here = dirname4(fileURLToPath(import.meta.url));
   for (const candidate of [
@@ -7357,7 +7384,7 @@ async function runInit(argv, runtime) {
 
 // packages/cli/src/commands/media.ts
 import { existsSync as existsSync15, lstatSync as lstatSync3, readFileSync as readFileSync12, unlinkSync } from "node:fs";
-import { basename as basename3, join as join17, relative as relative4, resolve as resolve5, sep as sep2 } from "node:path";
+import { basename as basename3, join as join17, relative as relative4, resolve as resolve6, sep as sep2 } from "node:path";
 function prepareMediaWorkspace(cwd) {
   const repoRoot = getRepoRoot(cwd);
   const primaryRoot = resolvePrimaryWorktreeRoot(repoRoot);
@@ -7384,7 +7411,7 @@ function assertMediaCredentials(adapter) {
   }
 }
 function displayLocalPath(cwd, rawArg, absPath) {
-  const rel = relative4(resolve5(cwd), absPath);
+  const rel = relative4(resolve6(cwd), absPath);
   if (rel && rel !== ".." && !rel.startsWith(`..${sep2}`) && !rel.startsWith("/")) {
     return rel.split(sep2).join("/");
   }
@@ -7421,7 +7448,7 @@ function scopesConflict(explicitScope, parsedDocScope) {
   return false;
 }
 function planTrailUploadItem(ctx, cwd, rawArg, explicitScope, customPath) {
-  const absPath = resolve5(cwd, rawArg);
+  const absPath = resolve6(cwd, rawArg);
   const displayPath = displayLocalPath(cwd, rawArg, absPath);
   assertUploadableFile(absPath, displayPath);
   if (customPath !== void 0 && !isSafeRelativePath(customPath)) {
@@ -7608,7 +7635,7 @@ async function runUpdate(argv, runtime) {
         message: `--key 必须为合法相对对象路径：\`${explicitKey}\``
       });
     }
-    const absPath = resolve5(runtime.cwd, rawArg);
+    const absPath = resolve6(runtime.cwd, rawArg);
     const displayPath = displayLocalPath(runtime.cwd, rawArg, absPath);
     assertUploadableFile(absPath, displayPath);
     item = {
@@ -7725,7 +7752,7 @@ async function runInfo(argv, runtime) {
   const ctx = prepareMediaWorkspace(runtime.cwd);
   assertMediaCredentials(ctx.adapter);
   let key;
-  const parsedFromDoc = parseTrailFileFromDocDir(ctx.docDir, resolve5(runtime.cwd, targetArg));
+  const parsedFromDoc = parseTrailFileFromDocDir(ctx.docDir, resolve6(runtime.cwd, targetArg));
   if (parsedFromDoc) {
     if (explicitScope && scopesConflict(explicitScope, parsedFromDoc.scope)) {
       throw new SpecTrailError({
@@ -7794,12 +7821,12 @@ async function runMedia(subcommand, argv, runtime) {
 
 // packages/cli/src/commands/plugin.ts
 import { existsSync as existsSync16, realpathSync } from "node:fs";
-import { dirname as dirname6, join as join18, resolve as resolve6, sep as sep3 } from "node:path";
+import { dirname as dirname6, join as join18, resolve as resolve7, sep as sep3 } from "node:path";
 function canonicalPath(p) {
   try {
     return realpathSync(p);
   } catch {
-    return resolve6(p);
+    return resolve7(p);
   }
 }
 function resolveBundledPluginDir(repoRoot) {
@@ -8056,8 +8083,10 @@ async function runShare(subcommand, argv, runtime) {
       message: "当前仓库未配置 `origin` 远端地址，无法生成 OpenFolio 分享链接。"
     });
   }
+  const effectiveOpenfolio = resolveEffectiveOpenfolioUrl(repoRoot, workflow.openfolioUrl);
   const links = buildShareLinks({
-    openfolioUrl: workflow.openfolioUrl,
+    openfolioUrl: effectiveOpenfolio.url,
+    openfolioUrlSource: effectiveOpenfolio.source,
     repositoryUrl: remoteRes.stdout.trim(),
     integrationBranch: workflow.integrationBranch,
     kind,
@@ -9726,7 +9755,7 @@ var HELP_TEXT = {
 
 子命令:
   link                 生成指定或当前分支对应 Trail 的网页与 Agent 文本分享链接`,
-  "share link": `离线生成指定 Topic / Change / Spike 的 OpenFolio 网页与 Agent 文本分享链接（基于 .spectrail/workflow.json 的 openfolioUrl 与 origin 远端地址）。
+  "share link": `离线生成指定 Topic / Change / Spike 的 OpenFolio 网页与 Agent 文本分享链接（基于 .spectrail/workflow.json 的 openfolioUrl 与 origin 远端地址；支持通过环境变量或 .env/.env.local 的 OPENFOLIO_URL 覆盖，worktree 未配置时自动复用主工作区）。
 
 用法:
   cli share link [选项]

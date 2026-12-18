@@ -761,7 +761,7 @@ $ cli media info .spectrail/docs/changes/token-rotate/assets/demo.png
 
 ```bash
 # 纯离线构造 OpenFolio 匿名只读网页与 Agent 文本分享链接（不访问服务端、不同步文档仓）
-# 基于 workflow.json.openfolioUrl（保留子路径前缀）、workflow.json.integrationBranch 与 git remote origin（自动规整 HTTPS/SSH）
+# 基于 OPENFOLIO_URL（process.env / worktree 或主工作区 .env.local/.env 覆盖）或 workflow.json.openfolioUrl（保留子路径前缀）、workflow.json.integrationBranch 与 git remote origin（自动规整 HTTPS/SSH）
 $ cli share link --id token-rotate --kind change --doc requirement.md
 
 OpenFolio 分享链接（Change `token-rotate` · requirement.md）

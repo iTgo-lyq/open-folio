@@ -1,5 +1,6 @@
 "use client";
 
+import { Files } from "lucide-react";
 import { cn } from "@open-folio/ui/lib/utils";
 import type { PullRequestInfo } from "../lib/model";
 
@@ -21,18 +22,19 @@ function formatDiffSummary(
 
 export function PrDiffStats({
   pr,
-  showFiles = false,
+  variant = "compact",
   className,
 }: {
   pr: Pick<PullRequestInfo, "additions" | "deletions" | "changedFiles">;
-  showFiles?: boolean;
+  variant?: "compact" | "detailed";
   className?: string;
 }) {
-  const hasFiles = Boolean(showFiles && pr.changedFiles !== undefined);
+  const hasFiles = pr.changedFiles !== undefined;
   const hasAdditions = pr.additions !== undefined;
   const hasDeletions = pr.deletions !== undefined;
+  const hasLines = hasAdditions || hasDeletions;
 
-  if (!hasFiles && !hasAdditions && !hasDeletions) {
+  if (!hasFiles && !hasLines) {
     return null;
   }
 
@@ -41,23 +43,50 @@ export function PrDiffStats({
   return (
     <span
       className={cn(
-        "inline-flex shrink-0 items-center gap-1 whitespace-nowrap text-[11px]",
+        "inline-flex shrink-0 whitespace-nowrap text-xs/none",
+        variant === "detailed"
+          ? "items-baseline gap-2.5"
+          : "items-center gap-1.5",
         className,
       )}
       title={label}
       aria-label={label}
     >
-      {hasFiles && (
-        <span className="tabular-nums">{pr.changedFiles} 个文件</span>
-      )}
-      {hasAdditions && (
-        <span className="font-mono tabular-nums text-success">
-          +{pr.additions}
-        </span>
-      )}
-      {hasDeletions && (
-        <span className="font-mono tabular-nums text-destructive">
-          -{pr.deletions}
+      {hasFiles &&
+        (variant === "detailed" ? (
+          <span className="tabular-nums text-muted-foreground">
+            {pr.changedFiles} 个文件
+          </span>
+        ) : (
+          <span className="inline-flex items-center gap-[3px] font-mono tabular-nums text-muted-foreground">
+            <Files className="size-3 shrink-0" aria-hidden="true" />
+            <span className="[text-box:trim-both_cap_alphabetic]">
+              {pr.changedFiles}
+            </span>
+          </span>
+        ))}
+      {hasLines && (
+        <span className="inline-flex items-center gap-1 font-mono tabular-nums">
+          {hasAdditions && (
+            <span
+              className={cn(
+                "text-success",
+                variant === "compact" && "[text-box:trim-both_cap_alphabetic]",
+              )}
+            >
+              +{pr.additions}
+            </span>
+          )}
+          {hasDeletions && (
+            <span
+              className={cn(
+                "text-destructive",
+                variant === "compact" && "[text-box:trim-both_cap_alphabetic]",
+              )}
+            >
+              -{pr.deletions}
+            </span>
+          )}
         </span>
       )}
     </span>

@@ -577,7 +577,7 @@ $ cli share --help
 ```text
 $ cli share link --help
 
-离线生成指定 Topic / Change / Spike 的 OpenFolio 网页与 Agent 文本分享链接（基于 .spectrail/workflow.json 的 openfolioUrl 与 origin 远端地址）。
+离线生成指定 Topic / Change / Spike 的 OpenFolio 网页与 Agent 文本分享链接（基于 .spectrail/workflow.json 的 openfolioUrl 与 origin 远端地址；支持通过环境变量或 .env/.env.local 的 OPENFOLIO_URL 覆盖，worktree 未配置时自动复用主工作区）。
 
 用法:
   cli share link [选项]

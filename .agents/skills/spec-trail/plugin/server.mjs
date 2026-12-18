@@ -4,7 +4,7 @@ import { createRequire as __createRequire } from 'node:module'; const require = 
 import { createHash } from "node:crypto";
 import { existsSync as existsSync3, mkdirSync as mkdirSync2, renameSync as renameSync2, rmSync as rmSync2, statSync, writeFileSync as writeFileSync2 } from "node:fs";
 import { homedir as homedir2 } from "node:os";
-import { basename, dirname as dirname3, join as join3, resolve as resolve3 } from "node:path";
+import { basename as basename2, dirname as dirname3, join as join3, resolve as resolve3 } from "node:path";
 import { fileURLToPath as fileURLToPath2 } from "node:url";
 
 // packages/plugin/src/mcp-stdio.ts
@@ -311,8 +311,8 @@ var McpStdioServer = class {
 
 // packages/plugin/src/trails.ts
 import { execFile } from "node:child_process";
-import { existsSync as existsSync2, readdirSync, readFileSync as readFileSync2 } from "node:fs";
-import { dirname as dirname2, join as join2, resolve as resolve2, sep } from "node:path";
+import { existsSync as existsSync2, lstatSync, readdirSync, readFileSync as readFileSync2 } from "node:fs";
+import { basename, dirname as dirname2, join as join2, resolve as resolve2, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 
@@ -352,6 +352,15 @@ var SpecTrailError = class extends Error {
 function isNonEmptyString(value) {
   return typeof value === "string" && value.trim().length > 0;
 }
+function isValidHttpUrlNoCredentials(value) {
+  if (typeof value !== "string" || !value.trim() || value !== value.trim() || value.length > 2048) return false;
+  try {
+    const parsed = new URL(value);
+    return (parsed.protocol === "http:" || parsed.protocol === "https:") && !parsed.username && !parsed.password;
+  } catch {
+    return false;
+  }
+}
 function isSafeRelativePath(value) {
   if (!isNonEmptyString(value) || value !== value.trim()) return false;
   if (value.startsWith("/") || value.includes("\\") || /^[a-zA-Z]:/.test(value)) return false;
@@ -363,6 +372,18 @@ function isSafeRelativePath(value) {
 
 // packages/core/src/storage/r2.ts
 var FULL_GET_VERIFY_MAX_BYTES = 10 * 1024 * 1024;
+
+// packages/core/src/schema.ts
+var KEBAB_ID_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
+var ARCHIVE_DIR_RE = /^(\d{4}-\d{2}-\d{2})-([a-z0-9]+(?:-[a-z0-9]+)*)$/;
+function isValidId(value) {
+  return typeof value === "string" && KEBAB_ID_RE.test(value);
+}
+function parseArchiveDirName(dirName) {
+  const match = ARCHIVE_DIR_RE.exec(dirName);
+  if (!match || !match[1] || !match[2]) return null;
+  return { date: match[1], id: match[2] };
+}
 
 // packages/core/src/prototypes.ts
 var VIEWPORT_KEYS = ["pc", "ipad", "mobile"];
@@ -560,6 +581,7 @@ function readUserConfig(overridePath) {
 
 // packages/plugin/src/trails.ts
 var execFileAsync = promisify(execFile);
+var VALID_TRAIL_KINDS = /* @__PURE__ */ new Set(["change", "topic", "spike"]);
 function readJsonSafe(filePath) {
   try {
     return JSON.parse(readFileSync2(filePath, "utf8"));
@@ -696,8 +718,9 @@ function buildItem(workspacePath, kind, group, relDir, meta, prState) {
     const branchPart = branch ? `，分支：\`${branch}\`` : "";
     inspectPrompt = `查看 Spike \`${id}\`（${title}${branchPart}，目录：\`${relDir}/\`）。请阅读探索记录与分支现状，简要同步当前进展与待验证问题，等我下一步指令。`;
   }
+  const trailRef = basename(relDir);
   return {
-    key: `${group}:${kind}:${id}`,
+    key: `${group}:${kind}:${trailRef}`,
     kind,
     group,
     id,
@@ -713,6 +736,7 @@ function buildItem(workspacePath, kind, group, relDir, meta, prState) {
     parent,
     milestone,
     relDir,
+    trailRef,
     pillLabel,
     attachContextText: attachLines.join("\n"),
     inspectPrompt,
@@ -828,6 +852,75 @@ ${result.stderr || ""}`;
   };
 }
 var CLI_STATUS_ARGS = ["status", "--json", "--skip-plugin-check"];
+function parseCliShareLinkResult(result) {
+  if (result.ok) {
+    const parsed = tryParseJson(result.stdout);
+    const webUrl = typeof parsed?.webUrl === "string" ? parsed.webUrl.trim() : "";
+    if (!webUrl) {
+      return { ok: false, error: "cli share link --json 未返回有效的 webUrl。" };
+    }
+    if (!isValidHttpUrlNoCredentials(webUrl)) {
+      return { ok: false, error: "生成的分享链接协议不受支持或包含凭据，已拒绝打开。" };
+    }
+    return { ok: true, webUrl };
+  }
+  const extractStructuredMessage = (raw) => {
+    const parsed = tryParseJson(raw);
+    const errObj = parsed?.error;
+    return typeof errObj?.message === "string" && errObj.message.trim() ? errObj.message.trim() : null;
+  };
+  const structuredMessage = extractStructuredMessage(result.stdout || "") ?? extractStructuredMessage(result.stderr || "");
+  if (structuredMessage) {
+    return { ok: false, error: structuredMessage };
+  }
+  if (result.killed) {
+    return { ok: false, error: "生成分享链接超时（超过 10 秒），请手动运行 cli share link 排查。" };
+  }
+  const combined = `${result.stdout || ""}
+${result.stderr || ""}`.trim();
+  return {
+    ok: false,
+    error: (combined || result.message || "执行 cli share link 失败。").slice(0, 400)
+  };
+}
+async function runCliShareLink(workspacePath, input) {
+  const kind = input.kind.trim();
+  const trailRef = input.trailRef.trim();
+  if (!VALID_TRAIL_KINDS.has(kind)) {
+    return { ok: false, error: `不支持的 Trail 类型：${kind || "(空)"}。` };
+  }
+  if (!isValidId(trailRef) && !parseArchiveDirName(trailRef)) {
+    return { ok: false, error: `非法的 Trail 标识：${trailRef || "(空)"}。` };
+  }
+  const resolved = resolveRepoCliPath(workspacePath);
+  if (!resolved) {
+    return {
+      ok: false,
+      error: `未找到 SpecTrail CLI（缺少 ${getPrimaryCliRelPath()}），无法生成分享链接。`
+    };
+  }
+  try {
+    const { stdout } = await execFileAsync(
+      "node",
+      [resolved.absPath, "share", "link", "--id", trailRef, "--kind", kind, "--json"],
+      {
+        cwd: workspacePath,
+        timeout: 1e4,
+        maxBuffer: 1024 * 1024
+      }
+    );
+    return parseCliShareLinkResult({ ok: true, stdout, stderr: "" });
+  } catch (err) {
+    const execErr = err;
+    return parseCliShareLinkResult({
+      ok: false,
+      stdout: execErr.stdout || "",
+      stderr: execErr.stderr || "",
+      message: execErr.message,
+      killed: Boolean(execErr.killed)
+    });
+  }
+}
 async function runCliStatus(workspacePath) {
   const resolved = resolveRepoCliPath(workspacePath);
   if (!resolved) {
@@ -859,6 +952,46 @@ async function runCliStatus(workspacePath) {
       cliRelPath: resolved.relPath
     });
   }
+}
+var SNAPSHOT_LOCATIONS = {
+  "active:change": { relBase: "changes", jsonFile: "change.json" },
+  "pending_merge:change": { relBase: "archive/changes", jsonFile: "change.json" },
+  "active:topic": { relBase: "topics", jsonFile: "topic.json" },
+  "active:spike": { relBase: "spikes", jsonFile: "spike.json" },
+  "pending_merge:topic": void 0,
+  "pending_merge:spike": void 0
+};
+function loadLocalSnapshotItem(workspacePath, input) {
+  const loc = SNAPSHOT_LOCATIONS[`${input.group}:${input.kind}`];
+  if (!loc) return null;
+  const { dirName } = input;
+  if (!dirName || dirName === "." || dirName === ".." || dirName.includes("/") || dirName.includes("\\") || dirName.includes("\0") || basename(dirName) !== dirName) {
+    return null;
+  }
+  const absBase = resolve2(workspacePath, ".spectrail", "docs", loc.relBase);
+  const absDir = resolve2(absBase, dirName);
+  if (!absDir.startsWith(`${absBase}${sep}`)) return null;
+  try {
+    if (!lstatSync(absDir).isDirectory()) return null;
+  } catch {
+    return null;
+  }
+  const meta = readJsonSafe(join2(absDir, loc.jsonFile));
+  if (!meta || typeof meta.id !== "string") return null;
+  if (loc.relBase === "archive/changes") {
+    if (meta.status !== "archived" && !(input.includeMergedArchive && meta.status === "merged")) {
+      return null;
+    }
+  } else if (meta.id !== dirName || meta.status !== "active") {
+    return null;
+  }
+  return buildItem(
+    workspacePath,
+    input.kind,
+    input.group,
+    `.spectrail/docs/${loc.relBase}/${dirName}`,
+    meta
+  );
 }
 function loadLocalSnapshotItems(workspacePath, status) {
   const docsRoot = join2(workspacePath, ".spectrail", "docs");
@@ -1051,29 +1184,33 @@ function listKnownSpecTrailWorkspaces() {
     const match = findSpecTrailRootUpwards(rec.workspacePath);
     if (!match || seen.has(match)) continue;
     seen.add(match);
-    out.push({ path: match, name: basename(match) });
+    out.push({ path: match, name: basename2(match) });
     if (out.length >= 12) break;
   }
   return out;
 }
-async function resolveWorkspace(mcpServer, explicitPath, extra) {
+async function resolveWorkspace(mcpServer, explicitPath, extra, options) {
+  const persistSession = options?.persistSession ?? true;
   const metaInfo = collectMetaCandidates(extra?._meta);
   const conversationId = metaInfo.conversationId;
   if (explicitPath && explicitPath.trim()) {
     const expanded = normalizeFsCandidate(explicitPath);
     const match = expanded ? findSpecTrailRootUpwards(expanded) : null;
     if (match) {
-      saveSessionWorkspace(conversationId, match, true);
+      if (persistSession) saveSessionWorkspace(conversationId, match, true);
       return { workspacePath: match, nonSpecTrailWorkspace: null, conversationId };
     }
     if (expanded && existsSync3(expanded)) {
       return { workspacePath: null, nonSpecTrailWorkspace: expanded, conversationId };
     }
+    if (options?.strictExplicit) {
+      return { workspacePath: null, nonSpecTrailWorkspace: null, conversationId };
+    }
   }
   for (const candidate of metaInfo.paths) {
     const match = findSpecTrailRootUpwards(candidate);
     if (match) {
-      saveSessionWorkspace(conversationId, match, true);
+      if (persistSession) saveSessionWorkspace(conversationId, match, true);
       return { workspacePath: match, nonSpecTrailWorkspace: null, conversationId };
     }
   }
@@ -1097,7 +1234,7 @@ async function resolveWorkspace(mcpServer, explicitPath, extra) {
   for (const rootPath of await getClientRootPaths(mcpServer)) {
     const match = findSpecTrailRootUpwards(rootPath);
     if (match) {
-      saveSessionWorkspace(conversationId, match, true);
+      if (persistSession) saveSessionWorkspace(conversationId, match, true);
       return { workspacePath: match, nonSpecTrailWorkspace: null, conversationId };
     }
   }
@@ -1220,7 +1357,7 @@ function buildPlainTextSummary(workspacePath, items, syncIssue, surface = "inlin
 }
 function buildUnresolvedResult(surface, resolution) {
   if (resolution.nonSpecTrailWorkspace) {
-    const name = basename(resolution.nonSpecTrailWorkspace);
+    const name = basename2(resolution.nonSpecTrailWorkspace);
     return {
       content: [{ type: "text", text: `当前仓库 ${name} 未接入 SpecTrail。` }],
       structuredContent: {
@@ -1277,7 +1414,7 @@ function startAntigravityServer(version) {
       structuredContent: {
         surface,
         workspacePath,
-        workspaceName: basename(workspacePath),
+        workspaceName: basename2(workspacePath),
         workspaceState: "ready",
         nonSpecTrailWorkspace: null,
         knownWorkspaces: [],
@@ -1393,7 +1530,7 @@ function startAntigravityServer(version) {
         ],
         structuredContent: {
           workspacePath,
-          workspaceName: basename(workspacePath),
+          workspaceName: basename2(workspacePath),
           workspaceState: "ready",
           nonSpecTrailWorkspace: null,
           knownWorkspaces: [],
@@ -1457,7 +1594,7 @@ function startAntigravityServer(version) {
         ],
         structuredContent: {
           workspacePath: match,
-          workspaceName: basename(match),
+          workspaceName: basename2(match),
           workspaceState: "ready",
           nonSpecTrailWorkspace: null,
           knownWorkspaces: [],
@@ -1469,18 +1606,63 @@ function startAntigravityServer(version) {
       };
     }
   });
+  server.registerTool({
+    name: "resolve_trail_share_link",
+    title: "生成 Trail OpenFolio 分享链接",
+    description: "由插件界面调用，按需运行目标仓库的 cli share link --json 获取 OpenFolio 详情页链接。",
+    inputSchema: {
+      type: "object",
+      properties: {
+        kind: { type: "string" },
+        trailRef: { type: "string" },
+        workspacePath: { type: "string" }
+      },
+      required: ["kind", "trailRef"],
+      additionalProperties: false
+    },
+    _meta: {
+      ui: { visibility: ["app"] }
+    },
+    handler: async (args, extra) => {
+      const workspaceArg = typeof args.workspacePath === "string" ? args.workspacePath : void 0;
+      const resolution = await resolveWorkspace(server, workspaceArg, extra, {
+        persistSession: false,
+        strictExplicit: true
+      });
+      if (!resolution.workspacePath) {
+        return {
+          isError: true,
+          content: [{ type: "text", text: "当前尚未绑定有效 SpecTrail 仓库，无法生成分享链接。" }]
+        };
+      }
+      const res = await runCliShareLink(resolution.workspacePath, {
+        kind: String(args.kind),
+        trailRef: String(args.trailRef)
+      });
+      if (!res.ok) {
+        return {
+          isError: true,
+          content: [{ type: "text", text: res.error }]
+        };
+      }
+      return {
+        content: [{ type: "text", text: res.webUrl }],
+        structuredContent: { webUrl: res.webUrl }
+      };
+    }
+  });
   server.connect();
 }
 
 // packages/plugin/src/codex.ts
 import { homedir as homedir4 } from "node:os";
-import { basename as basename3 } from "node:path";
+import { basename as basename4 } from "node:path";
 
 // packages/plugin/src/codex-projects.ts
 import { createHash as createHash2 } from "node:crypto";
 import { readFileSync as readFileSync3, realpathSync, statSync as statSync2 } from "node:fs";
 import { homedir as homedir3 } from "node:os";
-import { basename as basename2, isAbsolute, join as join4 } from "node:path";
+import { basename as basename3, isAbsolute, join as join4 } from "node:path";
 import { fileURLToPath as fileURLToPath3 } from "node:url";
 
 // node_modules/.pnpm/smol-toml@1.9.1/node_modules/smol-toml/dist/error.js
@@ -2261,7 +2443,7 @@ function trustedProjects() {
     try {
       const marker = join4(path, ".spectrail", "workflow.json");
       if (realpathSync(path) !== path || realpathSync(marker) !== marker || !statSync2(marker).isFile()) continue;
-      projects.push({ id: projectId(path), name: basename2(path), path });
+      projects.push({ id: projectId(path), name: basename3(path), path });
     } catch {
     }
   }
@@ -2301,10 +2483,10 @@ function startCodexServer(version) {
     return workspace ? loadLocalSnapshotItems(workspace) : [];
   }
   function mentionUri(item, id = workspaceId) {
-    return `spectrail://trails/${id}/${item.group}/${item.kind}/${encodeURIComponent(basename3(item.relDir))}`;
+    return `spectrail://trails/${id}/${item.group}/${item.kind}/${encodeURIComponent(basename4(item.relDir))}`;
   }
   async function mentionProjects() {
-    if (workspace && workspaceId) return [{ id: workspaceId, path: workspace, name: basename3(workspace) }];
+    if (workspace && workspaceId) return [{ id: workspaceId, path: workspace, name: basename4(workspace) }];
     if (!shared) return [];
     return (await sharedProjects(server)).projects;
   }
@@ -2350,6 +2532,39 @@ function startCodexServer(version) {
       return { content: [], structuredContent: { items } };
     }
   });
+  async function resolveMentionTarget(rawUri, options) {
+    let uri;
+    if (rawUri instanceof URL) {
+      uri = rawUri;
+    } else {
+      try {
+        uri = new URL(rawUri);
+      } catch {
+        return null;
+      }
+    }
+    if (uri.protocol !== "spectrail:" || uri.host !== "trails") return null;
+    const parts = uri.pathname.split("/").filter(Boolean);
+    if (parts.length !== 4) return null;
+    const [wsId, group, kind, encodedDir] = parts;
+    if (!wsId || !group || !kind || !encodedDir) return null;
+    let dirName;
+    try {
+      dirName = decodeURIComponent(encodedDir);
+    } catch {
+      return null;
+    }
+    const project = (await mentionProjects()).find((p) => p.id === wsId);
+    if (!project) return null;
+    const item = loadLocalSnapshotItem(project.path, {
+      group,
+      kind,
+      dirName,
+      includeMergedArchive: options?.allowMergedArchive
+    });
+    if (!item || mentionUri(item, project.id) !== uri.href) return null;
+    return { project, item };
+  }
   server.registerResourceTemplate(
     {
       uriTemplate: "spectrail://trails/{workspace}/{group}/{kind}/{directory}",
@@ -2358,17 +2573,11 @@ function startCodexServer(version) {
     },
     async (uri) => {
       if (uri.protocol !== "spectrail:" || uri.host !== "trails") return null;
-      const parts = uri.pathname.split("/").filter(Boolean);
-      const wsId = parts[0];
-      if (!wsId) {
+      const target = await resolveMentionTarget(uri);
+      if (!target) {
         throw new McpStdioError(JSONRPC_INVALID_PARAMS, "该引用已失效或不属于当前工作区，请重新选择。");
       }
-      const project = (await mentionProjects()).find((p) => p.id === wsId);
-      const item = project && loadLocalSnapshotItems(project.path).find((candidate) => mentionUri(candidate, project.id) === uri.href);
-      if (!item) {
-        throw new McpStdioError(JSONRPC_INVALID_PARAMS, "该引用已失效或不属于当前工作区，请重新选择。");
-      }
-      return { contents: [{ uri: uri.href, mimeType: "text/plain", text: item.attachContextText }] };
+      return { contents: [{ uri: uri.href, mimeType: "text/plain", text: target.item.attachContextText }] };
     }
   );
   const paneUri = "ui://spectrail/pane.html";
@@ -2431,7 +2640,7 @@ ${item.inspectPrompt}`
         ...result,
         surface: "pane",
         workspacePath: workspace,
-        workspaceName: basename3(workspace ?? process.cwd()),
+        workspaceName: basename4(workspace ?? process.cwd()),
         workspaceState: workspace ? "ready" : "not_spectrail",
         items: result.items.map((item) => ({ ...item, key: mentionUri(item) })),
         syncing: Boolean(hasCli && !sync)
@@ -2459,11 +2668,47 @@ ${item.inspectPrompt}`
     _meta: { ui: { visibility: ["app"] } },
     handler: () => paneResult(true)
   });
+  server.registerTool({
+    name: "resolve_trail_share_link",
+    title: "生成 Trail OpenFolio 分享链接",
+    description: "在受信项目范围内按需运行目标仓库的 cli share link --json 获取 OpenFolio 详情页链接。",
+    inputSchema: {
+      type: "object",
+      properties: { key: { type: "string" } },
+      required: ["key"],
+      additionalProperties: false
+    },
+    annotations: { readOnlyHint: true, openWorldHint: false },
+    _meta: { ui: { visibility: ["app"] } },
+    handler: async (args) => {
+      const target = await resolveMentionTarget(String(args.key), { allowMergedArchive: true });
+      if (!target) {
+        return {
+          isError: true,
+          content: [{ type: "text", text: "该 Trail 已失效或不属于当前允许的仓库范围，请刷新后重试。" }]
+        };
+      }
+      const res = await runCliShareLink(target.project.path, {
+        kind: target.item.kind,
+        trailRef: target.item.trailRef
+      });
+      if (!res.ok) {
+        return {
+          isError: true,
+          content: [{ type: "text", text: res.error }]
+        };
+      }
+      return {
+        content: [{ type: "text", text: res.webUrl }],
+        structuredContent: { webUrl: res.webUrl }
+      };
+    }
+  });
   server.connect();
 }
 
 // packages/plugin/src/entry.ts
-var PLUGIN_VERSION = true ? "1.5.0" : "0.0.0";
+var PLUGIN_VERSION = true ? "1.6.0" : "0.0.0";
 function parseHostArg(argv) {
   let host2;
   for (let i = 0; i < argv.length; i++) {
