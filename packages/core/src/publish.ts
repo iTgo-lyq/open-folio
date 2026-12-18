@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { existsSync, lstatSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { SpecTrailError } from "./errors.ts";
 import {
@@ -8,6 +8,8 @@ import {
   getCurrentBranch,
   getDiffNameOnly,
   getDirtyEntries,
+  getGitDir,
+  getLocalRefSha,
   hasGitOperationInProgress,
   runGit,
 } from "./git.ts";
@@ -24,7 +26,7 @@ import {
 import { parseArchiveDirName, validateChange, validateSpike, validateTopic } from "./schema.ts";
 import { assertNoRelatedDirtyScopes, docPathToScope, scopeMatchesPath, type DocScope } from "./scope.ts";
 import type { MediaCredentialStatus } from "./storage/types.ts";
-import { DOCS_REL_DIR, moveDir, writeJsonClean } from "./store.ts";
+import { DOCS_REL_DIR, moveDir, removeDir, writeJsonClean } from "./store.ts";
 import { assertDocCheckoutHealthy } from "./sync.ts";
 import type { ChangeState, PrototypesConfig } from "./types.ts";
 
@@ -561,11 +563,25 @@ export interface ExtraFileRewrite {
   relPath: string;
   originalContent: string;
   nextContent: string;
+  /** Allow rewriting a file that already has a pre-validated local diff (e.g., parent children after local create). */
+  allowDirty?: boolean;
+}
+
+function dedupeDocScopes(scopes: DocScope[]): DocScope[] {
+  const seen = new Set<string>();
+  const out: DocScope[] = [];
+  for (const s of scopes) {
+    if (!seen.has(s.raw)) {
+      seen.add(s.raw);
+      out.push(s);
+    }
+  }
+  return out;
 }
 
 /**
- * Transactional Trail move + publish helper shared by `change archive` and `change stage` (unarchive).
- * Checks related dirty scopes & extra rewritten files BEFORE moving; if publishing fails before commit,
+ * Transactional Trail move + publish helper shared by `change archive`, `change stage` (unarchive), and `change rename`.
+ * Checks related dirty scopes & extra rewritten files BEFORE moving; if publishing fails before local commit,
  * restores original JSON, directory, and any uncommitted extra rewrites.
  */
 export async function moveAndPublishTrail<T extends object>(options: {
@@ -573,6 +589,7 @@ export async function moveAndPublishTrail<T extends object>(options: {
   docBranch: string;
   docRepository?: string;
   scope: DocScope;
+  extraScopes?: DocScope[];
   fromRelDir: string;
   toRelDir: string;
   jsonFileName: string;
@@ -581,12 +598,14 @@ export async function moveAndPublishTrail<T extends object>(options: {
   commitMessage: string;
   maxTrailSizeMb?: number;
   extraFileRewrites?: ExtraFileRewrite[];
+  mediaGate?: PublishMediaGateOptions;
 }): Promise<PublishDocResult> {
   const {
     docDir,
     docBranch,
     docRepository,
     scope,
+    extraScopes = [],
     fromRelDir,
     toRelDir,
     jsonFileName,
@@ -595,30 +614,36 @@ export async function moveAndPublishTrail<T extends object>(options: {
     commitMessage,
     maxTrailSizeMb,
     extraFileRewrites = [],
+    mediaGate,
   } = options;
 
   const extraPaths = extraFileRewrites.map((r) => r.relPath);
   const preDirty = new Set(getDirtyEntries(docDir).map((e) => e.path));
-  for (const relPath of extraPaths) {
-    if (preDirty.has(relPath)) {
+  for (const rw of extraFileRewrites) {
+    if (!rw.allowDirty && preDirty.has(rw.relPath)) {
       throw new SpecTrailError({
         code: "GATE_FAILED",
-        message: `检测到 \`${DOCS_REL_DIR}/${relPath}\` 存在未提交本地改动，请先发布或清理后再执行当前操作。`,
-        nextCommand: relPath === PROTOTYPES_FILENAME ? 'cli doc publish --scope prototypes -m "docs: update prototypes"' : undefined,
+        message: `检测到 \`${DOCS_REL_DIR}/${rw.relPath}\` 存在未提交本地改动，请先发布或清理后再执行当前操作。`,
+        nextCommand: rw.relPath === PROTOTYPES_FILENAME ? 'cli doc publish --scope prototypes -m "docs: update prototypes"' : undefined,
       });
     }
   }
 
-  const scopes: DocScope[] = [scope];
-  if (extraPaths.includes(PROTOTYPES_FILENAME)) {
-    scopes.push({
-      kind: "prototypes",
-      target: "prototypes",
-      id: "prototypes",
-      explicitArchive: false,
-      raw: "prototypes",
-    });
-  }
+  const scopes = dedupeDocScopes([
+    scope,
+    ...extraScopes,
+    ...(extraPaths.includes(PROTOTYPES_FILENAME)
+      ? [
+          {
+            kind: "prototypes" as const,
+            target: "prototypes",
+            id: "prototypes",
+            explicitArchive: false,
+            raw: "prototypes",
+          },
+        ]
+      : []),
+  ]);
   const explicitPrefixes = [fromRelDir, toRelDir, ...extraPaths];
   assertNoRelatedDirtyScopes(docDir, scopes, commitMessage, explicitPrefixes);
 
@@ -626,6 +651,7 @@ export async function moveAndPublishTrail<T extends object>(options: {
   const toAbs = join(docDir, toRelDir);
   const fromJsonAbs = join(fromAbs, jsonFileName);
   const toJsonAbs = join(toAbs, jsonFileName);
+  const headBefore = getLocalRefSha(docDir, "HEAD");
 
   let wroteJson = false;
   let moved = false;
@@ -639,44 +665,154 @@ export async function moveAndPublishTrail<T extends object>(options: {
       writeFileSync(join(docDir, rw.relPath), rw.nextContent, "utf8");
       writtenExtras.push(rw);
     }
-    return await autoCommitAndPush(
+    return await publishDocScopes({
       docDir,
       docBranch,
-      scopes,
-      commitMessage,
-      explicitPrefixes,
       docRepository,
+      scopes,
+      message: commitMessage,
+      explicitPathPrefixes: explicitPrefixes,
       maxTrailSizeMb,
-    );
+      mediaGate,
+    });
   } catch (err: unknown) {
-    const dirtyNow = new Set(getDirtyEntries(docDir).map((e) => e.path));
-    const dirStillDirty = [...dirtyNow].some(
-      (p) => p.startsWith(`${fromRelDir}/`) || p.startsWith(`${toRelDir}/`),
-    );
-    if (moved && dirStillDirty && existsSync(toAbs) && !existsSync(fromAbs)) {
-      try {
-        writeJsonClean(toJsonAbs, originalState);
-        moveDir(toAbs, fromAbs);
-      } catch {
-        // preserve original error
+    const committedLocally = getLocalRefSha(docDir, "HEAD") !== headBefore;
+    if (!committedLocally) {
+      if (moved && existsSync(toAbs) && !existsSync(fromAbs)) {
+        try {
+          writeJsonClean(toJsonAbs, originalState);
+          moveDir(toAbs, fromAbs);
+        } catch {
+          // preserve original error
+        }
+      } else if (!moved && wroteJson && existsSync(fromAbs)) {
+        try {
+          writeJsonClean(fromJsonAbs, originalState);
+        } catch {
+          // preserve original error
+        }
       }
-    } else if (!moved && wroteJson && dirStillDirty && existsSync(fromAbs)) {
-      try {
-        writeJsonClean(fromJsonAbs, originalState);
-      } catch {
-        // preserve original error
-      }
-    }
-    for (const rw of writtenExtras) {
-      if (dirtyNow.has(rw.relPath)) {
+      for (const rw of writtenExtras) {
         try {
           writeFileSync(join(docDir, rw.relPath), rw.originalContent, "utf8");
         } catch {
           // preserve original error
         }
       }
+      runGit(docDir, ["reset", "--", ...explicitPrefixes], { allowNonZero: true });
     }
     throw err;
+  }
+}
+
+/**
+ * Transactional Trail delete + publish helper used by `change cancel --mode delete` when the branch is untouched.
+ * Moves the Trail to a same-filesystem temporary directory under `.git/` before publishing, so pre-commit failures
+ * restore the Trail without cross-device EXDEV issues; purely local unpublished drafts skip `publishDocScopes`.
+ */
+export async function deleteAndPublishTrail(options: {
+  docDir: string;
+  docBranch: string;
+  docRepository?: string;
+  scopes: DocScope[];
+  targetRelDir: string;
+  commitMessage: string;
+  maxTrailSizeMb?: number;
+  extraFileRewrites?: ExtraFileRewrite[];
+}): Promise<PublishDocResult> {
+  const {
+    docDir,
+    docBranch,
+    docRepository,
+    scopes: inputScopes,
+    targetRelDir,
+    commitMessage,
+    maxTrailSizeMb,
+    extraFileRewrites = [],
+  } = options;
+
+  assertDocCheckoutHealthy(docDir, docBranch, docRepository);
+
+  const extraPaths = extraFileRewrites.map((r) => r.relPath);
+  const preDirty = new Set(getDirtyEntries(docDir).map((e) => e.path));
+  for (const rw of extraFileRewrites) {
+    if (!rw.allowDirty && preDirty.has(rw.relPath)) {
+      throw new SpecTrailError({
+        code: "GATE_FAILED",
+        message: `检测到 \`${DOCS_REL_DIR}/${rw.relPath}\` 存在未提交本地改动，请先发布或清理后再执行当前操作。`,
+      });
+    }
+  }
+
+  const scopes = dedupeDocScopes(inputScopes);
+  const explicitPrefixes = [targetRelDir, ...extraPaths];
+  assertNoRelatedDirtyScopes(docDir, scopes, commitMessage, explicitPrefixes);
+
+  const targetAbs = join(docDir, targetRelDir);
+  const headBefore = getLocalRefSha(docDir, "HEAD");
+  const backupRoot = mkdtempSync(join(getGitDir(docDir), "spectrail-del-"));
+  const backupAbs = join(backupRoot, "trail");
+
+  let movedToBackup = false;
+  const writtenExtras: ExtraFileRewrite[] = [];
+  try {
+    if (existsSync(targetAbs)) {
+      moveDir(targetAbs, backupAbs);
+      movedToBackup = true;
+    }
+    for (const rw of extraFileRewrites) {
+      writeFileSync(join(docDir, rw.relPath), rw.nextContent, "utf8");
+      writtenExtras.push(rw);
+    }
+
+    const matchingDirty = getDirtyEntries(docDir)
+      .map((e) => e.path)
+      .filter((p) => explicitPrefixes.some((prefix) => p === prefix || p.startsWith(`${prefix}/`)));
+
+    if (matchingDirty.length === 0) {
+      const sha = headBefore ? headBefore.slice(0, 7) : "";
+      return {
+        scopes: scopes.map((s) => s.raw),
+        committed: false,
+        pushed: false,
+        commitSha: sha,
+        fileCount: 0,
+        branch: docBranch,
+        rebasedRetries: 0,
+      };
+    }
+
+    return await publishDocScopes({
+      docDir,
+      docBranch,
+      docRepository,
+      scopes,
+      message: commitMessage,
+      explicitPathPrefixes: explicitPrefixes,
+      maxTrailSizeMb,
+    });
+  } catch (err: unknown) {
+    const committedLocally = getLocalRefSha(docDir, "HEAD") !== headBefore;
+    if (!committedLocally) {
+      if (movedToBackup && existsSync(backupAbs) && !existsSync(targetAbs)) {
+        try {
+          moveDir(backupAbs, targetAbs);
+        } catch {
+          // preserve original error
+        }
+      }
+      for (const rw of writtenExtras) {
+        try {
+          writeFileSync(join(docDir, rw.relPath), rw.originalContent, "utf8");
+        } catch {
+          // preserve original error
+        }
+      }
+      runGit(docDir, ["reset", "--", ...explicitPrefixes], { allowNonZero: true });
+    }
+    throw err;
+  } finally {
+    removeDir(backupRoot);
   }
 }
 

@@ -7,6 +7,8 @@ import {
   assertDirectChildrenClosed,
   assertStoreHealthy,
   buildArchiveDirName,
+  deleteAndPublishTrail,
+  deleteRemoteBranchCas,
   fetchBranch,
   findActiveChange,
   findPrototypeReferencesByRelDir,
@@ -19,7 +21,9 @@ import {
   planPrototypeIdRewrite,
   pruneEmptyKeys,
   removeDir,
+  resolveChangeTargetBranch,
   resolveDependencyStatus,
+  runGit,
   updateChangeArrayField,
   writeJsonClean,
   type ChangeState,
@@ -29,6 +33,11 @@ import {
 } from "@open-folio/core";
 import { assertNoExtraPositionals, getStringFlag, parseFlags, requireStringFlag } from "../../args.js";
 import { makeActiveScope, withSyncedWorkspace, type CliRuntime, type CommandOutput } from "../../context.js";
+import {
+  buildParentChildrenRewrite,
+  deleteEmptyLocalBranchCas,
+  inspectUntouchedChangeBranch,
+} from "./branch-guard.js";
 import { resolveChangeId } from "./shared.js";
 
 function assertArchiveCodeWorkspaceClean(repoRoot: string, currentBranch: string | null, expectedBranch: string): void {
@@ -132,6 +141,7 @@ export async function changeArchive(argv: string[], runtime: CliRuntime): Promis
     const archivedState: ChangeState = pruneEmptyKeys({
       ...rec.state,
       stage: "archive",
+      substage: undefined,
       status: "archived",
     });
 
@@ -274,6 +284,115 @@ export async function changeCancel(argv: string[], runtime: CliRuntime): Promise
           });
         }
       }
+
+      // Path A: Active Change whose business branch is completely untouched -> atomic Trail delete + publish + CAS delete empty branch.
+      if (!rec.archived) {
+        const targetBranch = resolveChangeTargetBranch(rec.state, store, ctx.workflow);
+        const branchCheck = inspectUntouchedChangeBranch(ctx.repoRoot, rec, targetBranch, {
+          throwOnFetchError: false,
+        });
+        if (branchCheck.untouched) {
+          const trackedInHead =
+            runGit(ctx.docDir, ["ls-tree", "-r", "--name-only", "HEAD", "--", rec.relDir], {
+              allowNonZero: true,
+            }).stdout.trim().length > 0;
+
+          let published = false;
+          let pubBranch = ctx.workflow.documentRepo.branch;
+          let pubCommitSha = "";
+
+          if (!trackedInHead) {
+            // Purely local unpublished draft: no doc-repo commit/push needed; detach locally even if parent is unpublished or has sibling drafts.
+            detachFromParent();
+            removeDir(rec.absDir);
+          } else {
+            const scopes: DocScope[] = [makeActiveScope("change", id)];
+            const extraFileRewrites: ExtraFileRewrite[] = [];
+            const parentRec = rec.state.parent ? findActiveChange(store, rec.state.parent) : undefined;
+            if (parentRec) {
+              const parentDirty = getDirtyEntries(ctx.docDir).some((e) => e.path === parentRec.relJsonPath);
+              const built = buildParentChildrenRewrite(ctx.docDir, parentRec, id, null, parentDirty);
+              if (built) {
+                if (parentDirty && !built.rewrite.allowDirty) {
+                  throw new SpecTrailError({
+                    code: "GATE_FAILED",
+                    message: `检测到父 Change \`${DOCS_REL_DIR}/${parentRec.relJsonPath}\` 存在其他未提交本地改动，请先发布或清理后再执行删除。`,
+                  });
+                }
+                extraFileRewrites.push(built.rewrite);
+              }
+            }
+
+            const docHeadBefore = getLocalRefSha(ctx.docDir, "HEAD");
+            let pubRes;
+            try {
+              pubRes = await deleteAndPublishTrail({
+                docDir: ctx.docDir,
+                docBranch: ctx.workflow.documentRepo.branch,
+                docRepository: ctx.workflow.documentRepo.repository,
+                scopes,
+                targetRelDir: rec.relDir,
+                commitMessage: `${id}: cancel and delete Change`,
+                maxTrailSizeMb: ctx.workflow.maxTrailSizeMb,
+                extraFileRewrites,
+              });
+            } catch (docErr: unknown) {
+              const committedLocally = getLocalRefSha(ctx.docDir, "HEAD") !== docHeadBefore;
+              if (committedLocally) {
+                const errCode = docErr instanceof SpecTrailError ? docErr.code : "GIT_ERROR";
+                throw new SpecTrailError({
+                  code: errCode,
+                  exitCode: 2,
+                  retryable: true,
+                  completedSteps: [`committed local doc deletion for ${DOCS_REL_DIR}/${rec.relDir}`],
+                  nextCommand: "cli doc publish",
+                  message: `已在本地提交 Change \`${id}\` 删除，但推送文档仓失败（尚未删除远端分支 \`origin/${rec.state.branch}\`）：${(docErr as Error).message}。请先完成文档仓推送，再手工清理空分支 \`origin/${rec.state.branch}\`。`,
+                });
+              }
+              throw docErr;
+            }
+            published = pubRes.pushed;
+            pubBranch = pubRes.branch;
+            pubCommitSha = pubRes.commitSha;
+          }
+
+          if (branchCheck.localBranchSha) {
+            deleteEmptyLocalBranchCas(ctx.repoRoot, rec.state.branch, branchCheck.localBranchSha);
+          }
+          if (branchCheck.remoteBranchSha) {
+            const delRes = deleteRemoteBranchCas(ctx.repoRoot, rec.state.branch, branchCheck.remoteBranchSha);
+            if (delRes.status !== 0) {
+              throw new SpecTrailError({
+                code: "GIT_ERROR",
+                exitCode: 2,
+                retryable: true,
+                completedSteps: [
+                  `deleted Trail ${DOCS_REL_DIR}/${rec.relDir}`,
+                  ...(published ? ["published doc repo deletion"] : []),
+                ],
+                message: `已删除 Change \`${id}\` Trail${published ? "并发布文档仓" : ""}，但删除远端空分支 \`origin/${rec.state.branch}\` 失败（可能发生并发推送或网络错误）：${delRes.stderr.trim() || delRes.stdout.trim()}。请人工核实后清理。`,
+              });
+            }
+          }
+
+          return {
+            text: [
+              `已删除取消 Change \`${id}\``,
+              `- 文档仓：已删除 \`${DOCS_REL_DIR}/${rec.relDir}\`${published ? ` 并推送至 \`${pubBranch}@${pubCommitSha}\`` : "（纯本地未发布草稿，无需推送）"}`,
+              `- 分支：已自动清理未变更空分支 \`${rec.state.branch}\`${branchCheck.remoteBranchSha ? `（含远端 \`origin/${rec.state.branch}\`）` : ""}`,
+            ].join("\n"),
+            json: {
+              id,
+              mode: "delete",
+              branch: rec.state.branch,
+              branchDeleted: true,
+              published,
+            },
+          };
+        }
+      }
+
+      // Path B: Branch has commits/worktree/PR or record is archived -> delete local Trail only and remind manual branch cleanup.
       detachFromParent();
       removeDir(rec.absDir);
       return {
@@ -281,12 +400,13 @@ export async function changeCancel(argv: string[], runtime: CliRuntime): Promise
           `已删除取消 Change \`${id}\``,
           `- 待清理分支：\`${rec.state.branch}\`（含远端 \`origin/${rec.state.branch}\`，请在发布文档仓并经用户确认后清理）`,
         ].join("\n"),
-        json: { id, mode: "delete", branch: rec.state.branch },
+        json: { id, mode: "delete", branch: rec.state.branch, branchDeleted: false, published: false },
       };
     }
 
     const next: ChangeState = pruneEmptyKeys({
       ...rec.state,
+      substage: undefined,
       status: "cancelled",
       cancelReason: reason,
     });

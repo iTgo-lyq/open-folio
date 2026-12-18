@@ -2,6 +2,7 @@
 import { useMemo, useState } from "react";
 import {
   ArrowUpRight,
+  Bot,
   ChevronDown,
   ChevronRight,
   Compass,
@@ -43,6 +44,7 @@ import {
   CHANGE_STAGES,
   KIND_LABELS,
   STAGE_LABELS,
+  SUBSTAGE_LABELS,
   URGENCY_LABELS,
   allTrails,
   isTrailInProgress,
@@ -179,6 +181,12 @@ function StageDots({ change }: { change: ChangeRecord }) {
         ))}
       </span>
       <span>{STAGE_LABELS[state.stage]}</span>
+      {state.status === "active" && state.substage && (
+        <Badge variant="accent">
+          <Bot aria-hidden="true" />
+          {SUBSTAGE_LABELS[state.substage]}
+        </Badge>
+      )}
     </span>
   );
 }
@@ -293,7 +301,7 @@ function ChangeRow({
             </div>
           )}
         </div>
-        <div className="flex shrink-0 items-center gap-3">
+        <div className="flex max-w-full shrink-0 flex-wrap items-center gap-x-3 gap-y-1.5">
           {change.pr && <PrPill pr={change.pr} />}
           <StageDots change={change} />
           <TrailCollaborators trail={change} />
@@ -1041,6 +1049,13 @@ export function TrailsDirectory() {
                           {change.title}
                         </a>
                         <div className="flex flex-wrap items-center gap-1">
+                          {change.state?.status === "active" &&
+                            change.state.substage && (
+                              <Badge variant="accent">
+                                <Bot aria-hidden="true" />
+                                {SUBSTAGE_LABELS[change.state.substage]}
+                              </Badge>
+                            )}
                           {isTrailPendingMerge(change) && (
                             <Badge variant="warning">待合入</Badge>
                           )}

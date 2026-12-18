@@ -14,7 +14,7 @@ import {
   readTrailsFilter,
   resolveLatestById,
 } from "../src/lib/trails-view.ts";
-import { parseWorkflowV2 } from "../src/server/schema.ts";
+import { changeStateSchema, parseWorkflowV2 } from "../src/server/schema.ts";
 import { GitReader, parseGitAuthor } from "../src/server/git.ts";
 import { SnapshotStore, sanitizeEmbedUrl } from "../src/server/store.ts";
 
@@ -468,5 +468,30 @@ describe("GitReader + SnapshotStore + Trails unified views (end-to-end local Git
     } finally {
       await rm(tmp, { recursive: true, force: true });
     }
+  });
+
+  it("changeStateSchema accepts substage='agent' only on active changes", () => {
+    const valid = changeStateSchema.safeParse({
+      schemaVersion: 2,
+      id: "agent-active",
+      title: "Agent Active",
+      branch: "change/agent-active",
+      stage: "discuss",
+      substage: "agent",
+      status: "active",
+    });
+    assert.equal(valid.success, true);
+    if (valid.success) assert.equal(valid.data.substage, "agent");
+
+    const invalidArchived = changeStateSchema.safeParse({
+      schemaVersion: 2,
+      id: "agent-archived",
+      title: "Agent Archived",
+      branch: "change/agent-archived",
+      stage: "archive",
+      substage: "agent",
+      status: "archived",
+    });
+    assert.equal(invalidArchived.success, false);
   });
 });

@@ -29,6 +29,7 @@ interface TrailItem {
   title: string;
   status: string;
   stage?: string;
+  substage?: "agent";
   stageLabel: string;
   branch?: string;
   pr?: string;
@@ -371,7 +372,10 @@ function getBadgeInfo(item: TrailItem): { text: string; cls: string } {
     return { text: "Change · 待合入", cls: "pill-warning" };
   }
   if (item.kind === "change") {
-    return { text: `Change · ${item.stageLabel}`, cls: "pill-change" };
+    return {
+      text: `Change · ${item.stageLabel}`,
+      cls: item.substage === "agent" ? "pill-agent" : "pill-change",
+    };
   }
   if (item.kind === "topic") {
     return { text: "Topic", cls: "pill-topic" };

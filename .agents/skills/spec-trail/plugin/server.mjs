@@ -659,13 +659,15 @@ function buildItem(workspacePath, kind, group, relDir, meta, prState) {
   const title = typeof meta.title === "string" && meta.title.trim() ? meta.title.trim() : id;
   const status = typeof meta.status === "string" ? meta.status : "active";
   const stage = typeof meta.stage === "string" ? meta.stage : void 0;
+  const substage = kind === "change" && group === "active" && status === "active" && meta.substage === "agent" ? "agent" : void 0;
   const branch = typeof meta.branch === "string" ? meta.branch : void 0;
   const pr = typeof meta.pr === "string" ? meta.pr : void 0;
   const topic = typeof meta.topic === "string" ? meta.topic : void 0;
   const parent = typeof meta.parent === "string" ? meta.parent : void 0;
   const milestone = typeof meta.milestone === "string" ? meta.milestone : void 0;
   const kindTitle = kind === "topic" ? "Topic" : kind === "change" ? "Change" : "Spike";
-  const stageLabel = group === "pending_merge" ? "待合入" : kind === "change" ? formatStageZh(stage) : "进行中";
+  const baseStageLabel = formatStageZh(stage);
+  const stageLabel = group === "pending_merge" ? "待合入" : kind === "change" ? substage === "agent" ? `${baseStageLabel} · Agent 主理中` : baseStageLabel : "进行中";
   const pillLabel = group === "pending_merge" ? `${kindTitle} · ${id}（待合入）` : kind === "change" ? `${kindTitle} · ${id}（${stageLabel}）` : `${kindTitle} · ${id}`;
   const metaParts = [];
   if (branch) metaParts.push(`分支：${branch}`);
@@ -702,6 +704,7 @@ function buildItem(workspacePath, kind, group, relDir, meta, prState) {
     title,
     status,
     stage,
+    ...substage ? { substage } : {},
     stageLabel,
     branch,
     pr,

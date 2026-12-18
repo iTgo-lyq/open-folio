@@ -3,6 +3,7 @@ import type {
   ChangeStage,
   ChangeState,
   ChangeStatus,
+  ChangeSubstage,
   SpikeState,
   SpikeStatus,
   TopicState,
@@ -33,6 +34,7 @@ const ARCHIVE_DIR_RE = /^(\d{4}-\d{2}-\d{2})-([a-z0-9]+(?:-[a-z0-9]+)*)$/;
 const VALID_URGENCY = new Set<Urgency>(["urgent", "high", "normal", "low"]);
 const VALID_TOPIC_STATUS = new Set<TopicStatus>(["active", "archived", "cancelled"]);
 const VALID_CHANGE_STAGE = new Set<ChangeStage>(["discuss", "execute", "accept", "archive"]);
+const VALID_CHANGE_SUBSTAGE = new Set<ChangeSubstage>(["agent"]);
 const VALID_CHANGE_STATUS = new Set<ChangeStatus>(["active", "archived", "merged", "cancelled"]);
 const VALID_SPIKE_STATUS = new Set<SpikeStatus>(["active", "settled", "dropped"]);
 
@@ -201,6 +203,7 @@ const CHANGE_KEYS = new Set([
   "dependsOn",
   "branch",
   "stage",
+  "substage",
   "status",
   "pr",
   "previousPrs",
@@ -239,6 +242,13 @@ export function validateChange(value: unknown): string[] {
   }
   if (typeof value.stage !== "string" || !VALID_CHANGE_STAGE.has(value.stage as ChangeStage)) {
     errors.push('stage 必须为 "discuss" | "execute" | "accept" | "archive"');
+  }
+  if (value.substage !== undefined) {
+    if (typeof value.substage !== "string" || !VALID_CHANGE_SUBSTAGE.has(value.substage as ChangeSubstage)) {
+      errors.push('substage 必须为 "agent"');
+    } else if (value.status !== "active") {
+      errors.push('仅 status 为 "active" 时允许设置 substage');
+    }
   }
   if (typeof value.status !== "string" || !VALID_CHANGE_STATUS.has(value.status as ChangeStatus)) {
     errors.push('status 必须为 "active" | "archived" | "merged" | "cancelled"');

@@ -16,6 +16,7 @@ Trails 统一追踪在[OpenFolio 工作台](../spec.md)中将独立文档仓内�
 - **关联视图与 4 阶段看板**：
   - `进行中` 默认使用**关联视图**：Topic 分组卡片（里程碑、可选分支/批次 PR、进度计数，内嵌 Change 父子树与关联 Spike，支持展开该 Topic 下已结束 Change）+ 独立 Change 父子树（行内紧邻关联 Spike 胶囊）+ 独立 Spike 区。同 ID 活跃与待合入 Change 并存时按完整 `key` 隔离父子与 Spike 挂载。
   - 桌面端可切至 **4 阶段看板**（`discuss 讨论` / `execute 执行` / `accept 验收` / `archive 待合入` 四列），顶栏附活跃 Topic 快捷聚焦条与未挂载到当前活跃 Change 的 Spike 快捷入口。
+  - **轻量 `Agent 主理中` 徽标**：当活跃 Change 设置 `substage: "agent"` 时，在关联视图行、4 阶段看板卡片及 Trail 详情头/阶段进度条统一呈现 `Agent 主理中` 强调徽标（不扩展看板列数、不新增筛选控件）。
 - **URL 轻量筛选**：一键「与我相关」、对象类型、Topic（按 ID 去重）、状态、标签、紧急程度与排序均保存于 URL 查询参数；所有 Trail 链接携带真实查询地址并放行修饰键/中键新标签打开。
 
 ## 统一 Trail 详情、第一层材料、HTML 渲染与 PR 扩展

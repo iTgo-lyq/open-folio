@@ -30,6 +30,7 @@ import {
   writeJsonClean,
   type ChangeStage,
   type ChangeState,
+  type ChangeSubstage,
   type DocScope,
   type ExtraFileRewrite,
   type LoadedStore,
@@ -190,6 +191,7 @@ async function unarchiveChange(
   runtime: CliRuntime,
   id: string,
   toStage: ChangeStage,
+  nextSubstage: ChangeSubstage | undefined,
 ): Promise<CommandOutput> {
   const archivedPending = store.archivedChanges.filter((c) => c.id === id && c.state.status === "archived");
   if (archivedPending.length === 0) {
@@ -297,6 +299,7 @@ async function unarchiveChange(
   const restored: ChangeState = pruneEmptyKeys({
     ...rec.state,
     stage: toStage,
+    substage: nextSubstage,
     status: "active",
   });
 
@@ -316,8 +319,9 @@ async function unarchiveChange(
   });
 
   const trailDir = `${DOCS_REL_DIR}/${toRelDir}`;
+  const substageSuffix = restored.substage === "agent" ? "（Agent 主理中）" : "";
   const lines = [
-    `已解归档并回流 Change \`${id}\`：\`archive\` -> \`${toStage}\``,
+    `已解归档并回流 Change \`${id}\`：\`archive\` -> \`${toStage}\`${substageSuffix}`,
     `- PR：${prState.state === "OPEN" ? `已转回草稿（${prUrl}）` : `${prUrl}（当前 ${prState.state}）`}`,
     `- Trail 目录：\`${trailDir}\``,
   ];
@@ -330,6 +334,8 @@ async function unarchiveChange(
       change: restored,
       from: "archive",
       to: toStage,
+      substage: restored.substage ?? null,
+      fromSubstage: null,
       unarchived: true,
       pr: prUrl,
       trailDir,
@@ -342,15 +348,40 @@ export async function changeStage(argv: string[], runtime: CliRuntime): Promise<
   const parsed = parseFlags(argv, {
     id: { type: "string" },
     to: { type: "string" },
+    substage: { type: "string" },
   });
   assertNoExtraPositionals(parsed, 0);
 
-  const toStage = requireStringFlag(parsed, "to", "discuss|execute|accept") as ChangeStage;
-  if (toStage !== "discuss" && toStage !== "execute" && toStage !== "accept") {
+  const toRaw = getStringFlag(parsed, "to")?.trim();
+  const substageRaw = getStringFlag(parsed, "substage")?.trim();
+
+  if (!toRaw && !substageRaw) {
     throw new SpecTrailError({
       code: "INVALID_ARGS",
-      message: `--to 必须为 discuss | execute | accept，收到 "${toStage}"。`,
+      message: "请至少传入 `--to <discuss|execute|accept>` 或 `--substage <agent|none>`。",
     });
+  }
+
+  let toStage: ChangeStage | undefined;
+  if (toRaw !== undefined) {
+    if (toRaw !== "discuss" && toRaw !== "execute" && toRaw !== "accept") {
+      throw new SpecTrailError({
+        code: "INVALID_ARGS",
+        message: `--to 必须为 discuss | execute | accept，收到 "${toRaw}"。`,
+      });
+    }
+    toStage = toRaw;
+  }
+
+  let substageOption: ChangeSubstage | "none" | undefined;
+  if (substageRaw !== undefined) {
+    if (substageRaw !== "agent" && substageRaw !== "none") {
+      throw new SpecTrailError({
+        code: "INVALID_ARGS",
+        message: `--substage 必须为 agent | none，收到 "${substageRaw}"。`,
+      });
+    }
+    substageOption = substageRaw;
   }
 
   const explicitId = getStringFlag(parsed, "id");
@@ -363,25 +394,60 @@ export async function changeStage(argv: string[], runtime: CliRuntime): Promise<
     const activeRec = findActiveChange(store, id);
 
     if (!activeRec) {
-      return unarchiveChange(ctx, store, runtime, id, toStage);
+      if (!toStage) {
+        const archivedMatches = findArchivedChanges(store, id);
+        if (archivedMatches.length === 0) {
+          throw new SpecTrailError({ code: "NOT_FOUND", message: `未找到 Change \`${id}\`。` });
+        }
+        throw new SpecTrailError({
+          code: "GATE_FAILED",
+          message: `归档 Change \`${id}\` 不能单独设置 \`--substage\`，请通过 \`--to execute|discuss\` 解归档回流。`,
+        });
+      }
+      const restoredSubstage: ChangeSubstage | undefined = substageOption === "agent" ? "agent" : undefined;
+      return unarchiveChange(ctx, store, runtime, id, toStage, restoredSubstage);
     }
 
     const fromStage = activeRec.state.stage;
-    if (fromStage === toStage) {
+    const fromSubstage = activeRec.state.substage;
+    const nextStage: ChangeStage = toStage ?? fromStage;
+    const stageChanged = nextStage !== fromStage;
+
+    let nextSubstage: ChangeSubstage | undefined;
+    if (substageOption === "agent") {
+      nextSubstage = "agent";
+    } else if (substageOption === "none") {
+      nextSubstage = undefined;
+    } else if (stageChanged) {
+      // Auto-clear substage when transitioning stages without explicit --substage.
+      nextSubstage = undefined;
+    } else {
+      nextSubstage = fromSubstage;
+    }
+
+    if (nextStage === fromStage && nextSubstage === fromSubstage) {
+      const subLabel = nextSubstage === "agent" ? "（Agent 主理中）" : "";
       return {
-        text: `Change \`${id}\` 已处于 \`${toStage}\` 阶段（无需变更）`,
-        json: { change: activeRec.state, from: fromStage, to: toStage, changed: false },
+        text: `Change \`${id}\` 已处于 \`${nextStage}\` 阶段${subLabel}（无需变更）`,
+        json: {
+          change: activeRec.state,
+          from: fromStage,
+          to: nextStage,
+          substage: nextSubstage ?? null,
+          fromSubstage: fromSubstage ?? null,
+          changed: false,
+        },
       };
     }
 
-    if (fromStage === "discuss" && toStage === "accept") {
+    if (fromStage === "discuss" && nextStage === "accept") {
       throw new SpecTrailError({
         code: "GATE_FAILED",
         message: "不能从 `discuss` 跳过 `execute` 直接进入 `accept`。",
       });
     }
 
-    if (fromStage === "discuss" && toStage === "execute") {
+    if (fromStage === "discuss" && nextStage === "execute") {
       // P1-5: Require an actual bound worktree (not merely a bare local branch) and non-empty non-JSON Trail trace.
       const boundWt = findWorktreeForBranch(ctx.repoRoot, activeRec.state.branch);
       if (!boundWt) {
@@ -399,21 +465,46 @@ export async function changeStage(argv: string[], runtime: CliRuntime): Promise<
       }
     }
 
-    if (toStage === "accept") {
+    if (stageChanged && nextStage === "accept") {
       assertDirectChildrenClosed(store, activeRec.state, "进入 `accept` ");
     }
 
-    const next: ChangeState = pruneEmptyKeys({ ...activeRec.state, stage: toStage });
+    const next: ChangeState = pruneEmptyKeys({
+      ...activeRec.state,
+      stage: nextStage,
+      substage: nextSubstage,
+    });
     writeJsonClean(activeRec.absJsonPath, next);
 
-    const isBackward =
-      (fromStage === "accept" && (toStage === "execute" || toStage === "discuss")) ||
-      (fromStage === "execute" && toStage === "discuss");
-    const verb = isBackward ? "已回流" : "已推进";
+    let text: string;
+    if (stageChanged) {
+      const isBackward =
+        (fromStage === "accept" && (nextStage === "execute" || nextStage === "discuss")) ||
+        (fromStage === "execute" && nextStage === "discuss");
+      const verb = isBackward ? "已回流" : "已推进";
+      const subSuffix =
+        nextSubstage === "agent"
+          ? "（Agent 主理中）"
+          : fromSubstage === "agent"
+            ? "（已自动清除 Agent 主理中）"
+            : "";
+      text = `${verb} Change \`${id}\`：\`${fromStage}\` -> \`${nextStage}\`${subSuffix}`;
+    } else if (nextSubstage === "agent") {
+      text = `已更新 Change \`${id}\`（阶段：\`${nextStage}\`）：标记为 \`Agent 主理中\``;
+    } else {
+      text = `已更新 Change \`${id}\`（阶段：\`${nextStage}\`）：已清除 \`Agent 主理中\``;
+    }
 
     return {
-      text: `${verb} Change \`${id}\`：\`${fromStage}\` -> \`${toStage}\``,
-      json: { change: next, from: fromStage, to: toStage, changed: true },
+      text,
+      json: {
+        change: next,
+        from: fromStage,
+        to: nextStage,
+        substage: nextSubstage ?? null,
+        fromSubstage: fromSubstage ?? null,
+        changed: true,
+      },
     };
   });
 }

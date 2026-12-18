@@ -90,6 +90,7 @@ export const changeStateSchema: z.ZodType<ChangeState> = z
     dependsOn: z.array(kebabId).max(200).optional(),
     branch: z.string().refine(validBranchName),
     stage: z.enum(["discuss", "execute", "accept", "archive"]),
+    substage: z.enum(["agent"]).optional(),
     status: z.enum(["active", "archived", "merged", "cancelled"]),
     pr: httpUrl.optional(),
     previousPrs: z.array(httpUrl).max(100).optional(),
@@ -97,7 +98,10 @@ export const changeStateSchema: z.ZodType<ChangeState> = z
     urgency: z.enum(["urgent", "high", "normal", "low"]).optional(),
     cancelReason: z.string().trim().min(1).max(2000).optional(),
   })
-  .strict();
+  .strict()
+  .refine((data) => !data.substage || data.status === "active", {
+    message: '仅 status 为 "active" 时允许设置 substage',
+  });
 
 export const spikeStateSchema: z.ZodType<SpikeState> = z
   .object({

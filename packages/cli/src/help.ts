@@ -6,7 +6,7 @@ export const TOP_HELP = `用法: cli <命令> [子命令] [选项]
 
 状态与 Git/PR:
   topic    create | update | register-pr | archive | cancel
-  change   create | update | handoff | stage | register-pr | archive | cancel
+  change   create | update | rename | handoff | stage | register-pr | archive | cancel
   spike    start | update | archive
   doc      publish
   media    upload | update | list | info
@@ -164,14 +164,15 @@ export const HELP_TEXT: Record<string, string> = {
 子命令:
   create               在 discuss 阶段创建 Change 并在远端建好 change/<id> 分支
   update               编辑活跃 Change 元数据与关联关系
+  rename               在业务分支无变更且未被引用时重命名 Change ID 与 change/<id> 分支
   handoff              为 change/<id> 创建/复用本地同级 worktree 并初始化文档仓
-  stage                在 discuss / execute / accept 之间推进、回流或解归档回流
+  stage                在 discuss / execute / accept 之间推进、回流、切换 substage 或解归档回流
   register-pr          登记或更新 Change 的 PR URL
   archive              校验 accept 阶段、工作区干净已推、关联 Spike 与 PR，归档发布并将 PR 转为非草稿
-  cancel               取消 Change（删除记录或归档留存）
+  cancel               取消 Change（删除记录并清理未变更空分支，或归档留存）
 
 说明:
-  在 change/<id> 工作区运行时，除 create 外各子命令的 --id 均可省略。`,
+  在 change/<id> 工作区运行时，除 create / rename 外各子命令的 --id 均可省略。`,
 
   "change create": `在 discuss 阶段新建 Change（仅写 change.json 并同步父 children，不建占位正文）：校验不与活跃项重名、本地/远端无同名 change/<id> 历史分支及「父等待子 + dependsOn」统一等待图无环，按递归目标分支建好远端分支（不切换主工作区；本地写失败自动条件回滚删除刚建远端分支）。
 
@@ -208,6 +209,18 @@ export const HELP_TEXT: Record<string, string> = {
   --json               以 JSON 格式输出
   -h, --help           显示帮助`,
 
+  "change rename": `重命名活跃 Change 的 id 与 change/<id> 分支（可选同步改标题）：仅允许在业务分支无变更（无 PR/previousPrs、无绑定 worktree、相对目标分支无独有提交）且 ID 未被其他 Change（parent/dependsOn/children）、Spike 或 prototypes.json 引用时执行；先做全量离线与文档仓预检，再 CAS 建新远端分支、原子迁移并发布文档仓（含同步活跃父项 children），最后 CAS 清理旧空分支。
+
+用法:
+  cli change rename --id <old-id> --to <new-id> [选项]
+
+选项:
+  --id <old-id>        必填：当前活跃 Change id
+  --to <new-id>        必填：新小写 kebab-case Change id
+  --title <文本>       可选：同步更新标题
+  --json               以 JSON 格式输出
+  -h, --help           显示帮助`,
+
   "change handoff": `进入开发时为 change/<id> 创建/复用本地同级 worktree（../<项目名>-worktrees/change-<id>）并初始化其 .spectrail/docs（前置要求目标及关联文档范围干净且已推送远端，不阻塞无关未提交讨论；若分支尚无独有提交则自动快进对齐最新目标分支）。
 
 用法:
@@ -218,20 +231,22 @@ export const HELP_TEXT: Record<string, string> = {
   --json               以 JSON 格式输出
   -h, --help           显示帮助`,
 
-  "change stage": `在 discuss、execute、accept 之间推进或回流阶段。
+  "change stage": `在 discuss、execute、accept 之间推进或回流阶段，或切换轻量子状态 substage（Agent 主理中）。
 
 用法:
-  cli change stage [--id <id>] --to <discuss|execute|accept> [选项]
+  cli change stage [--id <id>] [--to <discuss|execute|accept>] [--substage <agent|none>] [选项]
 
 说明:
+  - --to 与 --substage 至少传入一个；跨阶段切换且未显式传 --substage 时自动清除 substage
   - discuss -> execute：校验已通过 handoff 绑定独立 worktree、且 Trail 目录下存在至少一份非空过程资料或外部文档留痕（不强制固定文件名；不阻塞并行开发）
   - execute -> accept：父 Change 要求全部直接子 Change 为 merged 或 cancelled
   - accept -> execute/discuss：验收打回或修复时自然回流
-  - archive -> execute/discuss：按末尾 -<id> 匹配唯一 status === "archived" 记录，要求无同名活跃项且平台 PR 未合入；先将 PR 转回草稿，再移回 changes/<id>/、恢复 active 并发布文档仓
+  - archive -> execute/discuss：必须显式传 --to；按末尾 -<id> 匹配唯一 status === "archived" 记录，要求无同名活跃项且平台 PR 未合入；先将 PR 转回草稿，再移回 changes/<id>/、恢复 active 并发布文档仓
 
 选项:
   --id <id>            Change id（在 change/<id> 工作区可省略）
-  --to <阶段>          必填：discuss | execute | accept
+  --to <阶段>          目标阶段：discuss | execute | accept（传 --substage 时可省略）
+  --substage <值>      子状态：agent（标记 Agent 主理中）| none（清除子状态）
   --json               以 JSON 格式输出
   -h, --help           显示帮助`,
 
@@ -256,14 +271,14 @@ export const HELP_TEXT: Record<string, string> = {
   --json               以 JSON 格式输出
   -h, --help           显示帮助`,
 
-  "change cancel": `取消 Change（无活跃或待合入子项、无活跃关联 Spike、未被其他活跃项 dependsOn 引用；自动从父 children 摘除自身）：删除记录或按北京时间（UTC+8）日期移入 archive/changes/ 留存。
+  "change cancel": `取消 Change（无活跃或待合入子项、无活跃关联 Spike、未被其他活跃项 dependsOn 引用；自动从父 children 摘除自身）：删除记录或按北京时间（UTC+8）日期移入 archive/changes/ 留存。当 --mode delete 且活跃 Change 业务分支无任何变更（无 PR/worktree/独有提交）时，自动原子发布文档仓删除并 CAS 清理空分支。
 
 用法:
   cli change cancel [--id <id>] --mode <delete|keep> [选项]
 
 选项:
   --id <id>            Change id（在 change/<id> 工作区可省略）
-  --mode <值>          必填：delete（未合入业务仓代码且已登记 PR 含 previousPrs 均已关闭时直接删除）| keep（归档留存）
+  --mode <值>          必填：delete（未合入业务仓代码且已登记 PR 含 previousPrs 均已关闭时直接删除；分支无变更时同步清理空分支并发布）| keep（归档留存）
   --reason <文本>      --mode keep 时必填：取消原因（写入 cancelReason）
   --json               以 JSON 格式输出
   -h, --help           显示帮助`,

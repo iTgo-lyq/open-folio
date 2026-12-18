@@ -15,7 +15,7 @@ Antigravity 与 Codex 共用零 `zod`/`ajv`/MCP SDK 运行时依赖的统一插�
 ## 任务与同步
 
 - 首帧读取当前工作区 `.spectrail/docs` 的活跃 Change、Topic、Spike 及 `archive/changes` 下状态为 `archived` 的 Change。已定位项目的正常对话刷新运行探测到的目标仓库 `cli status --json`。该命令可能向远端文档仓写回已合入状态，遵循 [CLI 契约](../cli-io.zh.md)。
-- 同步后按当前快照和 CLI 清单展示。活跃 Change 和 Spike 的 ID 取自对象，Topic 直接返回 ID。待合入项不含归档目录，按 ID 和 PR 匹配归档元数据。保留真实相对目录以区分不同日期的同名记录。离线时展示本地快照和告警。
+- 同步后按当前快照和 CLI 清单展示。活跃 Change 和 Spike 的 ID 取自对象，Topic 直接返回 ID。待合入项不含归档目录，按 ID 和 PR 匹配归档元数据。保留真实相对目录以区分不同日期的同名记录。活跃 Change 设置 `substage: "agent"` 时，阶段文案统一呈现 `<阶段> · Agent 主理中`（并使用强调胶囊样式）且透传至 `@` 引用与上下文芯片。离线时展示本地快照和告警。
 - Antigravity 与 Codex 复用同一份未压缩 `ui.html`（服务端按宿主与视图注入 `data-host` 与 `data-surface`），支持手动及切回可见时刷新；按宿主能力开放向当前对话发送「确认现状 / 检查合入」和单选上下文附加，无文档预览或跳转。
 
 ## 宿主边界
