@@ -15,7 +15,7 @@ import {
   shareReadingParams,
   sharedReadUrl,
   sharedTrailFileUrl,
-  type ShareTarget,
+  type TrailShareTarget,
 } from "@/lib/share-link";
 import type { SharedTrail, SharedTrailRelations } from "@/lib/shared-trail";
 import { api, ApiError } from "./api";
@@ -35,7 +35,7 @@ const TERMINAL_UNAVAILABLE = new Set([
   "SHARE_LINK_NOT_FOUND",
 ]);
 
-function sharedSnapshot(value: SharedTrail, target: ShareTarget): Snapshot {
+function sharedSnapshot(value: SharedTrail, target: TrailShareTarget): Snapshot {
   return {
     id: value.snapshotId,
     schemaVersion: 2,
@@ -78,7 +78,7 @@ export function SharedProvider({
   target,
   children,
 }: {
-  target: ShareTarget;
+  target: TrailShareTarget;
   children: ReactNode;
 }) {
   const scopeId = target.shortId ?? shareParams(target).toString();

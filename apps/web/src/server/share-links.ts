@@ -5,14 +5,18 @@ import { join } from "node:path";
 import { z } from "zod";
 import {
   SHARE_READING_KEYS,
+  isPrototypeShareTarget,
   shareParams,
+  type PrototypeShareLocation,
+  type PrototypeShareTarget,
   type ShareLocation,
   type ShareTarget,
+  type TrailShareTarget,
 } from "../lib/share-link.ts";
 import { dataDirectory } from "./config.ts";
 import { AppError } from "./errors.ts";
 
-const targetSchema = z
+const trailTargetSchema = z
   .object({
     repository: z.string().url(),
     kind: z.enum(["topic", "change", "spike"]),
@@ -23,6 +27,27 @@ const targetSchema = z
       .optional(),
   })
   .strict();
+
+const prototypeLocationSchema = z
+  .object({
+    p: z.string().min(1).max(200).optional(),
+    vp: z.enum(["pc", "ipad", "mobile"]).optional(),
+  })
+  .strict();
+
+const prototypeTargetSchema = z
+  .object({
+    repository: z.string().url(),
+    kind: z.literal("prototypes"),
+    integrationBranch: z.string().min(1).max(256),
+    location: prototypeLocationSchema.optional(),
+  })
+  .strict();
+
+const targetSchema = z.discriminatedUnion("kind", [
+  trailTargetSchema,
+  prototypeTargetSchema,
+]);
 
 const missing = () =>
   new AppError("SHARE_LINK_NOT_FOUND", "分享链接不存在。", 404);
@@ -35,18 +60,47 @@ export class ShareLinks {
   }
 
   async prepare(
+    target: TrailShareTarget,
+    location?: ShareLocation,
+  ): Promise<TrailShareTarget & { shortId: string }>;
+  async prepare(
+    target: PrototypeShareTarget,
+    location?: PrototypeShareLocation,
+  ): Promise<PrototypeShareTarget & { shortId: string }>;
+  async prepare(
     target: ShareTarget,
-    location: ShareLocation = {},
+    location?: ShareLocation | PrototypeShareLocation,
   ): Promise<ShareTarget & { shortId: string }> {
-    const cleanLocation: Record<string, string> = {};
-    for (const key of SHARE_READING_KEYS) {
-      const value = location[key];
-      if (value) cleanLocation[key] = value;
+    let candidate: unknown;
+    if (isPrototypeShareTarget(target)) {
+      const loc = (location ?? {}) as PrototypeShareLocation;
+      const cleanLocation: PrototypeShareLocation = {};
+      if (loc.p) cleanLocation.p = loc.p;
+      if (loc.vp) cleanLocation.vp = loc.vp;
+      candidate = {
+        repository: target.repository,
+        kind: "prototypes",
+        integrationBranch: target.integrationBranch,
+        ...(Object.keys(cleanLocation).length
+          ? { location: cleanLocation }
+          : {}),
+      };
+    } else {
+      const loc = (location ?? {}) as ShareLocation;
+      const cleanLocation: Record<string, string> = {};
+      for (const key of SHARE_READING_KEYS) {
+        const value = loc[key];
+        if (value) cleanLocation[key] = value;
+      }
+      candidate = {
+        ...Object.fromEntries(shareParams(target)),
+        ...(Object.keys(cleanLocation).length
+          ? { location: cleanLocation }
+          : {}),
+      };
     }
-    const parsed = targetSchema.safeParse({
-      ...Object.fromEntries(shareParams(target)),
-      ...(Object.keys(cleanLocation).length ? { location: cleanLocation } : {}),
-    });
+
+    const parsed = targetSchema.safeParse(candidate);
     if (!parsed.success) {
       throw new AppError("INVALID_PARAMETER", "分享阅读位置不合法。", 400);
     }

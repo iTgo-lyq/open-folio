@@ -121,6 +121,19 @@ export type ResolvedLink =
   | { kind: "external"; url: string }
   | { kind: "invalid" };
 
+export function resolveExternalHttpsImageUrl(raw: string): string | undefined {
+  if (!raw || /[\u0000-\u001f]/.test(raw)) return undefined;
+  try {
+    const url = new URL(raw);
+    if (url.protocol !== "https:" || url.username || url.password) {
+      return undefined;
+    }
+    return url.href;
+  } catch {
+    return undefined;
+  }
+}
+
 export function resolveDocumentLink(
   from: string,
   href: string,

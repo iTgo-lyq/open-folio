@@ -41,12 +41,13 @@ import {
   type PrototypeViewportKey,
 } from "@/lib/model";
 import type { Theme } from "@/lib/theme";
-import { usePersonal } from "./personal-context";
+import { useOptionalPersonal } from "./personal-context";
 import { useWorkspace, type Query } from "./context";
 import { DocumentImage, Empty } from "./document";
 import { FloatingOpenLink } from "./floating-open-link";
 import { OverflowTooltip } from "./overflow-tooltip";
 import { Reader } from "./reader";
+import { PrototypeShareManager } from "./share-manager";
 import { useTheme } from "./theme";
 import { ToolbarSlot } from "./toolbar-slot";
 import { useMediaQuery } from "./use-media";
@@ -127,6 +128,7 @@ function PrototypeTreeRow({
   isSelected,
   isClosed,
   q,
+  sharing,
   onSelect,
   onToggle,
 }: {
@@ -135,6 +137,7 @@ function PrototypeTreeRow({
   isSelected: boolean;
   isClosed: boolean;
   q: Query;
+  sharing: boolean;
   onSelect: (id: string) => void;
   onToggle: (id: string) => void;
 }) {
@@ -143,8 +146,8 @@ function PrototypeTreeRow({
   const hasChildren = isGroup && node.children.length > 0;
   const leafCount = isGroup ? countLeaves(node) : 0;
 
-  const hrefParams = new URLSearchParams(q);
-  hrefParams.set("m", "prototypes");
+  const hrefParams = sharing ? new URLSearchParams() : new URLSearchParams(q);
+  if (!sharing) hrefParams.set("m", "prototypes");
   hrefParams.set("p", node.id);
   hrefParams.delete("vp");
 
@@ -339,7 +342,7 @@ function PrototypeGroupView({
   theme: Theme;
   onSelect: (id: string) => void;
 }) {
-  const { trailFileUrl, refreshVersion } = useWorkspace();
+  const { trailFileUrl, refreshVersion, sharing } = useWorkspace();
   const directGroups = group.children.filter(
     (c): c is IndexedPrototypeGroupNode => c.kind === "group",
   );
@@ -433,6 +436,7 @@ function PrototypeGroupView({
                           src={resolved.url}
                           alt={leaf.title}
                           loading="lazy"
+                          referrerPolicy="no-referrer"
                           className="h-full w-full object-cover object-top"
                         />
                       )
@@ -472,7 +476,7 @@ function PrototypeGroupView({
                           {VIEWPORT_META[vp].label}
                         </span>
                       ))}
-                      {leaf.source.kind !== "url" && (
+                      {!sharing && leaf.source.kind !== "url" && leaf.source.id && (
                         <span className="ml-auto truncate font-mono text-[11px]">
                           {leaf.source.id}
                         </span>
@@ -496,11 +500,13 @@ function PrototypeLeafView({
   activeVp,
   resolved,
   refreshVersion,
+  sharing,
 }: {
   leaf: IndexedPrototypeLeafNode;
   activeVp: PrototypeViewportKey;
   resolved: { url?: string; error?: string };
   refreshVersion: number;
+  sharing: boolean;
 }) {
   const stageFrameClass =
     activeVp === "mobile"
@@ -519,12 +525,12 @@ function PrototypeLeafView({
             </Badge>
             {leaf.source.kind === "url" ? (
               <Badge variant="outline">外部链接</Badge>
-            ) : (
+            ) : !sharing && leaf.source.id ? (
               <Badge variant="outline">
                 {leaf.source.kind === "change" ? "Change" : "Spike"} ·{" "}
                 {leaf.source.id}
               </Badge>
-            )}
+            ) : null}
           </div>
           <h1 className="type-section m-0 text-foreground">{leaf.title}</h1>
           {leaf.description && (
@@ -589,12 +595,12 @@ function PrototypeLeafView({
             <Badge variant="secondary">图片原型</Badge>
             {leaf.source.kind === "url" ? (
               <Badge variant="outline">外部链接</Badge>
-            ) : (
+            ) : !sharing && leaf.source.id ? (
               <Badge variant="outline">
                 {leaf.source.kind === "change" ? "Change" : "Spike"} ·{" "}
                 {leaf.source.id}
               </Badge>
-            )}
+            ) : null}
           </div>
           <h1 className="type-section m-0 text-foreground">{leaf.title}</h1>
           {leaf.description && (
@@ -639,12 +645,13 @@ export default function Prototypes() {
     q,
     nav,
     projectId,
+    sharing,
     refresh,
     refreshVersion,
     trailFileUrl,
     openTrail,
   } = useWorkspace();
-  const personal = usePersonal();
+  const personal = useOptionalPersonal();
   const [theme] = useTheme();
   const compactToolbar = useMediaQuery("(max-width: 900px)");
   const [closed, setClosed] = useState<string[]>([]);
@@ -662,7 +669,9 @@ export default function Prototypes() {
     }
   }, [selected?.id, q.p, nav]);
 
-  const storageKey = `openfolio.v2.proto-tree.${personal.connection?.id ?? ""}.${projectId}.${data?.integrationBranch ?? ""}`;
+  const storageKey = sharing
+    ? `openfolio.v2.shared-proto-tree.${projectId}`
+    : `openfolio.v2.proto-tree.${personal?.connection?.id ?? ""}.${projectId}.${data?.integrationBranch ?? ""}`;
 
   useEffect(() => {
     try {
@@ -722,22 +731,30 @@ export default function Prototypes() {
       <div className="min-h-0 flex-1 overflow-auto pt-[var(--bar-h)]">
         <Empty title="当前仓库未配置原型目录">
           <p>
-            在文档仓根目录添加 <code>prototypes.json</code> 并发布后，此处将自动展示原型工作台。
+            {sharing
+              ? "当前仓库暂未配置可分享的原型目录。"
+              : (
+                  <>
+                    在文档仓根目录添加 <code>prototypes.json</code> 并发布后，此处将自动展示原型工作台。
+                  </>
+                )}
           </p>
-          <div className="flex items-center gap-2">
-            <Button
-              variant="outline"
-              onClick={() => nav({ m: "specs", p: null, vp: null })}
-            >
-              前往 Specs
-            </Button>
-            <Button
-              variant="outline"
-              onClick={() => nav({ m: "trails", p: null, vp: null })}
-            >
-              前往 Trails
-            </Button>
-          </div>
+          {!sharing && (
+            <div className="flex items-center gap-2">
+              <Button
+                variant="outline"
+                onClick={() => nav({ m: "specs", p: null, vp: null })}
+              >
+                前往 Specs
+              </Button>
+              <Button
+                variant="outline"
+                onClick={() => nav({ m: "trails", p: null, vp: null })}
+              >
+                前往 Trails
+              </Button>
+            </div>
+          )}
         </Empty>
       </div>
     );
@@ -758,6 +775,7 @@ export default function Prototypes() {
             isSelected={isSelected}
             isClosed={isClosed}
             q={q}
+            sharing={Boolean(sharing)}
             onSelect={(id) => nav({ p: id, vp: null })}
             onToggle={toggle}
           />
@@ -798,9 +816,9 @@ export default function Prototypes() {
 
   return (
     <>
-      {selectedLeaf && (
+      {selected && (selectedLeaf || !sharing) && (
         <ToolbarSlot side="right">
-          {leafViewports.length > 0 && (
+          {selectedLeaf && leafViewports.length > 0 && (
             <ToggleGroup
               variant="segmented"
               size="sm"
@@ -837,7 +855,8 @@ export default function Prototypes() {
               })}
             </ToggleGroup>
           )}
-          {selectedLeaf.trailKey &&
+          {!sharing &&
+            selectedLeaf?.trailKey &&
             (compactToolbar ? (
               <Tooltip>
                 <TooltipTrigger
@@ -864,6 +883,13 @@ export default function Prototypes() {
                 <span>查看来源 Trail</span>
               </Button>
             ))}
+          {!sharing && (
+            <PrototypeShareManager
+              nodeId={selected.id}
+              viewport={selectedLeaf ? activeVp : undefined}
+              compact={compactToolbar}
+            />
+          )}
         </ToolbarSlot>
       )}
       <Reader
@@ -936,6 +962,7 @@ export default function Prototypes() {
             activeVp={activeVp}
             resolved={resolvedLeaf!}
             refreshVersion={refreshVersion}
+            sharing={Boolean(sharing)}
           />
         )}
       </Reader>

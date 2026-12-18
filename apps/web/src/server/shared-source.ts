@@ -1,6 +1,11 @@
 import "server-only";
 import { validBranchName } from "../lib/collaboration.ts";
-import { isEntityKind, type ShareTarget } from "../lib/share-link.ts";
+import {
+  isEntityKind,
+  isPrototypeShareTarget,
+  isPrototypeViewport,
+  type ShareTarget,
+} from "../lib/share-link.ts";
 import { AppError } from "./errors.ts";
 import { repositoryKey } from "./providers/types.ts";
 import type { ReadContext, Repositories } from "./repositories.ts";
@@ -11,12 +16,8 @@ const TRAIL_REF_RE =
 const unavailable = () =>
   new AppError("SHARE_UNAVAILABLE", "内容不存在或暂不可读。", 404);
 
-const invalid = () =>
-  new AppError(
-    "INVALID_PARAMETER",
-    "请提供有效的仓库、Trail 类型与标识。",
-    400,
-  );
+const invalid = (message = "请提供有效的分享目标参数。") =>
+  new AppError("INVALID_PARAMETER", message, 400);
 
 const lostSource = new Set([
   "SESSION_REQUIRED",
@@ -29,22 +30,21 @@ const lostSource = new Set([
   "REPOSITORY_NOT_TRACKED",
 ]);
 
-export function validateShareTargetInput(target: ShareTarget): URL {
+export function validateShareRepository(
+  repository: string,
+  integrationBranch?: string,
+): URL {
   if (
-    !isEntityKind(target.kind) ||
-    !target.trail ||
-    target.trail.length > 200 ||
-    !TRAIL_REF_RE.test(target.trail) ||
-    (target.integrationBranch !== undefined &&
-      !validBranchName(target.integrationBranch))
+    integrationBranch !== undefined &&
+    !validBranchName(integrationBranch)
   ) {
-    throw invalid();
+    throw invalid("集成分支参数不合法。");
   }
   let url: URL;
   try {
-    url = new URL(target.repository);
+    url = new URL(repository);
   } catch {
-    throw invalid();
+    throw invalid("仓库地址格式不合法。");
   }
   if (
     url.protocol !== "https:" ||
@@ -54,9 +54,33 @@ export function validateShareTargetInput(target: ShareTarget): URL {
     url.search ||
     url.hash
   ) {
-    throw invalid();
+    throw invalid("仓库地址仅支持无凭据的标准 HTTPS 路径。");
   }
   return url;
+}
+
+export function validateShareTargetInput(target: ShareTarget): URL {
+  if (isPrototypeShareTarget(target)) {
+    if (target.location?.p !== undefined && target.location.p.length > 200) {
+      throw invalid("原型节点参数不合法。");
+    }
+    if (
+      target.location?.vp !== undefined &&
+      !isPrototypeViewport(target.location.vp)
+    ) {
+      throw invalid("原型视口参数不合法。");
+    }
+    return validateShareRepository(target.repository, target.integrationBranch);
+  }
+  if (
+    !isEntityKind(target.kind) ||
+    !target.trail ||
+    target.trail.length > 200 ||
+    !TRAIL_REF_RE.test(target.trail)
+  ) {
+    throw invalid("请提供有效的仓库、Trail 类型与标识。");
+  }
+  return validateShareRepository(target.repository, target.integrationBranch);
 }
 
 export async function readSharedTarget<T>(
