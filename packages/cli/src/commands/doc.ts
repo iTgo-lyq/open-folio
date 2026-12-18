@@ -1,11 +1,13 @@
 import {
   SpecTrailError,
+  createMediaStorageAdapter,
   getDirtyEntries,
   parseScopeList,
   publishDocScopes,
+  resolvePrimaryWorktreeRoot,
   type DocScope,
 } from "@open-folio/core";
-import { assertNoExtraPositionals, getStringFlag, parseFlags } from "../args.js";
+import { assertNoExtraPositionals, getBoolFlag, getStringFlag, parseFlags } from "../args.js";
 import { inferBranchScope, withSyncedWorkspace, type CliRuntime, type CommandOutput } from "../context.js";
 
 export async function runDoc(subcommand: string | undefined, argv: string[], runtime: CliRuntime): Promise<CommandOutput> {
@@ -19,11 +21,13 @@ export async function runDoc(subcommand: string | undefined, argv: string[], run
   const parsed = parseFlags(argv, {
     message: { type: "string", alias: "m" },
     scope: { type: "string" },
+    "allow-media": { type: "boolean" },
   });
   assertNoExtraPositionals(parsed, 0);
 
   const scopeRaw = getStringFlag(parsed, "scope");
   const message = getStringFlag(parsed, "message");
+  const allowMedia = getBoolFlag(parsed, "allow-media");
   const explicitScopes: DocScope[] = scopeRaw ? parseScopeList(scopeRaw) : [];
 
   return withSyncedWorkspace(
@@ -43,6 +47,17 @@ export async function runDoc(subcommand: string | undefined, argv: string[], run
         }
       }
 
+      const mediaGate = ctx.workflow.mediaStorage
+        ? (() => {
+            const primaryRoot = resolvePrimaryWorktreeRoot(ctx.repoRoot);
+            const adapter = createMediaStorageAdapter(ctx.workflow.mediaStorage, primaryRoot);
+            return {
+              provider: adapter.provider,
+              credentials: adapter.checkCredentials(),
+            };
+          })()
+        : undefined;
+
       const result = await publishDocScopes({
         docDir: ctx.docDir,
         docBranch: ctx.workflow.documentRepo.branch,
@@ -50,6 +65,8 @@ export async function runDoc(subcommand: string | undefined, argv: string[], run
         scopes,
         message,
         maxTrailSizeMb: ctx.workflow.maxTrailSizeMb,
+        mediaGate,
+        allowMedia,
       });
 
       if (!result.committed && !result.pushed) {

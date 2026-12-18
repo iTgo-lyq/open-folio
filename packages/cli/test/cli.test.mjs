@@ -215,10 +215,10 @@ test("help hides hook/ci and version matches root package.json", () => {
     assert.equal(ver.status, 0);
     assert.equal(ver.stdout.trim(), rootPkg.version);
 
-    // Verify ALL 34 `--help` blocks in docs/project/specs/spec-trail/cli-help.zh.md match bundled cli.mjs byte-for-byte!
+    // Verify ALL 39 `--help` blocks in docs/project/specs/spec-trail/cli-help.zh.md match bundled cli.mjs byte-for-byte!
     const helpDoc = readFileSync(join(ROOT, "docs/project/specs/spec-trail/cli-help.zh.md"), "utf8");
     const blocks = [...helpDoc.matchAll(/```text\n\$ cli ([^\n]+)\n\n([\s\S]*?)\n```/g)];
-    assert.equal(blocks.length, 34);
+    assert.equal(blocks.length, 39);
     for (const [, cmd, expected] of blocks) {
       const res = f.cli(cmd.split(/\s+/));
       assert.equal(res.status, 0, `cli ${cmd} failed`);

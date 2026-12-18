@@ -39,13 +39,18 @@ async function git(
 }
 
 describe("SpecTrail v2 workflow schema", () => {
-  it("accepts valid schemaVersion 2 workflow and normalizes specsPath", () => {
+  it("accepts valid schemaVersion 2 workflow with optional mediaStorage and normalizes specsPath", () => {
     const parsed = parseWorkflowV2({
       schemaVersion: 2,
       integrationBranch: "develop",
       releaseBranch: "master",
       openfolioUrl: "https://folio.example.com",
       specsPath: "/docs/project/specs/",
+      mediaStorage: {
+        provider: "r2",
+        bucket: "open-folio-prototypes",
+        publicBaseUrl: "https://pub-example.r2.dev",
+      },
       documentRepo: {
         repository: "https://github.com/org/app-docs.git",
         branch: "main",
@@ -53,6 +58,44 @@ describe("SpecTrail v2 workflow schema", () => {
     });
     assert.ok(parsed);
     assert.equal(parsed.specsPath, "docs/project/specs");
+    assert.equal(parsed.mediaStorage?.provider, "r2");
+
+    // Downstream custom provider fields pass through as long as provider is non-empty
+    const custom = parseWorkflowV2({
+      schemaVersion: 2,
+      integrationBranch: "develop",
+      releaseBranch: "master",
+      openfolioUrl: "https://folio.example.com",
+      specsPath: "docs/specs",
+      mediaStorage: {
+        provider: "internal-tos",
+        region: "cn-beijing",
+        bucket: "team-media",
+      },
+      documentRepo: {
+        repository: "https://github.com/org/app-docs.git",
+        branch: "main",
+      },
+    });
+    assert.ok(custom);
+    assert.equal(custom.mediaStorage?.provider, "internal-tos");
+
+    // Empty provider is rejected
+    assert.equal(
+      parseWorkflowV2({
+        schemaVersion: 2,
+        integrationBranch: "develop",
+        releaseBranch: "master",
+        openfolioUrl: "https://folio.example.com",
+        specsPath: "docs/specs",
+        mediaStorage: { provider: "   " },
+        documentRepo: {
+          repository: "https://github.com/org/app-docs.git",
+          branch: "main",
+        },
+      }),
+      null,
+    );
   });
 
   it("rejects v1 schemaVersion 3 and same integration/release branch", () => {

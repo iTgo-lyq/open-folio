@@ -498,6 +498,11 @@ export function findWorktreeForBranch(repoRoot: string, branch: string): string 
   return match ? match.path : null;
 }
 
+export function resolvePrimaryWorktreeRoot(repoRoot: string): string {
+  const wts = listWorktrees(repoRoot);
+  return wts[0]?.path ?? repoRoot;
+}
+
 export interface CommitInfo {
   sha: string;
   message: string;
