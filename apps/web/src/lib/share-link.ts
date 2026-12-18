@@ -1,10 +1,22 @@
-import type { EntityKind } from "./model.ts";
+import {
+  splitRelativeTarget,
+  type EntityKind,
+  type PrototypeViewportKey,
+} from "./model.ts";
 
 export const SHARE_READING_KEYS = ["tdoc", "anchor", "raw"] as const;
 export type ShareReadingKey = (typeof SHARE_READING_KEYS)[number];
 export type ShareLocation = Partial<Record<ShareReadingKey, string>>;
 
-export type ShareTarget = {
+export const PROTOTYPE_SHARE_READING_KEYS = ["p", "vp"] as const;
+export type PrototypeShareReadingKey =
+  (typeof PROTOTYPE_SHARE_READING_KEYS)[number];
+export type PrototypeShareLocation = {
+  p?: string;
+  vp?: PrototypeViewportKey;
+};
+
+export type TrailShareTarget = {
   repository: string;
   kind: EntityKind;
   trail: string;
@@ -13,8 +25,32 @@ export type ShareTarget = {
   location?: ShareLocation;
 };
 
-export function isEntityKind(value: string | null | undefined): value is EntityKind {
+export type PrototypeShareTarget = {
+  repository: string;
+  kind: "prototypes";
+  integrationBranch?: string;
+  shortId?: string;
+  location?: PrototypeShareLocation;
+};
+
+export type ShareTarget = TrailShareTarget | PrototypeShareTarget;
+
+export function isEntityKind(
+  value: string | null | undefined,
+): value is EntityKind {
   return value === "topic" || value === "change" || value === "spike";
+}
+
+export function isPrototypeViewport(
+  value: string | null | undefined,
+): value is PrototypeViewportKey {
+  return value === "pc" || value === "ipad" || value === "mobile";
+}
+
+export function isPrototypeShareTarget(
+  target: ShareTarget,
+): target is PrototypeShareTarget {
+  return target.kind === "prototypes";
 }
 
 export function shareLocation(
@@ -26,6 +62,17 @@ export function shareLocation(
       query instanceof URLSearchParams ? query.get(key) : query[key];
     if (value) result[key] = value;
   }
+  return result;
+}
+
+export function prototypeShareLocation(
+  query: URLSearchParams | Record<string, string | undefined>,
+): PrototypeShareLocation {
+  const result: PrototypeShareLocation = {};
+  const p = query instanceof URLSearchParams ? query.get("p") : query.p;
+  const vp = query instanceof URLSearchParams ? query.get("vp") : query.vp;
+  if (p) result.p = p;
+  if (isPrototypeViewport(vp)) result.vp = vp;
   return result;
 }
 
@@ -44,17 +91,38 @@ export function shareReadingParams(
   return params;
 }
 
-export function sharedTextDocument(location: ShareLocation = {}): string | undefined {
+export function prototypeReadingParams(
+  query: URLSearchParams,
+  saved: PrototypeShareLocation = {},
+): URLSearchParams {
+  const explicit = prototypeShareLocation(query);
+  const changedNode = Boolean(explicit.p);
+  const merged: PrototypeShareLocation = changedNode
+    ? explicit
+    : { ...saved, ...explicit };
+  const params = new URLSearchParams();
+  if (merged.p) params.set("p", merged.p);
+  if (merged.vp) params.set("vp", merged.vp);
+  return params;
+}
+
+export function sharedTextDocument(
+  location: ShareLocation = {},
+): string | undefined {
   const tdoc = location.tdoc;
   if (!tdoc || tdoc.startsWith("__")) return undefined;
   const lower = tdoc.toLowerCase();
-  if (lower.endsWith(".md") || lower.endsWith(".markdown") || lower.endsWith(".json")) {
+  if (
+    lower.endsWith(".md") ||
+    lower.endsWith(".markdown") ||
+    lower.endsWith(".json")
+  ) {
     return tdoc;
   }
   return undefined;
 }
 
-export function shareParams(target: ShareTarget): URLSearchParams {
+export function shareParams(target: TrailShareTarget): URLSearchParams {
   const params = new URLSearchParams({
     repository: target.repository,
     kind: target.kind,
@@ -68,11 +136,14 @@ export function shareParams(target: ShareTarget): URLSearchParams {
 
 export function sharePath(target: ShareTarget): string {
   if (target.shortId) return `/s/${encodeURIComponent(target.shortId)}`;
+  if (isPrototypeShareTarget(target)) {
+    throw new Error("原型分享仅支持持久短链接。");
+  }
   return `/share?${shareParams(target)}`;
 }
 
 export function agentSharePath(
-  target: ShareTarget,
+  target: TrailShareTarget,
   options: { document?: string; snapshot?: string } = {},
 ): string {
   const params = target.shortId ? new URLSearchParams() : shareParams(target);
@@ -84,7 +155,7 @@ export function agentSharePath(
   return `${base}${params.size ? `?${params}` : ""}`;
 }
 
-export function sharedReadUrl(target: ShareTarget, path: string): string {
+export function sharedReadUrl(target: TrailShareTarget, path: string): string {
   const [name, query] = path.split("?");
   const params = new URLSearchParams(query ?? "");
   for (const [key, value] of shareParams(target)) {
@@ -105,8 +176,20 @@ function encodeBase64UrlUtf8(text: string): string {
     .replace(/=+$/g, "");
 }
 
+function splitAndEncodeFilePath(relFilePath: string): {
+  encodedFile: string;
+  suffix: string;
+} {
+  const { filePath, suffix } = splitRelativeTarget(relFilePath);
+  const encodedFile = filePath
+    .split("/")
+    .map((seg) => encodeURIComponent(seg))
+    .join("/");
+  return { encodedFile, suffix };
+}
+
 export function sharedTrailFileUrl(
-  target: ShareTarget,
+  target: TrailShareTarget,
   snapshotId: string,
   relFilePath: string,
 ): string {
@@ -117,17 +200,25 @@ export function sharedTrailFileUrl(
   };
   if (target.integrationBranch) payload.b = target.integrationBranch;
   const token = encodeBase64UrlUtf8(JSON.stringify(payload));
-  const qIdx = relFilePath.indexOf("?");
-  const hIdx = relFilePath.indexOf("#");
-  let cut = -1;
-  if (qIdx >= 0 && hIdx >= 0) cut = Math.min(qIdx, hIdx);
-  else if (qIdx >= 0) cut = qIdx;
-  else if (hIdx >= 0) cut = hIdx;
-  const filePath = cut < 0 ? relFilePath : relFilePath.slice(0, cut);
-  const suffix = cut < 0 ? "" : relFilePath.slice(cut);
-  const encodedFile = filePath
-    .split("/")
-    .map((seg) => encodeURIComponent(seg))
-    .join("/");
+  const { encodedFile, suffix } = splitAndEncodeFilePath(relFilePath);
   return `/api/shared-trails/trail-files/${token}/${encodeURIComponent(snapshotId)}/${encodedFile}${suffix}`;
+}
+
+export function sharedPrototypeIndexUrl(
+  shortId: string,
+  options: { refresh?: boolean } = {},
+): string {
+  const params = new URLSearchParams({ shortId });
+  if (options.refresh) params.set("refresh", "1");
+  return `/api/shared-prototypes/index?${params}`;
+}
+
+export function sharedPrototypeFileUrl(
+  shortId: string,
+  snapshotId: string,
+  leafId: string,
+  relFilePath: string,
+): string {
+  const { encodedFile, suffix } = splitAndEncodeFilePath(relFilePath);
+  return `/api/shared-prototypes/trail-files/${encodeURIComponent(shortId)}/${encodeURIComponent(snapshotId)}/${encodeURIComponent(leafId)}/${encodedFile}${suffix}`;
 }
