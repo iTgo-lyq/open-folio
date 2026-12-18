@@ -1,6 +1,6 @@
 "use client";
 import { useEffect, useRef } from "react";
-import { ExternalLink, FileText } from "lucide-react";
+import { FileText } from "lucide-react";
 import { Button } from "@open-folio/ui/components/ui/button";
 import {
   Sheet,
@@ -13,8 +13,10 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from "@open-folio/ui/components/ui/tooltip";
+import { cn } from "@open-folio/ui/lib/utils";
 import { parseTrailDocPath, type DocumentRef } from "@/lib/model";
 import { DocumentImage, Empty, Markdown, Source } from "./document";
+import { FloatingOpenLink } from "./floating-open-link";
 import { useWorkspace, useDocument } from "./context";
 
 export function ReadingDocument({
@@ -134,7 +136,8 @@ export function ReadingDocument({
 }
 
 export function DocumentSheet() {
-  const { q, nav, data, readUrl, trailFileUrl } = useWorkspace();
+  const { q, nav, data, readUrl, trailFileUrl, refreshVersion } =
+    useWorkspace();
   const doc = data?.documents.find((d) => d.id === q.doc);
   const isTextDoc = doc?.kind === "markdown" || doc?.kind === "json";
   const { value, error, loading } = useDocument(isTextDoc ? q.doc : undefined);
@@ -144,6 +147,9 @@ export function DocumentSheet() {
     parsedTrail && data
       ? trailFileUrl(parsedTrail.relDir, parsedTrail.relPath)
       : "";
+  const isReadableHtml = Boolean(
+    doc?.kind === "html" && doc.readable && staticUrl,
+  );
   const focus = useRef<HTMLElement | null>(null);
   const bodyRef = useRef<HTMLDivElement>(null);
 
@@ -167,7 +173,7 @@ export function DocumentSheet() {
     >
       <SheetContent
         aria-describedby={undefined}
-        className="w-[min(960px,calc(100vw-48px))] max-[760px]:top-6 max-[760px]:max-h-none max-[760px]:w-screen"
+        className="w-[min(1120px,calc(100vw-48px))] overflow-hidden max-md:top-6 max-md:max-h-none max-md:w-screen"
         initialFocus={() => {
           focus.current = window.document.activeElement as HTMLElement;
           return true;
@@ -179,7 +185,12 @@ export function DocumentSheet() {
         </SheetHeader>
         <div
           ref={bodyRef}
-          className="min-h-0 flex-1 overflow-auto px-7 pt-2 pb-7 max-[760px]:px-4 max-[760px]:pt-1.5 max-[760px]:pb-6"
+          className={cn(
+            "min-h-0 flex-1",
+            isReadableHtml
+              ? "relative flex flex-col overflow-hidden border-t-[0.5px] border-border p-0"
+              : "overflow-auto px-7 pt-2 pb-7 max-[760px]:px-4 max-[760px]:pt-1.5 max-[760px]:pb-6",
+          )}
         >
           {doc?.kind === "image" ? (
             <>
@@ -202,35 +213,16 @@ export function DocumentSheet() {
                 </p>
               </Empty>
             ) : (
-              <div className="flex flex-col gap-3">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="min-w-0 flex-1">
-                    <Source document={doc} />
-                  </div>
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    className="shrink-0"
-                    nativeButton={false}
-                    render={
-                      <a
-                        href={staticUrl}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                      />
-                    }
-                  >
-                    在新标签页打开
-                    <ExternalLink data-icon="inline-end" aria-hidden="true" />
-                  </Button>
-                </div>
+              <>
                 <iframe
+                  key={`${doc.id}:${staticUrl}:${refreshVersion}`}
                   src={staticUrl}
                   title={doc.title}
                   referrerPolicy="no-referrer"
-                  className="h-[calc(100dvh-180px)] min-h-[460px] w-full rounded-xl border border-border bg-background"
+                  className="block h-full w-full flex-1 border-0 bg-background"
                 />
-              </div>
+                <FloatingOpenLink href={staticUrl} avoidMobileNav={false} />
+              </>
             )
           ) : doc?.kind === "unsupported" ? (
             <Empty title="此文件格式暂不支持在线预览">

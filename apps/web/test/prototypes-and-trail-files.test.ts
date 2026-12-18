@@ -127,14 +127,25 @@ describe("Prototypes indexing, Trail first-level materials, and bare-Git trail-f
                   title: "交互原型",
                   type: "html",
                   source: { kind: "change", id: "demo" },
-                  viewports: { pc: "proto/index.html", mobile: "proto/index.html" },
+                  viewports: {
+                    pc: {
+                      light: "proto/index.html?theme=light",
+                      dark: "proto/index.html?theme=dark",
+                    },
+                    mobile: "proto/index.html#mobile",
+                  },
                 },
                 {
                   id: "demo-missing",
                   title: "缺失文件",
                   type: "image",
                   source: { kind: "change", id: "demo" },
-                  viewports: { pc: "assets/nope.png" },
+                  viewports: {
+                    pc: {
+                      light: "assets/shot.png",
+                      dark: "assets/nope.png",
+                    },
+                  },
                 },
               ],
             },
@@ -290,7 +301,10 @@ describe("Prototypes indexing, Trail first-level materials, and bare-Git trail-f
       assert.equal(htmlLeaf.viewportErrors, undefined);
       const missingLeaf = group.children[1];
       assert.equal(missingLeaf.kind, "leaf");
-      assert.ok(missingLeaf.viewportErrors?.pc);
+      assert.equal(typeof missingLeaf.viewportErrors?.pc, "object");
+      const themedErr = missingLeaf.viewportErrors?.pc as { light?: string; dark?: string };
+      assert.equal(themedErr.light, undefined);
+      assert.ok(themedErr.dark);
       assert.equal(snapshot.prototypes.trailPrototypes[demo.key]?.length, 2);
 
       // 3. SnapshotStore.document() rejects html with 400 DOCUMENT_UNREADABLE (not 410 BLOB_MISSING)

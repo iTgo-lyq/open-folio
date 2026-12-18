@@ -210,7 +210,10 @@
               "type": "html",
               "source": { "kind": "change", "id": "token-rotate" },
               "viewports": {
-                "pc": "proto/index.html",
+                "pc": {
+                  "light": "proto/index.html?theme=light",
+                  "dark": "proto/index.html?theme=dark"
+                },
                 "ipad": "proto/index.html",
                 "mobile": "proto/index.html"
               }
@@ -221,7 +224,10 @@
               "type": "image",
               "source": { "kind": "spike", "id": "2026-12-15-ui-mock" },
               "viewports": {
-                "pc": "assets/login-error-pc.png",
+                "pc": {
+                  "light": "assets/login-error-pc-light.png",
+                  "dark": "assets/login-error-pc-dark.png"
+                },
                 "mobile": "assets/login-error-mobile.png"
               }
             }

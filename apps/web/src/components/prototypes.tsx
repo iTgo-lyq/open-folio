@@ -5,11 +5,11 @@ import {
   ChevronRight,
   ExternalLink,
   Folder,
+  GitPullRequest,
   Globe,
   Image as ImageIcon,
   Layers,
   Monitor,
-  RefreshCw,
   Smartphone,
   Tablet,
   TriangleAlert,
@@ -26,18 +26,29 @@ import {
   ToggleGroup,
   ToggleGroupItem,
 } from "@open-folio/ui/components/ui/toggle-group";
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipTrigger,
+} from "@open-folio/ui/components/ui/tooltip";
 import { cn } from "@open-folio/ui/lib/utils";
-import type {
-  IndexedPrototypeGroupNode,
-  IndexedPrototypeLeafNode,
-  IndexedPrototypeNode,
-  PrototypeViewportKey,
+import {
+  resolvePrototypeTarget,
+  resolvePrototypeViewportError,
+  type IndexedPrototypeGroupNode,
+  type IndexedPrototypeLeafNode,
+  type IndexedPrototypeNode,
+  type PrototypeViewportKey,
 } from "@/lib/model";
+import type { Theme } from "@/lib/theme";
 import { usePersonal } from "./personal-context";
 import { useWorkspace, type Query } from "./context";
 import { DocumentImage, Empty } from "./document";
+import { FloatingOpenLink } from "./floating-open-link";
 import { OverflowTooltip } from "./overflow-tooltip";
 import { Reader } from "./reader";
+import { useTheme } from "./theme";
+import { ToolbarSlot } from "./toolbar-slot";
 
 const EMPTY_NODES: readonly IndexedPrototypeNode[] = [];
 
@@ -231,14 +242,18 @@ function ScaledIframeThumbnail({
   src,
   title,
   viewport,
+  refreshVersion,
 }: {
   src: string;
   title: string;
   viewport: PrototypeViewportKey;
+  refreshVersion: number;
 }) {
   const containerRef = useRef<HTMLDivElement>(null);
   const [width, setWidth] = useState(320);
-  const [loaded, setLoaded] = useState(false);
+  const iframeKey = `${src}:${refreshVersion}`;
+  const [loadedKey, setLoadedKey] = useState<string | null>(null);
+  const loaded = loadedKey === iframeKey;
 
   useEffect(() => {
     const el = containerRef.current;
@@ -271,13 +286,14 @@ function ScaledIframeThumbnail({
         <Skeleton className="absolute inset-0 rounded-none" aria-hidden="true" />
       )}
       <iframe
+        key={iframeKey}
         src={src}
         title={title}
         loading="lazy"
         tabIndex={-1}
         aria-hidden="true"
         referrerPolicy="no-referrer"
-        onLoad={() => setLoaded(true)}
+        onLoad={() => setLoadedKey(iframeKey)}
         style={{
           width: `${logicalWidth}px`,
           height: `${logicalHeight}px`,
@@ -296,16 +312,18 @@ function ScaledIframeThumbnail({
 function resolveViewportUrl(
   leaf: IndexedPrototypeLeafNode,
   vp: PrototypeViewportKey,
+  theme: Theme,
   trailFileUrl: (trailRelDir: string, relFilePath: string) => string,
 ): { url?: string; error?: string } {
-  const raw = leaf.viewports[vp];
+  const raw = resolvePrototypeTarget(leaf.viewports[vp], theme);
   if (!raw) return { error: `未配置 ${VIEWPORT_META[vp].label} 视口。` };
   if (leaf.source.kind === "url") {
     const safe = safeExternalUrl(raw);
     return safe ? { url: safe } : { error: "外部原型链接格式不合法。" };
   }
   if (leaf.sourceError) return { error: leaf.sourceError };
-  if (leaf.viewportErrors?.[vp]) return { error: leaf.viewportErrors[vp] };
+  const vpError = resolvePrototypeViewportError(leaf.viewportErrors?.[vp], theme);
+  if (vpError) return { error: vpError };
   if (!leaf.trailRelDir) return { error: "未找到对应的来源 Trail。" };
   const url = trailFileUrl(leaf.trailRelDir, raw);
   return url ? { url } : { error: "正在等待仓库快照上下文。" };
@@ -313,12 +331,14 @@ function resolveViewportUrl(
 
 function PrototypeGroupView({
   group,
+  theme,
   onSelect,
 }: {
   group: IndexedPrototypeGroupNode;
+  theme: Theme;
   onSelect: (id: string) => void;
 }) {
-  const { trailFileUrl } = useWorkspace();
+  const { trailFileUrl, refreshVersion } = useWorkspace();
   const directGroups = group.children.filter(
     (c): c is IndexedPrototypeGroupNode => c.kind === "group",
   );
@@ -387,7 +407,12 @@ function PrototypeGroupView({
             {directLeaves.map((leaf) => {
               const vps = configuredViewportsOf(leaf);
               const previewVp = vps[0] ?? "pc";
-              const resolved = resolveViewportUrl(leaf, previewVp, trailFileUrl);
+              const resolved = resolveViewportUrl(
+                leaf,
+                previewVp,
+                theme,
+                trailFileUrl,
+              );
               return (
                 <article
                   key={leaf.id}
@@ -400,6 +425,7 @@ function PrototypeGroupView({
                           src={resolved.url}
                           title={leaf.title}
                           viewport={previewVp}
+                          refreshVersion={refreshVersion}
                         />
                       ) : (
                         <img
@@ -466,19 +492,15 @@ function PrototypeGroupView({
 
 function PrototypeLeafView({
   leaf,
-  viewport,
-  onViewportChange,
+  activeVp,
+  resolved,
+  refreshVersion,
 }: {
   leaf: IndexedPrototypeLeafNode;
-  viewport: PrototypeViewportKey;
-  onViewportChange: (vp: PrototypeViewportKey) => void;
+  activeVp: PrototypeViewportKey;
+  resolved: { url?: string; error?: string };
+  refreshVersion: number;
 }) {
-  const { trailFileUrl, openTrail } = useWorkspace();
-  const [reloadSeq, setReloadSeq] = useState(0);
-  const vps = configuredViewportsOf(leaf);
-  const activeVp = vps.includes(viewport) ? viewport : (vps[0] ?? "pc");
-  const resolved = resolveViewportUrl(leaf, activeVp, trailFileUrl);
-
   const stageFrameClass =
     activeVp === "mobile"
       ? "mx-auto w-full max-w-[390px]"
@@ -486,10 +508,10 @@ function PrototypeLeafView({
         ? "mx-auto w-full max-w-[820px]"
         : "w-full";
 
-  return (
-    <div className="flex flex-col gap-4">
-      <header className="flex flex-wrap items-start justify-between gap-3 border-b-[0.5px] border-border pb-3.5">
-        <div className="flex min-w-0 flex-1 flex-col gap-1.5">
+  if (resolved.error || !resolved.url) {
+    return (
+      <div className="flex flex-col gap-4">
+        <header className="flex flex-col gap-1.5 border-b-[0.5px] border-border pb-3.5">
           <div className="flex flex-wrap items-center gap-1.5">
             <Badge variant="secondary">
               {leaf.type === "html" ? "HTML 原型" : "图片原型"}
@@ -509,74 +531,7 @@ function PrototypeLeafView({
               {leaf.description}
             </p>
           )}
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2">
-          {vps.length > 0 && (
-            <ToggleGroup
-              variant="segmented"
-              size="sm"
-              aria-label="预览视口"
-              value={[activeVp]}
-              onValueChange={(next) => {
-                const v = next[0] as PrototypeViewportKey | undefined;
-                if (v && vps.includes(v)) onViewportChange(v);
-              }}
-            >
-              {vps.map((vp) => {
-                const Icon = VIEWPORT_META[vp].icon;
-                return (
-                  <ToggleGroupItem key={vp} value={vp}>
-                    <Icon className="size-3.5" aria-hidden="true" />
-                    <span>{VIEWPORT_META[vp].label}</span>
-                  </ToggleGroupItem>
-                );
-              })}
-            </ToggleGroup>
-          )}
-
-          {leaf.type === "html" && resolved.url && (
-            <Button
-              size="sm"
-              variant="outline"
-              onClick={() => setReloadSeq((n) => n + 1)}
-            >
-              <RefreshCw data-icon="inline-start" aria-hidden="true" />
-              刷新
-            </Button>
-          )}
-
-          {leaf.trailKey && (
-            <Button
-              size="sm"
-              variant="outline"
-              onClick={() => openTrail(leaf.trailKey!)}
-            >
-              查看来源 Trail
-            </Button>
-          )}
-
-          {resolved.url && (
-            <Button
-              size="sm"
-              variant="outline"
-              nativeButton={false}
-              render={
-                <a
-                  href={resolved.url}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                />
-              }
-            >
-              在新标签页打开
-              <ExternalLink data-icon="inline-end" aria-hidden="true" />
-            </Button>
-          )}
-        </div>
-      </header>
-
-      {resolved.error || !resolved.url ? (
+        </header>
         <Alert variant="warning" role="status">
           <TriangleAlert aria-hidden="true" />
           <AlertTitle>无法加载当前视口原型</AlertTitle>
@@ -584,50 +539,110 @@ function PrototypeLeafView({
             {resolved.error ?? "未找到可用的原型资源路径。"}
           </AlertDescription>
         </Alert>
-      ) : leaf.type === "html" ? (
-        <div
-          className={cn(
-            stageFrameClass,
-            activeVp !== "pc" &&
-              "rounded-2xl bg-surface-subtle p-2.5 shadow-[inset_0_0_0_0.5px_var(--border)]",
-          )}
-        >
-          <iframe
-            key={`${leaf.id}:${activeVp}:${resolved.url}:${reloadSeq}`}
-            src={resolved.url}
-            title={`${leaf.title} (${VIEWPORT_META[activeVp].label})`}
-            referrerPolicy="no-referrer"
-            className={cn(
-              "block w-full rounded-xl border border-border bg-background",
-              activeVp === "mobile"
-                ? "h-[min(844px,calc(100dvh-230px))] min-h-[560px]"
-                : activeVp === "ipad"
-                  ? "h-[min(1024px,calc(100dvh-230px))] min-h-[600px]"
-                  : "h-[calc(100dvh-215px)] min-h-[560px]",
+      </div>
+    );
+  }
+
+  if (leaf.type === "html") {
+    const iframe = (
+      <iframe
+        key={`${leaf.id}:${activeVp}:${resolved.url}:${refreshVersion}`}
+        src={resolved.url}
+        title={`${leaf.title} (${VIEWPORT_META[activeVp].label})`}
+        referrerPolicy="no-referrer"
+        className={cn(
+          "block w-full bg-background",
+          activeVp === "pc"
+            ? "h-full flex-1 border-0"
+            : "h-full min-h-[560px] rounded-xl border border-border shadow-surface",
+        )}
+      />
+    );
+
+    if (activeVp === "pc") {
+      return (
+        <div className="relative flex min-h-0 flex-1 flex-col">
+          {iframe}
+          <FloatingOpenLink href={resolved.url} />
+        </div>
+      );
+    }
+
+    return (
+      <div className="relative flex min-h-0 flex-1 flex-col overflow-auto bg-surface-subtle px-4 py-4 max-[760px]:pb-[calc(88px+env(safe-area-inset-bottom))]">
+        <div className={cn(stageFrameClass, "flex min-h-0 flex-1 flex-col")}>
+          {iframe}
+        </div>
+        <FloatingOpenLink href={resolved.url} />
+      </div>
+    );
+  }
+
+  return (
+    <div className="flex flex-col gap-4">
+      <header className="flex flex-wrap items-start justify-between gap-3 border-b-[0.5px] border-border pb-3.5">
+        <div className="flex min-w-0 flex-1 flex-col gap-1.5">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <Badge variant="secondary">图片原型</Badge>
+            {leaf.source.kind === "url" ? (
+              <Badge variant="outline">外部链接</Badge>
+            ) : (
+              <Badge variant="outline">
+                {leaf.source.kind === "change" ? "Change" : "Spike"} ·{" "}
+                {leaf.source.id}
+              </Badge>
             )}
-          />
-        </div>
-      ) : (
-        <div
-          className={cn(
-            stageFrameClass,
-            "flex justify-center rounded-xl bg-surface-subtle p-4 shadow-[inset_0_0_0_0.5px_var(--border)]",
+          </div>
+          <h1 className="type-section m-0 text-foreground">{leaf.title}</h1>
+          {leaf.description && (
+            <p className="m-0 text-sm text-foreground-secondary">
+              {leaf.description}
+            </p>
           )}
-        >
-          <DocumentImage
-            src={resolved.url}
-            alt={`${leaf.title} (${VIEWPORT_META[activeVp].label})`}
-            className="max-w-full"
-          />
         </div>
-      )}
+        <Button
+          size="sm"
+          variant="outline"
+          nativeButton={false}
+          render={
+            <a href={resolved.url} target="_blank" rel="noopener noreferrer" />
+          }
+        >
+          在新标签页打开
+          <ExternalLink data-icon="inline-end" aria-hidden="true" />
+        </Button>
+      </header>
+      <div
+        className={cn(
+          stageFrameClass,
+          "flex justify-center rounded-xl bg-surface-subtle p-4 shadow-[inset_0_0_0_0.5px_var(--border)]",
+        )}
+      >
+        <DocumentImage
+          src={resolved.url}
+          alt={`${leaf.title} (${VIEWPORT_META[activeVp].label})`}
+          className="max-w-full"
+        />
+      </div>
     </div>
   );
 }
 
 export default function Prototypes() {
-  const { data, loading, error, q, nav, projectId, refresh } = useWorkspace();
+  const {
+    data,
+    loading,
+    error,
+    q,
+    nav,
+    projectId,
+    refresh,
+    refreshVersion,
+    trailFileUrl,
+    openTrail,
+  } = useWorkspace();
   const personal = usePersonal();
+  const [theme] = useTheme();
   const [closed, setClosed] = useState<string[]>([]);
 
   const protoIndex = data?.prototypes;
@@ -752,8 +767,24 @@ export default function Prototypes() {
     });
   }
 
-  const activeViewport: PrototypeViewportKey =
+  const requestedViewport: PrototypeViewportKey =
     q.vp === "pc" || q.vp === "ipad" || q.vp === "mobile" ? q.vp : "pc";
+  const selectedLeaf = selected?.kind === "leaf" ? selected : undefined;
+  const leafViewports = selectedLeaf ? configuredViewportsOf(selectedLeaf) : [];
+  const activeVp: PrototypeViewportKey = selectedLeaf
+    ? leafViewports.includes(requestedViewport)
+      ? requestedViewport
+      : (leafViewports[0] ?? "pc")
+    : "pc";
+  const resolvedLeaf = selectedLeaf
+    ? resolveViewportUrl(selectedLeaf, activeVp, theme, trailFileUrl)
+    : undefined;
+  const isBleedHtmlLeaf = Boolean(
+    selectedLeaf &&
+      selectedLeaf.type === "html" &&
+      resolvedLeaf?.url &&
+      !resolvedLeaf.error,
+  );
 
   const pane = (
     <nav aria-label="原型目录树">
@@ -762,62 +793,130 @@ export default function Prototypes() {
   );
 
   return (
-    <Reader
-      paneLabel="原型目录"
-      paneTitle="原型"
-      current={{
-        icon: <Layers size={14} aria-hidden="true" />,
-        title: selected?.title ?? (q.p ? `未找到：${q.p}` : "原型"),
-      }}
-      pane={pane}
-      pageKey={`${data.projectId}.prototypes.${selected?.id ?? q.p ?? "root"}`}
-      onAnchor={() => {}}
-      ready={true}
-      layout="canvas"
-      readingControls={false}
-    >
-      {protoIndex.diagnostics.length > 0 && (
-        <Alert variant="warning" role="status" className="mb-4">
-          <TriangleAlert aria-hidden="true" />
-          <AlertTitle>
-            prototypes.json 诊断（{protoIndex.diagnostics.length}）
-          </AlertTitle>
-          <AlertDescription className="flex flex-col gap-0.5">
-            {protoIndex.diagnostics.slice(0, 6).map((d, idx) => (
-              <span key={idx}>• {d.message}</span>
-            ))}
-          </AlertDescription>
-        </Alert>
-      )}
-
-      {!selected ? (
-        q.p ? (
-          <Empty title="未找到对应的原型">
-            <p>
-              原型节点 <code>{q.p}</code> 可能已重命名或从 <code>prototypes.json</code> 中移除。
-            </p>
-            <Button
-              variant="outline"
-              onClick={() => nav({ p: null, vp: null })}
+    <>
+      {selectedLeaf && (
+        <ToolbarSlot side="right">
+          {leafViewports.length > 0 && (
+            <ToggleGroup
+              variant="segmented"
+              size="sm"
+              aria-label="预览视口"
+              value={[activeVp]}
+              onValueChange={(next) => {
+                const v = next[0] as PrototypeViewportKey | undefined;
+                if (v && leafViewports.includes(v)) nav({ vp: v }, true);
+              }}
             >
-              返回原型目录
-            </Button>
-          </Empty>
-        ) : (
-          <Empty title="prototypes.json 中暂无原型节点" />
-        )
-      ) : selected.kind === "group" ? (
-        <PrototypeGroupView
-          group={selected}
-          onSelect={(id) => nav({ p: id, vp: null })}
-        />
-      ) : (
-        <PrototypeLeafView
-          leaf={selected}
-          viewport={activeViewport}
-          onViewportChange={(vp) => nav({ vp }, true)}
-        />
+              {leafViewports.map((vp) => {
+                const Icon = VIEWPORT_META[vp].icon;
+                const label = VIEWPORT_META[vp].label;
+                return (
+                  <ToggleGroupItem
+                    key={vp}
+                    value={vp}
+                    aria-label={label}
+                    title={label}
+                  >
+                    <Icon className="size-3.5" aria-hidden="true" />
+                    <span className="max-[900px]:sr-only">{label}</span>
+                  </ToggleGroupItem>
+                );
+              })}
+            </ToggleGroup>
+          )}
+          {selectedLeaf.trailKey && (
+            <Tooltip>
+              <TooltipTrigger
+                render={
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    aria-label="查看来源 Trail"
+                    className="max-[900px]:size-7 max-[900px]:px-0"
+                    onClick={() => openTrail(selectedLeaf.trailKey!)}
+                  />
+                }
+              >
+                <GitPullRequest aria-hidden="true" />
+                <span className="max-[900px]:hidden">查看来源 Trail</span>
+              </TooltipTrigger>
+              <TooltipContent>查看来源 Trail</TooltipContent>
+            </Tooltip>
+          )}
+        </ToolbarSlot>
       )}
-    </Reader>
+      <Reader
+        paneLabel="原型目录"
+        paneTitle="原型"
+        current={{
+          icon: <Layers size={14} aria-hidden="true" />,
+          title: selected?.title ?? (q.p ? `未找到：${q.p}` : "原型"),
+        }}
+        pane={pane}
+        pageKey={`${data.projectId}.prototypes.${selected?.id ?? q.p ?? "root"}`}
+        onAnchor={() => {}}
+        ready={true}
+        layout={isBleedHtmlLeaf ? "bleed" : "canvas"}
+        readingControls={false}
+      >
+        {protoIndex.diagnostics.length > 0 &&
+          (isBleedHtmlLeaf ? (
+            <div
+              role="status"
+              className="flex shrink-0 items-center gap-2 border-b-[0.5px] border-border bg-warning-soft px-4 py-1.5 text-xs text-warning"
+            >
+              <TriangleAlert size={14} className="shrink-0" aria-hidden="true" />
+              <span className="min-w-0 truncate">
+                prototypes.json 存在 {protoIndex.diagnostics.length} 条诊断：
+                {protoIndex.diagnostics[0]?.message}
+              </span>
+            </div>
+          ) : (
+            <Alert variant="warning" role="status" className="mb-4">
+              <TriangleAlert aria-hidden="true" />
+              <AlertTitle>
+                prototypes.json 诊断（{protoIndex.diagnostics.length}）
+              </AlertTitle>
+              <AlertDescription className="flex flex-col gap-0.5">
+                {protoIndex.diagnostics.slice(0, 6).map((d, idx) => (
+                  <span key={idx}>• {d.message}</span>
+                ))}
+              </AlertDescription>
+            </Alert>
+          ))}
+
+        {!selected ? (
+          q.p ? (
+            <Empty title="未找到对应的原型">
+              <p>
+                原型节点 <code>{q.p}</code> 可能已重命名或从{" "}
+                <code>prototypes.json</code> 中移除。
+              </p>
+              <Button
+                variant="outline"
+                onClick={() => nav({ p: null, vp: null })}
+              >
+                返回原型目录
+              </Button>
+            </Empty>
+          ) : (
+            <Empty title="prototypes.json 中暂无原型节点" />
+          )
+        ) : selected.kind === "group" ? (
+          <PrototypeGroupView
+            group={selected}
+            theme={theme}
+            onSelect={(id) => nav({ p: id, vp: null })}
+          />
+        ) : (
+          <PrototypeLeafView
+            leaf={selected}
+            activeVp={activeVp}
+            resolved={resolvedLeaf!}
+            refreshVersion={refreshVersion}
+          />
+        )}
+      </Reader>
+    </>
   );
 }

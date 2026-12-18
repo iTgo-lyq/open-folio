@@ -205,7 +205,7 @@ All typography roles are exposed as `@utility type-*` classes in `@packages/ui/s
 | `type-page-title` | `26px` (mobile `24px`) / `1.25` / `680` / `-0.015em` | Directory page headings (`我的仓库`, `Trails`, `账号与 Token`) |
 | `type-section` | `19.5px` / `1.45` / `650` | Prose H2, detail section headings, related Trails |
 | `type-card-title` | `15px` / `1.45` / `650` | Card titles, sheet headers, settings group titles |
-| `type-prose` | `15.5px` (large `17.5px`) / `1.85` / `400` / `0.005em` | Long-form Markdown reading prose (max measure `740px`) |
+| `type-prose` | `15.5px` (large `17.5px`) / `1.85` / `400` / `0.005em` | Long-form Markdown reading prose (responsive max measure `820px` / `920px` ≥1440px / `1080px` ≥1720px) |
 | `type-body` | `13.5px` / `1.6` / `400` | Default workbench UI text, list rows, forms |
 | `type-caption` | `12px` / `1.5` / `400` | Metadata, badges, secondary labels, helper copy |
 | `type-mono` | `12px` / `1.6` / `400` (`--font-mono`) | Commit hashes, branch names, file paths, IDs, code |
@@ -216,9 +216,11 @@ All typography roles are exposed as `@utility type-*` classes in `@packages/ui/s
 - **Floating glass toolbar**: `52px` height (`--bar-h: 52px`, `50px` on mobile) pinned over the top edge of the main surface with `0.5px` bottom hairline and `backdrop-filter: blur(24px) saturate(1.8)`. Every scrollable page reserves `pt-[var(--bar-h)]` so headings never collide with the toolbar.
 - **Content max-widths**:
   - Account settings: `680px`
-  - Long-form reading article: `740px` (wide embed/gallery: `1040px`)
-  - Personal repositories home: `880px`
-  - Trails directory & Kanban: `1120px`
+  - Long-form reading article (`prose`): `820px`, scaling to `920px` (`≥1440px`) and `1080px` (`≥1720px`)
+  - Wide gallery/embed (`wide`): `1280px`, scaling to `1440px` (`≥1720px`)
+  - Full-bleed HTML (`bleed`): `100%` edge-to-edge below the floating toolbar with zero outer padding/border and a bottom-right frosted floating open-in-new-tab pill
+  - Personal repositories home: `960px`, scaling to `1080px` (`≥1600px`)
+  - Trails directory & Kanban: `1280px`, scaling to `1480px` (`≥1600px`)
 - **Three-pane Reader**: Left directory pane `236px` (collapses `<1024px` into toolbar breadcrumb popover), center scrolling article, right TOC `208px` (collapses `<1280px` into toolbar sheet trigger).
 - **Mobile (`≤760px`)**: Sidebar hides; main surface expands full-bleed (`margin: 0`, `rounded-none`, no shadow); floating bottom glass pill navigation sits above `env(safe-area-inset-bottom)`.
 

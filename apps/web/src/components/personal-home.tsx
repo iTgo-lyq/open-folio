@@ -141,7 +141,7 @@ export function PersonalHome() {
 
   return (
     <div className="min-h-0 flex-1 overflow-auto overscroll-contain pt-[var(--bar-h)] text-foreground">
-      <div className="mx-auto max-w-[880px] px-10 pt-4.5 pb-24 max-[760px]:px-5 max-[760px]:pt-4 max-[760px]:pb-[calc(96px+env(safe-area-inset-bottom))] max-[360px]:px-4">
+      <div className="mx-auto max-w-[960px] px-10 pt-4.5 pb-24 min-[1600px]:max-w-[1080px] max-[760px]:px-5 max-[760px]:pt-4 max-[760px]:pb-[calc(96px+env(safe-area-inset-bottom))] max-[360px]:px-4">
         <header className="mt-2.5 mb-5.5 flex items-end gap-4 max-[760px]:flex-wrap max-[760px]:items-start max-[760px]:gap-3">
           <div>
             <h1 className="type-page-title m-0 text-foreground">我的仓库</h1>
