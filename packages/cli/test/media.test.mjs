@@ -486,6 +486,9 @@ test("doc publish media gate: blocks new/unpushed binary media, allows svg/delet
   const unconfigured = createMediaSandbox();
   try {
     await unconfigured.init();
+    const stUnconf = await unconfigured.cli(["status"]);
+    assert.equal(stUnconf.status, 0);
+    assert.doesNotMatch(stUnconf.stdout, /媒体存储：已开启/);
     assert.equal(
       (await unconfigured.cli(["change", "create", "--id", "no-media-cfg", "--title", "No Media Cfg", "--json"])).status,
       0,
@@ -518,6 +521,12 @@ test("doc publish media gate: blocks new/unpushed binary media, allows svg/delet
 
   try {
     await sandbox.init();
+    const stConf = await sandbox.cli(["status"]);
+    assert.equal(stConf.status, 0);
+    assert.match(stConf.stdout, /媒体存储：已开启（`r2`/);
+    assert.match(stConf.stdout, /cli media upload/);
+    const stConfJson = JSON.parse((await sandbox.cli(["status", "--json"])).stdout);
+    assert.deepEqual(stConfJson.workflow.mediaStorage, { provider: "r2" });
     writeFileSync(
       join(sandbox.codeRepo, ".env"),
       [

@@ -314,6 +314,11 @@ export function renderMissingDocOutput(
     `- 分支：\`${repoInfo.branch ?? "(detached)"}\`（${formatCodeStateLabel(repoInfo)}）`,
     `- 文档仓：\`${DOCS_REL_DIR}\`（未初始化）`,
     `- 业务仓 Specs：\`${workflow.specsPath}\`（查看此目录了解当前业务仓现状）`,
+    ...(workflow.mediaStorage
+      ? [
+          `- 媒体存储：已开启（\`${workflow.mediaStorage.provider}\`，图片/视频等静态媒体资源优先通过 \`cli media upload\` 上传并引用外链）`,
+        ]
+      : []),
     ...(pluginStatusLine ? [`- 插件：${pluginStatusLine}`] : []),
     ...actions.map((a) => `- 待办：${a}`),
   ];
@@ -326,6 +331,7 @@ export function renderMissingDocOutput(
         path: WORKFLOW_REL_PATH,
         valid: true,
         specsPath: workflow.specsPath,
+        mediaStorage: workflow.mediaStorage ? { provider: workflow.mediaStorage.provider } : null,
         errors: [],
       },
       doc: {
@@ -375,6 +381,11 @@ export function renderStatusOutput(input: StatusRenderInput): CommandOutput {
   lines.push(`- 分支：\`${repoInfo.branch ?? "(detached)"}\`（${formatCodeStateLabel(repoInfo)}）`);
   lines.push(`- 文档仓：\`${DOCS_REL_DIR}\`（${formatDocStateLabel(docSync)}）`);
   lines.push(`- 业务仓 Specs：\`${workflow.specsPath}\`（查看此目录了解当前业务仓现状）`);
+  if (workflow.mediaStorage) {
+    lines.push(
+      `- 媒体存储：已开启（\`${workflow.mediaStorage.provider}\`，图片/视频等静态媒体资源优先通过 \`cli media upload\` 上传并引用外链）`,
+    );
+  }
 
   const treeLines = renderActiveTree(store);
   if (treeLines.length === 0) {
@@ -430,6 +441,7 @@ export function renderStatusOutput(input: StatusRenderInput): CommandOutput {
       path: WORKFLOW_REL_PATH,
       valid: true,
       specsPath: workflow.specsPath,
+      mediaStorage: workflow.mediaStorage ? { provider: workflow.mediaStorage.provider } : null,
       errors: [],
     },
     doc: {
