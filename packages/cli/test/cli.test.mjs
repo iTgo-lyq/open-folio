@@ -1367,8 +1367,14 @@ test("bundled skill plugin distribution, cli plugin commands, and cli status upd
 test("prototypes.json publish, size gate, archive/unarchive/spike rewrite, and cancel delete guard", () => {
   const f = createFixture();
   try {
-    // 1. Create change `proto-flow` + handoff + add prototype HTML & publish with --scope change/proto-flow,prototypes
+    // 1. Write workflow, init, create change `proto-flow` + publish + handoff + add prototype HTML & publish with --scope change/proto-flow,prototypes
+    f.writeWorkflow();
+    assert.equal(f.cli(["init", "--json"]).status, 0);
     assert.equal(f.cli(["change", "create", "--id", "proto-flow", "--title", "Prototype Flow", "--json"]).status, 0);
+    assert.equal(
+      f.cli(["doc", "publish", "--scope", "change/proto-flow", "-m", "create proto-flow", "--json"]).status,
+      0,
+    );
     const ho = JSON.parse(f.cli(["change", "handoff", "--id", "proto-flow", "--json"]).stdout);
     const wtDir = resolve(f.codeRepo, ho.worktree);
     const wtDoc = join(wtDir, ".spectrail/docs");
@@ -1441,14 +1447,15 @@ test("prototypes.json publish, size gate, archive/unarchive/spike rewrite, and c
 
     // 3. Trail size limit in workflow.json blocks oversized Trail publish
     const wfPath = join(wtDir, ".spectrail/workflow.json");
-    const wf = JSON.parse(readFileSync(wfPath, "utf8"));
-    writeFileSync(wfPath, JSON.stringify({ ...wf, maxTrailSizeMb: 0.1 }, null, 2), "utf8");
+    const wfRaw = readFileSync(wfPath, "utf8");
+    const wf = JSON.parse(wfRaw);
+    writeFileSync(wfPath, JSON.stringify({ ...wf, maxTrailSizeMb: 0.1 }, null, 2) + "\n", "utf8");
     writeFileSync(join(wtDoc, "changes/proto-flow/huge.bin"), Buffer.alloc(150_000, 1));
     const overPub = f.cli(["doc", "publish", "--scope", "change/proto-flow", "-m", "oversize", "--json"], { cwd: wtDir });
     assert.equal(overPub.status, 1);
     assert.ok(JSON.parse(overPub.stdout).error.message.includes("huge.bin"));
     rmSync(join(wtDoc, "changes/proto-flow/huge.bin"));
-    writeFileSync(wfPath, JSON.stringify(wf, null, 2), "utf8");
+    writeFileSync(wfPath, wfRaw, "utf8");
 
     // 4. change cancel --mode delete is blocked while referenced in prototypes.json
     const delBlocked = f.cli(["change", "cancel", "--id", "proto-flow", "--mode", "delete", "--json"], { cwd: wtDir });
@@ -1459,7 +1466,7 @@ test("prototypes.json publish, size gate, archive/unarchive/spike rewrite, and c
     assert.equal(f.cli(["change", "stage", "--to", "execute", "--json"], { cwd: wtDir }).status, 0);
     assert.equal(f.cli(["change", "stage", "--to", "accept", "--json"], { cwd: wtDir }).status, 0);
     const prUrl = "https://github.com/org/my-app/pull/501";
-    f.setPr(prUrl, { state: "OPEN", isDraft: true, headBranch: "change/proto-flow", baseBranch: "develop" });
+    f.setPr(prUrl, "OPEN", true, { headBranch: "change/proto-flow", baseBranch: "develop" });
     assert.equal(f.cli(["change", "register-pr", "--url", prUrl, "--json"], { cwd: wtDir }).status, 0);
     assert.equal(f.cli(["doc", "publish", "-m", "accept + pr", "--json"], { cwd: wtDir }).status, 0);
     writeFileSync(join(wtDir, "feature.txt"), "ok\n", "utf8");
