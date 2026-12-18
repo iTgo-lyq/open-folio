@@ -4,7 +4,7 @@ import { fileURLToPath } from "node:url";
 import { encode } from "gpt-tokenizer/encoding/o200k_base";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
-const SRC_SKILLS_ROOT = join(ROOT, "skills");
+const SRC_SKILLS_ROOT = join(ROOT, "skills-src");
 const DIST_SKILLS_ROOT = join(ROOT, ".agents/skills");
 
 function walkMd(dir, out = []) {
@@ -44,7 +44,7 @@ let enGrandCount = 0;
 let zhGrandTotal = 0;
 let zhGrandCount = 0;
 
-console.log("=== Source skills/ (o200k_base) ===");
+console.log("=== Source skills-src/ (o200k_base) ===");
 for (const skillName of srcSkillNames) {
   const skillDir = join(SRC_SKILLS_ROOT, skillName);
   const srcFiles = walkMd(skillDir);
