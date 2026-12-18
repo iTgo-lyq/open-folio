@@ -414,16 +414,46 @@ describe("GitHubProvider v2", () => {
     // Foreign repo PR stays unknown
     assert.equal(prs.get("https://github.com/other/repo/pull/9")?.state, "unknown");
 
-    // Batching > 50 PRs splits cleanly across multiple GraphQL requests
+    // Batching > 50 PRs splits cleanly across multiple GraphQL requests and maps non-draft OPEN -> "open"
     let gqlCalls = 0;
     const batchProvider = new GitHubProvider(async (input, init) => {
       if (String(input).endsWith("/graphql")) gqlCalls++;
       return mockFetch(input, init);
     });
     const manyUrls = Array.from({ length: 55 }, (_, i) => `https://github.com/org/app/pull/${100 + i}`);
-    const manyPrs = await batchProvider.resolvePullRequests(ctx, repo, manyUrls);
+    const manyPrs = await batchProvider.resolvePullRequests(ctx, repo, [
+      ...manyUrls,
+      // Out-of-32-bit-int PR number degrades individually without breaking the GraphQL batch
+      "https://github.com/org/app/pull/9999999999",
+    ]);
     assert.equal(gqlCalls, 2);
+    assert.equal(manyPrs.get("https://github.com/org/app/pull/154")?.state, "open");
     assert.equal(manyPrs.get("https://github.com/org/app/pull/154")?.additions, 154);
+    assert.equal(manyPrs.get("https://github.com/org/app/pull/9999999999")?.state, "unknown");
+
+    // HTTP 401 rethrows TOKEN_INVALID from resolvePullRequests
+    const unauthProvider = new GitHubProvider(async () => new Response("Unauthorized", { status: 401 }));
+    await assert.rejects(
+      () => unauthProvider.resolvePullRequests(ctx, repo, ["https://github.com/org/app/pull/42"]),
+      (err: unknown) => err instanceof ProviderError && err.code === "TOKEN_INVALID",
+    );
+
+    // data.repository === null with FORBIDDEN degrades batch with permission error
+    const forbiddenRepoProvider = new GitHubProvider(
+      async () =>
+        new Response(
+          JSON.stringify({
+            data: { repository: null },
+            errors: [{ type: "FORBIDDEN", message: "Resource not accessible" }],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        ),
+    );
+    const forbiddenPrs = await forbiddenRepoProvider.resolvePullRequests(ctx, repo, [
+      "https://github.com/org/app/pull/42",
+    ]);
+    assert.equal(forbiddenPrs.get("https://github.com/org/app/pull/42")?.state, "unknown");
+    assert.match(forbiddenPrs.get("https://github.com/org/app/pull/42")?.error ?? "", /Pull requests: read/);
 
     // GraphQL HTTP-200 RATE_LIMITED triggers GitHubCooldown and throws RATE_LIMITED with retryAfter
     const deadlines = new Map<string, number>();

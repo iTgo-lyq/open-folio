@@ -170,7 +170,9 @@ export function parseGitHubPullUrl(
     );
     if (!m) return null;
     const number = Number(m[2]);
-    if (!Number.isSafeInteger(number) || number <= 0) return null;
+    if (!Number.isSafeInteger(number) || number <= 0 || number > 2_147_483_647) {
+      return null;
+    }
     return {
       fullName: m[1],
       number,
@@ -335,7 +337,7 @@ export class GitHubProvider implements RepositoryProvider {
               ? "DISCOVERY_DENIED"
               : "READ_DENIED",
           purpose === "pulls"
-            ? "PR 信息不可读，请检查 Pull requests: read 权限。"
+            ? PR_READ_DENIED_MESSAGE
             : purpose === "list"
               ? "无法发现仓库，请检查 token 范围和组织授权。"
               : "当前连接无法读取此仓库，请检查仓库与 Contents 读取权限。",

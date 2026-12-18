@@ -1,6 +1,6 @@
 "use client";
 
-import { cn } from "@open-folio/ui";
+import { cn } from "@open-folio/ui/lib/utils";
 import type { PullRequestInfo } from "../lib/model";
 
 function formatDiffSummary(

@@ -236,7 +236,7 @@ function ChangeRow({
         style={depth > 0 ? { paddingLeft: 10 + depth * 22 } : undefined}
         className="-mx-2.5 flex flex-wrap items-center gap-3 rounded-[10px] border-b-[0.5px] border-border px-2.5 py-2.5 transition-colors duration-120 last:border-b-0 hover:bg-accent"
       >
-        <div className="flex min-w-0 flex-1 flex-col gap-1">
+        <div className="flex min-w-[min(100%,15rem)] flex-1 flex-col gap-1">
           <div className="flex min-w-0 flex-wrap items-center gap-1.5">
             {depth > 0 && (
               <span
@@ -501,7 +501,7 @@ function TopicGroupSection({
                   key={change.key}
                   className="-mx-2.5 flex flex-wrap items-center gap-3 rounded-[10px] border-b-[0.5px] border-border px-2.5 py-2 transition-colors duration-120 last:border-b-0 hover:bg-accent"
                 >
-                  <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
+                  <div className="flex min-w-[min(100%,15rem)] flex-1 flex-wrap items-center gap-1.5">
                     <a
                       href={trailHref(q, change.key)}
                       onClick={(e) =>
@@ -1101,7 +1101,7 @@ export function TrailsDirectory() {
                           {change.pr ? (
                             <PrPill pr={change.pr} />
                           ) : (
-                            <span className="truncate font-mono text-[11px] text-muted-foreground">
+                            <span className="min-w-0 flex-1 truncate font-mono text-[11px] text-muted-foreground">
                               {change.id}
                             </span>
                           )}
@@ -1213,7 +1213,7 @@ export function TrailsDirectory() {
                 key={trail.key}
                 className="-mx-2.5 flex flex-wrap items-center gap-3 rounded-[10px] border-b-[0.5px] border-border px-2.5 py-2.5 transition-colors duration-120 last:border-b-0 hover:bg-accent"
               >
-                <div className="flex min-w-0 flex-1 flex-col gap-1">
+                <div className="flex min-w-[min(100%,15rem)] flex-1 flex-col gap-1">
                   <div className="flex min-w-0 flex-wrap items-center gap-1.5">
                     <Badge variant="secondary">
                       {KIND_LABELS[trail.kind]}
