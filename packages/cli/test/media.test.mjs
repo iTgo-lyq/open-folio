@@ -240,7 +240,6 @@ function createMediaSandbox({ mediaStorage } = {}) {
         cwd,
         env: {
           ...cleanEnv,
-          SPECTRAIL_SKIP_PLUGIN_CHECK: "1",
           GIT_AUTHOR_NAME: "SpecTrail Test",
           GIT_AUTHOR_EMAIL: "test@example.com",
           GIT_COMMITTER_NAME: "SpecTrail Test",
@@ -486,7 +485,7 @@ test("doc publish media gate: blocks new/unpushed binary media, allows svg/delet
   const unconfigured = createMediaSandbox();
   try {
     await unconfigured.init();
-    const stUnconf = await unconfigured.cli(["status"]);
+    const stUnconf = await unconfigured.cli(["status", "--skip-plugin-check"]);
     assert.equal(stUnconf.status, 0);
     assert.doesNotMatch(stUnconf.stdout, /媒体存储：已开启/);
     assert.equal(
@@ -521,11 +520,11 @@ test("doc publish media gate: blocks new/unpushed binary media, allows svg/delet
 
   try {
     await sandbox.init();
-    const stConf = await sandbox.cli(["status"]);
+    const stConf = await sandbox.cli(["status", "--skip-plugin-check"]);
     assert.equal(stConf.status, 0);
     assert.match(stConf.stdout, /媒体存储：已开启（`r2`/);
     assert.match(stConf.stdout, /cli media upload/);
-    const stConfJson = JSON.parse((await sandbox.cli(["status", "--json"])).stdout);
+    const stConfJson = JSON.parse((await sandbox.cli(["status", "--json", "--skip-plugin-check"])).stdout);
     assert.deepEqual(stConfJson.workflow.mediaStorage, { provider: "r2" });
     writeFileSync(
       join(sandbox.codeRepo, ".env"),

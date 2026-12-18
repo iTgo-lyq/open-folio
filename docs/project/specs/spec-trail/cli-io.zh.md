@@ -72,6 +72,7 @@
 #       6) 存在已归档但 PR 已关闭未合入的 Change
 #       7) 启用独立分支的活跃 Topic 远端 topic/<id> 缺失（提醒从最新集成分支恢复），或已有已合入批次 PR 且 topic/<id> 落后于集成分支（提醒先回同步再开下一批）
 #       8) 本地仍挂着已终结项（`merged`/`cancelled` Change 或已归档 `settled`/`dropped` Spike）的非主 worktree，且不存在同名活跃项/活跃目录、同名待合入 `archived` / `pendingMerge` 项或同名损坏 JSON（`store.errors`），提醒经用户确认后清理（当前正处于该 worktree 内运行时标记 `current: true`、`worktree: "."` 并提醒先解绑/切回主工作区）
+#       9) 本机 SpecTrail 插件未配置、上游超前、配置异常、自动更新失败，或本次刚完成插件自动更新（要求 Agent 明确提醒用户在宿主重载/重启插件）；程序化后台调用可传 `--skip-plugin-check` 跳过插件检查与自动更新
 
 # 场景 1：正常开发态（聚焦 Change，主仓库与文档仓均已同步，已登记 PR -> 无待办行；默认不输出「近期已合入」）
 # 说明：
