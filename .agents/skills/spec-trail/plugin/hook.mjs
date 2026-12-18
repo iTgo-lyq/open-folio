@@ -301,6 +301,7 @@ function resolveRepoCliPath(workspacePath) {
   }
   return null;
 }
+var CLI_STATUS_ARGS = ["status", "--json", "--skip-plugin-check"];
 
 // packages/plugin/src/hook.ts
 var __filename = fileURLToPath2(import.meta.url);
@@ -360,9 +361,8 @@ function runPrefetchWorker(workspacePath) {
 `, "utf8");
   const tmpFile = `${cacheFile}.${process.pid}.${Date.now()}.tmp`;
   try {
-    const stdout = execFileSync("node", [resolvedCli.absPath, "status", "--json"], {
+    const stdout = execFileSync("node", [resolvedCli.absPath, ...CLI_STATUS_ARGS], {
       cwd: workspacePath,
-      env: { ...process.env, SPECTRAIL_SKIP_PLUGIN_CHECK: "1" },
       encoding: "utf8",
       timeout: 2e4,
       maxBuffer: 4 * 1024 * 1024,

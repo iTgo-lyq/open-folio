@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const PKG_PATH = join(ROOT, "package.json");
 const DIST_VERSION_PATH = join(ROOT, ".agents/skills/spec-trail/version.json");
+const DIST_PLUGIN_META_PATH = join(ROOT, ".agents/skills/spec-trail/plugin/meta.json");
 const SEMVER_RE = /^(\d+)\.(\d+)\.(\d+)$/;
 
 function parseSemver(input) {
@@ -58,8 +59,26 @@ function writeRootVersion(raw, nextVersion) {
   writeFileSync(PKG_PATH, updated, "utf8");
 }
 
+function readVersionAtGitRef(ref) {
+  let raw;
+  try {
+    raw = execFileSync("git", ["show", `${ref}:package.json`], {
+      cwd: ROOT,
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+  } catch (err) {
+    throw new Error(`Failed to read package.json from base ref '${ref}': ${err.stderr?.toString().trim() || err.message}`);
+  }
+  const pkg = JSON.parse(raw);
+  if (!parseSemver(pkg.version)) {
+    throw new Error(`Base ref '${ref}' package.json version must be strict X.Y.Z, got: ${String(pkg.version)}`);
+  }
+  return pkg.version;
+}
+
 function parseArgs(argv) {
-  const opts = { check: false, noBuild: false, bump: null, version: null };
+  const opts = { check: false, noBuild: false, bump: null, version: null, baseRef: null };
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
     if (arg === "--check") opts.check = true;
@@ -70,6 +89,9 @@ function parseArgs(argv) {
     } else if (arg === "--version") {
       if (opts.bump || opts.version) throw new Error("Only one of --patch/--minor/--major/--version may be set.");
       opts.version = argv[++i] ?? "";
+    } else if (arg === "--base-ref") {
+      opts.baseRef = argv[++i] ?? "";
+      if (!opts.baseRef) throw new Error("Missing value for --base-ref.");
     } else if (arg === "-h" || arg === "--help") {
       console.log(
         [
@@ -81,7 +103,8 @@ function parseArgs(argv) {
           "  --minor            Bump minor +1 from max(package.json, latest v* tag)",
           "  --major            Bump major +1 from max(package.json, latest v* tag)",
           "  --version <X.Y.Z>  Set explicit version (must exceed latest v* tag)",
-          "  --check            Verify package.json > latest v* tag and dist version.json matches",
+          "  --check            Verify package.json > latest v* tag (and --base-ref if given) and dist metadata match",
+          "  --base-ref <ref>   With --check, also require package.json > <ref>:package.json",
           "  --no-build         Skip running scripts/build-skill.mjs after updating version",
         ].join("\n"),
       );
@@ -111,13 +134,38 @@ if (opts.check) {
     );
     process.exit(1);
   }
-  if (latest && compareSemver(current, latest) <= 0) {
+  if (!existsSync(DIST_PLUGIN_META_PATH)) {
+    console.error("Missing .agents/skills/spec-trail/plugin/meta.json. Run 'pnpm build:skill'.");
+    process.exit(1);
+  }
+  const pluginMeta = JSON.parse(readFileSync(DIST_PLUGIN_META_PATH, "utf8"));
+  if (pluginMeta.version !== current) {
     console.error(
-      `Release version ${current} is not greater than latest published tag v${latest}. Run 'pnpm release:prepare' on develop before merging to master.`,
+      `Version mismatch: package.json (${current}) !== .agents/skills/spec-trail/plugin/meta.json (${pluginMeta.version}). Run 'pnpm build:skill'.`,
     );
     process.exit(1);
   }
-  console.log(`Release version check passed: v${current}${latest ? ` (previous: v${latest})` : " (initial release)"}`);
+  let baseVersion = null;
+  if (opts.baseRef) {
+    baseVersion = readVersionAtGitRef(opts.baseRef);
+    if (compareSemver(current, baseVersion) <= 0) {
+      console.error(
+        `Release version ${current} is not greater than base branch version ${baseVersion} (${opts.baseRef}). Run 'pnpm release:prepare' (or --minor/--major) on develop before merging to master.`,
+      );
+      process.exit(1);
+    }
+  }
+  if (latest && compareSemver(current, latest) <= 0) {
+    console.error(
+      `Release version ${current} is not greater than latest published tag v${latest}. Run 'pnpm release:prepare' (or --minor/--major) on develop before merging to master.`,
+    );
+    process.exit(1);
+  }
+  const details = [
+    baseVersion ? `base: v${baseVersion}` : null,
+    latest ? `latest tag: v${latest}` : "initial release",
+  ].filter(Boolean);
+  console.log(`Release version check passed: v${current} (${details.join(", ")})`);
   process.exit(0);
 }
 

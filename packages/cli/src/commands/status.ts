@@ -452,8 +452,9 @@ function appendSyncAndWorkflowTodos(
 async function runLocalPluginCheck(
   repoRoot: string,
   actions: string[],
+  skipPluginCheck: boolean,
 ): Promise<{ summary: PluginStatusSummary | null; statusLine?: string }> {
-  if (process.env.SPECTRAIL_SKIP_PLUGIN_CHECK === "1") {
+  if (skipPluginCheck) {
     return { summary: null };
   }
   const bundleDir = resolveBundledPluginDir(repoRoot);
@@ -463,11 +464,15 @@ async function runLocalPluginCheck(
 }
 
 export async function runStatus(argv: string[], runtime: CliRuntime): Promise<CommandOutput> {
-  const parsed = parseFlags(argv, { recent: { type: "boolean" } });
+  const parsed = parseFlags(argv, {
+    recent: { type: "boolean" },
+    "skip-plugin-check": { type: "boolean" },
+  });
   assertNoExtraPositionals(parsed, 1);
 
   const explicitId = parsed.positionals[0];
   const showRecent = getBoolFlag(parsed, "recent");
+  const skipPluginCheck = getBoolFlag(parsed, "skip-plugin-check");
 
   const repoRoot = getRepoRoot(runtime.cwd);
   const repoInfo = inspectCodeRepo(repoRoot, true);
@@ -480,7 +485,7 @@ export async function runStatus(argv: string[], runtime: CliRuntime): Promise<Co
         ? `修复 \`${WORKFLOW_REL_PATH}\` 校验错误：${wfResult.errors.join("；")}。`
         : `创建 \`${WORKFLOW_REL_PATH}\`（参考 \`${SETUP_GUIDE_PATH}\`）。`,
     );
-    const pluginRes = await runLocalPluginCheck(repoRoot, actions);
+    const pluginRes = await runLocalPluginCheck(repoRoot, actions, skipPluginCheck);
     return renderMissingWorkflowOutput(
       repoInfo,
       wfResult.exists,
@@ -496,7 +501,7 @@ export async function runStatus(argv: string[], runtime: CliRuntime): Promise<Co
   if (!existsSync(join(docDir, ".git"))) {
     actions.push("运行 `cli init` 初始化 `.spectrail/docs`。");
     appendCodeRepoTodos(actions, repoInfo);
-    const pluginRes = await runLocalPluginCheck(repoRoot, actions);
+    const pluginRes = await runLocalPluginCheck(repoRoot, actions, skipPluginCheck);
     return renderMissingDocOutput(repoInfo, workflow, actions, pluginRes.summary, pluginRes.statusLine);
   }
 
@@ -536,7 +541,7 @@ export async function runStatus(argv: string[], runtime: CliRuntime): Promise<Co
   appendSyncAndWorkflowTodos(repoRoot, docDir, repoInfo, docSync, focusRecord, store, workflow, actions);
   const cleanupWorktrees = collectCleanupWorktrees(repoRoot, store, pendingMerge);
   appendCleanupWorktreeTodos(actions, cleanupWorktrees);
-  const pluginRes = await runLocalPluginCheck(repoRoot, actions);
+  const pluginRes = await runLocalPluginCheck(repoRoot, actions, skipPluginCheck);
   const recentMerged = showRecent ? collectRecentMerged(store, focusRecord) : undefined;
 
   return renderStatusOutput({

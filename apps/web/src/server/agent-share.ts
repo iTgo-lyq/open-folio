@@ -6,7 +6,7 @@ import {
   sharePath,
   sharedReadUrl,
   sharedTrailFileUrl,
-  type ShareTarget,
+  type TrailShareTarget,
 } from "../lib/share-link.ts";
 import type { SharedTrail } from "../lib/shared-trail.ts";
 import { AppError } from "./errors.ts";
@@ -96,7 +96,7 @@ export async function renderAgentShare({
   readDocument,
 }: {
   data: SharedTrail;
-  target: ShareTarget;
+  target: TrailShareTarget;
   origin: string;
   document?: string;
   readDocument: (id: string) => Promise<Buffer>;

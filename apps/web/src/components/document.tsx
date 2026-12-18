@@ -5,6 +5,7 @@ import {
   useContext,
   useMemo,
   useRef,
+  useState,
   type ComponentPropsWithoutRef,
 } from "react";
 import ReactMarkdown, { type Components } from "react-markdown";
@@ -39,6 +40,7 @@ import {
   markdownWithoutFrontMatter,
   remarkHeadings,
   resolveDocumentLink,
+  resolveExternalHttpsImageUrl,
 } from "@/lib/markdown";
 import type { DocumentRef, Snapshot } from "@/lib/model";
 import { useWorkspace } from "./context";
@@ -96,18 +98,36 @@ export function DocumentImage({
   alt,
   loading,
   className,
+  referrerPolicy = "no-referrer",
 }: {
   src: string;
   alt: string;
   loading?: "lazy";
   className?: string;
+  referrerPolicy?: React.HTMLAttributeReferrerPolicy;
 }) {
   const linked = useContext(InsideDocumentLink);
+  const [failedSrc, setFailedSrc] = useState<string | null>(null);
+  const failed = failedSrc === src;
+
+  if (failed) {
+    return (
+      <span
+        role="status"
+        className="inline-block rounded-lg bg-surface-subtle px-3 py-2.5 text-xs text-muted-foreground"
+      >
+        图片加载失败：{alt || "无法加载图片"}
+      </span>
+    );
+  }
+
   const image = (
     <img
       src={src}
       alt={alt}
       loading={loading}
+      referrerPolicy={referrerPolicy}
+      onError={() => setFailedSrc(src)}
       className="block h-auto max-w-full"
     />
   );
@@ -138,7 +158,7 @@ export function DocumentImage({
         <Lightbox
           plugins={[Inline, Zoom]}
           slides={[{ src, alt }]}
-          carousel={{ finite: true, preload: 0 }}
+          carousel={{ finite: true, preload: 0, imageProps: { referrerPolicy } }}
           styles={{
             container: { touchAction: "none", backgroundColor: "transparent" },
           }}
@@ -253,9 +273,10 @@ function MarkdownAnchor({
 function MarkdownImage({ src, alt }: ComponentPropsWithoutRef<"img">) {
   const ctx = useContext(MarkdownRenderContext);
   if (!ctx) return null;
+  const rawSrc = typeof src === "string" ? src : "";
   const link = resolveDocumentLink(
     ctx.document.path,
-    typeof src === "string" ? src : "",
+    rawSrc,
     ctx.allowedPrefix,
   );
   const ref =
@@ -270,15 +291,29 @@ function MarkdownImage({ src, alt }: ComponentPropsWithoutRef<"img">) {
             d.readable,
         )
       : undefined;
-  return ref && ctx.data ? (
-    <DocumentImage
-      alt={alt ?? ""}
-      loading="lazy"
-      src={ctx.readUrl(`assets/${ref.id}?snapshot=${ctx.data.id}`)}
-    />
-  ) : (
+  if (ref && ctx.data) {
+    return (
+      <DocumentImage
+        alt={alt ?? ""}
+        loading="lazy"
+        src={ctx.readUrl(`assets/${ref.id}?snapshot=${ctx.data.id}`)}
+      />
+    );
+  }
+  const externalUrl = resolveExternalHttpsImageUrl(rawSrc);
+  if (externalUrl) {
+    return (
+      <DocumentImage
+        alt={alt ?? ""}
+        loading="lazy"
+        src={externalUrl}
+        referrerPolicy="no-referrer"
+      />
+    );
+  }
+  return (
     <span className="inline-block rounded-lg bg-surface-subtle px-3 py-2.5 text-xs text-muted-foreground">
-      图片未预览：{alt || "仅支持同一提交内的仓库图片"}
+      图片未预览：{alt || "仅支持同提交仓库图片或外部 HTTPS 图片"}
     </span>
   );
 }

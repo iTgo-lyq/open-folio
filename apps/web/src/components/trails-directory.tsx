@@ -71,6 +71,7 @@ import {
 import { usePersonal } from "./personal-context";
 import { useWorkspace } from "./context";
 import { Empty } from "./document";
+import { PrDiffStats } from "./pr-diff-stats";
 import { TrailCollaborators } from "./trail-collaborators";
 import { useMediaQuery } from "./use-media";
 
@@ -116,24 +117,27 @@ function PrPill({ pr }: { pr: PullRequestInfo }) {
           : "secondary";
 
   return (
-    <Badge
-      variant={variant}
-      className="font-mono"
-      render={
-        <a
-          href={pr.url}
-          target="_blank"
-          rel="noopener noreferrer"
-          title={pr.title || pr.url}
-          onClick={(e) => e.stopPropagation()}
-        />
-      }
-    >
-      <GitPullRequest aria-hidden="true" />
-      <span>{pr.number ? `#${pr.number}` : "PR"}</span>
-      <span>{prStateLabel(pr.state)}</span>
-      <ArrowUpRight aria-hidden="true" />
-    </Badge>
+    <span className="inline-flex max-w-full flex-wrap items-center gap-1.5">
+      <Badge
+        variant={variant}
+        className="font-mono"
+        render={
+          <a
+            href={pr.url}
+            target="_blank"
+            rel="noopener noreferrer"
+            title={pr.title || pr.url}
+            onClick={(e) => e.stopPropagation()}
+          />
+        }
+      >
+        <GitPullRequest aria-hidden="true" />
+        <span>{pr.number ? `#${pr.number}` : "PR"}</span>
+        <span>{prStateLabel(pr.state)}</span>
+        <ArrowUpRight aria-hidden="true" />
+      </Badge>
+      <PrDiffStats pr={pr} />
+    </span>
   );
 }
 
@@ -232,7 +236,7 @@ function ChangeRow({
         style={depth > 0 ? { paddingLeft: 10 + depth * 22 } : undefined}
         className="-mx-2.5 flex flex-wrap items-center gap-3 rounded-[10px] border-b-[0.5px] border-border px-2.5 py-2.5 transition-colors duration-120 last:border-b-0 hover:bg-accent"
       >
-        <div className="flex min-w-0 flex-1 flex-col gap-1">
+        <div className="flex min-w-[min(100%,15rem)] flex-1 flex-col gap-1">
           <div className="flex min-w-0 flex-wrap items-center gap-1.5">
             {depth > 0 && (
               <span
@@ -497,7 +501,7 @@ function TopicGroupSection({
                   key={change.key}
                   className="-mx-2.5 flex flex-wrap items-center gap-3 rounded-[10px] border-b-[0.5px] border-border px-2.5 py-2 transition-colors duration-120 last:border-b-0 hover:bg-accent"
                 >
-                  <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
+                  <div className="flex min-w-[min(100%,15rem)] flex-1 flex-wrap items-center gap-1.5">
                     <a
                       href={trailHref(q, change.key)}
                       onClick={(e) =>
@@ -514,7 +518,7 @@ function TopicGroupSection({
                       {trailStatusLabel(change)}
                     </Badge>
                   </div>
-                  <div className="flex shrink-0 items-center gap-3">
+                  <div className="flex max-w-full shrink-0 flex-wrap items-center gap-x-3 gap-y-1.5">
                     {change.pr && <PrPill pr={change.pr} />}
                     {change.archiveDate && (
                       <span className="font-mono text-[11.5px] text-muted-foreground">
@@ -1093,11 +1097,11 @@ export function TrailsDirectory() {
                             </Badge>
                           ))}
                         </div>
-                        <div className="flex items-center justify-between gap-1.5 border-t-[0.5px] border-border pt-2">
+                        <div className="flex flex-wrap items-center justify-between gap-1.5 border-t-[0.5px] border-border pt-2">
                           {change.pr ? (
                             <PrPill pr={change.pr} />
                           ) : (
-                            <span className="truncate font-mono text-[11px] text-muted-foreground">
+                            <span className="min-w-0 flex-1 truncate font-mono text-[11px] text-muted-foreground">
                               {change.id}
                             </span>
                           )}
@@ -1209,7 +1213,7 @@ export function TrailsDirectory() {
                 key={trail.key}
                 className="-mx-2.5 flex flex-wrap items-center gap-3 rounded-[10px] border-b-[0.5px] border-border px-2.5 py-2.5 transition-colors duration-120 last:border-b-0 hover:bg-accent"
               >
-                <div className="flex min-w-0 flex-1 flex-col gap-1">
+                <div className="flex min-w-[min(100%,15rem)] flex-1 flex-col gap-1">
                   <div className="flex min-w-0 flex-wrap items-center gap-1.5">
                     <Badge variant="secondary">
                       {KIND_LABELS[trail.kind]}
@@ -1256,7 +1260,7 @@ export function TrailsDirectory() {
                       )}
                   </div>
                 </div>
-                <div className="flex shrink-0 items-center gap-3">
+                <div className="flex max-w-full shrink-0 flex-wrap items-center gap-x-3 gap-y-1.5">
                   {trail.kind === "change" && trail.pr && (
                     <PrPill pr={trail.pr} />
                   )}

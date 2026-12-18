@@ -230,6 +230,9 @@ test("reconcilePluginStatus covers full unconfigured -> install -> auto-update -
     assert.equal(rAuto.summary.state, "auto-updated");
     assert.equal(rAuto.summary.installed.version, "1.1.0");
     assert.match(rAuto.statusLine, /已自动更新 internal@1\.1\.0/);
+    assert.equal(rAuto.actions.length, 1);
+    assert.match(rAuto.actions[0], /已自动更新至 `internal@1\.1\.0`.*重载或重启插件/);
+    assert.match(rAuto.actions[0], /\[SpecTrail\]\(customization:\/\/spectrail-trails\)/);
 
     // 5. Upstream repo at 1.1.0 (<= upstreamBaseVersion 1.1.0) -> silent non-preferred
     const upstreamV11 = createFakeBundle(tmp, { origin: "upstream", version: "1.1.0", upstreamBaseVersion: "1.1.0" });
@@ -309,6 +312,29 @@ test("reconcilePluginStatus covers full unconfigured -> install -> auto-update -
     assert.equal(inspected.configExists, true);
     assert.equal(inspected.available, null);
     assert.equal(inspected.hostStatus.find((h) => h.host === "antigravity").installedMeta.version, "1.3.0");
+
+    // 12. Codex-only auto-update emits reload action BEFORE non-fatal warnings and omits Antigravity link
+    const codexCfg = join(tmp, "codex-only-config.json");
+    const codexHome = join(tmp, "codex-only-home");
+    await installPluginCommandAction({
+      bundleDir: downstreamV1,
+      hosts: ["codex"],
+      preferredOrigin: "internal",
+      configPath: codexCfg,
+      homeDir: codexHome,
+      runCodexRegister: () => ({ ok: true }),
+    });
+    const rCodexAuto = await reconcilePluginStatus({
+      bundleDir: downstreamV2,
+      configPath: codexCfg,
+      homeDir: codexHome,
+      runCodexRegister: () => ({ ok: false, warning: "codex register warn" }),
+    });
+    assert.equal(rCodexAuto.summary.state, "auto-updated");
+    assert.equal(rCodexAuto.actions.length, 2);
+    assert.match(rCodexAuto.actions[0], /已自动更新至 `internal@1\.1\.0`.*宿主：codex.*重载或重启插件/);
+    assert.doesNotMatch(rCodexAuto.actions[0], /customization:\/\/spectrail-trails/);
+    assert.equal(rCodexAuto.actions[1], "codex register warn");
   } finally {
     rmSync(tmp, { recursive: true, force: true });
   }

@@ -40,7 +40,7 @@ discuss (requirement / technical / plan) -> execute <-> accept -> archive
 2. **Execute (`execute`)**: Implement in the isolated worktree (`change/<id>`) per plan keeping commits runnable; once comparable commits exist, open a Draft PR early and **immediately register its URL** in the doc repo.
 3. **Accept (`accept`)**: Before requesting human acceptance, complete self-checks (may dispatch independent subagents in parallel), proactively combining companion skills in the environment or repo (e.g., acceptance, domain code review, live-env/E2E skills), and consolidate conclusions and evidence into the unified acceptance entry doc before handing off to the user (who may explicitly waive). On issues or rejection, loop back to `execute`/`discuss`, update the plan/docs as needed, and re-verify affected items.
 4. **Archive (`archive`)**: After acceptance and Specs sync pass, **archive before merging the PR** (moves Trail to `archive/changes/`, publishes doc repo, and auto-marks PR Ready; `cli status` later flips status to `merged` and prompts worktree/branch cleanup).
-- **`substage`**: Mark `cli change stage --substage agent` only before high-intensity autonomous stretches (design & self-review, sustained coding, independent review & black-box acceptance) and clear via `--substage none` when handing back (auto-pushes; auto-clears on stage change); never toggle on routine chat.
+- **`substage`**: Only before entering high-intensity autonomous stretches (design & self-review, sustained coding, independent review & black-box acceptance), mark `cli change stage --substage agent` promptly, and clear via `--substage none` when handing back (auto-pushes; auto-clears on stage change); never toggle on routine chat.
 
 ## Trail Material Conventions
 
@@ -52,7 +52,7 @@ Filenames below are defaults only; **follow repo/skill conventions (e.g., Feishu
 
 ## One-Screen Decision Summary
 
-Assume the user will not read full docs—**the in-chat One-Screen Decision Summary is the primary human checkpoint and must also be persisted to `summary.md` in the Change Trail** (always overwrite with the latest settled one-screen snapshot rather than stacking historical drafts; do not repeat atop `requirement.md` / `technical.md` / `plan.md`; omit empty sections):
+Assume the user will not read full docs. **At every trigger, do BOTH simultaneously: (1) output the full summary in chat, and (2) overwrite `summary.md` in the Change Trail.**
 
 - **Style**: **Plain language first, length second.** Use short, scannable bullets (one point per bullet—no walls of prose, jargon packing, nested parentheticals, or code walkthroughs) so the user can decide at a glance, then keep it within roughly one screen.
 - **When**: Output a One-Screen Decision Summary (1) **mid-way** when long clarification stretches context, (2) **when requirement clarification ends, before technical design and planning**, awaiting user confirmation on shared understanding, and (3) **once design and plan are settled** (deltas and core technical design; no need to wait for confirmation if nothing blocks). Attach share/PR links when available.

@@ -12,9 +12,12 @@
 
 - `skills-src/<name>/` 为自建技能文档源码（中英双语 `*.md` 与 `*.zh.md` 同目录同步维护，不直接对外分发；刻意避开 `skills/` 目录名以免被 `npx skills add` 优先扫描劫持）。每次修改 `skills-src/` 后，须运行 `pnpm token-report`（`gpt-tokenizer` / `o200k_base`）并在交付说明中报告精确 token 变化，交付前自检删减重复、防御性及无必要的兼容表述。
 - `.agents/skills/<name>/` 为对外分发与公开安装目录：修改 `skills-src/` 或 CLI 后运行 `pnpm build:skill` 全量构建（剔除 `*.zh.md`，仅保留纯英文文档；其中 `spec-trail` 另生成 `version.json`、统一插件包 `plugin/` 与未混淆单文件自包含 `cli.mjs`）。根目录 `skills-lock.json` 用于登记本仓开发自用的第三方 Skill（如 `frontend-design`、`shadcn`），使 `npx skills add` 对外分发列表仅暴露自建 Skill。
-- **版本真源与发布**：仅根 `package.json` 维护项目版本号（唯一真源），全部自建 Skill 统一随版本演进。
-  - **大/中版本主动升版**：涉及**不兼容更新**时主动将主版本号（major）+1，涉及**较大功能特性**时主动将次版本号（minor）+1，并运行 `pnpm build:skill` 同步分发产物。
-  - **日常补丁自动 +1 与发布**：日常修复与小改动无需手动改版本；发起 `develop -> master` 发版 PR 前执行 `pnpm release:prepare`（若根 `package.json` 未高于最新 `v*` Tag，则自动补丁号 `+1` 并重建 `.agents/skills/`）。合入 `master` 后由 `.github/workflows/release.yml` 自动校验、打 `v<version>` Tag 并发布无附件的轻量 GitHub Release（含变更日志与全部自建 Skill 安装说明）。
+- **版本真源与统一发版前升版**：仅根 `package.json` 维护项目版本号（唯一真源），全部自建 Skill 与内置插件统一随版本演进。
+  - **开发期不提前升版**：在 `develop` 及各 Change 分支日常开发时一律不修改 `package.json` 版本号（避免同版本号下反复修改产物导致本地插件自动更新失效）。
+  - **发版 PR 前按变更级别升版**：统一在发起 `develop -> master` 发版 PR 前执行 `pnpm release:prepare`（自动更新 `package.json` 并重建 `.agents/skills/`）：
+    - 含**不兼容更新、较大新 feature 或 Skill 优化**：执行 `pnpm release:prepare --minor`（升中版本 `minor +1`；重大里程碑按需 `--major`）；
+    - 仅**小修复 / 轻量调整**：执行 `pnpm release:prepare`（默认升小版本 `patch +1`）。
+  - **门禁与自动发布**：`develop -> master` PR 的 CI 会校验新版本必须严格大于 `master` 当前版本及最新 `v*` Tag（禁止小于等于）；合入 `master` 后由 `.github/workflows/release.yml` 自动校验、打 `v<version>` Tag 并发布无附件的轻量 GitHub Release（含变更日志与全部自建 Skill 安装说明）。
 
 ## CLI 开发约定
 
@@ -43,5 +46,5 @@ pnpm dev:web          # 启动 OpenFolio Web 工作台开发服务（127.0.0.1:1
 pnpm build:web        # 构建 OpenFolio Web 工作台生产产物
 pnpm test             # 构建并运行核心、CLI、插件与 Web 自动化测试
 pnpm token-report     # 用 gpt-tokenizer (o200k_base) 统计 skills-src/ 与分发产物 token 数
-pnpm release:prepare  # 发版前校验并按需自动补丁号 +1（支持 --minor / --major / --check）
+pnpm release:prepare  # develop -> master 发版前升版并重建产物（小修默认 patch +1；不兼容/大 feature/Skill 优化用 --minor；支持 --major / --check）
 ```

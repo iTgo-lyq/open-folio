@@ -1274,13 +1274,19 @@ test("bundled skill plugin distribution, cli plugin commands, and cli status upd
     };
     setRepoPluginMeta({ origin: "internal", version: "1.0.0", upstreamBaseVersion: "1.1.0" });
 
-    // Early return path 1: missing workflow.json still runs local plugin check
+    // Early return path 1: missing workflow.json still runs local plugin check, unless --skip-plugin-check is passed
+    const sMissingWfSkip = JSON.parse(f.cli(["status", "--json", "--skip-plugin-check"]).stdout);
+    assert.equal(sMissingWfSkip.workflow.valid, false);
+    assert.equal(sMissingWfSkip.plugin, null);
     const sMissingWf = JSON.parse(f.cli(["status", "--json"]).stdout);
     assert.equal(sMissingWf.workflow.valid, false);
     assert.equal(sMissingWf.plugin.state, "unconfigured");
 
-    // Early return path 2: missing .spectrail/docs still runs local plugin check
+    // Early return path 2: missing .spectrail/docs still runs local plugin check, unless --skip-plugin-check is passed
     f.writeWorkflow();
+    const sMissingDocSkip = JSON.parse(f.cli(["status", "--json", "--skip-plugin-check"]).stdout);
+    assert.equal(sMissingDocSkip.doc.state, "missing");
+    assert.equal(sMissingDocSkip.plugin, null);
     const sMissingDoc = JSON.parse(f.cli(["status", "--json"]).stdout);
     assert.equal(sMissingDoc.doc.state, "missing");
     assert.equal(sMissingDoc.plugin.state, "unconfigured");
@@ -1293,9 +1299,12 @@ test("bundled skill plugin distribution, cli plugin commands, and cli status upd
     assert.equal(existsSync(f.userConfigPath), false);
     assert.ok(s0.actions.some((a) => a.includes("不会自动探测宿主")));
 
-    // SPECTRAIL_SKIP_PLUGIN_CHECK=1 completely bypasses plugin check
-    const sSkip = JSON.parse(f.cli(["status", "--json"], { env: { SPECTRAIL_SKIP_PLUGIN_CHECK: "1" } }).stdout);
+    // --skip-plugin-check completely bypasses plugin check; legacy SPECTRAIL_SKIP_PLUGIN_CHECK env var no longer skips
+    const sSkip = JSON.parse(f.cli(["status", "--json", "--skip-plugin-check"]).stdout);
     assert.equal(sSkip.plugin, null);
+    assert.equal(sSkip.actions.some((a) => a.includes("不会自动探测宿主")), false);
+    const sEnvIgnored = JSON.parse(f.cli(["status", "--json"], { env: { SPECTRAIL_SKIP_PLUGIN_CHECK: "1" } }).stdout);
+    assert.equal(sEnvIgnored.plugin.state, "unconfigured");
 
     // 2. cli plugin disable -> silent on subsequent cli status
     const disableRes = f.cli(["plugin", "disable", "--json"]);
@@ -1325,11 +1334,27 @@ test("bundled skill plugin distribution, cli plugin commands, and cli status upd
     const agMcp = JSON.parse(readFileSync(join(f.homeDir, ".gemini/config/plugins/spectrail-trails/mcp_config.json"), "utf8"));
     assert.deepEqual(agMcp.mcpServers.trails.args, ["${PLUGIN_ROOT}/dist/server.mjs", "--host", "antigravity"]);
 
-    // 4. Preferred origin newer version -> cli status auto-updates!
+    // 4. Preferred origin newer version -> --skip-plugin-check does not trigger update; normal cli status auto-updates and emits reload action!
     setRepoPluginMeta({ origin: "internal", version: "1.1.0", upstreamBaseVersion: "1.1.0" });
+    const sAutoSkipped = JSON.parse(f.cli(["status", "--json", "--skip-plugin-check"]).stdout);
+    assert.equal(sAutoSkipped.plugin, null);
+    const sAutoText = f.cli(["status"]);
+    assert.equal(sAutoText.status, 0);
+    assert.match(sAutoText.stdout, /- 插件：已自动更新 internal@1\.1\.0/);
+    assert.match(sAutoText.stdout, /- 待办：SpecTrail 插件已自动更新至 `internal@1\.1\.0`.*重载或重启插件.*\[SpecTrail\]\(customization:\/\/spectrail-trails\)/);
+
+    setRepoPluginMeta({ origin: "internal", version: "1.1.1", upstreamBaseVersion: "1.1.0" });
     const sAuto = JSON.parse(f.cli(["status", "--json"]).stdout);
     assert.equal(sAuto.plugin.state, "auto-updated");
-    assert.equal(sAuto.plugin.installed.version, "1.1.0");
+    assert.equal(sAuto.plugin.installed.version, "1.1.1");
+    assert.ok(
+      sAuto.actions.some(
+        (a) =>
+          a.includes("internal@1.1.1") &&
+          a.includes("重载或重启插件") &&
+          a.includes("[SpecTrail](customization://spectrail-trails)"),
+      ),
+    );
 
     // 5. Upstream repo ahead of installed upstreamBaseVersion -> reminder
     setRepoPluginMeta({ origin: "upstream", version: "1.2.0", upstreamBaseVersion: "1.2.0" });
