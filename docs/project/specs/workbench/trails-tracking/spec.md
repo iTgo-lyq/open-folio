@@ -6,7 +6,7 @@ Trails 统一追踪在[OpenFolio 工作台](../spec.md)中将独立文档仓内�
 
 - **目录与 Schema 校验**：按 [SpecTrail v2 契约](../../spec-trail/spec.md) 扫描活跃目录（`topics/<id>/`、`changes/<id>/`、`spikes/<id>/`）与归档目录（`archive/{topics,changes,spikes}/YYYY-MM-DD-<id>/`），对 `topic.json`、`change.json`、`spike.json` 执行严格 `schemaVersion: 2` 校验；单条损坏仅输出诊断，不阻断其他条目。
 - **唯一键与重名消歧**：每条 Trail 以 `key = "<kind>:<active|archive>:<dirName>"` 作为全局唯一标识，兼容 v2 允许历史归档复用 ID。按 ID 解析关联（`topic`、`parent`、`children`、`dependsOn`、`spikes`）时统一执行 `resolveLatestById`：优先匹配活跃项，其次待合入归档项，再次按 `archiveDate` / `createdAt` 取最新归档（与 `packages/core` 依赖判定保持一致，防止陈旧已合入记录遮蔽当前活跃阻断项）。
-- **Git 历史作者推导**：对文档仓主分支执行单次无合并 `git log` 遍历，按 `<kind>/<id>` 合并活跃与归档路径的历史提交，推导 `createdAt`、`creator` 与 `collaborators`（解析 GitHub noreply 邮箱提取数字 `subjectId` 与 `login`，支撑「与我相关」精确过滤）。
+- **Git 历史作者推导**：对文档仓主分支以原始字节 `0x1e` 流式解析无合并 `git log` 并持久化至 `trail-history.json`，后续刷新仅增量扫描 `lastDocCommit..docCommit`（非祖先/force-push 自动回退全量，异常时显式报错不静默清空旧历史），按 `<kind>/<id>` 合并活跃与归档路径的历史提交，推导 `createdAt`、`creator` 与按最近活跃排序的 `collaborators`（解析 GitHub noreply 邮箱提取数字 `subjectId` 与 `login`，支撑「与我相关」精确过滤）。
 
 ## 统一视图、看板与筛选
 
