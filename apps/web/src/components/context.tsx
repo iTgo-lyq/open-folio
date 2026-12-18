@@ -13,6 +13,7 @@ import { toast } from "@open-folio/ui/components/ui/toast";
 import {
   AUTO_REFRESH_MS,
   encodeTrailScope,
+  splitRelativeTarget,
   type Snapshot,
   type Workbench,
 } from "@/lib/model";
@@ -53,6 +54,7 @@ type WorkspaceValue = {
   openTrail: (trailKey: string, docRelPath?: string) => void;
   openPrototype: (prototypeId: string) => void;
   revealVersion: number;
+  refreshVersion: number;
   cache: ReadingCache;
 };
 
@@ -89,6 +91,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   const [error, setError] = useState("");
   const [errorCode, setErrorCode] = useState("");
   const [revealVersion, setRevealVersion] = useState(0);
+  const [refreshVersion, setRefreshVersion] = useState(0);
 
   const cache = useMemo(
     () => new ReadingCache(),
@@ -176,11 +179,12 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       }
       const ctxToken = encodeBase64UrlUtf8(JSON.stringify(ctxPayload));
       const scope = encodeTrailScope(trailRelDir);
-      const encodedFile = relFilePath
+      const { filePath, suffix } = splitRelativeTarget(relFilePath);
+      const encodedFile = filePath
         .split("/")
         .map((seg) => encodeURIComponent(seg))
         .join("/");
-      return `/api/repositories/${encodeURIComponent(projectId)}/trail-files/${ctxToken}/${encodeURIComponent(data.id)}/${encodeURIComponent(scope)}/${encodedFile}`;
+      return `/api/repositories/${encodeURIComponent(projectId)}/trail-files/${ctxToken}/${encodeURIComponent(data.id)}/${encodeURIComponent(scope)}/${encodedFile}${suffix}`;
     },
     [projectId, connectionId, data?.id, integrationBranch, q.repositoryId, q.fullName],
   );
@@ -334,6 +338,9 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
           }
           setError(wb.refresh.error ?? "");
           setErrorCode(wb.refresh.errorCode ?? "");
+        }
+        if (triggerRefresh && !automatic && currentSeq === seq.current) {
+          setRefreshVersion((v) => v + 1);
         }
       } catch (e) {
         if (currentSeq !== seq.current) return;
@@ -502,6 +509,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
         openTrail,
         openPrototype,
         revealVersion,
+        refreshVersion,
         cache,
       }}
     >

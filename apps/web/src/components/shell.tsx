@@ -100,6 +100,8 @@ export function Shell({
   const reading =
     module === "specs" || module === "trails" || module === "prototypes";
   const trailReading = module === "trails" && !!q.trail;
+  const hideMobileAccount =
+    trailReading || (module === "prototypes" && !!q.p);
   const hasPrototypes = Boolean(data?.prototypes);
   const navItems: readonly NavItem[] = hasPrototypes
     ? [...BASE_NAV, PROTOTYPES_NAV]
@@ -348,7 +350,7 @@ export function Shell({
           <header className="of-glass-bar absolute inset-x-0 top-0 z-10 flex h-[var(--bar-h)] items-center gap-2 border-b-[0.5px] border-border pr-3 pl-3.5 max-[760px]:pr-2 max-[760px]:pl-2.5">
             <div
               className={cn(
-                "flex min-w-0 flex-1 items-center gap-1 has-[[data-crumb]]:gap-0 [&_[data-crumb]]:pl-2 max-[360px]:[&_[data-crumb]]:pl-1",
+                "flex min-w-0 flex-1 items-center gap-1 overflow-hidden has-[[data-crumb]]:gap-0 [&_[data-crumb]]:pl-2 max-[360px]:[&_[data-crumb]]:pl-1",
                 "min-[761px]:group-[:not([data-collapsed])]/app:[&_[data-crumb]:first-child]:pl-0",
                 "min-[761px]:group-[:not([data-collapsed])]/app:[&_[data-crumb]:first-child>[data-crumb-separator]]:hidden",
                 "max-[760px]:has-[[data-crumb]]:[&_[data-repo-name]]:hidden",
@@ -367,7 +369,7 @@ export function Shell({
             <div className="flex min-w-0 items-center gap-1">
               <div className="contents" ref={rightSlot} />
               {reading && personal.connection && <SyncStatus module={module} />}
-              {signedIn && !trailReading && (
+              {signedIn && !hideMobileAccount && (
                 <span className="hidden max-[760px]:inline-flex">
                   <AccountMenu compact active={module === "connections"} />
                 </span>

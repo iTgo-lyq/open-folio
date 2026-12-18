@@ -52,6 +52,7 @@ function isNonEmptyString(value) {
 function isSafeRelativePath(value) {
   if (!isNonEmptyString(value) || value !== value.trim()) return false;
   if (value.startsWith("/") || value.includes("\\") || /^[a-zA-Z]:/.test(value)) return false;
+  if (/[\u0000-\u001f\u007f]/.test(value)) return false;
   const parts = value.split("/");
   if (parts.some((p) => p === "" || p === "." || p === "..")) return false;
   return true;
@@ -63,6 +64,8 @@ var FULL_GET_VERIFY_MAX_BYTES = 10 * 1024 * 1024;
 // packages/core/src/prototypes.ts
 var VIEWPORT_KEYS = ["pc", "ipad", "mobile"];
 var VIEWPORT_KEY_SET = new Set(VIEWPORT_KEYS);
+var THEME_KEYS = ["light", "dark"];
+var THEME_KEY_SET = new Set(THEME_KEYS);
 
 // packages/core/src/user-config.ts
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";

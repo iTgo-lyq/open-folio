@@ -1,5 +1,5 @@
 "use client";
-import { useMemo, useRef, useState } from "react";
+import { useMemo, useRef } from "react";
 import {
   ArrowUpRight,
   CheckCircle2,
@@ -19,7 +19,6 @@ import {
   Info,
   Layers,
   Link2,
-  RefreshCw,
   TriangleAlert,
 } from "lucide-react";
 import {
@@ -48,6 +47,7 @@ import {
 import { findTrail, resolveLatestById } from "@/lib/trails-view";
 import { useDocument, useWorkspace } from "./context";
 import { DocumentImage, Empty } from "./document";
+import { FloatingOpenLink } from "./floating-open-link";
 import { OverflowTooltip } from "./overflow-tooltip";
 import { Reader } from "./reader";
 import { ReadingDocument } from "./reading-document";
@@ -237,8 +237,8 @@ function PaneDocButton({
 }
 
 export function TrailDetail({ trailRef }: { trailRef: string }) {
-  const { data, q, nav, openTrail, readUrl, trailFileUrl } = useWorkspace();
-  const [htmlReloadSeq, setHtmlReloadSeq] = useState(0);
+  const { data, q, nav, openTrail, readUrl, trailFileUrl, refreshVersion } =
+    useWorkspace();
   const trail = useMemo(() => findTrail(data, trailRef), [data, trailRef]);
 
   const activeDocKey = q.tdoc ?? "__overview__";
@@ -469,10 +469,14 @@ export function TrailDetail({ trailRef }: { trailRef: string }) {
       : "";
 
   const isHtmlDoc = selectedDocEntry?.kind === "html";
+  const isReadableHtmlDoc = Boolean(
+    isHtmlDoc && selectedDocEntry?.readable && selectedStaticUrl,
+  );
   const isImageDoc = selectedDocEntry?.kind === "image";
   const isUnsupportedDoc = selectedDocEntry?.kind === "unsupported";
-  const readerLayout =
-    isHtmlDoc || isImageDoc || !!activeEmbedPr
+  const readerLayout = isReadableHtmlDoc
+    ? "bleed"
+    : isImageDoc || !!activeEmbedPr
       ? "canvas"
       : activeDocKey === "__assets__"
         ? "wide"
@@ -619,51 +623,15 @@ export function TrailDetail({ trailRef }: { trailRef: string }) {
               </p>
             </Empty>
           ) : (
-            <div className="flex flex-col gap-3">
-              <div className="flex flex-wrap items-center justify-between gap-2.5">
-                <div className="flex min-w-0 items-center gap-2">
-                  <Globe
-                    size={15}
-                    className="shrink-0 text-muted-foreground"
-                    aria-hidden="true"
-                  />
-                  <code className="truncate font-mono text-xs text-foreground-secondary">
-                    {trail.relDir}/{selectedDocEntry.relPath}
-                  </code>
-                </div>
-                <div className="flex items-center gap-2">
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    onClick={() => setHtmlReloadSeq((n) => n + 1)}
-                  >
-                    <RefreshCw data-icon="inline-start" aria-hidden="true" />
-                    刷新
-                  </Button>
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    nativeButton={false}
-                    render={
-                      <a
-                        href={selectedStaticUrl}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                      />
-                    }
-                  >
-                    在新标签页打开
-                    <ExternalLink data-icon="inline-end" aria-hidden="true" />
-                  </Button>
-                </div>
-              </div>
+            <div className="relative flex min-h-0 flex-1 flex-col">
               <iframe
-                key={`${trail.key}:${selectedDocEntry.relPath}:${htmlReloadSeq}`}
+                key={`${trail.key}:${selectedDocEntry.relPath}:${refreshVersion}`}
                 src={selectedStaticUrl}
                 title={selectedDocEntry.relPath}
                 referrerPolicy="no-referrer"
-                className="h-[calc(100dvh-180px)] min-h-[540px] w-full rounded-xl border border-border bg-background"
+                className="block h-full w-full flex-1 border-0 bg-background"
               />
+              <FloatingOpenLink href={selectedStaticUrl} />
             </div>
           )
         ) : isImageDoc && selectedDocEntry ? (

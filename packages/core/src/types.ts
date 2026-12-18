@@ -27,6 +27,13 @@ export interface WorkflowConfig {
 
 export type PrototypeViewportKey = "pc" | "ipad" | "mobile";
 
+export interface PrototypeThemeTarget {
+  light: string;
+  dark: string;
+}
+
+export type PrototypeViewportTarget = string | PrototypeThemeTarget;
+
 export type PrototypeSource =
   | { kind: "change"; id: string }
   | { kind: "spike"; id: string }
@@ -45,7 +52,7 @@ export interface PrototypeLeafNode {
   description?: string;
   type: "image" | "html";
   source: PrototypeSource;
-  viewports: Partial<Record<PrototypeViewportKey, string>>;
+  viewports: Partial<Record<PrototypeViewportKey, PrototypeViewportTarget>>;
 }
 
 export type PrototypeNode = PrototypeGroupNode | PrototypeLeafNode;

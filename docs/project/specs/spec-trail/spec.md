@@ -73,7 +73,7 @@ archive/                       # YYYY-MM-DD 统一使用北京时间（UTC+8）�
 
 完整 JSON 示例与字段说明见 [config-demos.md](./config-demos.md)。关键设计原则：
 - `workflow.json`：`openfolioUrl` 与 `specsPath` 为必填项，可选 `maxTrailSizeMb`（`(0, 500]`，默认 `20` MB，单 Trail 发布体积上限）与可选 `mediaStorage`（对象存储配置，通用层仅约束非空 `provider`，其余字段交由具体存储实现校验；内置 `r2` 支持 `bucket`、`publicBaseUrl` 与可选 `prefix`/`endpoint`，主工作区 `.env` 仅需 `R2_ACCOUNT_ID`/`R2_ACCESS_KEY_ID`/`R2_SECRET_ACCESS_KEY` 3 项，Web 端 `workflowV2Schema` 透传放行）；独立文档仓固定检出到 `.spectrail/docs`（仅支持独立文档仓模式）。
-- `prototypes.json`（文档仓根目录可选）：统一递归 `nodes` 树（深度 ≤ 16、总数 ≤ 500、全树 `id` 唯一），节点严格互斥为分组（`children`）或叶子（`type: "image" | "html"`、`source: { kind: "change" | "spike", id } | { kind: "url" }`、`viewports: { pc?, ipad?, mobile? }` 至少一项）；非外链路径必须指向 Trail 内具体普通文件（禁目录、禁符号链接、禁 `..`），外链禁止嵌入凭据。
+- `prototypes.json`（文档仓根目录可选）：统一递归 `nodes` 树（深度 ≤ 16、总数 ≤ 500、全树 `id` 唯一），节点严格互斥为分组（`children`）或叶子（`type: "image" | "html"`、`source: { kind: "change" | "spike", id } | { kind: "url" }`、`viewports: { pc?, ipad?, mobile? }` 至少一项；每个视口值为单字符串或 `{ light, dark }` 成对双链接）；非外链路径须指向 Trail 内具体普通文件（禁目录、禁符号链接、禁 `..`，允许附带 `?query`/`#hash` 后缀，存在性校验仅检查剥离后缀后的真实文件），外链禁止嵌入凭据（长度 ≤ 2048）。
 - `change.json` 仅保留标识、层级/依赖/关联 Spike 关系、分支、阶段、4 态 `status`（`active` / `archived` / `merged` / `cancelled`）、`pr` URL 及可选 `previousPrs`/`types`/`urgency`/`cancelReason`；不存 `archive` 嵌套对象（无需 `codeCommit`/`path`）、时间戳、`tasks`、`specs`、`review`/`acceptance`。
 - `topic.json`：`branch` 可选（默认省略，沿用 `integrationBranch`；启用 `--branch` 时为 `topic/<id>`），`prs` 仅在启用独立分支时存批次 PR URL 字符串数组，不存时间戳。
 - `spike.json`：仅记录标题、可选 `topic`/`change` 关联、分支、状态与顶层 `summary`（`active` 时省略，`settled` / `dropped` 时必填），不预设 `goal` / `exitCriteria` 与时间戳。
