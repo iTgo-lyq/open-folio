@@ -307,7 +307,7 @@ describe("GitReader + SnapshotStore + Trails unified views (end-to-end local Git
         ],
       ]);
 
-      const snap: Snapshot = await store.refresh(
+      const outcome = await store.refresh(
         {
           id: "repo-1",
           name: "org/app",
@@ -321,6 +321,8 @@ describe("GitReader + SnapshotStore + Trails unified views (end-to-end local Git
           resolvePullRequests: async () => prFixtures,
         },
       );
+      const snap: Snapshot = outcome.snapshot;
+      assert.equal(outcome.docStatus, "refreshed");
 
       // Verify Specs
       assert.equal(snap.specs.length, 1);

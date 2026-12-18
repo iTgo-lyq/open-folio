@@ -1,7 +1,17 @@
 import type { NextConfig } from "next";
 
+const buildDir = process.env.OPENFOLIO_BUILD_DIR || ".next";
+const serviceSlotMatch = /^\.next-service-(a|b)$/.exec(buildDir);
+
 const config: NextConfig = {
-  distDir: process.env.OPENFOLIO_BUILD_DIR || ".next",
+  distDir: buildDir,
+  ...(serviceSlotMatch
+    ? {
+        typescript: {
+          tsconfigPath: `./tsconfig.service-${serviceSlotMatch[1]}.json`,
+        },
+      }
+    : {}),
   devIndicators: false,
   poweredByHeader: false,
   transpilePackages: ["@open-folio/ui"],

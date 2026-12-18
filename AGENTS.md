@@ -21,3 +21,9 @@
 - **平台适配可扩展**：PR 平台交互必须收敛在独立的平台适配层接口中，禁止将 GitHub 特定逻辑散落到主流程，确保下游 fork 可方便替换为 GitLab 或企业内部平台（默认提供 GitHub 适配实现，不强限零 HTTP 依赖）。
 - **产物精简自包含**：CLI 打包为未混淆单文件 `.agents/skills/spec-trail/cli.mjs`（保持干净行级 diff 与可审计性），控制依赖规模，避免引入无必要的重型依赖。
 - **接口与契约一致**：命令默认输出紧凑纯文本并支持 `--json`，所有输出路径统一使用相对路径，与对应 Specs 及 `skills/spec-trail/SKILL.md` 保持一致。
+
+## OpenFolio 开发机常驻服务运维
+
+- 本仓库 OpenFolio Web（`apps/web`）常驻托管在当前开发机生产模式，默认监听 `[::]:11117`（复用本机现有 Merlin 代理链接），通过根命令 `pnpm service:start|stop|restart|status|logs` 管理（支持 `OPENFOLIO_HOST` / `OPENFOLIO_PORT` / `OPENFOLIO_DATA_DIR` 覆盖）。
+- **合入 `develop` 后必须重启服务**：每次将涉及 `apps/web` 或 `packages/ui` 的 Change 合入 `develop` 并快进主工作区后，须在主工作区执行 `pnpm service:restart`（采用双槽无中断重建并平滑切换，待双栈探活通过）。
+- **安全红线**：严禁将 Merlin 公开代理 URL 写入仓库代码、文档、Specs、Trail 或运行日志。
