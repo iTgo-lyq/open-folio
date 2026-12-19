@@ -54,17 +54,17 @@ Example when attachments or extra context exist:
    ```bash
    $RELAY context --cwd <cwd> --relay-id <relay_id>
    ```
-2. **Dispatch & short-wait** (default 180s / 3 min; `--file` resolves relative to your own working dir):
+2. **Dispatch & short-wait** (default 900s / 15 min; `--file` resolves relative to your own working dir):
    ```bash
-   $RELAY send --cwd <cwd> --agent <agent> --relay-id <relay_id> --file ./prompt.md --wait 180
+   $RELAY send --cwd <cwd> --agent <agent> --relay-id <relay_id> --file ./prompt.md --wait 900
    ```
-   - Do **not** raise `--wait` above 180s to block longer or inspect `relay.mjs` source—when `state: "running"` is returned, always hand off to the normal `wakeup` flow below.
+   - Do **not** raise `--wait` above 900s to block longer or inspect `relay.mjs` source—when `state: "running"` is returned, always hand off to the normal `wakeup` flow below.
    - `state: "completed"` → clean up `./prompt.md` and any non-null `binding.wakeupId` (delete/finish wakeup + `set-wakeup --clear`), run optional step 5 below, then output `reply` verbatim.
    - `state: "running"` → task is still executing (`alive`); do **not** kill it. Register a Multica `wakeup` (step below), save its ID with `$RELAY set-wakeup --relay-id <relay_id> --wakeup-id <id>`, tell the user briefly that work continues in the background, and end your turn.
    - `state: "failed" | "cancelled" | "dead"` → clean up any non-null `binding.wakeupId` (`set-wakeup --clear`) and report the error clearly.
 3. **Long-task `wakeup` & silent `checkin`** (use `taskContext.issueId` for Issue commands and `binding.wakeupId` for `checkin`/`delete`/`finish`):
-   - **Issue**:
-     - Create: `multica issue wakeup create <issue_id> --kind every --every 1m --expires-in 48h --instruction "Poll with relay.mjs poll --cwd <cwd> --relay-id <relay_id>; on completed/failed/cancelled/dead clean up this wakeup and reply; on running call wakeup checkin silently; on idle delete silently."`
+   - **Issue** *(`relay.mjs poll` automatically backs off the interval `3m → 3m → 5m → 5m → 10m*N`—never compute intervals or call `issue wakeup update` yourself)*:
+     - Create: `multica issue wakeup create <issue_id> --kind every --every 3m --expires-in 48h --instruction "Poll with relay.mjs poll --cwd <cwd> --relay-id <relay_id>; on completed/failed/cancelled/dead clean up this wakeup and reply; on running call wakeup checkin silently; on idle delete silently."`
      - Running: `multica issue wakeup checkin <issue_id> <wakeup_id> --note "Running in background"`
      - Done/Error: `multica issue wakeup delete <issue_id> <wakeup_id>` + `$RELAY set-wakeup --relay-id <relay_id> --clear`
    - **Chat** *(Multica caps Chat wakeups at 100 checks total, so `--every 10m --expires-in 16h` = 96 checks stays at the 10m minimum without failing validation)*:

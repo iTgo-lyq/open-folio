@@ -27,8 +27,9 @@ import {
   type RelayBinding,
 } from "./bindings.ts";
 import { inspectMulticaContext, linkTrailToConversationIssue } from "./trails.ts";
+import { maybeBackoffIssueWakeup } from "./wakeup.ts";
 
-const DEFAULT_WAIT_SECONDS = 180;
+const DEFAULT_WAIT_SECONDS = 900;
 const DEFAULT_INTERVAL_MS = 2_000;
 const STATUS_CHECK_EVERY_MS = 10_000;
 
@@ -105,9 +106,9 @@ function printHelp(): void {
       "",
       "Commands:",
       "  context     --cwd <dir> (--relay-id <relayId> | --key <sessionKey>) [--issue <issueId>]",
-      "  send        --cwd <dir> --agent <agent> (--relay-id <relayId> | --key <sessionKey>) --file <promptFile> [--wait 180] [--interval-ms 2000]",
-      "  poll        --cwd <dir> (--relay-id <relayId> | --key <sessionKey>) [--agent <agent>]",
-      "  set-wakeup  (--relay-id <relayId> | --key <sessionKey>) (--wakeup-id <id> | --clear)",
+      "  send        --cwd <dir> --agent <agent> (--relay-id <relayId> | --key <sessionKey>) --file <promptFile> [--wait 900] [--interval-ms 2000]",
+      "  poll        --cwd <dir> (--relay-id <relayId> | --key <sessionKey>) [--agent <agent>] [--issue <issueId>]",
+      "  set-wakeup  (--relay-id <relayId> | --key <sessionKey>) (--wakeup-id <id> [--every 3m] | --clear)",
       "  link-trail  --cwd <dir> [--issue <convIssueId>] --trail <topic|change|spike>/<id>",
       "",
     ].join("\n"),
@@ -158,6 +159,8 @@ async function resolveTerminalTurn(params: {
     const clearedBinding = writeBindingAtomic({
       ...params.binding,
       pendingRequestId: null,
+      wakeupPollCount: 0,
+      wakeupEvery: null,
     });
     return {
       ok: true,
@@ -188,6 +191,8 @@ async function resolveTerminalTurn(params: {
     acpxSessionId: resolvedSessionId,
     eventLogPath: resolvedLogPath,
     pendingRequestId: null,
+    wakeupPollCount: 0,
+    wakeupEvery: null,
   });
 
   return {
@@ -229,6 +234,8 @@ function handleNonAliveStatus(params: {
   const cleared = writeBindingAtomic({
     ...params.binding,
     pendingRequestId: null,
+    wakeupPollCount: 0,
+    wakeupEvery: null,
   });
   return {
     ok: true,
@@ -322,6 +329,8 @@ async function cmdSend(flags: Record<string, string | boolean>): Promise<void> {
     eventLogPath,
     pendingRequestId: queued.requestId,
     wakeupId: existing?.wakeupId ?? null,
+    wakeupPollCount: 0,
+    wakeupEvery: null,
     updatedAt: new Date().toISOString(),
   });
 
@@ -435,6 +444,9 @@ async function cmdPoll(flags: Record<string, string | boolean>): Promise<void> {
   const cwd = resolve(requireStringFlag(flags, "cwd"));
   const { sessionKey, taskContext } = resolveSessionTarget(flags);
   const agentFlag = optionalStringFlag(flags, "agent");
+  const issueId =
+    optionalStringFlag(flags, "issue") ??
+    (taskContext?.kind === "issue" ? taskContext.issueId : undefined);
 
   const binding = readBinding(sessionKey);
   if (!binding) {
@@ -492,6 +504,33 @@ async function cmdPoll(flags: Record<string, string | boolean>): Promise<void> {
     );
   }
 
+  let updatedBinding = binding;
+  let wakeupBackoff:
+    | { pollCount: number; updated: boolean; currentEvery: string; targetEvery: string; warning?: string }
+    | undefined;
+
+  if (issueId && binding.wakeupId) {
+    const nextPollCount = (binding.wakeupPollCount ?? 0) + 1;
+    const fallbackInstruction = `Poll with relay.mjs poll --cwd ${cwd} --key ${sessionKey}; on completed/failed/cancelled/dead clean up this wakeup and reply; on running call wakeup checkin silently; on idle delete silently.`;
+    const backoff = maybeBackoffIssueWakeup({
+      issueId,
+      wakeupId: binding.wakeupId,
+      pollCount: nextPollCount,
+      currentEvery: binding.wakeupEvery ?? null,
+      fallbackInstruction,
+      cwd,
+    });
+    updatedBinding = writeBindingAtomic({
+      ...binding,
+      wakeupPollCount: nextPollCount,
+      wakeupEvery: backoff.currentEvery,
+    });
+    wakeupBackoff = {
+      pollCount: nextPollCount,
+      ...backoff,
+    };
+  }
+
   printJson(
     withSessionMeta(
       {
@@ -499,7 +538,8 @@ async function cmdPoll(flags: Record<string, string | boolean>): Promise<void> {
         state: "running",
         requestId: binding.pendingRequestId,
         status,
-        binding,
+        ...(wakeupBackoff ? { wakeupBackoff } : {}),
+        binding: updatedBinding,
       },
       sessionKey,
       taskContext,
@@ -511,6 +551,7 @@ async function cmdSetWakeup(flags: Record<string, string | boolean>): Promise<vo
   const { sessionKey, taskContext } = resolveSessionTarget(flags);
   const clear = flags.clear === true;
   const wakeupId = optionalStringFlag(flags, "wakeup-id");
+  const everyFlag = optionalStringFlag(flags, "every");
   if ((clear && wakeupId) || (!clear && !wakeupId)) {
     throw new Error("Specify exactly one of --wakeup-id <id> or --clear.");
   }
@@ -523,6 +564,8 @@ async function cmdSetWakeup(flags: Record<string, string | boolean>): Promise<vo
   const updated = writeBindingAtomic({
     ...existing,
     wakeupId: clear ? null : wakeupId!,
+    wakeupPollCount: 0,
+    wakeupEvery: clear ? null : (everyFlag ?? "3m"),
   });
   printJson(withSessionMeta({ ok: true, binding: updated }, sessionKey, taskContext));
 }

@@ -421,6 +421,63 @@ if (rest[0] === "issue" && rest[1] === "update") {
   process.exit(0);
 }
 
+if (rest[0] === "issue" && rest[1] === "wakeup" && rest[2] === "get") {
+  const issKey = rest[3];
+  const wkId = rest[4];
+  const wakeups = db.wakeups || {};
+  const wk = wakeups[issKey + "::" + wkId];
+  writeFileSync(dbPath, JSON.stringify(db, null, 2));
+  if (!wk) {
+    console.error("wakeup not found");
+    process.exit(5);
+  }
+  console.log(JSON.stringify(wk));
+  process.exit(0);
+}
+
+if (rest[0] === "issue" && rest[1] === "wakeup" && rest[2] === "update") {
+  const issKey = rest[3];
+  const wkId = rest[4];
+  const wakeups = db.wakeups || (db.wakeups = {});
+  const wk = wakeups[issKey + "::" + wkId];
+  if (db.failWakeupUpdateOnce && !db.failedWakeupUpdateOnceDone) {
+    db.failedWakeupUpdateOnceDone = true;
+    writeFileSync(dbPath, JSON.stringify(db, null, 2));
+    console.error("transient wakeup update error");
+    process.exit(1);
+  }
+  if (!wk) {
+    writeFileSync(dbPath, JSON.stringify(db, null, 2));
+    console.error("wakeup not found");
+    process.exit(5);
+  }
+  const flagVal = (name) => {
+    const idx = rest.indexOf(name);
+    return idx !== -1 ? rest[idx + 1] : null;
+  };
+  const every = flagVal("--every");
+  const expiresAt = flagVal("--expires-at");
+  const instruction = flagVal("--instruction");
+  const parent = flagVal("--parent");
+  const agentId = flagVal("--agent-id");
+  const maxFires = flagVal("--max-fires");
+  const onTimeout = flagVal("--on-timeout");
+  if (every) {
+    wk.every = every;
+    wk.interval_seconds = every.endsWith("m") ? Number(every.slice(0, -1)) * 60 : wk.interval_seconds;
+  }
+  if (expiresAt) wk.expires_at = expiresAt;
+  if (instruction) wk.instruction = instruction;
+  if (parent) wk.parent_comment_id = parent;
+  if (agentId) wk.agent_id = agentId;
+  if (maxFires) wk.max_fires = Number(maxFires);
+  if (onTimeout) wk.on_timeout = onTimeout;
+  wk.revision = (wk.revision || 1) + 1;
+  writeFileSync(dbPath, JSON.stringify(db, null, 2));
+  console.log(JSON.stringify(wk));
+  process.exit(0);
+}
+
 console.error("Unhandled fake multica args: " + JSON.stringify(args));
 process.exit(1);
 `;
@@ -1162,6 +1219,176 @@ describe("SpecTrail Multica relay.mjs", () => {
     assert.notEqual(chatLinkRes.exitCode, 0);
     assert.equal(chatLinkRes.json.ok, false);
     assert.match(chatLinkRes.json.error, /chat session/i);
+  });
+
+  it("backs off Issue wakeups deterministically (3m->3m->5m->5m->10m*N), retries fail-open, skips Chat, and resets on completion", () => {
+    const fx = createFakeEnv();
+    const issueId = "01a28f00-1111-77a6-a025-000000000001";
+    const wkId = "wk-backoff-1";
+    const multicaDbPath = join(fx.stateDir, "multica-db.json");
+    const expiresAt = "2026-12-21T10:00:00Z";
+
+    writeFileSync(multicaDbPath, JSON.stringify({
+      calls: [],
+      issues: {},
+      wakeups: {
+        [`${issueId}::${wkId}`]: {
+          id: wkId,
+          issue_id: issueId,
+          agent_id: "agent-relay-1",
+          instruction: "Keep polling until done",
+          expires_at: expiresAt,
+          parent_comment_id: "comment-parent-1",
+          max_fires: 50,
+          on_timeout: "end",
+          interval_seconds: 180,
+          revision: 1,
+        },
+      },
+    }));
+
+    writeFileSync(join(fx.stateDir, "acpx-config.json"), JSON.stringify({
+      defaultTurnMode: "running",
+      defaultStatus: "alive",
+    }));
+
+    const issueTaskDir = join(fx.root, "task-backoff-issue", "workdir");
+    mkdirSync(join(issueTaskDir, ".multica"), { recursive: true });
+    writeFileSync(
+      join(issueTaskDir, ".multica", "daemon_task_context.json"),
+      JSON.stringify({ managed_by: "multica-daemon-task", issue_id: issueId }),
+    );
+    writeFileSync(join(issueTaskDir, "prompt.md"), "Long running task");
+
+    const sendRes = fx.runRelay(
+      ["send", "--cwd", fx.repoDir, "--agent", "codex", "--relay-id", "codex", "--file", "./prompt.md", "--wait", "0"],
+      { cwd: issueTaskDir },
+    );
+    assert.equal(sendRes.exitCode, 0);
+    assert.equal(sendRes.json.state, "running");
+
+    const setRes = fx.runRelay(
+      ["set-wakeup", "--relay-id", "codex", "--wakeup-id", wkId],
+      { cwd: issueTaskDir },
+    );
+    assert.equal(setRes.exitCode, 0);
+    assert.equal(setRes.json.binding.wakeupPollCount, 0);
+    assert.equal(setRes.json.binding.wakeupEvery, "3m");
+
+    const runPoll = () =>
+      fx.runRelay(["poll", "--cwd", fx.repoDir, "--relay-id", "codex"], { cwd: issueTaskDir });
+    const getUpdateCalls = () =>
+      JSON.parse(readFileSync(multicaDbPath, "utf8")).calls.filter(
+        (c) => c.rest[0] === "issue" && c.rest[1] === "wakeup" && c.rest[2] === "update",
+      );
+
+    // Poll #1 (+3m): stays 3m, no update call
+    const p1 = runPoll();
+    assert.equal(p1.exitCode, 0);
+    assert.equal(p1.json.state, "running");
+    assert.equal(p1.json.wakeupBackoff.pollCount, 1);
+    assert.equal(p1.json.wakeupBackoff.updated, false);
+    assert.equal(p1.json.wakeupBackoff.currentEvery, "3m");
+    assert.equal(getUpdateCalls().length, 0);
+
+    // Poll #2 (+6m): updates to 5m preserving metadata
+    const p2 = runPoll();
+    assert.equal(p2.exitCode, 0);
+    assert.equal(p2.json.wakeupBackoff.pollCount, 2);
+    assert.equal(p2.json.wakeupBackoff.updated, true);
+    assert.equal(p2.json.wakeupBackoff.currentEvery, "5m");
+    const u1 = getUpdateCalls();
+    assert.equal(u1.length, 1);
+    assert.equal(u1[0].rest[u1[0].rest.indexOf("--every") + 1], "5m");
+    assert.equal(u1[0].rest[u1[0].rest.indexOf("--expires-at") + 1], expiresAt);
+    assert.equal(u1[0].rest[u1[0].rest.indexOf("--parent") + 1], "comment-parent-1");
+    assert.equal(u1[0].rest[u1[0].rest.indexOf("--agent-id") + 1], "agent-relay-1");
+    assert.equal(u1[0].rest[u1[0].rest.indexOf("--max-fires") + 1], "50");
+    assert.equal(u1[0].rest[u1[0].rest.indexOf("--on-timeout") + 1], "end");
+    assert.equal(u1[0].rest[u1[0].rest.indexOf("--instruction") + 1], "Keep polling until done");
+
+    // Poll #3 (+11m): stays 5m, no new update call
+    const p3 = runPoll();
+    assert.equal(p3.json.wakeupBackoff.pollCount, 3);
+    assert.equal(p3.json.wakeupBackoff.updated, false);
+    assert.equal(p3.json.wakeupBackoff.currentEvery, "5m");
+    assert.equal(getUpdateCalls().length, 1);
+
+    // Poll #4 (+16m): updates to 10m
+    const p4 = runPoll();
+    assert.equal(p4.json.wakeupBackoff.pollCount, 4);
+    assert.equal(p4.json.wakeupBackoff.updated, true);
+    assert.equal(p4.json.wakeupBackoff.currentEvery, "10m");
+    const u2 = getUpdateCalls();
+    assert.equal(u2.length, 2);
+    assert.equal(u2[1].rest[u2[1].rest.indexOf("--every") + 1], "10m");
+
+    // Poll #5 & #6: stay 10m
+    const p5 = runPoll();
+    const p6 = runPoll();
+    assert.equal(p5.json.wakeupBackoff.updated, false);
+    assert.equal(p5.json.wakeupBackoff.currentEvery, "10m");
+    assert.equal(p6.json.wakeupBackoff.updated, false);
+    assert.equal(p6.json.wakeupBackoff.currentEvery, "10m");
+    assert.equal(getUpdateCalls().length, 2);
+
+    // Fail-open & automatic retry when update fails transiently on Poll #2
+    const retryIssueId = "01a28f00-2222-77a6-a025-000000000002";
+    const retryWkId = "wk-retry-1";
+    const dbCur = JSON.parse(readFileSync(multicaDbPath, "utf8"));
+    dbCur.failWakeupUpdateOnce = true;
+    dbCur.failedWakeupUpdateOnceDone = false;
+    dbCur.wakeups[`${retryIssueId}::${retryWkId}`] = {
+      id: retryWkId,
+      issue_id: retryIssueId,
+      instruction: "Retry test",
+      expires_at: expiresAt,
+      interval_seconds: 180,
+      revision: 1,
+    };
+    writeFileSync(multicaDbPath, JSON.stringify(dbCur, null, 2));
+
+    const retryDir = join(fx.root, "task-backoff-retry", "workdir");
+    mkdirSync(join(retryDir, ".multica"), { recursive: true });
+    writeFileSync(join(retryDir, ".multica", "daemon_task_context.json"), JSON.stringify({ issue_id: retryIssueId }));
+    writeFileSync(join(retryDir, "prompt.md"), "Retry task");
+    fx.runRelay(["send", "--cwd", fx.repoDir, "--agent", "codex", "--relay-id", "codex", "--file", "./prompt.md", "--wait", "0"], { cwd: retryDir });
+    fx.runRelay(["set-wakeup", "--relay-id", "codex", "--wakeup-id", retryWkId], { cwd: retryDir });
+
+    const r1 = fx.runRelay(["poll", "--cwd", fx.repoDir, "--relay-id", "codex"], { cwd: retryDir });
+    assert.equal(r1.json.wakeupBackoff.currentEvery, "3m");
+    const r2 = fx.runRelay(["poll", "--cwd", fx.repoDir, "--relay-id", "codex"], { cwd: retryDir });
+    assert.equal(r2.exitCode, 0);
+    assert.equal(r2.json.ok, true);
+    assert.equal(r2.json.state, "running");
+    assert.equal(r2.json.wakeupBackoff.updated, false);
+    assert.equal(r2.json.wakeupBackoff.currentEvery, "3m");
+    assert.match(r2.json.wakeupBackoff.warning, /transient wakeup update error/);
+    const r3 = fx.runRelay(["poll", "--cwd", fx.repoDir, "--relay-id", "codex"], { cwd: retryDir });
+    assert.equal(r3.json.wakeupBackoff.updated, true);
+    assert.equal(r3.json.wakeupBackoff.currentEvery, "5m");
+
+    // Chat context never calls issue wakeup update
+    const chatDir = join(fx.root, "task-backoff-chat", "workdir");
+    mkdirSync(join(chatDir, ".multica"), { recursive: true });
+    writeFileSync(join(chatDir, ".multica", "daemon_task_context.json"), JSON.stringify({ chat_session_id: "chat-backoff-1" }));
+    writeFileSync(join(chatDir, "prompt.md"), "Chat task");
+    const updatesBeforeChat = getUpdateCalls().length;
+    fx.runRelay(["send", "--cwd", fx.repoDir, "--agent", "codex", "--relay-id", "codex", "--file", "./prompt.md", "--wait", "0"], { cwd: chatDir });
+    fx.runRelay(["set-wakeup", "--relay-id", "codex", "--wakeup-id", "wk-chat-backoff"], { cwd: chatDir });
+    const cp1 = fx.runRelay(["poll", "--cwd", fx.repoDir, "--relay-id", "codex"], { cwd: chatDir });
+    const cp2 = fx.runRelay(["poll", "--cwd", fx.repoDir, "--relay-id", "codex"], { cwd: chatDir });
+    assert.equal(cp1.json.wakeupBackoff, undefined);
+    assert.equal(cp2.json.wakeupBackoff, undefined);
+    assert.equal(getUpdateCalls().length, updatesBeforeChat);
+
+    // New send resets wakeupPollCount and wakeupEvery
+    const resetSend = fx.runRelay(
+      ["send", "--cwd", fx.repoDir, "--agent", "codex", "--relay-id", "codex", "--file", "./prompt.md", "--wait", "0"],
+      { cwd: issueTaskDir },
+    );
+    assert.equal(resetSend.json.binding.wakeupPollCount, 0);
+    assert.equal(resetSend.json.binding.wakeupEvery, null);
   });
 
   it("keeps cli.mjs completely isolated from relay helper code", () => {

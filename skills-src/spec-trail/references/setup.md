@@ -136,7 +136,7 @@ To chat with a local native coding agent (loaded with your repo's `AGENTS.md`, `
 
 2. **Create a lightweight Relay Agent in Multica**:
    - **Recommended best practice (Minimal DSH + `medium` thinking + native `AGENTS.md`)**:
-     - Use a minimal **DSH (`dsh`)** runtime with a fast lightweight model and **`medium` thinking** (`thinking_level: medium`). In `~/.dsh/profiles/multica/cordis.patch.yml`, disable unused heavy plugins (`subagent`, `agent-team`, `ptc-runtime`, `workflow-ptc`, `plan-mode`, `tool-todo`, `goal`, `web`, `jobs`, `tool-fs-search`, `session-title-llm`, etc.) and set `bash-sandbox.config.timeoutMs: 240000` (≥ 240s to cover `relay.mjs`'s default 180s short-wait window).
+     - Use a minimal **DSH (`dsh`)** runtime with a fast lightweight model and **`medium` thinking** (`thinking_level: medium`). In `~/.dsh/profiles/multica/cordis.patch.yml`, disable unused heavy plugins (`subagent`, `agent-team`, `ptc-runtime`, `workflow-ptc`, `plan-mode`, `tool-todo`, `goal`, `web`, `jobs`, `tool-fs-search`, `session-title-llm`, etc.) and set `bash-sandbox.config` to `timeoutMs: 960000` (16 min, covering `relay.mjs`'s default 900s / 15 min short-wait window) and `maxTimeoutMs: 1200000` (20 min; DSH defaults `maxTimeoutMs` to `600000` and clamps `timeoutMs` against it).
      - Inject `multica-relay.md` natively as `AGENTS.md` via an isolated `DSH_AGENTS_HOME` symlink (zero first-turn file-read overhead, live updates, and avoids scanning unrelated `~/.agents/skills/`):
 
 ```bash

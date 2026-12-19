@@ -536,6 +536,8 @@ function readBinding(sessionKey) {
     eventLogPath: asNullableString(obj.eventLogPath, "eventLogPath"),
     pendingRequestId: asNullableString(obj.pendingRequestId, "pendingRequestId"),
     wakeupId: asNullableString(obj.wakeupId, "wakeupId"),
+    wakeupPollCount: typeof obj.wakeupPollCount === "number" && Number.isInteger(obj.wakeupPollCount) && obj.wakeupPollCount >= 0 ? obj.wakeupPollCount : 0,
+    wakeupEvery: asNullableString(obj.wakeupEvery, "wakeupEvery"),
     updatedAt: typeof obj.updatedAt === "string" ? obj.updatedAt : (/* @__PURE__ */ new Date()).toISOString()
   };
 }
@@ -1373,8 +1375,111 @@ function linkTrailToConversationIssue(params) {
   }
 }
 
+// packages/cli/src/relay/wakeup.ts
+import { execFileSync as execFileSync4 } from "node:child_process";
+var WAKEUP_CLI_TIMEOUT_MS = 15e3;
+function desiredIssueWakeupEvery(pollCount) {
+  if (pollCount < 2) return "3m";
+  if (pollCount < 4) return "5m";
+  return "10m";
+}
+function readOptionalString(obj, ...keys) {
+  for (const key of keys) {
+    const val = obj[key];
+    if (typeof val === "string" && val.trim()) return val.trim();
+  }
+  return null;
+}
+function formatExecError(err) {
+  const e = err;
+  const stderr = typeof e.stderr === "string" ? e.stderr.trim() : Buffer.isBuffer(e.stderr) ? e.stderr.toString("utf8").trim() : "";
+  return stderr || (err instanceof Error ? err.message : String(err));
+}
+function maybeBackoffIssueWakeup(params) {
+  const targetEvery = desiredIssueWakeupEvery(params.pollCount);
+  const effectiveCurrent = params.currentEvery ?? "3m";
+  if (targetEvery === effectiveCurrent) {
+    return {
+      updated: false,
+      currentEvery: effectiveCurrent,
+      targetEvery
+    };
+  }
+  const cliBin = process.env.MULTICA_CLI_PATH?.trim() || "multica";
+  try {
+    const rawGet = execFileSync4(
+      cliBin,
+      ["issue", "wakeup", "get", params.issueId, params.wakeupId, "--output", "json"],
+      {
+        cwd: params.cwd,
+        encoding: "utf8",
+        timeout: WAKEUP_CLI_TIMEOUT_MS,
+        maxBuffer: 4 * 1024 * 1024,
+        stdio: ["ignore", "pipe", "pipe"]
+      }
+    );
+    const existing = JSON.parse(rawGet.trim());
+    const instruction = readOptionalString(existing, "instruction") ?? params.fallbackInstruction;
+    const expiresAt = readOptionalString(existing, "expires_at");
+    const parentCommentId = readOptionalString(existing, "parent_comment_id", "parent_id");
+    const agentId = readOptionalString(existing, "agent_id");
+    const onTimeout = readOptionalString(existing, "on_timeout");
+    const maxFires = typeof existing.max_fires === "number" && Number.isInteger(existing.max_fires) && existing.max_fires > 0 ? existing.max_fires : null;
+    const updateArgs = [
+      "issue",
+      "wakeup",
+      "update",
+      params.issueId,
+      params.wakeupId,
+      "--kind",
+      "every",
+      "--every",
+      targetEvery,
+      "--instruction",
+      instruction
+    ];
+    if (expiresAt) {
+      updateArgs.push("--expires-at", expiresAt);
+    } else {
+      updateArgs.push("--expires-in", "48h");
+    }
+    if (parentCommentId) {
+      updateArgs.push("--parent", parentCommentId);
+    }
+    if (agentId) {
+      updateArgs.push("--agent-id", agentId);
+    }
+    if (maxFires !== null) {
+      updateArgs.push("--max-fires", String(maxFires));
+    }
+    if (onTimeout) {
+      updateArgs.push("--on-timeout", onTimeout);
+    }
+    updateArgs.push("--output", "json");
+    execFileSync4(cliBin, updateArgs, {
+      cwd: params.cwd,
+      encoding: "utf8",
+      timeout: WAKEUP_CLI_TIMEOUT_MS,
+      maxBuffer: 4 * 1024 * 1024,
+      stdio: ["ignore", "pipe", "pipe"]
+    });
+    return {
+      updated: true,
+      currentEvery: targetEvery,
+      targetEvery
+    };
+  } catch (err) {
+    return {
+      updated: false,
+      currentEvery: effectiveCurrent,
+      targetEvery,
+      warning: formatExecError(err)
+    };
+  }
+}
+
 // packages/cli/src/relay/index.ts
-var DEFAULT_WAIT_SECONDS = 180;
+var DEFAULT_WAIT_SECONDS = 900;
 var DEFAULT_INTERVAL_MS = 2e3;
 var STATUS_CHECK_EVERY_MS = 1e4;
 function parseCliArgs(argv) {
@@ -1436,9 +1541,9 @@ function printHelp() {
       "",
       "Commands:",
       "  context     --cwd <dir> (--relay-id <relayId> | --key <sessionKey>) [--issue <issueId>]",
-      "  send        --cwd <dir> --agent <agent> (--relay-id <relayId> | --key <sessionKey>) --file <promptFile> [--wait 180] [--interval-ms 2000]",
-      "  poll        --cwd <dir> (--relay-id <relayId> | --key <sessionKey>) [--agent <agent>]",
-      "  set-wakeup  (--relay-id <relayId> | --key <sessionKey>) (--wakeup-id <id> | --clear)",
+      "  send        --cwd <dir> --agent <agent> (--relay-id <relayId> | --key <sessionKey>) --file <promptFile> [--wait 900] [--interval-ms 2000]",
+      "  poll        --cwd <dir> (--relay-id <relayId> | --key <sessionKey>) [--agent <agent>] [--issue <issueId>]",
+      "  set-wakeup  (--relay-id <relayId> | --key <sessionKey>) (--wakeup-id <id> [--every 3m] | --clear)",
       "  link-trail  --cwd <dir> [--issue <convIssueId>] --trail <topic|change|spike>/<id>",
       ""
     ].join("\n")
@@ -1469,7 +1574,9 @@ async function resolveTerminalTurn(params) {
   if (params.turnResult.status !== "completed") {
     const clearedBinding = writeBindingAtomic({
       ...params.binding,
-      pendingRequestId: null
+      pendingRequestId: null,
+      wakeupPollCount: 0,
+      wakeupEvery: null
     });
     return {
       ok: true,
@@ -1494,7 +1601,9 @@ async function resolveTerminalTurn(params) {
     ...params.binding,
     acpxSessionId: resolvedSessionId,
     eventLogPath: resolvedLogPath,
-    pendingRequestId: null
+    pendingRequestId: null,
+    wakeupPollCount: 0,
+    wakeupEvery: null
   });
   return {
     ok: true,
@@ -1523,7 +1632,9 @@ function handleNonAliveStatus(params) {
   }
   const cleared = writeBindingAtomic({
     ...params.binding,
-    pendingRequestId: null
+    pendingRequestId: null,
+    wakeupPollCount: 0,
+    wakeupEvery: null
   });
   return {
     ok: true,
@@ -1601,6 +1712,8 @@ async function cmdSend(flags) {
     eventLogPath,
     pendingRequestId: queued.requestId,
     wakeupId: existing?.wakeupId ?? null,
+    wakeupPollCount: 0,
+    wakeupEvery: null,
     updatedAt: (/* @__PURE__ */ new Date()).toISOString()
   });
   const startedAt = Date.now();
@@ -1702,6 +1815,7 @@ async function cmdPoll(flags) {
   const cwd = resolve2(requireStringFlag(flags, "cwd"));
   const { sessionKey, taskContext } = resolveSessionTarget(flags);
   const agentFlag = optionalStringFlag(flags, "agent");
+  const issueId = optionalStringFlag(flags, "issue") ?? (taskContext?.kind === "issue" ? taskContext.issueId : void 0);
   const binding = readBinding(sessionKey);
   if (!binding) {
     throw new Error(`No binding found for session "${sessionKey}".`);
@@ -1752,6 +1866,29 @@ async function cmdPoll(flags) {
       `acpx event journal not found at "${eventLogPath}" for session "${sessionKey}" (cannot track completion).`
     );
   }
+  let updatedBinding = binding;
+  let wakeupBackoff;
+  if (issueId && binding.wakeupId) {
+    const nextPollCount = (binding.wakeupPollCount ?? 0) + 1;
+    const fallbackInstruction = `Poll with relay.mjs poll --cwd ${cwd} --key ${sessionKey}; on completed/failed/cancelled/dead clean up this wakeup and reply; on running call wakeup checkin silently; on idle delete silently.`;
+    const backoff = maybeBackoffIssueWakeup({
+      issueId,
+      wakeupId: binding.wakeupId,
+      pollCount: nextPollCount,
+      currentEvery: binding.wakeupEvery ?? null,
+      fallbackInstruction,
+      cwd
+    });
+    updatedBinding = writeBindingAtomic({
+      ...binding,
+      wakeupPollCount: nextPollCount,
+      wakeupEvery: backoff.currentEvery
+    });
+    wakeupBackoff = {
+      pollCount: nextPollCount,
+      ...backoff
+    };
+  }
   printJson(
     withSessionMeta(
       {
@@ -1759,7 +1896,8 @@ async function cmdPoll(flags) {
         state: "running",
         requestId: binding.pendingRequestId,
         status,
-        binding
+        ...wakeupBackoff ? { wakeupBackoff } : {},
+        binding: updatedBinding
       },
       sessionKey,
       taskContext
@@ -1770,6 +1908,7 @@ async function cmdSetWakeup(flags) {
   const { sessionKey, taskContext } = resolveSessionTarget(flags);
   const clear = flags.clear === true;
   const wakeupId = optionalStringFlag(flags, "wakeup-id");
+  const everyFlag = optionalStringFlag(flags, "every");
   if (clear && wakeupId || !clear && !wakeupId) {
     throw new Error("Specify exactly one of --wakeup-id <id> or --clear.");
   }
@@ -1779,7 +1918,9 @@ async function cmdSetWakeup(flags) {
   }
   const updated = writeBindingAtomic({
     ...existing,
-    wakeupId: clear ? null : wakeupId
+    wakeupId: clear ? null : wakeupId,
+    wakeupPollCount: 0,
+    wakeupEvery: clear ? null : everyFlag ?? "3m"
   });
   printJson(withSessionMeta({ ok: true, binding: updated }, sessionKey, taskContext));
 }

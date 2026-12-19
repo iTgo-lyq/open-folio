@@ -20,6 +20,8 @@ export interface RelayBinding {
   eventLogPath: string | null;
   pendingRequestId: string | null;
   wakeupId: string | null;
+  wakeupPollCount?: number;
+  wakeupEvery?: string | null;
   updatedAt: string;
 }
 
@@ -220,6 +222,13 @@ export function readBinding(sessionKey: string): RelayBinding | null {
     eventLogPath: asNullableString(obj.eventLogPath, "eventLogPath"),
     pendingRequestId: asNullableString(obj.pendingRequestId, "pendingRequestId"),
     wakeupId: asNullableString(obj.wakeupId, "wakeupId"),
+    wakeupPollCount:
+      typeof obj.wakeupPollCount === "number" &&
+      Number.isInteger(obj.wakeupPollCount) &&
+      obj.wakeupPollCount >= 0
+        ? obj.wakeupPollCount
+        : 0,
+    wakeupEvery: asNullableString(obj.wakeupEvery, "wakeupEvery"),
     updatedAt: typeof obj.updatedAt === "string" ? obj.updatedAt : new Date().toISOString(),
   };
 }

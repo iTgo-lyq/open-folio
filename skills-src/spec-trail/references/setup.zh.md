@@ -136,7 +136,7 @@ multica label create --name "疑似阻塞"       --color "#ef4444" --description
 
 2. **在 Multica 创建轻量传话筒 Agent**：
    - **推荐最佳实践（极简 DSH + 中等思考 + 原生 `AGENTS.md` 注入）**：
-     - 推荐使用极简 **DSH（`dsh`）** 运行时搭配轻量快速模型与**中等思考**（`thinking_level: medium`）。在 `~/.dsh/profiles/multica/cordis.patch.yml` 禁用未使用的重型插件（`subagent`、`agent-team`、`ptc-runtime`、`workflow-ptc`、`plan-mode`、`tool-todo`、`goal`、`web`、`jobs`、`tool-fs-search`、`session-title-llm` 等），并将 `bash-sandbox.config.timeoutMs` 设为 `240000`（≥ 240s，覆盖 `relay.mjs` 默认 180s 短等窗口）。
+     - 推荐使用极简 **DSH（`dsh`）** 运行时搭配轻量快速模型与**中等思考**（`thinking_level: medium`）。在 `~/.dsh/profiles/multica/cordis.patch.yml` 禁用未使用的重型插件（`subagent`、`agent-team`、`ptc-runtime`、`workflow-ptc`、`plan-mode`、`tool-todo`、`goal`、`web`、`jobs`、`tool-fs-search`、`session-title-llm` 等），并将 `bash-sandbox.config` 设为 `timeoutMs: 960000`（16 分钟，覆盖 `relay.mjs` 默认 900s / 15 分钟短等窗口）与 `maxTimeoutMs: 1200000`（20 分钟；DSH 默认 `maxTimeoutMs` 为 `600000` 且会将 `timeoutMs` 截断到该上限）。
      - 通过独立 `DSH_AGENTS_HOME` 软链接把 `multica-relay.md` 原生注入为 `AGENTS.md`（启动即加载、零首轮读文件开销、原文件更新实时生效，且顺带屏蔽无关的 `~/.agents/skills/` 扫描）：
 
 ```bash

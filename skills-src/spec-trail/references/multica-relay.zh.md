@@ -54,17 +54,17 @@
    ```bash
    $RELAY context --cwd <cwd> --relay-id <relay_id>
    ```
-2. **发活与短等**（默认 180s / 3 分钟；`--file` 按传话筒自身当前目录解析）：
+2. **发活与短等**（默认 900s / 15 分钟；`--file` 按传话筒自身当前目录解析）：
    ```bash
-   $RELAY send --cwd <cwd> --agent <agent> --relay-id <relay_id> --file ./prompt.md --wait 180
+   $RELAY send --cwd <cwd> --agent <agent> --relay-id <relay_id> --file ./prompt.md --wait 900
    ```
    - **不要**私自调大 `--wait` 在前台硬等，也不要翻看 `relay.mjs` 源码；返回 `state: "running"` 时一律走下面的 `wakeup` 正常唤醒流程。
    - `state: "completed"` → 删除 `./prompt.md`，若 `binding.wakeupId` 非空则顺手清理对应 `wakeup` 并执行 `set-wakeup --clear`，按需执行第 5 步弱关联，然后**原样输出 `reply`**。
    - `state: "running"` → 任务仍在正常推进（`alive`），**绝不杀死**；创建 Multica `wakeup` 并用 `$RELAY set-wakeup --relay-id <relay_id> --wakeup-id <id>` 保存，简短告知用户已转后台后结束本轮。
    - `state: "failed" | "cancelled" | "dead"` → 清理任何残留 `binding.wakeupId`（`set-wakeup --clear`）并明确向用户报错。
 3. **长任务 `wakeup` 与静默 `checkin`**（Issue 命令取 `taskContext.issueId`，`checkin`/`delete`/`finish` 取 `binding.wakeupId`）：
-   - **Issue**：
-     - 创建：`multica issue wakeup create <issue_id> --kind every --every 1m --expires-in 48h --instruction "用 relay.mjs poll --cwd <cwd> --relay-id <relay_id> 巡检：完工或终态则清理本 wakeup 并回复；仍在运行则 checkin 静默继续等；idle 则删除并静默结束。"`
+   - **Issue** *（`relay.mjs poll` 会自动执行 `3m → 3m → 5m → 5m → 10m*N` 阶梯退避，切勿自己计算周期或手动调 `issue wakeup update`）*：
+     - 创建：`multica issue wakeup create <issue_id> --kind every --every 3m --expires-in 48h --instruction "用 relay.mjs poll --cwd <cwd> --relay-id <relay_id> 巡检：完工或终态则清理本 wakeup 并回复；仍在运行则 checkin 静默继续等；idle 则删除并静默结束。"`
      - 运行中：`multica issue wakeup checkin <issue_id> <wakeup_id> --note "后台执行中"`
      - 终态清理：`multica issue wakeup delete <issue_id> <wakeup_id>` + `$RELAY set-wakeup --relay-id <relay_id> --clear`
    - **Chat** *（Multica 限制单个 Chat wakeup 总巡检次数 ≤ 100 次，故用 `--every 10m --expires-in 16h` 共 96 次，守住 10m 最小间隔不报错）*：
