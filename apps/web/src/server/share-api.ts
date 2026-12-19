@@ -193,20 +193,20 @@ async function loadAuthorizedSnapshot(
   ctx: ReadContext,
   limits: Limits,
   options: { snapshotId?: string; forceRefresh?: boolean },
-): Promise<Snapshot> {
+): Promise<{ snapshot: Snapshot; refreshed: boolean }> {
   if (options.forceRefresh) {
     const outcome = await ctx.refresh(limits, true);
     if (outcome.docStatus !== "refreshed") {
       throw new AppError("READ_DENIED", "当前工作台无权读取文档仓库。", 403);
     }
     await ctx.store.assertDocumentsAccess(outcome.snapshot);
-    return outcome.snapshot;
+    return { snapshot: outcome.snapshot, refreshed: true };
   }
 
   if (options.snapshotId) {
     try {
       const existing = await ctx.store.snapshotWithDocuments(options.snapshotId);
-      if (existing) return existing;
+      if (existing) return { snapshot: existing, refreshed: false };
     } catch (error) {
       if (error instanceof AppError && error.code === "SNAPSHOT_EXPIRED") {
         throw versionChanged();
@@ -219,7 +219,7 @@ async function loadAuthorizedSnapshot(
   const cached = await ctx.store.loadSnapshot();
   if (cached && !cached.documentStorage.message && cached.documentStorage.commit) {
     await ctx.store.assertDocumentsAccess(cached);
-    return cached;
+    return { snapshot: cached, refreshed: false };
   }
 
   const outcome = await ctx.refresh(limits, true);
@@ -227,7 +227,7 @@ async function loadAuthorizedSnapshot(
     throw new AppError("READ_DENIED", "当前工作台无权读取文档仓库。", 403);
   }
   await ctx.store.assertDocumentsAccess(outcome.snapshot);
-  return outcome.snapshot;
+  return { snapshot: outcome.snapshot, refreshed: true };
 }
 
 function parseSharedTrailFileSegments(segments: string[]) {
@@ -350,7 +350,7 @@ export async function createShareLinkResponse(
         ) {
           throw new AppError("REPOSITORY_MISMATCH", "仓库地址与绑定不一致。", 403);
         }
-        const snapshot = await loadAuthorizedSnapshot(ctx, effectiveLimits, {});
+        const { snapshot } = await loadAuthorizedSnapshot(ctx, effectiveLimits, {});
         if (input.kind === "prototypes") {
           if (!snapshot.prototypes || snapshot.prototypes.nodes.length === 0) {
             throw new AppError(
@@ -437,7 +437,7 @@ export async function sharedResponse(
         parsed.target,
         request.signal,
         async (ctx) => {
-          const snapshot = await loadAuthorizedSnapshot(ctx, effectiveLimits, {
+          const { snapshot } = await loadAuthorizedSnapshot(ctx, effectiveLimits, {
             snapshotId: parsed.snapshotId,
           });
           const data = projectTrail(
@@ -551,10 +551,14 @@ export async function sharedResponse(
             throw new AppError("INVALID_PARAMETER", "缺少快照版本参数。", 400);
           }
 
-          let snapshot = await loadAuthorizedSnapshot(ctx, effectiveLimits, {
-            snapshotId: requestedSnapshot,
-            forceRefresh: isDetail && q.get("refresh") === "1",
-          });
+          let { snapshot, refreshed } = await loadAuthorizedSnapshot(
+            ctx,
+            effectiveLimits,
+            {
+              snapshotId: requestedSnapshot,
+              forceRefresh: isDetail && q.get("refresh") === "1",
+            },
+          );
 
           let data;
           try {
@@ -569,14 +573,17 @@ export async function sharedResponse(
               !isDetail ||
               requestedSnapshot ||
               q.get("refresh") === "1" ||
+              refreshed ||
               !(error instanceof AppError) ||
               error.code !== "SHARE_SOURCE_UNAVAILABLE"
             ) {
               throw error;
             }
-            snapshot = await loadAuthorizedSnapshot(ctx, effectiveLimits, {
+            const retried = await loadAuthorizedSnapshot(ctx, effectiveLimits, {
               forceRefresh: true,
             });
+            snapshot = retried.snapshot;
+            refreshed = retried.refreshed;
             data = projectTrail(
               snapshot,
               target.kind,
@@ -622,7 +629,11 @@ export async function sharedResponse(
               m: "trails",
               trail: data.trail.key,
             });
-            value = Response.json({ ...data, spacePath: `/?${space}` });
+            value = Response.json({
+              ...data,
+              spacePath: `/?${space}`,
+              refreshed,
+            });
           } else if (
             segments.length === 2 &&
             (segments[0] === "documents" || segments[0] === "assets")
@@ -717,7 +728,7 @@ export async function sharedPrototypesResponse(
         target,
         request.signal,
         async (ctx) => {
-          const snapshot = await loadAuthorizedSnapshot(ctx, effectiveLimits, {
+          const { snapshot } = await loadAuthorizedSnapshot(ctx, effectiveLimits, {
             snapshotId: parsed.snapshotId,
           });
           const { fullDocPath } = resolveSharedPrototypeFile(
@@ -763,23 +774,30 @@ export async function sharedPrototypesResponse(
             ctx.project.id,
             ctx.project.integrationBranch,
           );
-          let snapshot = await loadAuthorizedSnapshot(ctx, effectiveLimits, {
-            forceRefresh,
-          });
+          let { snapshot, refreshed } = await loadAuthorizedSnapshot(
+            ctx,
+            effectiveLimits,
+            {
+              forceRefresh,
+            },
+          );
           let data;
           try {
             data = projectPrototypes(snapshot, ctx.project.name);
           } catch (error) {
             if (
               forceRefresh ||
+              refreshed ||
               !(error instanceof AppError) ||
               error.code !== "SHARE_SOURCE_UNAVAILABLE"
             ) {
               throw error;
             }
-            snapshot = await loadAuthorizedSnapshot(ctx, effectiveLimits, {
+            const retried = await loadAuthorizedSnapshot(ctx, effectiveLimits, {
               forceRefresh: true,
             });
+            snapshot = retried.snapshot;
+            refreshed = retried.refreshed;
             data = projectPrototypes(snapshot, ctx.project.name);
           }
 
@@ -793,7 +811,7 @@ export async function sharedPrototypesResponse(
             m: "prototypes",
             ...(target.location?.p ? { p: target.location.p } : {}),
           });
-          return Response.json({ ...data, spacePath: `/?${space}` });
+          return Response.json({ ...data, spacePath: `/?${space}`, refreshed });
         },
       );
     } else {

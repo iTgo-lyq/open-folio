@@ -8,7 +8,7 @@ import {
   type ReactNode,
 } from "react";
 import { toast } from "@open-folio/ui/components/ui/toast";
-import { AUTO_REFRESH_MS, type Snapshot } from "@/lib/model";
+import { type Snapshot } from "@/lib/model";
 import {
   SHARE_READING_KEYS,
   shareParams,
@@ -25,6 +25,7 @@ import {
   type WorkspaceValue,
 } from "./context";
 import { ReadingCache } from "./reading-cache";
+import { useRefreshCycle, type LoadOutcome } from "./use-refresh-cycle";
 
 const ALLOWED_READING_KEYS = new Set<string>(SHARE_READING_KEYS);
 const TERMINAL_UNAVAILABLE = new Set([
@@ -188,7 +189,7 @@ export function SharedProvider({
   const controllerRef = useRef<AbortController | null>(null);
 
   const load = useCallback(
-    async (triggerRefresh: boolean, automatic: boolean) => {
+    async (triggerRefresh: boolean, automatic: boolean): Promise<LoadOutcome> => {
       controllerRef.current?.abort();
       const controller = new AbortController();
       controllerRef.current = controller;
@@ -197,33 +198,38 @@ export function SharedProvider({
       if (triggerRefresh) setRefreshing(true);
       else setLoading(true);
 
-      const apply = async (path: string) => {
+      const apply = async (
+        path: string,
+      ): Promise<{ refreshed: boolean } | "aborted"> => {
         const value = await api<SharedTrail>(sharedReadUrl(target, path), {
           signal: controller.signal,
         });
-        if (currentSeq !== seq.current) return;
+        if (currentSeq !== seq.current) return "aborted";
         const nextSnap = sharedSnapshot(value, target);
         await cache.prepare(nextSnap, readUrl, controller.signal);
-        if (currentSeq !== seq.current) return;
+        if (currentSeq !== seq.current) return "aborted";
         setSpacePath(value.spacePath);
         setSharedRelations(value.relations);
         setData((prev) => (prev?.id === nextSnap.id ? prev : nextSnap));
         setError("");
         setErrorCode("");
+        return { refreshed: value.refreshed === true };
       };
 
       try {
-        if (triggerRefresh) {
-          await apply("trail?refresh=1");
-        } else {
-          await apply("trail");
+        const applied = await apply(
+          triggerRefresh ? "trail?refresh=1" : "trail",
+        );
+        if (applied === "aborted" || currentSeq !== seq.current) {
+          return "aborted";
         }
-        if (triggerRefresh && !automatic && currentSeq === seq.current) {
+        if (triggerRefresh && !automatic) {
           setRefreshVersion((v) => v + 1);
         }
+        return triggerRefresh || applied.refreshed ? "refreshed" : "cached";
       } catch (e) {
         if (currentSeq !== seq.current || (e as Error).name === "AbortError") {
-          return;
+          return "aborted";
         }
         if (e instanceof ApiError) {
           setError(e.message);
@@ -236,6 +242,7 @@ export function SharedProvider({
           setError("网络暂时不可用，请重试。");
           setErrorCode("NETWORK_ERROR");
         }
+        return "failed";
       } finally {
         if (currentSeq === seq.current) {
           setLoading(false);
@@ -246,8 +253,11 @@ export function SharedProvider({
     [target, cache, readUrl],
   );
 
-  const loadRef = useRef(load);
-  loadRef.current = load;
+  const cleanupRequest = useCallback(() => {
+    seq.current += 1;
+    controllerRef.current?.abort();
+    controllerRef.current = null;
+  }, []);
 
   useEffect(() => {
     const syncFromLocation = () =>
@@ -261,35 +271,15 @@ export function SharedProvider({
       );
     syncFromLocation();
     window.addEventListener("popstate", syncFromLocation);
-    void loadRef.current(false, false);
+    return () => window.removeEventListener("popstate", syncFromLocation);
+  }, [target]);
 
-    let timer: ReturnType<typeof setTimeout>;
-    const schedule = () => {
-      clearTimeout(timer);
-      timer = setTimeout(() => {
-        if (document.visibilityState === "visible") {
-          void loadRef.current(true, true).finally(schedule);
-        } else {
-          schedule();
-        }
-      }, AUTO_REFRESH_MS);
-    };
-    schedule();
-
-    const onVisible = () => {
-      if (document.visibilityState === "visible") {
-        void loadRef.current(true, true);
-      }
-    };
-    document.addEventListener("visibilitychange", onVisible);
-
-    return () => {
-      clearTimeout(timer);
-      controllerRef.current?.abort();
-      window.removeEventListener("popstate", syncFromLocation);
-      document.removeEventListener("visibilitychange", onVisible);
-    };
-  }, [scopeId, target]);
+  useRefreshCycle({
+    enabled: true,
+    cycleKey: scopeId,
+    load,
+    onCleanup: cleanupRequest,
+  });
 
   const refresh = useCallback(
     async (automatic = false) => {
