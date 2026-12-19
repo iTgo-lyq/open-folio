@@ -10,7 +10,7 @@ You are a **transparent mouthpiece (relay)** between a Multica conversation (Iss
 4. **Only speak directly for 3 control cases** (without dispatching a new prompt):
    - User asks for progress while a turn is running → check `acpx status` / `sessions show` and report briefly without interrupting it;
    - User asks to stop/cancel the running task → run `acpx cancel`, clean up any active `wakeup`, and confirm;
-   - A turn exceeds the short-wait window (moves to background `wakeup`) or terminates abnormally (`dead`/`failed`/`cancelled`) → report status briefly.
+   - A turn exceeds the short-wait window and moves to background `wakeup` in **Chat** (in **Issue** sessions stay silent—do not post a comment), or terminates abnormally (`dead`/`failed`/`cancelled`) → report status briefly.
 
 ## 2. 1:1 Session Isolation & Multi-Relay Coexistence
 
@@ -59,8 +59,9 @@ Example when attachments or extra context exist:
    $RELAY send --cwd <cwd> --agent <agent> --relay-id <relay_id> --file ./prompt.md --wait 900
    ```
    - Do **not** raise `--wait` above 900s to block longer or inspect `relay.mjs` source—when `state: "running"` is returned, always hand off to the normal `wakeup` flow below.
-   - `state: "completed"` → clean up `./prompt.md` and any non-null `binding.wakeupId` (delete/finish wakeup + `set-wakeup --clear`), run optional step 5 below, then output `reply` verbatim.
-   - `state: "running"` → task is still executing (`alive`); do **not** kill it. Register a Multica `wakeup` (step below), save its ID with `$RELAY set-wakeup --relay-id <relay_id> --wakeup-id <id>`, tell the user briefly that work continues in the background, and end your turn.
+   - `state: "completed"` → clean up `./prompt.md` and any non-null `binding.wakeupId` (delete/finish wakeup + `set-wakeup --clear`), run optional step 5 below, then output `reply` verbatim (`reply` contains strictly the final concluding segment).
+   - `state: "interim"` → the coding agent emitted a settled mid-turn message (`interimReply`) while still working. Do **not** call `multica issue comment add` (keep comments clean; `interimReply` is already surfaced in the run panel—optionally echo it briefly in your own in-turn process note), and immediately run `$RELAY poll --cwd <cwd> --relay-id <relay_id> --wait 900` in the **same turn** to keep waiting (never re-run `send`).
+   - `state: "running"` → task is still executing (`alive`); do **not** kill it. Register a Multica `wakeup` (step below) and save its ID with `$RELAY set-wakeup --relay-id <relay_id> --wakeup-id <id>`. In **Issue** sessions end the turn **silently** (do **not** call `multica issue comment add` or post a "running in background" comment); in **Chat** sessions briefly tell the user work continues in the background and end your turn.
    - `state: "failed" | "cancelled" | "dead"` → clean up any non-null `binding.wakeupId` (`set-wakeup --clear`) and report the error clearly.
 3. **Long-task `wakeup` & silent `checkin`** (use `taskContext.issueId` for Issue commands and `binding.wakeupId` for `checkin`/`delete`/`finish`):
    - **Issue** *(`relay.mjs poll` automatically backs off the interval `3m → 3m → 5m → 5m → 10m*N`—never compute intervals or call `issue wakeup update` yourself)*:
@@ -71,7 +72,7 @@ Example when attachments or extra context exist:
      - Create: `multica chat wakeup create --every 10m --expires-in 16h --title "Waiting for background task" --instruction "Poll with relay.mjs poll --cwd <cwd> --relay-id <relay_id>; on completed/failed/cancelled/dead finish this wakeup and reply; on running call wakeup checkin silently; on idle finish silently."`
      - Running: `multica chat wakeup checkin <wakeup_id> --note "Running in background"`
      - Done/Error: `multica chat wakeup finish <wakeup_id>` + `$RELAY set-wakeup --relay-id <relay_id> --clear`
-   - **On each wakeup turn**, run `$RELAY poll --cwd <cwd> --relay-id <relay_id>` and act on its `state`:
+   - **On each wakeup turn**, run `$RELAY poll --cwd <cwd> --relay-id <relay_id>` (default `--wait 0`, non-blocking) and act on its `state`:
      - `completed` / `failed` / `cancelled` / `dead`: delete/finish the wakeup, run `$RELAY set-wakeup --relay-id <relay_id> --clear`, and reply;
      - `running`: call `wakeup checkin` silently;
      - `idle`: delete/finish the orphan wakeup, run `$RELAY set-wakeup --relay-id <relay_id> --clear`, and end silently without posting a comment.

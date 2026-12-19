@@ -6,6 +6,7 @@ import {
   ensureAcpxSession,
   getAcpxStatus,
   hasAnyJournalFile,
+  inspectTurnJournal,
   queueAcpxPrompt,
   readCompletedTurnReply,
   scanJournalFull,
@@ -13,6 +14,7 @@ import {
   showAcpxSession,
   sleepMs,
   type AcpxStatusSnapshot,
+  type JournalCursor,
   type TurnResultEntry,
 } from "./acpx.ts";
 import {
@@ -30,7 +32,9 @@ import { inspectMulticaContext, linkTrailToConversationIssue } from "./trails.ts
 import { maybeBackoffIssueWakeup } from "./wakeup.ts";
 
 const DEFAULT_WAIT_SECONDS = 900;
+const DEFAULT_POLL_WAIT_SECONDS = 0;
 const DEFAULT_INTERVAL_MS = 2_000;
+const DEFAULT_INTERIM_DEBOUNCE_MS = 3_000;
 const STATUS_CHECK_EVERY_MS = 10_000;
 
 interface ParsedArgs {
@@ -106,8 +110,8 @@ function printHelp(): void {
       "",
       "Commands:",
       "  context     --cwd <dir> (--relay-id <relayId> | --key <sessionKey>) [--issue <issueId>]",
-      "  send        --cwd <dir> --agent <agent> (--relay-id <relayId> | --key <sessionKey>) --file <promptFile> [--wait 900] [--interval-ms 2000]",
-      "  poll        --cwd <dir> (--relay-id <relayId> | --key <sessionKey>) [--agent <agent>] [--issue <issueId>]",
+      "  send        --cwd <dir> --agent <agent> (--relay-id <relayId> | --key <sessionKey>) --file <promptFile> [--wait 900] [--interval-ms 2000] [--interim-debounce-ms 3000]",
+      "  poll        --cwd <dir> (--relay-id <relayId> | --key <sessionKey>) [--agent <agent>] [--issue <issueId>] [--wait 0] [--interval-ms 2000] [--interim-debounce-ms 3000]",
       "  set-wakeup  (--relay-id <relayId> | --key <sessionKey>) (--wakeup-id <id> [--every 3m] | --clear)",
       "  link-trail  --cwd <dir> [--issue <convIssueId>] --trail <topic|change|spike>/<id>",
       "",
@@ -161,6 +165,7 @@ async function resolveTerminalTurn(params: {
       pendingRequestId: null,
       wakeupPollCount: 0,
       wakeupEvery: null,
+      deliveredInterimCount: 0,
     });
     return {
       ok: true,
@@ -193,6 +198,7 @@ async function resolveTerminalTurn(params: {
     pendingRequestId: null,
     wakeupPollCount: 0,
     wakeupEvery: null,
+    deliveredInterimCount: 0,
   });
 
   return {
@@ -236,6 +242,7 @@ function handleNonAliveStatus(params: {
     pendingRequestId: null,
     wakeupPollCount: 0,
     wakeupEvery: null,
+    deliveredInterimCount: 0,
   });
   return {
     ok: true,
@@ -274,6 +281,196 @@ async function cmdContext(flags: Record<string, string | boolean>): Promise<void
   );
 }
 
+async function waitForTurn(params: {
+  cwd: string;
+  agent: string;
+  sessionKey: string;
+  requestId: string;
+  eventLogPath: string;
+  binding: RelayBinding;
+  cursor: JournalCursor;
+  waitSec: number;
+  intervalMs: number;
+  interimDebounceMs: number;
+  supersededRequestId?: string | null;
+  taskContext: MulticaTaskContext | null;
+}): Promise<Record<string, unknown>> {
+  const {
+    cwd,
+    agent,
+    sessionKey,
+    requestId,
+    eventLogPath,
+    binding,
+    cursor,
+    waitSec,
+    intervalMs,
+    interimDebounceMs,
+    supersededRequestId,
+  } = params;
+
+  const startedAt = Date.now();
+  const deadline = startedAt + waitSec * 1_000;
+  let lastStatusAt = startedAt;
+  let lastStatus: AcpxStatusSnapshot | null = null;
+  let lastInspectedOffset = -1;
+  let firstInterimSeenAt: number | null = null;
+  const delivered = binding.deliveredInterimCount ?? 0;
+
+  while (true) {
+    const scan = scanJournalIncremental(eventLogPath, requestId, cursor);
+    if (scan.turnResult) {
+      return await resolveTerminalTurn({
+        cwd,
+        agent,
+        sessionKey,
+        requestId,
+        eventLogPath,
+        turnResult: scan.turnResult,
+        binding,
+        supersededRequestId,
+      });
+    }
+
+    if (waitSec > 0) {
+      const shouldInspect = cursor.offset !== lastInspectedOffset || firstInterimSeenAt !== null;
+      if (shouldInspect) {
+        const inspected = inspectTurnJournal(eventLogPath, requestId);
+        lastInspectedOffset = cursor.offset;
+        if (inspected.turnResult) {
+          return await resolveTerminalTurn({
+            cwd,
+            agent,
+            sessionKey,
+            requestId,
+            eventLogPath,
+            turnResult: inspected.turnResult,
+            binding,
+            supersededRequestId,
+          });
+        }
+        if (inspected.settledSegments.length > delivered) {
+          const nowInterim = Date.now();
+          if (firstInterimSeenAt === null) {
+            firstInterimSeenAt = nowInterim;
+          }
+          if (nowInterim - firstInterimSeenAt >= interimDebounceMs) {
+            // Re-inspect once to catch any additional settled segment or a just-written turn_result.
+            const latest = inspectTurnJournal(eventLogPath, requestId);
+            if (latest.turnResult) {
+              return await resolveTerminalTurn({
+                cwd,
+                agent,
+                sessionKey,
+                requestId,
+                eventLogPath,
+                turnResult: latest.turnResult,
+                binding,
+                supersededRequestId,
+              });
+            }
+            const newSegments = latest.settledSegments.slice(delivered);
+            if (newSegments.length > 0) {
+              const updatedBinding = writeBindingAtomic({
+                ...binding,
+                deliveredInterimCount: latest.settledSegments.length,
+              });
+              return {
+                ok: true,
+                state: "interim",
+                requestId,
+                interimReply: newSegments.join("\n\n"),
+                deliveredInterimCount: latest.settledSegments.length,
+                ...(latest.recentTool ? { recentTool: latest.recentTool } : {}),
+                elapsedMs: Date.now() - startedAt,
+                nextAction: "continue_poll_wait",
+                ...(supersededRequestId ? { supersededRequestId } : {}),
+                binding: updatedBinding,
+              };
+            }
+          }
+        } else {
+          firstInterimSeenAt = null;
+        }
+      }
+    }
+
+    const now = Date.now();
+    if (now >= deadline) break;
+
+    if (now - lastStatusAt >= STATUS_CHECK_EVERY_MS) {
+      lastStatus = getAcpxStatus(cwd, agent, sessionKey);
+      lastStatusAt = now;
+      if (lastStatus.status !== "alive") {
+        return await handleNonAliveStatus({
+          eventLogPath,
+          requestId,
+          status: lastStatus,
+          binding,
+          cwd,
+          agent,
+          sessionKey,
+          supersededRequestId,
+        });
+      }
+    }
+
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) break;
+    const debounceRemaining =
+      firstInterimSeenAt !== null
+        ? Math.max(0, interimDebounceMs - (Date.now() - firstInterimSeenAt))
+        : Number.POSITIVE_INFINITY;
+    await sleepMs(Math.min(intervalMs, remaining, debounceRemaining));
+  }
+
+  // Final check at wait window end: journal check + status check.
+  const finalScan = scanJournalIncremental(eventLogPath, requestId, cursor);
+  if (finalScan.turnResult) {
+    return await resolveTerminalTurn({
+      cwd,
+      agent,
+      sessionKey,
+      requestId,
+      eventLogPath,
+      turnResult: finalScan.turnResult,
+      binding,
+      supersededRequestId,
+    });
+  }
+
+  const status = getAcpxStatus(cwd, agent, sessionKey);
+  if (status.status !== "alive") {
+    return await handleNonAliveStatus({
+      eventLogPath,
+      requestId,
+      status,
+      binding,
+      cwd,
+      agent,
+      sessionKey,
+      supersededRequestId,
+    });
+  }
+
+  // Fail honestly if journal is completely missing after waiting while session claims alive.
+  if (waitSec > 0 && !hasAnyJournalFile(eventLogPath)) {
+    throw new Error(
+      `acpx event journal not found at "${eventLogPath}" for session "${sessionKey}" (cannot track completion).`,
+    );
+  }
+
+  return {
+    ok: true,
+    state: "running",
+    requestId,
+    elapsedMs: Date.now() - startedAt,
+    status,
+    ...(supersededRequestId ? { supersededRequestId } : {}),
+    binding,
+  };
+}
+
 async function cmdSend(flags: Record<string, string | boolean>): Promise<void> {
   const cwd = resolve(requireStringFlag(flags, "cwd"));
   const agent = requireStringFlag(flags, "agent");
@@ -281,6 +478,12 @@ async function cmdSend(flags: Record<string, string | boolean>): Promise<void> {
   const rawFile = requireStringFlag(flags, "file");
   const waitSec = optionalNumberFlag(flags, "wait", DEFAULT_WAIT_SECONDS, 0);
   const intervalMs = optionalNumberFlag(flags, "interval-ms", DEFAULT_INTERVAL_MS, 50);
+  const interimDebounceMs = optionalNumberFlag(
+    flags,
+    "interim-debounce-ms",
+    DEFAULT_INTERIM_DEBOUNCE_MS,
+    0,
+  );
 
   // Resolve relative prompt path against relay's own process.cwd(), NOT the business repo --cwd.
   const absPromptFile = resolve(rawFile);
@@ -331,119 +534,39 @@ async function cmdSend(flags: Record<string, string | boolean>): Promise<void> {
     wakeupId: existing?.wakeupId ?? null,
     wakeupPollCount: 0,
     wakeupEvery: null,
+    deliveredInterimCount: 0,
     updatedAt: new Date().toISOString(),
   });
 
-  const startedAt = Date.now();
-  const deadline = startedAt + waitSec * 1_000;
-  let lastStatusAt = startedAt;
-  let lastStatus: AcpxStatusSnapshot | null = null;
-
-  while (true) {
-    const scan = scanJournalIncremental(eventLogPath, queued.requestId, cursor);
-    if (scan.turnResult) {
-      const payload = await resolveTerminalTurn({
-        cwd,
-        agent,
-        sessionKey,
-        requestId: queued.requestId,
-        eventLogPath,
-        turnResult: scan.turnResult,
-        binding,
-        supersededRequestId,
-      });
-      printJson(withSessionMeta(payload, sessionKey, taskContext));
-      return;
-    }
-
-    const now = Date.now();
-    if (now >= deadline) break;
-
-    if (now - lastStatusAt >= STATUS_CHECK_EVERY_MS) {
-      lastStatus = getAcpxStatus(cwd, agent, sessionKey);
-      lastStatusAt = now;
-      if (lastStatus.status !== "alive") {
-        const payload = await handleNonAliveStatus({
-          eventLogPath,
-          requestId: queued.requestId,
-          status: lastStatus,
-          binding,
-          cwd,
-          agent,
-          sessionKey,
-          supersededRequestId,
-        });
-        printJson(withSessionMeta(payload, sessionKey, taskContext));
-        return;
-      }
-    }
-
-    const remaining = deadline - Date.now();
-    if (remaining <= 0) break;
-    await sleepMs(Math.min(intervalMs, remaining));
-  }
-
-  // Final check at wait window end: journal check + status check.
-  const finalScan = scanJournalIncremental(eventLogPath, queued.requestId, cursor);
-  if (finalScan.turnResult) {
-    const payload = await resolveTerminalTurn({
-      cwd,
-      agent,
-      sessionKey,
-      requestId: queued.requestId,
-      eventLogPath,
-      turnResult: finalScan.turnResult,
-      binding,
-      supersededRequestId,
-    });
-    printJson(withSessionMeta(payload, sessionKey, taskContext));
-    return;
-  }
-
-  const status = getAcpxStatus(cwd, agent, sessionKey);
-  if (status.status !== "alive") {
-    const payload = await handleNonAliveStatus({
-      eventLogPath,
-      requestId: queued.requestId,
-      status,
-      binding,
-      cwd,
-      agent,
-      sessionKey,
-      supersededRequestId,
-    });
-    printJson(withSessionMeta(payload, sessionKey, taskContext));
-    return;
-  }
-
-  // Fail honestly if journal is completely missing after waiting while session claims alive.
-  if (waitSec > 0 && !hasAnyJournalFile(eventLogPath)) {
-    throw new Error(
-      `acpx event journal not found at "${eventLogPath}" for session "${sessionKey}" (cannot track completion).`,
-    );
-  }
-
-  printJson(
-    withSessionMeta(
-      {
-        ok: true,
-        state: "running",
-        requestId: queued.requestId,
-        elapsedMs: Date.now() - startedAt,
-        status,
-        ...(supersededRequestId ? { supersededRequestId } : {}),
-        binding,
-      },
-      sessionKey,
-      taskContext,
-    ),
-  );
+  const payload = await waitForTurn({
+    cwd,
+    agent,
+    sessionKey,
+    requestId: queued.requestId,
+    eventLogPath,
+    binding,
+    cursor,
+    waitSec,
+    intervalMs,
+    interimDebounceMs,
+    supersededRequestId,
+    taskContext,
+  });
+  printJson(withSessionMeta(payload, sessionKey, taskContext));
 }
 
 async function cmdPoll(flags: Record<string, string | boolean>): Promise<void> {
   const cwd = resolve(requireStringFlag(flags, "cwd"));
   const { sessionKey, taskContext } = resolveSessionTarget(flags);
   const agentFlag = optionalStringFlag(flags, "agent");
+  const waitSec = optionalNumberFlag(flags, "wait", DEFAULT_POLL_WAIT_SECONDS, 0);
+  const intervalMs = optionalNumberFlag(flags, "interval-ms", DEFAULT_INTERVAL_MS, 50);
+  const interimDebounceMs = optionalNumberFlag(
+    flags,
+    "interim-debounce-ms",
+    DEFAULT_INTERIM_DEBOUNCE_MS,
+    0,
+  );
   const issueId =
     optionalStringFlag(flags, "issue") ??
     (taskContext?.kind === "issue" ? taskContext.issueId : undefined);
@@ -466,6 +589,26 @@ async function cmdPoll(flags: Record<string, string | boolean>): Promise<void> {
   if (!eventLogPath) {
     const shown = showAcpxSession(cwd, binding.agent, sessionKey);
     eventLogPath = shown.eventLog?.active_path ?? defaultEventLogPath(shown.acpxRecordId);
+  }
+
+  // Foreground continuation mode (--wait > 0): wait for interim/terminal without touching wakeup backoff.
+  if (waitSec > 0) {
+    const cursor = createJournalCursor(eventLogPath, false);
+    const payload = await waitForTurn({
+      cwd,
+      agent: binding.agent,
+      sessionKey,
+      requestId: binding.pendingRequestId,
+      eventLogPath,
+      binding,
+      cursor,
+      waitSec,
+      intervalMs,
+      interimDebounceMs,
+      taskContext,
+    });
+    printJson(withSessionMeta(payload, sessionKey, taskContext));
+    return;
   }
 
   const scan = scanJournalFull(eventLogPath, binding.pendingRequestId);
@@ -504,6 +647,14 @@ async function cmdPoll(flags: Record<string, string | boolean>): Promise<void> {
     );
   }
 
+  // Instant wakeup check mode (--wait 0): stay state="running" so wakeup turns checkin cleanly.
+  const inspected = inspectTurnJournal(eventLogPath, binding.pendingRequestId);
+  const delivered = binding.deliveredInterimCount ?? 0;
+  const newSegments = inspected.settledSegments.slice(delivered);
+  const interimReply = newSegments.length > 0 ? newSegments.join("\n\n") : null;
+  const nextDeliveredCount =
+    newSegments.length > 0 ? inspected.settledSegments.length : delivered;
+
   let updatedBinding = binding;
   let wakeupBackoff:
     | { pollCount: number; updated: boolean; currentEvery: string; targetEvery: string; warning?: string }
@@ -524,11 +675,17 @@ async function cmdPoll(flags: Record<string, string | boolean>): Promise<void> {
       ...binding,
       wakeupPollCount: nextPollCount,
       wakeupEvery: backoff.currentEvery,
+      deliveredInterimCount: nextDeliveredCount,
     });
     wakeupBackoff = {
       pollCount: nextPollCount,
       ...backoff,
     };
+  } else if (newSegments.length > 0) {
+    updatedBinding = writeBindingAtomic({
+      ...binding,
+      deliveredInterimCount: nextDeliveredCount,
+    });
   }
 
   printJson(
@@ -538,6 +695,8 @@ async function cmdPoll(flags: Record<string, string | boolean>): Promise<void> {
         state: "running",
         requestId: binding.pendingRequestId,
         status,
+        ...(interimReply ? { interimReply } : {}),
+        ...(inspected.recentTool ? { recentTool: inspected.recentTool } : {}),
         ...(wakeupBackoff ? { wakeupBackoff } : {}),
         binding: updatedBinding,
       },

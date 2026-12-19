@@ -334,35 +334,70 @@ export function scanJournalFull(eventLogPath: string, requestId: string): Journa
   return { turnResult, turnStartedIds };
 }
 
+export interface TurnJournalInspection {
+  turnStartedIds: Set<string>;
+  sawTurnStarted: boolean;
+  turnResult: TurnResultEntry | null;
+  settledSegments: string[];
+  pendingText: string;
+  recentTool: string | null;
+}
+
+function parseTurnResultEntry(obj: Record<string, unknown>): TurnResultEntry {
+  const result = obj.result && typeof obj.result === "object" ? (obj.result as Record<string, unknown>) : {};
+  const statusRaw = typeof result.status === "string" ? result.status : "completed";
+  const status: TurnResultEntry["status"] =
+    statusRaw === "failed" || statusRaw === "cancelled" ? statusRaw : "completed";
+  let errorMsg: string | undefined;
+  if (typeof result.error === "string") {
+    errorMsg = result.error;
+  } else if (result.error && typeof result.error === "object") {
+    const errObj = result.error as Record<string, unknown>;
+    errorMsg = typeof errObj.message === "string" ? errObj.message : JSON.stringify(errObj);
+  }
+  return {
+    status,
+    stopReason: typeof result.stopReason === "string" ? result.stopReason : undefined,
+    error: errorMsg,
+  };
+}
+
+function readToolLabel(update: Record<string, unknown>): string | null {
+  for (const key of ["title", "toolName", "name"]) {
+    const val = update[key];
+    if (typeof val === "string" && val.trim()) return val.trim();
+  }
+  return null;
+}
+
 /**
- * Reconstruct the full untruncated assistant text for `requestId` directly from
- * `agent_message_chunk` notifications in the journal (bypassing acpx's 8,000-char
- * truncation in `sessions show`). Returns null if the turn's message chunks were
- * not recorded in the journal (caller falls back to `sessions show`).
+ * Inspect rotated (.stream.1.ndjson) and active (.stream.ndjson) segments in chronological order
+ * for `requestId`, separating settled message segments from still-streaming chunks.
+ * Flush delimiters: `tool_call`, `tool_call_update`, `agent_thought_chunk`, `usage_update`,
+ * `session/prompt` (mid-turn steer), `turn_result`, or next `turn_started`.
  */
-export function extractReplyFromJournal(
+export function inspectTurnJournal(
   eventLogPath: string,
   requestId: string,
-): { reply: string; turnStartedIds: Set<string> } | null {
+): TurnJournalInspection {
+  const turnStartedIds = new Set<string>();
+  const settledSegments: string[] = [];
+  let inTargetTurn = false;
+  let sawTurnStarted = false;
+  let turnResult: TurnResultEntry | null = null;
+  let currentBuf = "";
+  let recentTool: string | null = null;
+
+  const flushCurrent = () => {
+    const cleaned = currentBuf.trim();
+    if (cleaned) settledSegments.push(cleaned);
+    currentBuf = "";
+  };
+
   const files: string[] = [];
   const rotated = rotatedEventLogPath(eventLogPath);
   if (rotated && existsSync(rotated)) files.push(rotated);
   if (existsSync(eventLogPath)) files.push(eventLogPath);
-  if (files.length === 0) return null;
-
-  const turnStartedIds = new Set<string>();
-  let inTargetTurn = false;
-  let sawTurnStarted = false;
-  let sawTurnResult = false;
-  let sawMessageChunk = false;
-  const segments: string[] = [];
-  let currentBuf = "";
-
-  const flushCurrent = () => {
-    const cleaned = currentBuf.trim();
-    if (cleaned) segments.push(cleaned);
-    currentBuf = "";
-  };
 
   for (const filePath of files) {
     const lines = readFileSync(filePath, "utf8").split(/\r?\n/);
@@ -381,8 +416,10 @@ export function extractReplyFromJournal(
         if (obj.request_id === requestId) {
           inTargetTurn = true;
           sawTurnStarted = true;
-          segments.length = 0;
+          turnResult = null;
+          settledSegments.length = 0;
           currentBuf = "";
+          recentTool = null;
         } else if (inTargetTurn) {
           flushCurrent();
           inTargetTurn = false;
@@ -392,7 +429,7 @@ export function extractReplyFromJournal(
 
       if (obj.type === "turn_result" && obj.request_id === requestId) {
         flushCurrent();
-        sawTurnResult = true;
+        turnResult = parseTurnResultEntry(obj);
         inTargetTurn = false;
         continue;
       }
@@ -406,15 +443,19 @@ export function extractReplyFromJournal(
         if (u.sessionUpdate === "agent_message_chunk") {
           const content = u.content && typeof u.content === "object" ? (u.content as Record<string, unknown>) : null;
           if (content && content.type === "text" && typeof content.text === "string") {
-            sawMessageChunk = true;
             currentBuf += content.text;
           }
         } else if (
           u.sessionUpdate === "tool_call" ||
           u.sessionUpdate === "tool_call_update" ||
-          u.sessionUpdate === "agent_thought_chunk"
+          u.sessionUpdate === "agent_thought_chunk" ||
+          u.sessionUpdate === "usage_update"
         ) {
-          // Separate pre-tool and post-tool text segments cleanly.
+          if (u.sessionUpdate === "tool_call" || u.sessionUpdate === "tool_call_update") {
+            const label = readToolLabel(u);
+            if (label) recentTool = label;
+          }
+          // Separate pre-event and post-event text segments cleanly (including sleep/wait usage_update).
           if (currentBuf.trim()) flushCurrent();
         }
       } else if (obj.method === "session/prompt") {
@@ -424,9 +465,36 @@ export function extractReplyFromJournal(
     }
   }
 
-  flushCurrent();
-  if (sawTurnStarted && sawTurnResult && sawMessageChunk && segments.length > 0) {
-    return { reply: segments.join("\n\n"), turnStartedIds };
+  return {
+    turnStartedIds,
+    sawTurnStarted,
+    turnResult,
+    settledSegments,
+    pendingText: currentBuf,
+    recentTool,
+  };
+}
+
+/**
+ * Reconstruct the final concluding assistant segment for `requestId` directly from
+ * `agent_message_chunk` notifications in the journal (bypassing acpx's 8,000-char
+ * truncation in `sessions show`). Returns null if the turn's message chunks were
+ * not recorded in the journal (caller falls back to `sessions show`).
+ */
+export function extractReplyFromJournal(
+  eventLogPath: string,
+  requestId: string,
+): { reply: string; turnStartedIds: Set<string> } | null {
+  const inspected = inspectTurnJournal(eventLogPath, requestId);
+  if (
+    inspected.sawTurnStarted &&
+    inspected.turnResult &&
+    inspected.settledSegments.length > 0
+  ) {
+    return {
+      reply: inspected.settledSegments[inspected.settledSegments.length - 1]!,
+      turnStartedIds: inspected.turnStartedIds,
+    };
   }
   return null;
 }
@@ -470,7 +538,7 @@ export function extractTurnReply(
     return { found: false, reply: "", emptyReply: false };
   }
 
-  const reply = textParts.join("\n\n");
+  const reply = textParts.length > 0 ? textParts[textParts.length - 1]! : "";
   return {
     found: true,
     reply,

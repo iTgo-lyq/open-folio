@@ -230,24 +230,47 @@ function scanJournalFull(eventLogPath, requestId) {
   }
   return { turnResult, turnStartedIds };
 }
-function extractReplyFromJournal(eventLogPath, requestId) {
+function parseTurnResultEntry(obj) {
+  const result = obj.result && typeof obj.result === "object" ? obj.result : {};
+  const statusRaw = typeof result.status === "string" ? result.status : "completed";
+  const status = statusRaw === "failed" || statusRaw === "cancelled" ? statusRaw : "completed";
+  let errorMsg;
+  if (typeof result.error === "string") {
+    errorMsg = result.error;
+  } else if (result.error && typeof result.error === "object") {
+    const errObj = result.error;
+    errorMsg = typeof errObj.message === "string" ? errObj.message : JSON.stringify(errObj);
+  }
+  return {
+    status,
+    stopReason: typeof result.stopReason === "string" ? result.stopReason : void 0,
+    error: errorMsg
+  };
+}
+function readToolLabel(update) {
+  for (const key of ["title", "toolName", "name"]) {
+    const val = update[key];
+    if (typeof val === "string" && val.trim()) return val.trim();
+  }
+  return null;
+}
+function inspectTurnJournal(eventLogPath, requestId) {
+  const turnStartedIds = /* @__PURE__ */ new Set();
+  const settledSegments = [];
+  let inTargetTurn = false;
+  let sawTurnStarted = false;
+  let turnResult = null;
+  let currentBuf = "";
+  let recentTool = null;
+  const flushCurrent = () => {
+    const cleaned = currentBuf.trim();
+    if (cleaned) settledSegments.push(cleaned);
+    currentBuf = "";
+  };
   const files = [];
   const rotated = rotatedEventLogPath(eventLogPath);
   if (rotated && existsSync(rotated)) files.push(rotated);
   if (existsSync(eventLogPath)) files.push(eventLogPath);
-  if (files.length === 0) return null;
-  const turnStartedIds = /* @__PURE__ */ new Set();
-  let inTargetTurn = false;
-  let sawTurnStarted = false;
-  let sawTurnResult = false;
-  let sawMessageChunk = false;
-  const segments = [];
-  let currentBuf = "";
-  const flushCurrent = () => {
-    const cleaned = currentBuf.trim();
-    if (cleaned) segments.push(cleaned);
-    currentBuf = "";
-  };
   for (const filePath of files) {
     const lines = readFileSync(filePath, "utf8").split(/\r?\n/);
     for (const raw of lines) {
@@ -264,8 +287,10 @@ function extractReplyFromJournal(eventLogPath, requestId) {
         if (obj.request_id === requestId) {
           inTargetTurn = true;
           sawTurnStarted = true;
-          segments.length = 0;
+          turnResult = null;
+          settledSegments.length = 0;
           currentBuf = "";
+          recentTool = null;
         } else if (inTargetTurn) {
           flushCurrent();
           inTargetTurn = false;
@@ -274,7 +299,7 @@ function extractReplyFromJournal(eventLogPath, requestId) {
       }
       if (obj.type === "turn_result" && obj.request_id === requestId) {
         flushCurrent();
-        sawTurnResult = true;
+        turnResult = parseTurnResultEntry(obj);
         inTargetTurn = false;
         continue;
       }
@@ -286,10 +311,13 @@ function extractReplyFromJournal(eventLogPath, requestId) {
         if (u.sessionUpdate === "agent_message_chunk") {
           const content = u.content && typeof u.content === "object" ? u.content : null;
           if (content && content.type === "text" && typeof content.text === "string") {
-            sawMessageChunk = true;
             currentBuf += content.text;
           }
-        } else if (u.sessionUpdate === "tool_call" || u.sessionUpdate === "tool_call_update" || u.sessionUpdate === "agent_thought_chunk") {
+        } else if (u.sessionUpdate === "tool_call" || u.sessionUpdate === "tool_call_update" || u.sessionUpdate === "agent_thought_chunk" || u.sessionUpdate === "usage_update") {
+          if (u.sessionUpdate === "tool_call" || u.sessionUpdate === "tool_call_update") {
+            const label = readToolLabel(u);
+            if (label) recentTool = label;
+          }
           if (currentBuf.trim()) flushCurrent();
         }
       } else if (obj.method === "session/prompt") {
@@ -297,9 +325,22 @@ function extractReplyFromJournal(eventLogPath, requestId) {
       }
     }
   }
-  flushCurrent();
-  if (sawTurnStarted && sawTurnResult && sawMessageChunk && segments.length > 0) {
-    return { reply: segments.join("\n\n"), turnStartedIds };
+  return {
+    turnStartedIds,
+    sawTurnStarted,
+    turnResult,
+    settledSegments,
+    pendingText: currentBuf,
+    recentTool
+  };
+}
+function extractReplyFromJournal(eventLogPath, requestId) {
+  const inspected = inspectTurnJournal(eventLogPath, requestId);
+  if (inspected.sawTurnStarted && inspected.turnResult && inspected.settledSegments.length > 0) {
+    return {
+      reply: inspected.settledSegments[inspected.settledSegments.length - 1],
+      turnStartedIds: inspected.turnStartedIds
+    };
   }
   return null;
 }
@@ -333,7 +374,7 @@ function extractTurnReply(messages, requestId, turnStartedIds) {
   if (!sawAgent) {
     return { found: false, reply: "", emptyReply: false };
   }
-  const reply = textParts.join("\n\n");
+  const reply = textParts.length > 0 ? textParts[textParts.length - 1] : "";
   return {
     found: true,
     reply,
@@ -538,6 +579,7 @@ function readBinding(sessionKey) {
     wakeupId: asNullableString(obj.wakeupId, "wakeupId"),
     wakeupPollCount: typeof obj.wakeupPollCount === "number" && Number.isInteger(obj.wakeupPollCount) && obj.wakeupPollCount >= 0 ? obj.wakeupPollCount : 0,
     wakeupEvery: asNullableString(obj.wakeupEvery, "wakeupEvery"),
+    deliveredInterimCount: typeof obj.deliveredInterimCount === "number" && Number.isInteger(obj.deliveredInterimCount) && obj.deliveredInterimCount >= 0 ? obj.deliveredInterimCount : 0,
     updatedAt: typeof obj.updatedAt === "string" ? obj.updatedAt : (/* @__PURE__ */ new Date()).toISOString()
   };
 }
@@ -1480,7 +1522,9 @@ function maybeBackoffIssueWakeup(params) {
 
 // packages/cli/src/relay/index.ts
 var DEFAULT_WAIT_SECONDS = 900;
+var DEFAULT_POLL_WAIT_SECONDS = 0;
 var DEFAULT_INTERVAL_MS = 2e3;
+var DEFAULT_INTERIM_DEBOUNCE_MS = 3e3;
 var STATUS_CHECK_EVERY_MS = 1e4;
 function parseCliArgs(argv) {
   const command = argv[0] ?? "--help";
@@ -1541,8 +1585,8 @@ function printHelp() {
       "",
       "Commands:",
       "  context     --cwd <dir> (--relay-id <relayId> | --key <sessionKey>) [--issue <issueId>]",
-      "  send        --cwd <dir> --agent <agent> (--relay-id <relayId> | --key <sessionKey>) --file <promptFile> [--wait 900] [--interval-ms 2000]",
-      "  poll        --cwd <dir> (--relay-id <relayId> | --key <sessionKey>) [--agent <agent>] [--issue <issueId>]",
+      "  send        --cwd <dir> --agent <agent> (--relay-id <relayId> | --key <sessionKey>) --file <promptFile> [--wait 900] [--interval-ms 2000] [--interim-debounce-ms 3000]",
+      "  poll        --cwd <dir> (--relay-id <relayId> | --key <sessionKey>) [--agent <agent>] [--issue <issueId>] [--wait 0] [--interval-ms 2000] [--interim-debounce-ms 3000]",
       "  set-wakeup  (--relay-id <relayId> | --key <sessionKey>) (--wakeup-id <id> [--every 3m] | --clear)",
       "  link-trail  --cwd <dir> [--issue <convIssueId>] --trail <topic|change|spike>/<id>",
       ""
@@ -1576,7 +1620,8 @@ async function resolveTerminalTurn(params) {
       ...params.binding,
       pendingRequestId: null,
       wakeupPollCount: 0,
-      wakeupEvery: null
+      wakeupEvery: null,
+      deliveredInterimCount: 0
     });
     return {
       ok: true,
@@ -1603,7 +1648,8 @@ async function resolveTerminalTurn(params) {
     eventLogPath: resolvedLogPath,
     pendingRequestId: null,
     wakeupPollCount: 0,
-    wakeupEvery: null
+    wakeupEvery: null,
+    deliveredInterimCount: 0
   });
   return {
     ok: true,
@@ -1634,7 +1680,8 @@ function handleNonAliveStatus(params) {
     ...params.binding,
     pendingRequestId: null,
     wakeupPollCount: 0,
-    wakeupEvery: null
+    wakeupEvery: null,
+    deliveredInterimCount: 0
   });
   return {
     ok: true,
@@ -1667,6 +1714,166 @@ async function cmdContext(flags) {
     )
   );
 }
+async function waitForTurn(params) {
+  const {
+    cwd,
+    agent,
+    sessionKey,
+    requestId,
+    eventLogPath,
+    binding,
+    cursor,
+    waitSec,
+    intervalMs,
+    interimDebounceMs,
+    supersededRequestId
+  } = params;
+  const startedAt = Date.now();
+  const deadline = startedAt + waitSec * 1e3;
+  let lastStatusAt = startedAt;
+  let lastStatus = null;
+  let lastInspectedOffset = -1;
+  let firstInterimSeenAt = null;
+  const delivered = binding.deliveredInterimCount ?? 0;
+  while (true) {
+    const scan = scanJournalIncremental(eventLogPath, requestId, cursor);
+    if (scan.turnResult) {
+      return await resolveTerminalTurn({
+        cwd,
+        agent,
+        sessionKey,
+        requestId,
+        eventLogPath,
+        turnResult: scan.turnResult,
+        binding,
+        supersededRequestId
+      });
+    }
+    if (waitSec > 0) {
+      const shouldInspect = cursor.offset !== lastInspectedOffset || firstInterimSeenAt !== null;
+      if (shouldInspect) {
+        const inspected = inspectTurnJournal(eventLogPath, requestId);
+        lastInspectedOffset = cursor.offset;
+        if (inspected.turnResult) {
+          return await resolveTerminalTurn({
+            cwd,
+            agent,
+            sessionKey,
+            requestId,
+            eventLogPath,
+            turnResult: inspected.turnResult,
+            binding,
+            supersededRequestId
+          });
+        }
+        if (inspected.settledSegments.length > delivered) {
+          const nowInterim = Date.now();
+          if (firstInterimSeenAt === null) {
+            firstInterimSeenAt = nowInterim;
+          }
+          if (nowInterim - firstInterimSeenAt >= interimDebounceMs) {
+            const latest = inspectTurnJournal(eventLogPath, requestId);
+            if (latest.turnResult) {
+              return await resolveTerminalTurn({
+                cwd,
+                agent,
+                sessionKey,
+                requestId,
+                eventLogPath,
+                turnResult: latest.turnResult,
+                binding,
+                supersededRequestId
+              });
+            }
+            const newSegments = latest.settledSegments.slice(delivered);
+            if (newSegments.length > 0) {
+              const updatedBinding = writeBindingAtomic({
+                ...binding,
+                deliveredInterimCount: latest.settledSegments.length
+              });
+              return {
+                ok: true,
+                state: "interim",
+                requestId,
+                interimReply: newSegments.join("\n\n"),
+                deliveredInterimCount: latest.settledSegments.length,
+                ...latest.recentTool ? { recentTool: latest.recentTool } : {},
+                elapsedMs: Date.now() - startedAt,
+                nextAction: "continue_poll_wait",
+                ...supersededRequestId ? { supersededRequestId } : {},
+                binding: updatedBinding
+              };
+            }
+          }
+        } else {
+          firstInterimSeenAt = null;
+        }
+      }
+    }
+    const now = Date.now();
+    if (now >= deadline) break;
+    if (now - lastStatusAt >= STATUS_CHECK_EVERY_MS) {
+      lastStatus = getAcpxStatus(cwd, agent, sessionKey);
+      lastStatusAt = now;
+      if (lastStatus.status !== "alive") {
+        return await handleNonAliveStatus({
+          eventLogPath,
+          requestId,
+          status: lastStatus,
+          binding,
+          cwd,
+          agent,
+          sessionKey,
+          supersededRequestId
+        });
+      }
+    }
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) break;
+    const debounceRemaining = firstInterimSeenAt !== null ? Math.max(0, interimDebounceMs - (Date.now() - firstInterimSeenAt)) : Number.POSITIVE_INFINITY;
+    await sleepMs(Math.min(intervalMs, remaining, debounceRemaining));
+  }
+  const finalScan = scanJournalIncremental(eventLogPath, requestId, cursor);
+  if (finalScan.turnResult) {
+    return await resolveTerminalTurn({
+      cwd,
+      agent,
+      sessionKey,
+      requestId,
+      eventLogPath,
+      turnResult: finalScan.turnResult,
+      binding,
+      supersededRequestId
+    });
+  }
+  const status = getAcpxStatus(cwd, agent, sessionKey);
+  if (status.status !== "alive") {
+    return await handleNonAliveStatus({
+      eventLogPath,
+      requestId,
+      status,
+      binding,
+      cwd,
+      agent,
+      sessionKey,
+      supersededRequestId
+    });
+  }
+  if (waitSec > 0 && !hasAnyJournalFile(eventLogPath)) {
+    throw new Error(
+      `acpx event journal not found at "${eventLogPath}" for session "${sessionKey}" (cannot track completion).`
+    );
+  }
+  return {
+    ok: true,
+    state: "running",
+    requestId,
+    elapsedMs: Date.now() - startedAt,
+    status,
+    ...supersededRequestId ? { supersededRequestId } : {},
+    binding
+  };
+}
 async function cmdSend(flags) {
   const cwd = resolve2(requireStringFlag(flags, "cwd"));
   const agent = requireStringFlag(flags, "agent");
@@ -1674,6 +1881,12 @@ async function cmdSend(flags) {
   const rawFile = requireStringFlag(flags, "file");
   const waitSec = optionalNumberFlag(flags, "wait", DEFAULT_WAIT_SECONDS, 0);
   const intervalMs = optionalNumberFlag(flags, "interval-ms", DEFAULT_INTERVAL_MS, 50);
+  const interimDebounceMs = optionalNumberFlag(
+    flags,
+    "interim-debounce-ms",
+    DEFAULT_INTERIM_DEBOUNCE_MS,
+    0
+  );
   const absPromptFile = resolve2(rawFile);
   if (!existsSync5(absPromptFile)) {
     throw new Error(`Prompt file not found: ${absPromptFile}`);
@@ -1714,107 +1927,37 @@ async function cmdSend(flags) {
     wakeupId: existing?.wakeupId ?? null,
     wakeupPollCount: 0,
     wakeupEvery: null,
+    deliveredInterimCount: 0,
     updatedAt: (/* @__PURE__ */ new Date()).toISOString()
   });
-  const startedAt = Date.now();
-  const deadline = startedAt + waitSec * 1e3;
-  let lastStatusAt = startedAt;
-  let lastStatus = null;
-  while (true) {
-    const scan = scanJournalIncremental(eventLogPath, queued.requestId, cursor);
-    if (scan.turnResult) {
-      const payload = await resolveTerminalTurn({
-        cwd,
-        agent,
-        sessionKey,
-        requestId: queued.requestId,
-        eventLogPath,
-        turnResult: scan.turnResult,
-        binding,
-        supersededRequestId
-      });
-      printJson(withSessionMeta(payload, sessionKey, taskContext));
-      return;
-    }
-    const now = Date.now();
-    if (now >= deadline) break;
-    if (now - lastStatusAt >= STATUS_CHECK_EVERY_MS) {
-      lastStatus = getAcpxStatus(cwd, agent, sessionKey);
-      lastStatusAt = now;
-      if (lastStatus.status !== "alive") {
-        const payload = await handleNonAliveStatus({
-          eventLogPath,
-          requestId: queued.requestId,
-          status: lastStatus,
-          binding,
-          cwd,
-          agent,
-          sessionKey,
-          supersededRequestId
-        });
-        printJson(withSessionMeta(payload, sessionKey, taskContext));
-        return;
-      }
-    }
-    const remaining = deadline - Date.now();
-    if (remaining <= 0) break;
-    await sleepMs(Math.min(intervalMs, remaining));
-  }
-  const finalScan = scanJournalIncremental(eventLogPath, queued.requestId, cursor);
-  if (finalScan.turnResult) {
-    const payload = await resolveTerminalTurn({
-      cwd,
-      agent,
-      sessionKey,
-      requestId: queued.requestId,
-      eventLogPath,
-      turnResult: finalScan.turnResult,
-      binding,
-      supersededRequestId
-    });
-    printJson(withSessionMeta(payload, sessionKey, taskContext));
-    return;
-  }
-  const status = getAcpxStatus(cwd, agent, sessionKey);
-  if (status.status !== "alive") {
-    const payload = await handleNonAliveStatus({
-      eventLogPath,
-      requestId: queued.requestId,
-      status,
-      binding,
-      cwd,
-      agent,
-      sessionKey,
-      supersededRequestId
-    });
-    printJson(withSessionMeta(payload, sessionKey, taskContext));
-    return;
-  }
-  if (waitSec > 0 && !hasAnyJournalFile(eventLogPath)) {
-    throw new Error(
-      `acpx event journal not found at "${eventLogPath}" for session "${sessionKey}" (cannot track completion).`
-    );
-  }
-  printJson(
-    withSessionMeta(
-      {
-        ok: true,
-        state: "running",
-        requestId: queued.requestId,
-        elapsedMs: Date.now() - startedAt,
-        status,
-        ...supersededRequestId ? { supersededRequestId } : {},
-        binding
-      },
-      sessionKey,
-      taskContext
-    )
-  );
+  const payload = await waitForTurn({
+    cwd,
+    agent,
+    sessionKey,
+    requestId: queued.requestId,
+    eventLogPath,
+    binding,
+    cursor,
+    waitSec,
+    intervalMs,
+    interimDebounceMs,
+    supersededRequestId,
+    taskContext
+  });
+  printJson(withSessionMeta(payload, sessionKey, taskContext));
 }
 async function cmdPoll(flags) {
   const cwd = resolve2(requireStringFlag(flags, "cwd"));
   const { sessionKey, taskContext } = resolveSessionTarget(flags);
   const agentFlag = optionalStringFlag(flags, "agent");
+  const waitSec = optionalNumberFlag(flags, "wait", DEFAULT_POLL_WAIT_SECONDS, 0);
+  const intervalMs = optionalNumberFlag(flags, "interval-ms", DEFAULT_INTERVAL_MS, 50);
+  const interimDebounceMs = optionalNumberFlag(
+    flags,
+    "interim-debounce-ms",
+    DEFAULT_INTERIM_DEBOUNCE_MS,
+    0
+  );
   const issueId = optionalStringFlag(flags, "issue") ?? (taskContext?.kind === "issue" ? taskContext.issueId : void 0);
   const binding = readBinding(sessionKey);
   if (!binding) {
@@ -1832,6 +1975,24 @@ async function cmdPoll(flags) {
   if (!eventLogPath) {
     const shown = showAcpxSession(cwd, binding.agent, sessionKey);
     eventLogPath = shown.eventLog?.active_path ?? defaultEventLogPath(shown.acpxRecordId);
+  }
+  if (waitSec > 0) {
+    const cursor = createJournalCursor(eventLogPath, false);
+    const payload = await waitForTurn({
+      cwd,
+      agent: binding.agent,
+      sessionKey,
+      requestId: binding.pendingRequestId,
+      eventLogPath,
+      binding,
+      cursor,
+      waitSec,
+      intervalMs,
+      interimDebounceMs,
+      taskContext
+    });
+    printJson(withSessionMeta(payload, sessionKey, taskContext));
+    return;
   }
   const scan = scanJournalFull(eventLogPath, binding.pendingRequestId);
   if (scan.turnResult) {
@@ -1866,6 +2027,11 @@ async function cmdPoll(flags) {
       `acpx event journal not found at "${eventLogPath}" for session "${sessionKey}" (cannot track completion).`
     );
   }
+  const inspected = inspectTurnJournal(eventLogPath, binding.pendingRequestId);
+  const delivered = binding.deliveredInterimCount ?? 0;
+  const newSegments = inspected.settledSegments.slice(delivered);
+  const interimReply = newSegments.length > 0 ? newSegments.join("\n\n") : null;
+  const nextDeliveredCount = newSegments.length > 0 ? inspected.settledSegments.length : delivered;
   let updatedBinding = binding;
   let wakeupBackoff;
   if (issueId && binding.wakeupId) {
@@ -1882,12 +2048,18 @@ async function cmdPoll(flags) {
     updatedBinding = writeBindingAtomic({
       ...binding,
       wakeupPollCount: nextPollCount,
-      wakeupEvery: backoff.currentEvery
+      wakeupEvery: backoff.currentEvery,
+      deliveredInterimCount: nextDeliveredCount
     });
     wakeupBackoff = {
       pollCount: nextPollCount,
       ...backoff
     };
+  } else if (newSegments.length > 0) {
+    updatedBinding = writeBindingAtomic({
+      ...binding,
+      deliveredInterimCount: nextDeliveredCount
+    });
   }
   printJson(
     withSessionMeta(
@@ -1896,6 +2068,8 @@ async function cmdPoll(flags) {
         state: "running",
         requestId: binding.pendingRequestId,
         status,
+        ...interimReply ? { interimReply } : {},
+        ...inspected.recentTool ? { recentTool: inspected.recentTool } : {},
         ...wakeupBackoff ? { wakeupBackoff } : {},
         binding: updatedBinding
       },

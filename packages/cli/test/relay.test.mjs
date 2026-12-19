@@ -644,7 +644,7 @@ describe("SpecTrail Multica relay.mjs", () => {
     const poll2 = fx.runRelay(["poll", "--cwd", fx.repoDir, "--key", "issue-200-neon"]);
     assert.equal(poll2.exitCode, 0);
     assert.equal(poll2.json.state, "completed");
-    assert.equal(poll2.json.reply, "Partial interim message\n\nFinal answer after tool");
+    assert.equal(poll2.json.reply, "Final answer after tool");
     assert.equal(poll2.json.binding.pendingRequestId, null);
 
     // Poll when idle -> idle
@@ -666,7 +666,7 @@ describe("SpecTrail Multica relay.mjs", () => {
       "--file", "./prompt.md", "--wait", "2", "--interval-ms", "50",
     ]);
     assert.equal(steerRes.json.state, "completed");
-    assert.equal(steerRes.json.reply, "Part 1 before steer\n\nPart 2 after steer");
+    assert.equal(steerRes.json.reply, "Part 2 after steer");
   });
 
   it("handles failed, cancelled, and non-alive status (dead / idle / no-session) without infinite wakeup loops", () => {
@@ -929,14 +929,14 @@ describe("SpecTrail Multica relay.mjs", () => {
     assert.equal(longRes.json.reply.length, 10500);
     assert.ok(!longRes.json.reply.includes("secret thinking"));
 
-    // CR-004: rotated turn_started + steer + queued next turn -> gets pre+post steer, zero bleed from next turn
+    // CR-004: rotated turn_started + steer + queued next turn -> gets final concluding segment, zero bleed from next turn
     writeFileSync(join(fx.stateDir, "acpx-config.json"), JSON.stringify({ defaultTurnMode: "rotated-steer-and-queued" }));
     const steerIsolated = fx.runRelay([
       "send", "--cwd", fx.repoDir, "--agent", "antigravity", "--key", "issue-cr-neon",
       "--file", "./prompt.md", "--wait", "2", "--interval-ms", "50",
     ]);
     assert.equal(steerIsolated.exitCode, 0);
-    assert.equal(steerIsolated.json.reply, "Pre-steer answer\n\nPost-steer answer");
+    assert.equal(steerIsolated.json.reply, "Post-steer answer");
     assert.ok(!steerIsolated.json.reply.includes("MUST NOT BLEED"));
 
     // CR-002: missing journal file while status=alive fails honestly instead of returning running forever
@@ -1389,6 +1389,139 @@ describe("SpecTrail Multica relay.mjs", () => {
     );
     assert.equal(resetSend.json.binding.wakeupPollCount, 0);
     assert.equal(resetSend.json.binding.wakeupEvery, null);
+  });
+
+  it("surfaces settled interim segments via state='interim' and poll --wait, splits on usage_update, and emits only the final segment on completion", () => {
+    const fx = createFakeEnv();
+    writeFileSync(join(fx.stateDir, "acpx-config.json"), JSON.stringify({
+      defaultTurnMode: "running",
+      defaultStatus: "alive",
+    }));
+    writeFileSync(join(fx.relayCwd, "prompt.md"), "Sleep 19 minutes then output BBBB");
+
+    // Seed turn 1 via send --wait 0 so we have the exact eventLogPath and requestId.
+    const start = fx.runRelay([
+      "send", "--cwd", fx.repoDir, "--agent", "codex", "--key", "issue-interim-codex",
+      "--file", "./prompt.md", "--wait", "0",
+    ]);
+    assert.equal(start.exitCode, 0);
+    assert.equal(start.json.state, "running");
+    const logPath = start.json.binding.eventLogPath;
+    const reqId = start.json.requestId;
+
+    const append = (obj) =>
+      writeFileSync(logPath, readFileSync(logPath, "utf8") + JSON.stringify(obj) + "\n");
+
+    // Emit FOLI-46 style interim message + usage_update delimiter (no turn_result yet).
+    append({
+      jsonrpc: "2.0",
+      method: "session/update",
+      params: { update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "我会等满 19 分钟，再回复 BBBB。" } } },
+    });
+    append({
+      jsonrpc: "2.0",
+      method: "session/update",
+      params: { update: { sessionUpdate: "tool_call", title: "run_command" } },
+    });
+    append({
+      jsonrpc: "2.0",
+      method: "session/update",
+      params: { update: { sessionUpdate: "usage_update", used: 18000, size: 475000 } },
+    });
+
+    // Wakeup poll (--wait 0) MUST stay state="running" (never switch to "interim"), while exposing interimReply.
+    const instantPoll = fx.runRelay([
+      "poll", "--cwd", fx.repoDir, "--key", "issue-interim-codex", "--wait", "0",
+    ]);
+    assert.equal(instantPoll.exitCode, 0);
+    assert.equal(instantPoll.json.state, "running");
+    assert.equal(instantPoll.json.interimReply, "我会等满 19 分钟，再回复 BBBB。");
+    assert.equal(instantPoll.json.recentTool, "run_command");
+    assert.equal(instantPoll.json.binding.deliveredInterimCount, 1);
+
+    // Append segment 2 + usage_update, then poll --wait 5 --interim-debounce-ms 50 -> state="interim" (only segment 2, no duplicate).
+    append({
+      jsonrpc: "2.0",
+      method: "session/update",
+      params: { update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "已经完成一半，继续等待。" } } },
+    });
+    append({
+      jsonrpc: "2.0",
+      method: "session/update",
+      params: { update: { sessionUpdate: "usage_update", used: 19000, size: 475000 } },
+    });
+
+    const interim2 = fx.runRelay([
+      "poll", "--cwd", fx.repoDir, "--key", "issue-interim-codex",
+      "--wait", "5", "--interval-ms", "50", "--interim-debounce-ms", "50",
+    ]);
+    assert.equal(interim2.exitCode, 0);
+    assert.equal(interim2.json.state, "interim");
+    assert.equal(interim2.json.interimReply, "已经完成一半，继续等待。");
+    assert.equal(interim2.json.deliveredInterimCount, 2);
+    assert.equal(interim2.json.nextAction, "continue_poll_wait");
+    assert.equal(interim2.json.binding.wakeupPollCount, 0);
+
+    // Append final "BBBB" + turn_result -> poll --wait 5 returns ONLY "BBBB" and resets deliveredInterimCount.
+    append({
+      jsonrpc: "2.0",
+      method: "session/update",
+      params: { update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "BBBB" } } },
+    });
+    append({
+      schema: "acpx.session.journal.v1",
+      type: "turn_result",
+      request_id: reqId,
+      result: { status: "completed", stopReason: "end_turn" },
+    });
+
+    const finalRes = fx.runRelay([
+      "poll", "--cwd", fx.repoDir, "--key", "issue-interim-codex",
+      "--wait", "5", "--interval-ms", "50", "--interim-debounce-ms", "50",
+    ]);
+    assert.equal(finalRes.exitCode, 0);
+    assert.equal(finalRes.json.state, "completed");
+    assert.equal(finalRes.json.reply, "BBBB");
+    assert.equal(finalRes.json.binding.deliveredInterimCount, 0);
+
+    // Fast turn with interim + usage_update + turn_result already present goes straight to "completed" (no "interim").
+    const fastStart = fx.runRelay([
+      "send", "--cwd", fx.repoDir, "--agent", "codex", "--key", "issue-interim-codex",
+      "--file", "./prompt.md", "--wait", "0",
+    ]);
+    const fastLog = fastStart.json.binding.eventLogPath;
+    const fastReq = fastStart.json.requestId;
+    const appendFast = (obj) =>
+      writeFileSync(fastLog, readFileSync(fastLog, "utf8") + JSON.stringify(obj) + "\n");
+    appendFast({
+      jsonrpc: "2.0",
+      method: "session/update",
+      params: { update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Interim fast" } } },
+    });
+    appendFast({
+      jsonrpc: "2.0",
+      method: "session/update",
+      params: { update: { sessionUpdate: "usage_update", used: 100, size: 1000 } },
+    });
+    appendFast({
+      jsonrpc: "2.0",
+      method: "session/update",
+      params: { update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Final fast" } } },
+    });
+    appendFast({
+      schema: "acpx.session.journal.v1",
+      type: "turn_result",
+      request_id: fastReq,
+      result: { status: "completed", stopReason: "end_turn" },
+    });
+
+    const fastRes = fx.runRelay([
+      "poll", "--cwd", fx.repoDir, "--key", "issue-interim-codex",
+      "--wait", "5", "--interval-ms", "50", "--interim-debounce-ms", "500",
+    ]);
+    assert.equal(fastRes.exitCode, 0);
+    assert.equal(fastRes.json.state, "completed");
+    assert.equal(fastRes.json.reply, "Final fast");
   });
 
   it("keeps cli.mjs completely isolated from relay helper code", () => {

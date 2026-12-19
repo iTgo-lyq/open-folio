@@ -22,6 +22,7 @@ export interface RelayBinding {
   wakeupId: string | null;
   wakeupPollCount?: number;
   wakeupEvery?: string | null;
+  deliveredInterimCount?: number;
   updatedAt: string;
 }
 
@@ -229,6 +230,12 @@ export function readBinding(sessionKey: string): RelayBinding | null {
         ? obj.wakeupPollCount
         : 0,
     wakeupEvery: asNullableString(obj.wakeupEvery, "wakeupEvery"),
+    deliveredInterimCount:
+      typeof obj.deliveredInterimCount === "number" &&
+      Number.isInteger(obj.deliveredInterimCount) &&
+      obj.deliveredInterimCount >= 0
+        ? obj.deliveredInterimCount
+        : 0,
     updatedAt: typeof obj.updatedAt === "string" ? obj.updatedAt : new Date().toISOString(),
   };
 }
