@@ -25,7 +25,7 @@ import {
 } from "./bindings.ts";
 import { inspectMulticaContext, linkTrailToConversationIssue } from "./trails.ts";
 
-const DEFAULT_WAIT_SECONDS = 60;
+const DEFAULT_WAIT_SECONDS = 180;
 const DEFAULT_INTERVAL_MS = 2_000;
 const STATUS_CHECK_EVERY_MS = 10_000;
 
@@ -102,7 +102,7 @@ function printHelp(): void {
       "",
       "Commands:",
       "  context     --cwd <dir> --key <sessionKey> [--issue <issueId>]",
-      "  send        --cwd <dir> --agent <agent> --key <sessionKey> --file <promptFile> [--wait 60] [--interval-ms 2000]",
+      "  send        --cwd <dir> --agent <agent> --key <sessionKey> --file <promptFile> [--wait 180] [--interval-ms 2000]",
       "  poll        --cwd <dir> --key <sessionKey> [--agent <agent>]",
       "  set-wakeup  --key <sessionKey> (--wakeup-id <id> | --clear)",
       "  link-trail  --cwd <dir> --issue <convIssueId> --trail <topic|change|spike>/<id>",

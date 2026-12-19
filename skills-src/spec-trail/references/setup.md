@@ -139,7 +139,7 @@ To chat with a local native coding agent (loaded with your repo's `AGENTS.md`, `
    - Keep its Multica **Instructions** minimal (3–5 lines) pointing to the skill's relay guide so prompt updates ship with `spec-trail` automatically:
 
 ```markdown
-Read and strictly follow `/abs/path/to/repo/.agents/skills/spec-trail/references/multica-relay.md` on every turn.
+Read and strictly follow `/abs/path/to/repo/.agents/skills/spec-trail/references/multica-relay.md` at session start (re-read only if context is missing).
 - `cwd`: `/abs/path/to/repo`
 - `agent`: `antigravity`
 - `relay_id`: `neon`

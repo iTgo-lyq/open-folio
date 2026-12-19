@@ -54,9 +54,9 @@
    $RELAY context --cwd <cwd> --key <sessionKey> [--issue <issue_id>]
    ```
    返回 `binding`、`attachmentsDir`、`multica.configured` 与（Issue 场景）`issue.isTrailIssue`。
-2. **发活与短等**（默认 60s；`--file` 按传话筒自身当前目录解析）：
+2. **发活与短等**（默认 180s / 3 分钟；`--file` 按传话筒自身当前目录解析）：
    ```bash
-   $RELAY send --cwd <cwd> --agent <agent> --key <sessionKey> --file ./prompt.md --wait 60
+   $RELAY send --cwd <cwd> --agent <agent> --key <sessionKey> --file ./prompt.md --wait 180
    ```
    - `state: "completed"` → 删除 `./prompt.md`，若 `binding.wakeupId` 非空则顺手清理对应 `wakeup` 并执行 `set-wakeup --clear`，按需执行第 5 步弱关联，然后**原样输出 `reply`**。
    - `state: "running"` → 任务仍在正常推进（`alive`），**绝不杀死**；创建 Multica `wakeup` 并用 `$RELAY set-wakeup --key <sessionKey> --wakeup-id <id>` 保存，简短告知用户已转后台后结束本轮。

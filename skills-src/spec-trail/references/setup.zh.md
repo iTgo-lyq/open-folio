@@ -139,7 +139,7 @@ multica label create --name "疑似阻塞"       --color "#ef4444" --description
    - Multica 上的 **Instructions** 保持极简 3–5 行，直接引用 Skill 内的指引文件，后续提示词随 `spec-trail` 自动迭代：
 
 ```markdown
-每轮先读取并严格遵守 `/abs/path/to/repo/.agents/skills/spec-trail/references/multica-relay.md`。
+首次会话先读取并严格遵守 `/abs/path/to/repo/.agents/skills/spec-trail/references/multica-relay.md`（后续轮次上下文缺失时再回看）。
 - `cwd`: `/abs/path/to/repo`
 - `agent`: `antigravity`
 - `relay_id`: `neon`

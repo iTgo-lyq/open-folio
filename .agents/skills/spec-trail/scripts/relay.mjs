@@ -1268,7 +1268,7 @@ function linkTrailToConversationIssue(params) {
 }
 
 // packages/cli/src/relay/index.ts
-var DEFAULT_WAIT_SECONDS = 60;
+var DEFAULT_WAIT_SECONDS = 180;
 var DEFAULT_INTERVAL_MS = 2e3;
 var STATUS_CHECK_EVERY_MS = 1e4;
 function parseCliArgs(argv) {
@@ -1330,7 +1330,7 @@ function printHelp() {
       "",
       "Commands:",
       "  context     --cwd <dir> --key <sessionKey> [--issue <issueId>]",
-      "  send        --cwd <dir> --agent <agent> --key <sessionKey> --file <promptFile> [--wait 60] [--interval-ms 2000]",
+      "  send        --cwd <dir> --agent <agent> --key <sessionKey> --file <promptFile> [--wait 180] [--interval-ms 2000]",
       "  poll        --cwd <dir> --key <sessionKey> [--agent <agent>]",
       "  set-wakeup  --key <sessionKey> (--wakeup-id <id> | --clear)",
       "  link-trail  --cwd <dir> --issue <convIssueId> --trail <topic|change|spike>/<id>",

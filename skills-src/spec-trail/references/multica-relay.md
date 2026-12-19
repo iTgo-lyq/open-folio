@@ -54,9 +54,9 @@ Let `RELAY="node <cwd>/.agents/skills/spec-trail/scripts/relay.mjs"`. Use `relay
    $RELAY context --cwd <cwd> --key <sessionKey> [--issue <issue_id>]
    ```
    Returns `binding`, `attachmentsDir`, `multica.configured`, and (for Issues) `issue.isTrailIssue`.
-2. **Dispatch & short-wait** (default 60s; `--file` resolves relative to your own working dir):
+2. **Dispatch & short-wait** (default 180s / 3 min; `--file` resolves relative to your own working dir):
    ```bash
-   $RELAY send --cwd <cwd> --agent <agent> --key <sessionKey> --file ./prompt.md --wait 60
+   $RELAY send --cwd <cwd> --agent <agent> --key <sessionKey> --file ./prompt.md --wait 180
    ```
    - `state: "completed"` → clean up `./prompt.md` and any non-null `binding.wakeupId` (delete/finish wakeup + `set-wakeup --clear`), run optional step 5 below, then output `reply` verbatim.
    - `state: "running"` → task is still executing (`alive`); do **not** kill it. Register a Multica `wakeup` (step below), save its ID with `$RELAY set-wakeup --key <sessionKey> --wakeup-id <id>`, tell the user briefly that work continues in the background, and end your turn.
