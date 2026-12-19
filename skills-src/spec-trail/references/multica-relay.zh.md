@@ -65,7 +65,7 @@
    ```
    - **不要**私自调大 `--wait` 在前台硬等，也不要翻看 `relay.mjs` 源码；返回 `state: "running"` 时一律走下面的 `wakeup` 正常唤醒流程。
    - `state: "completed"` → 删除 `./prompt.md`，若 `binding.wakeupId` 非空则顺手清理对应 `wakeup` 并执行 `set-wakeup --clear`，按需执行第 5 步弱关联，然后**原样输出 `reply`**（`reply` 仅包含最后一段收尾正文）。
-   - `state: "interim"` → 纯血在执行中吐出了成段过程输出（`interimReply`）。**不要**调用 `multica issue comment add`（保持评论区干净，`interimReply` 已在执行面板透出，可在你本轮过程消息里顺手带一句），并立即在**同一回合**执行 `$RELAY poll --cwd <cwd> --relay-id <relay_id> --wait 900` 原地续等（绝不再调 `send`）。
+   - `state: "interim"` → 纯血在执行中吐出了成段过程输出（`interimReply`）。在下一步工具调用的**同一轮消息**中先将 `interimReply` 原样作为可见的过程正文输出（**不要**调用 `multica issue comment add`，保持评论区干净且让用户无需展开 bash 返回值即可在执行流中直接看到），并立即在**同一回合**执行 `$RELAY poll --cwd <cwd> --relay-id <relay_id> --wait 900` 原地续等（绝不再调 `send`）。
    - `state: "running"` → 任务仍在正常推进（`alive`），**绝不杀死**；若 `binding.wakeupId` 已非空，先删除/结束旧 wakeup 再建新的（避免两个 wakeup 并发轮询同一会话）。创建 Multica `wakeup` 并用 `$RELAY set-wakeup --relay-id <relay_id> --wakeup-id <id>` 保存，并用一句固定简短文案收尾（随用户语言推荐：`仍在处理中，完成后会自动回复。` / `Still working on this—I'll reply once it's done.`）。**Issue** 会话须通过 `multica issue comment add` 发出（避免触发平台未验证兜底告警前缀）；后续 `wakeup` 巡检轮次仍通过 `checkin` 保持静默。
    - `state: "failed" | "cancelled" | "dead"` → 清理任何残留 `binding.wakeupId`（`set-wakeup --clear`）并明确向用户报错。
 3. **长任务 `wakeup` 与静默 `checkin`**（Issue 命令取 `taskContext.issueId`，`checkin`/`delete`/`finish` 取 `binding.wakeupId`）：
