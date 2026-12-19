@@ -113,3 +113,5 @@ multica label create --name "疑似阻塞"       --color "#ef4444" --description
 ```
 
 通过 `node .agents/skills/spec-trail/cli.mjs doc publish --scope multica -m "docs: configure multica sync"` 校验并发布。可选字段：`webUrl`（前端域名与 `serverUrl` 不同时指定）、`profile`（本机 `multica --profile`）及各项目 `statusMap` 覆写。
+
+4. **开启看板卡片属性显示（推荐）**：进入各项目 Multica 看板右上角 **Display（显示）** 菜单，勾选自定义属性 `SpecTrail`（并确认已开启 **Labels** 与 **Pull Requests**），以便卡片直接露出 Trail 标识、标签与关联 PR。

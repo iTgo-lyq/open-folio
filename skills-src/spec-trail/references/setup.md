@@ -113,3 +113,5 @@ multica label create --name "Possibly Blocked" --color "#ef4444" --description "
 ```
 
 Publish and validate via `node .agents/skills/spec-trail/cli.mjs doc publish --scope multica -m "docs: configure multica sync"`. Optional fields: `webUrl` (if UI origin differs from `serverUrl`), `profile` (local `multica --profile`), and per-project `statusMap` overrides.
+
+4. **Enable board card properties (recommended)**: In each project's Multica board **Display** menu, toggle on the `SpecTrail` custom property (plus **Labels** and **Pull Requests**) so Trail IDs, agent/blocked chips, and linked PRs appear directly on cards.
