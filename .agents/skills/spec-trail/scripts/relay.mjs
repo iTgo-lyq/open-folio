@@ -374,6 +374,7 @@ import { existsSync as existsSync2, mkdirSync, readFileSync as readFileSync2, re
 import { homedir as homedir2 } from "node:os";
 import { dirname, join as join2, resolve } from "node:path";
 var SESSION_KEY_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
+var RELAY_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 function validateSessionKey(key) {
   const trimmed = key.trim();
   if (!SESSION_KEY_RE.test(trimmed) || trimmed.includes("..")) {
@@ -382,6 +383,111 @@ function validateSessionKey(key) {
     );
   }
   return trimmed;
+}
+function validateRelayId(relayId) {
+  const trimmed = relayId.trim();
+  if (!RELAY_ID_RE.test(trimmed) || trimmed.includes("..")) {
+    throw new Error(
+      `Invalid relay id "${relayId}": must match ${RELAY_ID_RE.source} and contain no "..".`
+    );
+  }
+  return trimmed;
+}
+function readNonEmptyString(value) {
+  if (typeof value !== "string") return null;
+  const trimmed = value.trim();
+  return trimmed.length > 0 ? trimmed : null;
+}
+function readMulticaTaskContext(taskCwd = process.cwd()) {
+  const absCwd = resolve(taskCwd);
+  const candidates = Array.from(
+    /* @__PURE__ */ new Set([
+      join2(absCwd, ".multica", "daemon_task_context.json"),
+      join2(absCwd, ".managed_env.json"),
+      join2(resolve(absCwd, ".."), ".managed_env.json")
+    ])
+  );
+  const checkedPaths = [];
+  const errors = [];
+  for (const candidatePath of candidates) {
+    checkedPaths.push(candidatePath);
+    if (!existsSync2(candidatePath)) continue;
+    let parsed;
+    try {
+      parsed = JSON.parse(readFileSync2(candidatePath, "utf8"));
+    } catch (err) {
+      errors.push(`${candidatePath}: invalid JSON (${err.message})`);
+      continue;
+    }
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      errors.push(`${candidatePath}: invalid JSON (expected object)`);
+      continue;
+    }
+    const obj = parsed;
+    const issueId = readNonEmptyString(obj.issue_id);
+    const chatSessionId = readNonEmptyString(obj.chat_session_id);
+    if (issueId && chatSessionId) {
+      errors.push(`${candidatePath}: contains both "issue_id" and "chat_session_id"`);
+      return { context: null, checkedPaths, errors };
+    }
+    if (issueId) {
+      return { context: { kind: "issue", issueId, source: candidatePath }, checkedPaths, errors };
+    }
+    if (chatSessionId) {
+      return {
+        context: { kind: "chat", chatSessionId, source: candidatePath },
+        checkedPaths,
+        errors
+      };
+    }
+    errors.push(`${candidatePath}: missing "issue_id" and "chat_session_id"`);
+  }
+  return { context: null, checkedPaths, errors };
+}
+function formatTaskContextFailure(action, checkedPaths, errors, fallbackHint) {
+  const details = [`Checked: ${checkedPaths.join(", ")}.`];
+  if (errors.length > 0) {
+    details.push(`Errors: ${errors.join("; ")}.`);
+  }
+  return `${action} ${details.join(" ")} Run from the Multica task working directory (not after cd'ing into --cwd), or ${fallbackHint}.`;
+}
+function deriveSessionKeyFromTaskContext(relayId, taskCwd = process.cwd()) {
+  const safeRelayId = validateRelayId(relayId);
+  const res = readMulticaTaskContext(taskCwd);
+  if (!res.context) {
+    throw new Error(
+      formatTaskContextFailure(
+        `Could not auto-derive session key for --relay-id "${safeRelayId}" from Multica task context.`,
+        res.checkedPaths,
+        res.errors,
+        "pass --key <issue|chat>-<id>-<relay_id> explicitly"
+      )
+    );
+  }
+  const rawKey = res.context.kind === "issue" ? `issue-${res.context.issueId}-${safeRelayId}` : `chat-${res.context.chatSessionId}-${safeRelayId}`;
+  return {
+    sessionKey: validateSessionKey(rawKey),
+    taskContext: res.context
+  };
+}
+function deriveIssueIdFromTaskContext(taskCwd = process.cwd()) {
+  const res = readMulticaTaskContext(taskCwd);
+  if (res.context?.kind === "issue") {
+    return { issueId: res.context.issueId, taskContext: res.context };
+  }
+  if (res.context?.kind === "chat") {
+    throw new Error(
+      `Cannot auto-derive --issue: Multica task context at ${res.context.source} is a chat session (chat_session_id="${res.context.chatSessionId}") with no "issue_id". link-trail applies only to Issue sessions; pass --issue <convIssueId> explicitly if targeting an Issue.`
+    );
+  }
+  throw new Error(
+    formatTaskContextFailure(
+      "Could not auto-derive --issue from Multica task context.",
+      res.checkedPaths,
+      res.errors,
+      "pass --issue <convIssueId> explicitly"
+    )
+  );
 }
 function getBindingsDir() {
   return join2(homedir2(), ".acpx", "multica-bindings");
@@ -1329,14 +1435,35 @@ function printHelp() {
       "Thin deterministic helper for Multica pure-agent relays (isolated from SpecTrail cli.mjs).",
       "",
       "Commands:",
-      "  context     --cwd <dir> --key <sessionKey> [--issue <issueId>]",
-      "  send        --cwd <dir> --agent <agent> --key <sessionKey> --file <promptFile> [--wait 180] [--interval-ms 2000]",
-      "  poll        --cwd <dir> --key <sessionKey> [--agent <agent>]",
-      "  set-wakeup  --key <sessionKey> (--wakeup-id <id> | --clear)",
-      "  link-trail  --cwd <dir> --issue <convIssueId> --trail <topic|change|spike>/<id>",
+      "  context     --cwd <dir> (--relay-id <relayId> | --key <sessionKey>) [--issue <issueId>]",
+      "  send        --cwd <dir> --agent <agent> (--relay-id <relayId> | --key <sessionKey>) --file <promptFile> [--wait 180] [--interval-ms 2000]",
+      "  poll        --cwd <dir> (--relay-id <relayId> | --key <sessionKey>) [--agent <agent>]",
+      "  set-wakeup  (--relay-id <relayId> | --key <sessionKey>) (--wakeup-id <id> | --clear)",
+      "  link-trail  --cwd <dir> [--issue <convIssueId>] --trail <topic|change|spike>/<id>",
       ""
     ].join("\n")
   );
+}
+function resolveSessionTarget(flags) {
+  const keyFlag = optionalStringFlag(flags, "key");
+  const relayIdFlag = optionalStringFlag(flags, "relay-id");
+  if (keyFlag && relayIdFlag) {
+    throw new Error("Specify either --key <sessionKey> or --relay-id <relayId>, not both.");
+  }
+  if (keyFlag) {
+    return { sessionKey: validateSessionKey(keyFlag), taskContext: null };
+  }
+  if (relayIdFlag) {
+    return deriveSessionKeyFromTaskContext(relayIdFlag);
+  }
+  throw new Error("Missing required flag: specify --relay-id <relayId> or --key <sessionKey>.");
+}
+function withSessionMeta(payload, sessionKey, taskContext) {
+  return {
+    ...payload,
+    sessionKey,
+    ...taskContext ? { taskContext } : {}
+  };
 }
 async function resolveTerminalTurn(params) {
   if (params.turnResult.status !== "completed") {
@@ -1410,24 +1537,29 @@ function handleNonAliveStatus(params) {
 }
 async function cmdContext(flags) {
   const cwd = resolve2(requireStringFlag(flags, "cwd"));
-  const sessionKey = validateSessionKey(requireStringFlag(flags, "key"));
-  const issueId = optionalStringFlag(flags, "issue");
+  const { sessionKey, taskContext } = resolveSessionTarget(flags);
+  const issueId = optionalStringFlag(flags, "issue") ?? (taskContext?.kind === "issue" ? taskContext.issueId : void 0);
   const binding = readBinding(sessionKey);
   const { multica, issue } = inspectMulticaContext(cwd, issueId);
-  printJson({
-    ok: true,
-    sessionKey,
-    cwd,
-    binding,
-    attachmentsDir: getAttachmentsDir(sessionKey),
-    multica,
-    ...issue ? { issue } : {}
-  });
+  printJson(
+    withSessionMeta(
+      {
+        ok: true,
+        cwd,
+        binding,
+        attachmentsDir: getAttachmentsDir(sessionKey),
+        multica,
+        ...issue ? { issue } : {}
+      },
+      sessionKey,
+      taskContext
+    )
+  );
 }
 async function cmdSend(flags) {
   const cwd = resolve2(requireStringFlag(flags, "cwd"));
   const agent = requireStringFlag(flags, "agent");
-  const sessionKey = validateSessionKey(requireStringFlag(flags, "key"));
+  const { sessionKey, taskContext } = resolveSessionTarget(flags);
   const rawFile = requireStringFlag(flags, "file");
   const waitSec = optionalNumberFlag(flags, "wait", DEFAULT_WAIT_SECONDS, 0);
   const intervalMs = optionalNumberFlag(flags, "interval-ms", DEFAULT_INTERVAL_MS, 50);
@@ -1488,7 +1620,7 @@ async function cmdSend(flags) {
         binding,
         supersededRequestId
       });
-      printJson(payload);
+      printJson(withSessionMeta(payload, sessionKey, taskContext));
       return;
     }
     const now = Date.now();
@@ -1507,7 +1639,7 @@ async function cmdSend(flags) {
           sessionKey,
           supersededRequestId
         });
-        printJson(payload);
+        printJson(withSessionMeta(payload, sessionKey, taskContext));
         return;
       }
     }
@@ -1527,7 +1659,7 @@ async function cmdSend(flags) {
       binding,
       supersededRequestId
     });
-    printJson(payload);
+    printJson(withSessionMeta(payload, sessionKey, taskContext));
     return;
   }
   const status = getAcpxStatus(cwd, agent, sessionKey);
@@ -1542,7 +1674,7 @@ async function cmdSend(flags) {
       sessionKey,
       supersededRequestId
     });
-    printJson(payload);
+    printJson(withSessionMeta(payload, sessionKey, taskContext));
     return;
   }
   if (waitSec > 0 && !hasAnyJournalFile(eventLogPath)) {
@@ -1550,19 +1682,25 @@ async function cmdSend(flags) {
       `acpx event journal not found at "${eventLogPath}" for session "${sessionKey}" (cannot track completion).`
     );
   }
-  printJson({
-    ok: true,
-    state: "running",
-    requestId: queued.requestId,
-    elapsedMs: Date.now() - startedAt,
-    status,
-    ...supersededRequestId ? { supersededRequestId } : {},
-    binding
-  });
+  printJson(
+    withSessionMeta(
+      {
+        ok: true,
+        state: "running",
+        requestId: queued.requestId,
+        elapsedMs: Date.now() - startedAt,
+        status,
+        ...supersededRequestId ? { supersededRequestId } : {},
+        binding
+      },
+      sessionKey,
+      taskContext
+    )
+  );
 }
 async function cmdPoll(flags) {
   const cwd = resolve2(requireStringFlag(flags, "cwd"));
-  const sessionKey = validateSessionKey(requireStringFlag(flags, "key"));
+  const { sessionKey, taskContext } = resolveSessionTarget(flags);
   const agentFlag = optionalStringFlag(flags, "agent");
   const binding = readBinding(sessionKey);
   if (!binding) {
@@ -1570,7 +1708,7 @@ async function cmdPoll(flags) {
   }
   assertBindingLock(binding, { agent: agentFlag, cwd });
   if (!binding.pendingRequestId) {
-    printJson({ ok: true, state: "idle", binding });
+    printJson(withSessionMeta({ ok: true, state: "idle", binding }, sessionKey, taskContext));
     return;
   }
   let eventLogPath = binding.eventLogPath;
@@ -1592,7 +1730,7 @@ async function cmdPoll(flags) {
       turnResult: scan.turnResult,
       binding
     });
-    printJson(payload);
+    printJson(withSessionMeta(payload, sessionKey, taskContext));
     return;
   }
   const status = getAcpxStatus(cwd, binding.agent, sessionKey);
@@ -1606,7 +1744,7 @@ async function cmdPoll(flags) {
       agent: binding.agent,
       sessionKey
     });
-    printJson(payload);
+    printJson(withSessionMeta(payload, sessionKey, taskContext));
     return;
   }
   if (!hasAnyJournalFile(eventLogPath)) {
@@ -1614,16 +1752,22 @@ async function cmdPoll(flags) {
       `acpx event journal not found at "${eventLogPath}" for session "${sessionKey}" (cannot track completion).`
     );
   }
-  printJson({
-    ok: true,
-    state: "running",
-    requestId: binding.pendingRequestId,
-    status,
-    binding
-  });
+  printJson(
+    withSessionMeta(
+      {
+        ok: true,
+        state: "running",
+        requestId: binding.pendingRequestId,
+        status,
+        binding
+      },
+      sessionKey,
+      taskContext
+    )
+  );
 }
 async function cmdSetWakeup(flags) {
-  const sessionKey = validateSessionKey(requireStringFlag(flags, "key"));
+  const { sessionKey, taskContext } = resolveSessionTarget(flags);
   const clear = flags.clear === true;
   const wakeupId = optionalStringFlag(flags, "wakeup-id");
   if (clear && wakeupId || !clear && !wakeupId) {
@@ -1637,11 +1781,12 @@ async function cmdSetWakeup(flags) {
     ...existing,
     wakeupId: clear ? null : wakeupId
   });
-  printJson({ ok: true, binding: updated });
+  printJson(withSessionMeta({ ok: true, binding: updated }, sessionKey, taskContext));
 }
 async function cmdLinkTrail(flags) {
   const cwd = resolve2(requireStringFlag(flags, "cwd"));
-  const issueId = requireStringFlag(flags, "issue");
+  const issueFlag = optionalStringFlag(flags, "issue");
+  const issueId = issueFlag ?? deriveIssueIdFromTaskContext().issueId;
   const trailRef = requireStringFlag(flags, "trail");
   const res = linkTrailToConversationIssue({ cwd, issueId, trailRef });
   printJson(res);

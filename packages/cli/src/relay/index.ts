@@ -17,10 +17,13 @@ import {
 } from "./acpx.ts";
 import {
   assertBindingLock,
+  deriveIssueIdFromTaskContext,
+  deriveSessionKeyFromTaskContext,
   getAttachmentsDir,
   readBinding,
   validateSessionKey,
   writeBindingAtomic,
+  type MulticaTaskContext,
   type RelayBinding,
 } from "./bindings.ts";
 import { inspectMulticaContext, linkTrailToConversationIssue } from "./trails.ts";
@@ -101,14 +104,44 @@ function printHelp(): void {
       "Thin deterministic helper for Multica pure-agent relays (isolated from SpecTrail cli.mjs).",
       "",
       "Commands:",
-      "  context     --cwd <dir> --key <sessionKey> [--issue <issueId>]",
-      "  send        --cwd <dir> --agent <agent> --key <sessionKey> --file <promptFile> [--wait 180] [--interval-ms 2000]",
-      "  poll        --cwd <dir> --key <sessionKey> [--agent <agent>]",
-      "  set-wakeup  --key <sessionKey> (--wakeup-id <id> | --clear)",
-      "  link-trail  --cwd <dir> --issue <convIssueId> --trail <topic|change|spike>/<id>",
+      "  context     --cwd <dir> (--relay-id <relayId> | --key <sessionKey>) [--issue <issueId>]",
+      "  send        --cwd <dir> --agent <agent> (--relay-id <relayId> | --key <sessionKey>) --file <promptFile> [--wait 180] [--interval-ms 2000]",
+      "  poll        --cwd <dir> (--relay-id <relayId> | --key <sessionKey>) [--agent <agent>]",
+      "  set-wakeup  (--relay-id <relayId> | --key <sessionKey>) (--wakeup-id <id> | --clear)",
+      "  link-trail  --cwd <dir> [--issue <convIssueId>] --trail <topic|change|spike>/<id>",
       "",
     ].join("\n"),
   );
+}
+
+function resolveSessionTarget(flags: Record<string, string | boolean>): {
+  sessionKey: string;
+  taskContext: MulticaTaskContext | null;
+} {
+  const keyFlag = optionalStringFlag(flags, "key");
+  const relayIdFlag = optionalStringFlag(flags, "relay-id");
+  if (keyFlag && relayIdFlag) {
+    throw new Error("Specify either --key <sessionKey> or --relay-id <relayId>, not both.");
+  }
+  if (keyFlag) {
+    return { sessionKey: validateSessionKey(keyFlag), taskContext: null };
+  }
+  if (relayIdFlag) {
+    return deriveSessionKeyFromTaskContext(relayIdFlag);
+  }
+  throw new Error("Missing required flag: specify --relay-id <relayId> or --key <sessionKey>.");
+}
+
+function withSessionMeta(
+  payload: Record<string, unknown>,
+  sessionKey: string,
+  taskContext: MulticaTaskContext | null,
+): Record<string, unknown> {
+  return {
+    ...payload,
+    sessionKey,
+    ...(taskContext ? { taskContext } : {}),
+  };
 }
 
 async function resolveTerminalTurn(params: {
@@ -210,27 +243,34 @@ function handleNonAliveStatus(params: {
 
 async function cmdContext(flags: Record<string, string | boolean>): Promise<void> {
   const cwd = resolve(requireStringFlag(flags, "cwd"));
-  const sessionKey = validateSessionKey(requireStringFlag(flags, "key"));
-  const issueId = optionalStringFlag(flags, "issue");
+  const { sessionKey, taskContext } = resolveSessionTarget(flags);
+  const issueId =
+    optionalStringFlag(flags, "issue") ??
+    (taskContext?.kind === "issue" ? taskContext.issueId : undefined);
 
   const binding = readBinding(sessionKey);
   const { multica, issue } = inspectMulticaContext(cwd, issueId);
 
-  printJson({
-    ok: true,
-    sessionKey,
-    cwd,
-    binding,
-    attachmentsDir: getAttachmentsDir(sessionKey),
-    multica,
-    ...(issue ? { issue } : {}),
-  });
+  printJson(
+    withSessionMeta(
+      {
+        ok: true,
+        cwd,
+        binding,
+        attachmentsDir: getAttachmentsDir(sessionKey),
+        multica,
+        ...(issue ? { issue } : {}),
+      },
+      sessionKey,
+      taskContext,
+    ),
+  );
 }
 
 async function cmdSend(flags: Record<string, string | boolean>): Promise<void> {
   const cwd = resolve(requireStringFlag(flags, "cwd"));
   const agent = requireStringFlag(flags, "agent");
-  const sessionKey = validateSessionKey(requireStringFlag(flags, "key"));
+  const { sessionKey, taskContext } = resolveSessionTarget(flags);
   const rawFile = requireStringFlag(flags, "file");
   const waitSec = optionalNumberFlag(flags, "wait", DEFAULT_WAIT_SECONDS, 0);
   const intervalMs = optionalNumberFlag(flags, "interval-ms", DEFAULT_INTERVAL_MS, 50);
@@ -303,7 +343,7 @@ async function cmdSend(flags: Record<string, string | boolean>): Promise<void> {
         binding,
         supersededRequestId,
       });
-      printJson(payload);
+      printJson(withSessionMeta(payload, sessionKey, taskContext));
       return;
     }
 
@@ -324,7 +364,7 @@ async function cmdSend(flags: Record<string, string | boolean>): Promise<void> {
           sessionKey,
           supersededRequestId,
         });
-        printJson(payload);
+        printJson(withSessionMeta(payload, sessionKey, taskContext));
         return;
       }
     }
@@ -347,7 +387,7 @@ async function cmdSend(flags: Record<string, string | boolean>): Promise<void> {
       binding,
       supersededRequestId,
     });
-    printJson(payload);
+    printJson(withSessionMeta(payload, sessionKey, taskContext));
     return;
   }
 
@@ -363,7 +403,7 @@ async function cmdSend(flags: Record<string, string | boolean>): Promise<void> {
       sessionKey,
       supersededRequestId,
     });
-    printJson(payload);
+    printJson(withSessionMeta(payload, sessionKey, taskContext));
     return;
   }
 
@@ -374,20 +414,26 @@ async function cmdSend(flags: Record<string, string | boolean>): Promise<void> {
     );
   }
 
-  printJson({
-    ok: true,
-    state: "running",
-    requestId: queued.requestId,
-    elapsedMs: Date.now() - startedAt,
-    status,
-    ...(supersededRequestId ? { supersededRequestId } : {}),
-    binding,
-  });
+  printJson(
+    withSessionMeta(
+      {
+        ok: true,
+        state: "running",
+        requestId: queued.requestId,
+        elapsedMs: Date.now() - startedAt,
+        status,
+        ...(supersededRequestId ? { supersededRequestId } : {}),
+        binding,
+      },
+      sessionKey,
+      taskContext,
+    ),
+  );
 }
 
 async function cmdPoll(flags: Record<string, string | boolean>): Promise<void> {
   const cwd = resolve(requireStringFlag(flags, "cwd"));
-  const sessionKey = validateSessionKey(requireStringFlag(flags, "key"));
+  const { sessionKey, taskContext } = resolveSessionTarget(flags);
   const agentFlag = optionalStringFlag(flags, "agent");
 
   const binding = readBinding(sessionKey);
@@ -397,7 +443,7 @@ async function cmdPoll(flags: Record<string, string | boolean>): Promise<void> {
   assertBindingLock(binding, { agent: agentFlag, cwd });
 
   if (!binding.pendingRequestId) {
-    printJson({ ok: true, state: "idle", binding });
+    printJson(withSessionMeta({ ok: true, state: "idle", binding }, sessionKey, taskContext));
     return;
   }
 
@@ -421,7 +467,7 @@ async function cmdPoll(flags: Record<string, string | boolean>): Promise<void> {
       turnResult: scan.turnResult,
       binding,
     });
-    printJson(payload);
+    printJson(withSessionMeta(payload, sessionKey, taskContext));
     return;
   }
 
@@ -436,7 +482,7 @@ async function cmdPoll(flags: Record<string, string | boolean>): Promise<void> {
       agent: binding.agent,
       sessionKey,
     });
-    printJson(payload);
+    printJson(withSessionMeta(payload, sessionKey, taskContext));
     return;
   }
 
@@ -446,17 +492,23 @@ async function cmdPoll(flags: Record<string, string | boolean>): Promise<void> {
     );
   }
 
-  printJson({
-    ok: true,
-    state: "running",
-    requestId: binding.pendingRequestId,
-    status,
-    binding,
-  });
+  printJson(
+    withSessionMeta(
+      {
+        ok: true,
+        state: "running",
+        requestId: binding.pendingRequestId,
+        status,
+        binding,
+      },
+      sessionKey,
+      taskContext,
+    ),
+  );
 }
 
 async function cmdSetWakeup(flags: Record<string, string | boolean>): Promise<void> {
-  const sessionKey = validateSessionKey(requireStringFlag(flags, "key"));
+  const { sessionKey, taskContext } = resolveSessionTarget(flags);
   const clear = flags.clear === true;
   const wakeupId = optionalStringFlag(flags, "wakeup-id");
   if ((clear && wakeupId) || (!clear && !wakeupId)) {
@@ -472,12 +524,13 @@ async function cmdSetWakeup(flags: Record<string, string | boolean>): Promise<vo
     ...existing,
     wakeupId: clear ? null : wakeupId!,
   });
-  printJson({ ok: true, binding: updated });
+  printJson(withSessionMeta({ ok: true, binding: updated }, sessionKey, taskContext));
 }
 
 async function cmdLinkTrail(flags: Record<string, string | boolean>): Promise<void> {
   const cwd = resolve(requireStringFlag(flags, "cwd"));
-  const issueId = requireStringFlag(flags, "issue");
+  const issueFlag = optionalStringFlag(flags, "issue");
+  const issueId = issueFlag ?? deriveIssueIdFromTaskContext().issueId;
   const trailRef = requireStringFlag(flags, "trail");
 
   const res = linkTrailToConversationIssue({ cwd, issueId, trailRef });

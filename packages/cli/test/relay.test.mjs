@@ -961,6 +961,209 @@ describe("SpecTrail Multica relay.mjs", () => {
     );
   });
 
+  it("auto-derives sessionKey and issueId from Multica task context via --relay-id (with ../.managed_env.json fallback)", () => {
+    const fx = createFakeEnv();
+    const wsId = "ws-auto-derive";
+    const chatId = "01a28dc5-c929-77a6-a025-fc596948dd2d";
+    const issueId = "01a28e00-1111-77a6-a025-000000000001";
+
+    // 1. Chat task context in ./.multica/daemon_task_context.json
+    const chatTaskDir = join(fx.root, "task-chat", "workdir");
+    mkdirSync(join(chatTaskDir, ".multica"), { recursive: true });
+    writeFileSync(
+      join(chatTaskDir, ".multica", "daemon_task_context.json"),
+      JSON.stringify({ managed_by: "multica-daemon-task", chat_session_id: chatId }),
+    );
+    writeFileSync(join(chatTaskDir, "prompt.md"), "Hello from chat");
+
+    const chatCtx = fx.runRelay(
+      ["context", "--cwd", fx.repoDir, "--relay-id", "codex"],
+      { cwd: chatTaskDir },
+    );
+    assert.equal(chatCtx.exitCode, 0);
+    assert.equal(chatCtx.json.sessionKey, `chat-${chatId}-codex`);
+    assert.equal(chatCtx.json.taskContext.kind, "chat");
+    assert.equal(chatCtx.json.taskContext.chatSessionId, chatId);
+
+    const chatSend = fx.runRelay(
+      ["send", "--cwd", fx.repoDir, "--agent", "codex", "--relay-id", "codex", "--file", "./prompt.md", "--wait", "5"],
+      { cwd: chatTaskDir },
+    );
+    assert.equal(chatSend.exitCode, 0);
+    assert.equal(chatSend.json.state, "completed");
+    assert.equal(chatSend.json.sessionKey, `chat-${chatId}-codex`);
+    assert.equal(chatSend.json.taskContext.chatSessionId, chatId);
+
+    const chatWakeup = fx.runRelay(
+      ["set-wakeup", "--relay-id", "codex", "--wakeup-id", "wk-chat-1"],
+      { cwd: chatTaskDir },
+    );
+    assert.equal(chatWakeup.exitCode, 0);
+    assert.equal(chatWakeup.json.sessionKey, `chat-${chatId}-codex`);
+    assert.equal(chatWakeup.json.binding.wakeupId, "wk-chat-1");
+
+    const chatPoll = fx.runRelay(
+      ["poll", "--cwd", fx.repoDir, "--relay-id", "codex"],
+      { cwd: chatTaskDir },
+    );
+    assert.equal(chatPoll.exitCode, 0);
+    assert.equal(chatPoll.json.state, "idle");
+    assert.equal(chatPoll.json.sessionKey, `chat-${chatId}-codex`);
+    assert.equal(chatPoll.json.taskContext.kind, "chat");
+
+    // 2. Issue task context in ./.multica/daemon_task_context.json (auto-resolves issue.isTrailIssue and link-trail)
+    writeFileSync(join(fx.repoDir, ".spectrail/docs/multica.json"), JSON.stringify({
+      schemaVersion: 2,
+      serverUrl: "https://multica.example.com",
+      workspaceId: wsId,
+      workspaceSlug: "demo",
+      bindingProperty: "SpecTrail",
+      projects: { change: { projectId: "proj-change" } },
+    }));
+    const trailDir = join(fx.repoDir, ".spectrail/docs/changes/auto-link-demo");
+    mkdirSync(trailDir, { recursive: true });
+    writeFileSync(join(trailDir, "change.json"), JSON.stringify({
+      title: "Auto Link Demo",
+      stage: "execute",
+      multica: { id: "uuid-trail-auto", identifier: "DEMO-91", url: "https://multica.example.com/demo/issues/DEMO-91" },
+    }));
+    const multicaDbPath = join(fx.stateDir, "multica-db.json");
+    writeFileSync(multicaDbPath, JSON.stringify({
+      calls: [],
+      issues: {
+        [issueId]: {
+          id: issueId,
+          identifier: "DEMO-90",
+          workspace_id: wsId,
+          project_id: "proj-general",
+          description: "Issue conversation body",
+          description_revision: 1,
+          resolved_properties: [],
+        },
+      },
+    }));
+
+    const issueTaskDir = join(fx.root, "task-issue", "workdir");
+    mkdirSync(join(issueTaskDir, ".multica"), { recursive: true });
+    writeFileSync(
+      join(issueTaskDir, ".multica", "daemon_task_context.json"),
+      JSON.stringify({ managed_by: "multica-daemon-task", issue_id: issueId }),
+    );
+    writeFileSync(join(issueTaskDir, "prompt.md"), "Hello from issue");
+
+    const issueCtx = fx.runRelay(
+      ["context", "--cwd", fx.repoDir, "--relay-id", "neon"],
+      { cwd: issueTaskDir },
+    );
+    assert.equal(issueCtx.exitCode, 0);
+    assert.equal(issueCtx.json.sessionKey, `issue-${issueId}-neon`);
+    assert.equal(issueCtx.json.taskContext.kind, "issue");
+    assert.equal(issueCtx.json.taskContext.issueId, issueId);
+    assert.equal(issueCtx.json.issue.isTrailIssue, false);
+
+    const issueSend = fx.runRelay(
+      ["send", "--cwd", fx.repoDir, "--agent", "antigravity", "--relay-id", "neon", "--file", "./prompt.md", "--wait", "5"],
+      { cwd: issueTaskDir },
+    );
+    assert.equal(issueSend.exitCode, 0);
+    assert.equal(issueSend.json.sessionKey, `issue-${issueId}-neon`);
+    assert.equal(issueSend.json.taskContext.issueId, issueId);
+
+    const linkRes = fx.runRelay(
+      ["link-trail", "--cwd", fx.repoDir, "--trail", "change/auto-link-demo"],
+      { cwd: issueTaskDir },
+    );
+    assert.equal(linkRes.exitCode, 0);
+    assert.equal(linkRes.json.action, "linked");
+    const dbAfter = JSON.parse(readFileSync(multicaDbPath, "utf8"));
+    assert.ok(
+      dbAfter.issues[issueId].description.includes("- [DEMO-91](mention://issue/uuid-trail-auto) · `change/auto-link-demo`"),
+    );
+
+    // 3. Fallback to ../.managed_env.json when .multica/daemon_task_context.json is absent
+    const fallbackRoot = join(fx.root, "task-fallback");
+    const fallbackWorkdir = join(fallbackRoot, "workdir");
+    mkdirSync(fallbackWorkdir, { recursive: true });
+    writeFileSync(
+      join(fallbackRoot, ".managed_env.json"),
+      JSON.stringify({ managed_by: "multica-daemon-managed-env", chat_session_id: "chat-fallback-01" }),
+    );
+    const fbCtx = fx.runRelay(
+      ["context", "--cwd", fx.repoDir, "--relay-id", "codex"],
+      { cwd: fallbackWorkdir },
+    );
+    assert.equal(fbCtx.exitCode, 0);
+    assert.equal(fbCtx.json.sessionKey, "chat-chat-fallback-01-codex");
+    assert.equal(fbCtx.json.taskContext.kind, "chat");
+    assert.equal(fbCtx.json.taskContext.chatSessionId, "chat-fallback-01");
+  });
+
+  it("fails explicitly on invalid or ambiguous task context and conflicting session flags", () => {
+    const fx = createFakeEnv();
+
+    // Missing context files
+    const emptyDir = join(fx.root, "empty-task", "workdir");
+    mkdirSync(emptyDir, { recursive: true });
+    const missingCtx = fx.runRelay(
+      ["context", "--cwd", fx.repoDir, "--relay-id", "codex"],
+      { cwd: emptyDir },
+    );
+    assert.notEqual(missingCtx.exitCode, 0);
+    assert.equal(missingCtx.json.ok, false);
+    assert.match(missingCtx.json.error, /--key/);
+
+    // Malformed JSON context file
+    const badJsonDir = join(fx.root, "bad-json-task", "workdir");
+    mkdirSync(join(badJsonDir, ".multica"), { recursive: true });
+    writeFileSync(join(badJsonDir, ".multica", "daemon_task_context.json"), "{broken");
+    const badJsonRes = fx.runRelay(
+      ["context", "--cwd", fx.repoDir, "--relay-id", "codex"],
+      { cwd: badJsonDir },
+    );
+    assert.notEqual(badJsonRes.exitCode, 0);
+    assert.equal(badJsonRes.json.ok, false);
+    assert.match(badJsonRes.json.error, /invalid JSON/);
+
+    // Ambiguous file containing both issue_id and chat_session_id
+    const bothDir = join(fx.root, "both-task", "workdir");
+    mkdirSync(join(bothDir, ".multica"), { recursive: true });
+    writeFileSync(
+      join(bothDir, ".multica", "daemon_task_context.json"),
+      JSON.stringify({ issue_id: "iss-1", chat_session_id: "chat-1" }),
+    );
+    const bothRes = fx.runRelay(
+      ["context", "--cwd", fx.repoDir, "--relay-id", "codex"],
+      { cwd: bothDir },
+    );
+    assert.notEqual(bothRes.exitCode, 0);
+    assert.equal(bothRes.json.ok, false);
+    assert.match(bothRes.json.error, /both "issue_id" and "chat_session_id"/);
+
+    // Passing both --key and --relay-id simultaneously
+    const conflictRes = fx.runRelay(
+      ["context", "--cwd", fx.repoDir, "--key", "chat-1-codex", "--relay-id", "codex"],
+      { cwd: bothDir },
+    );
+    assert.notEqual(conflictRes.exitCode, 0);
+    assert.equal(conflictRes.json.ok, false);
+    assert.match(conflictRes.json.error, /not both/);
+
+    // link-trail without --issue inside a Chat context
+    const chatDir = join(fx.root, "chat-link-err", "workdir");
+    mkdirSync(join(chatDir, ".multica"), { recursive: true });
+    writeFileSync(
+      join(chatDir, ".multica", "daemon_task_context.json"),
+      JSON.stringify({ chat_session_id: "chat-only-99" }),
+    );
+    const chatLinkRes = fx.runRelay(
+      ["link-trail", "--cwd", fx.repoDir, "--trail", "change/demo"],
+      { cwd: chatDir },
+    );
+    assert.notEqual(chatLinkRes.exitCode, 0);
+    assert.equal(chatLinkRes.json.ok, false);
+    assert.match(chatLinkRes.json.error, /chat session/i);
+  });
+
   it("keeps cli.mjs completely isolated from relay helper code", () => {
     assert.ok(existsSync(RELAY_BIN), "relay.mjs should exist");
     const cliSource = readFileSync(CLI_BIN, "utf8");

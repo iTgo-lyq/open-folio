@@ -4,6 +4,11 @@ import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 
 export const SESSION_KEY_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
+export const RELAY_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
+
+export type MulticaTaskContext =
+  | { kind: "issue"; issueId: string; source: string }
+  | { kind: "chat"; chatSessionId: string; source: string };
 
 export interface RelayBinding {
   schemaVersion: 1;
@@ -26,6 +31,142 @@ export function validateSessionKey(key: string): string {
     );
   }
   return trimmed;
+}
+
+export function validateRelayId(relayId: string): string {
+  const trimmed = relayId.trim();
+  if (!RELAY_ID_RE.test(trimmed) || trimmed.includes("..")) {
+    throw new Error(
+      `Invalid relay id "${relayId}": must match ${RELAY_ID_RE.source} and contain no "..".`,
+    );
+  }
+  return trimmed;
+}
+
+function readNonEmptyString(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  const trimmed = value.trim();
+  return trimmed.length > 0 ? trimmed : null;
+}
+
+export function readMulticaTaskContext(taskCwd = process.cwd()): {
+  context: MulticaTaskContext | null;
+  checkedPaths: string[];
+  errors: string[];
+} {
+  const absCwd = resolve(taskCwd);
+  const candidates = Array.from(
+    new Set([
+      join(absCwd, ".multica", "daemon_task_context.json"),
+      join(absCwd, ".managed_env.json"),
+      join(resolve(absCwd, ".."), ".managed_env.json"),
+    ]),
+  );
+  const checkedPaths: string[] = [];
+  const errors: string[] = [];
+
+  for (const candidatePath of candidates) {
+    checkedPaths.push(candidatePath);
+    if (!existsSync(candidatePath)) continue;
+
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(readFileSync(candidatePath, "utf8"));
+    } catch (err) {
+      errors.push(`${candidatePath}: invalid JSON (${(err as Error).message})`);
+      continue;
+    }
+
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      errors.push(`${candidatePath}: invalid JSON (expected object)`);
+      continue;
+    }
+
+    const obj = parsed as Record<string, unknown>;
+    const issueId = readNonEmptyString(obj.issue_id);
+    const chatSessionId = readNonEmptyString(obj.chat_session_id);
+
+    if (issueId && chatSessionId) {
+      errors.push(`${candidatePath}: contains both "issue_id" and "chat_session_id"`);
+      return { context: null, checkedPaths, errors };
+    }
+    if (issueId) {
+      return { context: { kind: "issue", issueId, source: candidatePath }, checkedPaths, errors };
+    }
+    if (chatSessionId) {
+      return {
+        context: { kind: "chat", chatSessionId, source: candidatePath },
+        checkedPaths,
+        errors,
+      };
+    }
+
+    errors.push(`${candidatePath}: missing "issue_id" and "chat_session_id"`);
+  }
+
+  return { context: null, checkedPaths, errors };
+}
+
+function formatTaskContextFailure(
+  action: string,
+  checkedPaths: string[],
+  errors: string[],
+  fallbackHint: string,
+): string {
+  const details = [`Checked: ${checkedPaths.join(", ")}.`];
+  if (errors.length > 0) {
+    details.push(`Errors: ${errors.join("; ")}.`);
+  }
+  return `${action} ${details.join(" ")} Run from the Multica task working directory (not after cd'ing into --cwd), or ${fallbackHint}.`;
+}
+
+export function deriveSessionKeyFromTaskContext(
+  relayId: string,
+  taskCwd = process.cwd(),
+): { sessionKey: string; taskContext: MulticaTaskContext } {
+  const safeRelayId = validateRelayId(relayId);
+  const res = readMulticaTaskContext(taskCwd);
+  if (!res.context) {
+    throw new Error(
+      formatTaskContextFailure(
+        `Could not auto-derive session key for --relay-id "${safeRelayId}" from Multica task context.`,
+        res.checkedPaths,
+        res.errors,
+        "pass --key <issue|chat>-<id>-<relay_id> explicitly",
+      ),
+    );
+  }
+  const rawKey =
+    res.context.kind === "issue"
+      ? `issue-${res.context.issueId}-${safeRelayId}`
+      : `chat-${res.context.chatSessionId}-${safeRelayId}`;
+  return {
+    sessionKey: validateSessionKey(rawKey),
+    taskContext: res.context,
+  };
+}
+
+export function deriveIssueIdFromTaskContext(taskCwd = process.cwd()): {
+  issueId: string;
+  taskContext: Extract<MulticaTaskContext, { kind: "issue" }>;
+} {
+  const res = readMulticaTaskContext(taskCwd);
+  if (res.context?.kind === "issue") {
+    return { issueId: res.context.issueId, taskContext: res.context };
+  }
+  if (res.context?.kind === "chat") {
+    throw new Error(
+      `Cannot auto-derive --issue: Multica task context at ${res.context.source} is a chat session (chat_session_id="${res.context.chatSessionId}") with no "issue_id". link-trail applies only to Issue sessions; pass --issue <convIssueId> explicitly if targeting an Issue.`,
+    );
+  }
+  throw new Error(
+    formatTaskContextFailure(
+      "Could not auto-derive --issue from Multica task context.",
+      res.checkedPaths,
+      res.errors,
+      "pass --issue <convIssueId> explicitly",
+    ),
+  );
 }
 
 export function getBindingsDir(): string {

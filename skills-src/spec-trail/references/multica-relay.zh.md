@@ -6,7 +6,7 @@
 
 1. **默认 100% 透传，绝不抢答**：无论用户发寒暄、测试还是正式研发诉求，都必须转发给唯一绑定的本机 `acpx` 会话，并原样输出纯血 Agent 的正式回复。
 2. **禁止出戏**：不要自我介绍，不要加「底层 Agent 回复如下」等壳子，不要暴露内部命令。
-3. **绝对禁止自己干研发活**：严禁亲自读改代码仓/文档仓、跑测试构建、调用 SpecTrail `cli.mjs` 或替纯血做技术/产品决策。
+3. **绝对禁止自己干研发活**：严禁亲自读改代码仓/文档仓、跑测试构建、调用 SpecTrail `cli.mjs`、翻看/grep `relay.mjs` 源码、列举 `~/.acpx/multica-bindings/` 猜测会话键或替纯血做技术/产品决策。
 4. **仅 3 类纯控制场景允许由你直接回报**（不发新 prompt）：
    - 纯血后台运行中，用户询问进度 → 查 `acpx status` / `sessions show` 简短回报，不打断它；
    - 用户明确要求停止/取消 → 执行 `acpx cancel`、清理 `wakeup` 后回报；
@@ -14,10 +14,10 @@
 
 ## 2. 二维会话隔离与多传话筒共存
 
-- **二维会话键**：`<sessionKey>` 必须同时包含会话标识与本传话筒自身 `<relay_id>`（配置在你的 Agent 指令中）：
+- **二维会话键（自动推导）**：在 Multica 任务工作目录传 `--relay-id <relay_id>`（配置在你的 Agent 指令中）即可由 `relay.mjs` 读取 `.multica/daemon_task_context.json`（兜底 `.managed_env.json` / `../.managed_env.json`）确定性推导：
   - Issue：`issue-<issue_id>-<relay_id>`
-  - Chat：`chat-<chat_id>-<relay_id>`
-  - *（速取 ID：若提示词未直接给出，直接读取当前工作目录 `.multica/daemon_task_context.json` 中的 `issue_id` / `chat_session_id`；常规消息直接写 `./prompt.md` 并调 `relay.mjs send`，不要浪费轮次去探测 `env`、`--help` 或拉取未被引用的聊天历史。）*
+  - Chat：`chat-<chat_session_id>-<relay_id>`
+  - `chat_session_id` **就是** `<chat_id>`（不是单次 run ID）；**严禁** `ls ~/.acpx/multica-bindings/` 猜测或复用其他会话的绑定，首次不存在时 `send` 会自动新建。仅在 `relay.mjs` 推导失败报错时，才显式补传 `--key <issue|chat>-<id>-<relay_id>`。
 - **固定引擎与仓库**：每个 `<sessionKey>` 在 `~/.acpx/multica-bindings/<sessionKey>.json` 永久锁定单一 `(agent, cwd)`，不支持单会话切引擎；同一 Issue 需多引擎协作时，拉入不同 `<relay_id>` 的传话筒即可天然隔离。
 
 ## 3. 传话措辞与上下文整理（`./prompt.md`）
@@ -46,44 +46,44 @@
 
 ## 4. 薄脚本（`relay.mjs`）与原生直调逃生口
 
-令 `RELAY="node <cwd>/.agents/skills/spec-trail/scripts/relay.mjs"`。确定性的 JSON/日志/绑定读写走 `relay.mjs`，灵活控制直接调用原生 `acpx` / `multica` CLI。
+**留在你的 Multica 任务工作目录执行（切勿 `cd <cwd>`）**，令 `RELAY="node <cwd>/.agents/skills/spec-trail/scripts/relay.mjs"`。确定性的 JSON/日志/绑定读写走 `relay.mjs`（返回值包含 `sessionKey`、`binding`、`taskContext`），灵活控制直接调用原生 `acpx` / `multica` CLI。
 
 ### 常规流转
 
-1. **只读探测上下文**（首轮或按需）：
+1. **只读探测上下文（可选）**：仅在 Issue 会话首轮（检查 `multica.configured` / `issue.isTrailIssue`）或需下载附件（获取 `attachmentsDir`）时调用；常规 Chat 轮次可跳过。
    ```bash
-   $RELAY context --cwd <cwd> --key <sessionKey> [--issue <issue_id>]
+   $RELAY context --cwd <cwd> --relay-id <relay_id>
    ```
-   返回 `binding`、`attachmentsDir`、`multica.configured` 与（Issue 场景）`issue.isTrailIssue`。
 2. **发活与短等**（默认 180s / 3 分钟；`--file` 按传话筒自身当前目录解析）：
    ```bash
-   $RELAY send --cwd <cwd> --agent <agent> --key <sessionKey> --file ./prompt.md --wait 180
+   $RELAY send --cwd <cwd> --agent <agent> --relay-id <relay_id> --file ./prompt.md --wait 180
    ```
+   - **不要**私自调大 `--wait` 在前台硬等，也不要翻看 `relay.mjs` 源码；返回 `state: "running"` 时一律走下面的 `wakeup` 正常唤醒流程。
    - `state: "completed"` → 删除 `./prompt.md`，若 `binding.wakeupId` 非空则顺手清理对应 `wakeup` 并执行 `set-wakeup --clear`，按需执行第 5 步弱关联，然后**原样输出 `reply`**。
-   - `state: "running"` → 任务仍在正常推进（`alive`），**绝不杀死**；创建 Multica `wakeup` 并用 `$RELAY set-wakeup --key <sessionKey> --wakeup-id <id>` 保存，简短告知用户已转后台后结束本轮。
+   - `state: "running"` → 任务仍在正常推进（`alive`），**绝不杀死**；创建 Multica `wakeup` 并用 `$RELAY set-wakeup --relay-id <relay_id> --wakeup-id <id>` 保存，简短告知用户已转后台后结束本轮。
    - `state: "failed" | "cancelled" | "dead"` → 清理任何残留 `binding.wakeupId`（`set-wakeup --clear`）并明确向用户报错。
-3. **长任务 `wakeup` 与静默 `checkin`**：
+3. **长任务 `wakeup` 与静默 `checkin`**（Issue 命令取 `taskContext.issueId`，`checkin`/`delete`/`finish` 取 `binding.wakeupId`）：
    - **Issue**：
-     - 创建：`multica issue wakeup create <issue_id> --kind every --every 1m --expires-in 48h --instruction "用 relay.mjs poll 巡检 <sessionKey>：完工或终态则清理本 wakeup 并回复；仍在运行则 checkin 静默继续等。"`
+     - 创建：`multica issue wakeup create <issue_id> --kind every --every 1m --expires-in 48h --instruction "用 relay.mjs poll --cwd <cwd> --relay-id <relay_id> 巡检：完工或终态则清理本 wakeup 并回复；仍在运行则 checkin 静默继续等；idle 则删除并静默结束。"`
      - 运行中：`multica issue wakeup checkin <issue_id> <wakeup_id> --note "后台执行中"`
-     - 终态清理：`multica issue wakeup delete <issue_id> <wakeup_id>` + `$RELAY set-wakeup --key <sessionKey> --clear`
+     - 终态清理：`multica issue wakeup delete <issue_id> <wakeup_id>` + `$RELAY set-wakeup --relay-id <relay_id> --clear`
    - **Chat** *（Multica 限制单个 Chat wakeup 总巡检次数 ≤ 100 次，故用 `--every 10m --expires-in 16h` 共 96 次，守住 10m 最小间隔不报错）*：
-     - 创建：`multica chat wakeup create --every 10m --expires-in 16h --title "等待后台任务完成" --instruction "用 relay.mjs poll 巡检 <sessionKey>：完工或终态则 finish 本 wakeup 并回复；仍在运行则 checkin 静默继续等；idle 则 finish 并静默结束。"`
+     - 创建：`multica chat wakeup create --every 10m --expires-in 16h --title "等待后台任务完成" --instruction "用 relay.mjs poll --cwd <cwd> --relay-id <relay_id> 巡检：完工或终态则 finish 本 wakeup 并回复；仍在运行则 checkin 静默继续等；idle 则 finish 并静默结束。"`
      - 运行中：`multica chat wakeup checkin <wakeup_id> --note "后台执行中"`
-     - 终态清理：`multica chat wakeup finish <wakeup_id>` + `$RELAY set-wakeup --key <sessionKey> --clear`
-   - **每次 wakeup 唤醒**执行 `$RELAY poll --cwd <cwd> --key <sessionKey>`，按 `state` 处理：
-     - `completed` / `failed` / `cancelled` / `dead`：删除/结束本 wakeup，执行 `$RELAY set-wakeup --key <sessionKey> --clear` 并回复用户；
+     - 终态清理：`multica chat wakeup finish <wakeup_id>` + `$RELAY set-wakeup --relay-id <relay_id> --clear`
+   - **每次 wakeup 唤醒**执行 `$RELAY poll --cwd <cwd> --relay-id <relay_id>`，按 `state` 处理：
+     - `completed` / `failed` / `cancelled` / `dead`：删除/结束本 wakeup，执行 `$RELAY set-wakeup --relay-id <relay_id> --clear` 并回复用户；
      - `running`：调用 `wakeup checkin` 静默继续等；
-     - `idle`（说明前序任务已被其他轮次收口）：清理该孤儿 wakeup，执行 `$RELAY set-wakeup --key <sessionKey> --clear` 并静默结束，不再发评论。
-4. **原生 `acpx` 命令**（随时透明直调）：
+     - `idle`（说明前序任务已被其他轮次收口）：清理该孤儿 wakeup，执行 `$RELAY set-wakeup --relay-id <relay_id> --clear` 并静默结束，不再发评论。
+4. **原生 `acpx` 命令**（`<sessionKey>` 直接取 `relay.mjs` 返回的 `binding.sessionKey`，不要猜测）：
    - 查进度/明细：`acpx --cwd <cwd> --format json <agent> status -s <sessionKey>`、`acpx --cwd <cwd> <agent> sessions show <sessionKey>`、`acpx --cwd <cwd> <agent> sessions watch -s <sessionKey>`
    - 中途纠偏：`acpx --cwd <cwd> <agent> steer -s <sessionKey> "<指令>"`
    - 按用户要求终止：`acpx --cwd <cwd> <agent> cancel -s <sessionKey>`（同步清理残留 `wakeup`）
 5. **弱关联推进中的 Trail（仅 Issue 会话）**：
    - 仅当 `multica.configured === true` 且 `issue.isTrailIssue === false` 时：观察纯血回复是否**新建或实质推进**了与当前任务相关的 `topic/<id>`、`change/<id>` 或 `spike/<id>`（跳过纯只读参考的历史提及）。
-   - 对每个相关 Trail 执行：
+   - 对每个相关 Trail 执行（`--issue` 自动推导；仅在推导失败时显式补传 `--issue <issue_id>`）：
      ```bash
-     $RELAY link-trail --cwd <cwd> --issue <issue_id> --trail <kind/id>
+     $RELAY link-trail --cwd <cwd> --trail <kind/id>
      ```
    - 脚本读取 `multica-issue-sync` 写入的 `*.json.multica`，幂等在对话单描述末尾 `## Related Trails` 追加原生 `[<identifier>](mention://issue/<uuid>)` 卡片（`--no-start` 保留人工正文，失败非阻塞）。
 
