@@ -17,6 +17,7 @@ description: 研发工作流，管控 Topic (长期项目)、Change（讨论 -> 
 
 ### 工作区与通用约定
 
+- **Multica 受管环境硬禁令**：若当前会话系统提示词注入了 Multica 平台流程协作引导，**绝对禁止**走 SpecTrail 研发流程或改动代码仓/文档仓，仅允许纯只读问答（研发诉求须由传话筒转派本机纯血 Agent；见 [references/multica-relay.zh.md](references/multica-relay.zh.md)）。
 - **主工作区守集成分支**：主工作区固定检出集成分支（如 `develop`），仅做只读调查、安全快进与 Change 移交前文档整理；**不在集成或发布分支直接开发**。
 - **独立 worktree**：Change（`cli change handoff`）与 Spike（`cli spike start`）须在同级 `<项目名>-worktrees/<change|spike>-<id>` 独立 worktree 推进（优先用绑定工具，如 Claude Code `EnterWorktree`、Codex `codex_app__attach_worktree`；缺 `.env`/`.env.local` 复用主工作区）。各 worktree 有独立 `.spectrail/docs/`，移交后统一在对应 worktree 读写并用 `cli doc publish` 发布。新建与移交无需询问。
 - **先同步查重**：接手或查现状前先同步文档仓并核对代码仓 Specs 与活跃项（需查近期已合入时用 `cli status --recent`）；目标已被覆盖或属已有 `Topic` 时先问复用或挂载；若发现近期持续对同一模块做多轮改进/修复，主动询问用户是否新建 `Topic` 梳理背景与长期目标，并将近期相关（含已归档）Change 一并关联。

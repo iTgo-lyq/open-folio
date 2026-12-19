@@ -115,3 +115,46 @@ multica label create --name "Possibly Blocked" --color "#ef4444" --description "
 Publish and validate via `node .agents/skills/spec-trail/cli.mjs doc publish --scope multica -m "docs: configure multica sync"`. Optional fields: `webUrl` (if UI origin differs from `serverUrl`), `profile` (local `multica --profile`), and per-project `statusMap` overrides.
 
 4. **Enable board card properties (recommended)**: In each project's Multica board **Display** menu, toggle on the `SpecTrail` custom property (plus **Labels** and **Pull Requests**) so Trail IDs, agent/blocked chips, and linked PRs appear directly on cards.
+
+## 5. Optional: Multica Pure-Agent Relay (`acpx`)
+
+To chat with a local native coding agent (loaded with your repo's `AGENTS.md`, `.agents/skills/`, and local plugins) directly from Multica Issues or Chats—without Multica's empty managed workspace—configure a lightweight **Relay Agent** backed by `acpx`:
+
+1. **Install and configure `acpx`** (Node.js 20+):
+   - Install `acpx` (`0.27+`) on the host machine and configure `~/.acpx/config.json` with `ttl: 0` (keep queue owners alive for long turns), `defaultPermissions: "approve-all"`, and your target ACP agent commands (e.g., `antigravity` → `agy acp --dangerously-skip-permissions`, `codex`, `claude`):
+
+```json
+{
+  "defaultAgent": "codex",
+  "defaultPermissions": "approve-all",
+  "ttl": 0,
+  "agents": {
+    "antigravity": { "command": "agy acp --dangerously-skip-permissions" }
+  }
+}
+```
+
+2. **Create a lightweight Relay Agent in Multica**:
+   - **Recommended best practice (Minimal DSH + `medium` thinking + native `AGENTS.md`)**:
+     - Use a minimal **DSH (`dsh`)** runtime with a fast lightweight model and **`medium` thinking** (`thinking_level: medium`). In `~/.dsh/profiles/multica/cordis.patch.yml`, disable unused heavy plugins (`subagent`, `agent-team`, `ptc-runtime`, `workflow-ptc`, `plan-mode`, `tool-todo`, `goal`, `web`, `jobs`, `tool-fs-search`, `session-title-llm`, etc.) and set `bash-sandbox.config` to `timeoutMs: 960000` (16 min, covering `relay.mjs`'s default 900s / 15 min short-wait window) and `maxTimeoutMs: 1200000` (20 min; DSH defaults `maxTimeoutMs` to `600000` and clamps `timeoutMs` against it).
+     - Inject `multica-relay.md` natively as `AGENTS.md` via an isolated `DSH_AGENTS_HOME` symlink (zero first-turn file-read overhead, live updates, and avoids scanning unrelated `~/.agents/skills/`):
+
+```bash
+mkdir -p ~/.dsh/relay-agents-home
+ln -sf /abs/path/to/repo/.agents/skills/spec-trail/references/multica-relay.md ~/.dsh/relay-agents-home/AGENTS.md
+```
+
+     - Set the Relay Agent's custom env to `{"DSH_AGENTS_HOME": "/abs/home/.dsh/relay-agents-home"}`, so its Multica **Instructions** stay to just 3 lines:
+
+```markdown
+- `cwd`: `/abs/path/to/repo`
+- `agent`: `antigravity`
+- `relay_id`: `neon`
+```
+
+   - **Other runtimes (non-DSH)**: If your runtime does not support `DSH_AGENTS_HOME`, prepend one pointer line to the 3 lines above:
+     `Read and strictly follow /abs/path/to/repo/.agents/skills/spec-trail/references/multica-relay.md at session start (re-read only if context is missing).`
+     *(Note: Relying solely on a platform instruction pointer is noticeably less reliable with lightweight models—they may ignore the file-read instruction on simple questions and answer directly. Prefer native `AGENTS.md` injection whenever your runtime supports it.)*
+
+3. **Multiple engines / roles in one Issue (optional)**:
+   - Create separate Relay Agents with distinct `relay_id` values (e.g., `neon` with `antigravity`, `codex` with `codex`) and any custom platform instructions you want. Pulling multiple relays into the same Issue isolates their sessions (`issue-<id>-<relay_id>`) automatically; avoid having two relays edit the same Git worktree concurrently.

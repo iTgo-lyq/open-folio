@@ -17,6 +17,7 @@ description: Engineering workflow governing Topics (long-lived initiatives), Cha
 
 ### Workspaces & Core Rules
 
+- **Multica runtime hard ban**: If this session's system/platform prompt injects Multica workflow collaboration guidance, **strictly forbid** running the SpecTrail development workflow or modifying code/doc repos; allow read-only Q&A only (route dev work through a Multica relay to a native local coding agent; see [references/multica-relay.md](references/multica-relay.md)).
 - **Primary workspace on integration branch**: Keep primary workspace on `integrationBranch` (e.g., `develop`) for read-only checks, safe fast-forwards, and pre-handoff docs; **never develop directly on integration or release branches**.
 - **Isolated worktrees**: Run Changes (`cli change handoff`) and Spikes (`cli spike start`) in sibling worktrees `<project>-worktrees/<change|spike>-<id>` (prefer binding tools, e.g., Claude Code `EnterWorktree`, Codex `codex_app__attach_worktree`; reuse primary `.env`/`.env.local` if missing). Each worktree owns `.spectrail/docs/`; after handoff, read/write there and publish via `cli doc publish`. Creating or handing off requires no confirmation.
 - **Sync & deduplicate first**: Sync the doc repo and inspect code-repo Specs and active items first (use `cli status --recent` for recent merges). Ask to reuse or attach if covered by an existing Change or `Topic`; when recent work repeatedly improves/fixes the same module, proactively ask to create a `Topic` (background + long-term goal) and link related Changes (including archived ones).
