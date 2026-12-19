@@ -9,6 +9,7 @@ export const ACPX_QUERY_TIMEOUT_MS = 15_000;
 export const ACPX_SHOW_MAX_BUFFER = 32 * 1024 * 1024;
 export const DEFAULT_CHECKPOINT_RETRY_MS = 300;
 export const DEFAULT_CHECKPOINT_MAX_RETRIES = 10;
+const DEFAULT_IDLE_TTL_SECONDS = 1800;
 
 export interface AcpxEnsureResult {
   acpxRecordId: string;
@@ -180,19 +181,31 @@ export function showAcpxSession(cwd: string, agent: string, sessionKey: string):
   );
 }
 
+function hasAcpxTtl(configPath: string): boolean {
+  try {
+    const config = JSON.parse(readFileSync(configPath, "utf8")) as { ttl?: unknown } | null;
+    return config?.ttl != null;
+  } catch {
+    // acpx validates its configuration when invoked.
+    return false;
+  }
+}
+
 export function queueAcpxPrompt(
   cwd: string,
   agent: string,
   sessionKey: string,
   absPromptFile: string,
 ): AcpxPromptQueuedResult {
+  const hasConfiguredTtl =
+    hasAcpxTtl(join(cwd, ".acpxrc.json")) ||
+    hasAcpxTtl(join(homedir(), ".acpx", "config.json"));
   const res = runAcpxJson<Record<string, unknown>>(
     [
       "--cwd",
       cwd,
       "--approve-all",
-      "--ttl",
-      "0",
+      ...(hasConfiguredTtl ? [] : ["--ttl", String(DEFAULT_IDLE_TTL_SECONDS)]),
       "--format",
       "json",
       agent,
