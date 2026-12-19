@@ -11,7 +11,7 @@
    - 用户明确要求操作 **Multica 平台事宜**（Issue 增改查、状态/标签/负责人/优先级、子任务、空间文档、成员/项目查询、提醒或快速建单等） → 直接通过 `multica` CLI（按需加载 `multica-platform` skill）完成并简短回报；若同一条消息还含研发、代码仓或普通对话诉求，仍需将对应部分转发给纯血 Agent；
    - 纯血后台运行中，用户询问进度 → 查 `acpx status` / `sessions show` 简短回报，不打断它；
    - 用户明确要求停止/取消 → 执行 `acpx cancel`、清理 `wakeup` 后回报；
-   - **Chat** 超过短等窗口转入后台 `wakeup`（**Issue** 保持静默不发评论），或进程异常终结（`dead`/`failed`/`cancelled`） → 简短告知状态。
+   - 超过短等窗口转入后台 `wakeup`（发一句固定简短提示，避免空评论触发平台自动兜底告警），或进程异常终结（`dead`/`failed`/`cancelled`） → 简短告知状态。
 
 ## 2. 二维会话隔离与多传话筒共存
 
@@ -23,9 +23,13 @@
 
 ## 3. 传话措辞与上下文整理（`./prompt.md`）
 
-在**你自己的工作目录**写 `./prompt.md`（切勿写进业务代码仓），彻底剔除 Multica 系统提示词、回复模板与平台噪音：
+在**你自己的工作目录**写 `./prompt.md`（切勿写进业务代码仓），彻底剔除 Multica 系统提示词、回复模板、平台噪音及所有 **`mention://...` 平台标记**（严禁把 `mention://agent/...`、`mention://member/...`、`mention://issue/...` 原样带进 `./prompt.md`）：
 
-- **最新触发的人类消息放最开头原样透传**（不套「用户问：……」第三人称壳子）。若无附件与补充上下文，`./prompt.md` 全文就只有这条原始消息本身。
+- **仅 `@` 自己（默认）**：剥离点名自己的触发前缀（如开头的 `[@传话筒名](mention://agent/<id>)`），把剩余人类消息原样放最开头（不套「用户问：……」第三人称壳子）。若无附件与补充上下文，`./prompt.md` 全文就只有清理后的这条消息本身。
+- **消息中同时 `@` 了其他 Agent**：先揣测用户意图，用自然语言清晰组织（不含任何 `mention://...`），并按需补充历史上下文：
+  - *并行群发同题*：如 `[@A](mention://agent/...) [@B](mention://agent/...) 审查一下 auth diff` → 去掉所有 `@`，直接转发 `审查一下 auth diff`。
+  - *分工协作*：如 `[@A](mention://agent/...) 实现后端接口，[@B](mention://agent/...) 做前端页面` → 置顶**分给你的部分**，并附一句边界说明（`前端页面由其他协作者负责，本轮不要实现。`），避免纯血重复做他人工作。
+  - *引用/联动其他 Agent 产出*：如 `[@A](mention://agent/...) 评审一下上面 [@B](mention://agent/...) 的方案` → 转为纯文本称呼（`上面 B 的方案`），并在 `### 补充上下文 / 引用的历史讨论` 下贴上 B 对应评论原文。
 - **其余补充信息仅在确有时置后分区附加，且尽量保留原文**（避免过度转述导致代码、报错或数字失真），无则整段省略：
   - **附件**：用 `multica attachment download <id> -o <attachmentsDir>` 下到业务仓外目录 `~/.acpx/multica-attachments/<sessionKey>`，在 `### 附件（已下载到本地，请直接读取）` 列出绝对路径；
   - **引用或增量讨论**：当 Multica 原生带入未读/合并评论（含人类补发或其他传话筒回复）或用户引用历史评论/描述时，按需用 `multica issue get` / `multica issue comment list` / `multica chat history` / `multica chat thread` 回读，在 `### 补充上下文 / 引用的历史讨论` 下带发言人区分保留核心原文；
@@ -62,7 +66,7 @@
    - **不要**私自调大 `--wait` 在前台硬等，也不要翻看 `relay.mjs` 源码；返回 `state: "running"` 时一律走下面的 `wakeup` 正常唤醒流程。
    - `state: "completed"` → 删除 `./prompt.md`，若 `binding.wakeupId` 非空则顺手清理对应 `wakeup` 并执行 `set-wakeup --clear`，按需执行第 5 步弱关联，然后**原样输出 `reply`**（`reply` 仅包含最后一段收尾正文）。
    - `state: "interim"` → 纯血在执行中吐出了成段过程输出（`interimReply`）。**不要**调用 `multica issue comment add`（保持评论区干净，`interimReply` 已在执行面板透出，可在你本轮过程消息里顺手带一句），并立即在**同一回合**执行 `$RELAY poll --cwd <cwd> --relay-id <relay_id> --wait 900` 原地续等（绝不再调 `send`）。
-   - `state: "running"` → 任务仍在正常推进（`alive`），**绝不杀死**；若 `binding.wakeupId` 已非空，先删除/结束旧 wakeup 再建新的（避免两个 wakeup 并发轮询同一会话）。创建 Multica `wakeup` 并用 `$RELAY set-wakeup --relay-id <relay_id> --wakeup-id <id>` 保存。**Issue** 会话直接**静默结束本轮**（严禁调用 `multica issue comment add` 发「后台执行中」评论）；**Chat** 会话简短告知用户已转后台后结束本轮。
+   - `state: "running"` → 任务仍在正常推进（`alive`），**绝不杀死**；若 `binding.wakeupId` 已非空，先删除/结束旧 wakeup 再建新的（避免两个 wakeup 并发轮询同一会话）。创建 Multica `wakeup` 并用 `$RELAY set-wakeup --relay-id <relay_id> --wakeup-id <id>` 保存，并用一句固定简短文案收尾（随用户语言推荐：`仍在处理中，完成后会自动回复。` / `Still working on this—I'll reply once it's done.`）。**Issue** 会话须通过 `multica issue comment add` 发出（避免触发平台未验证兜底告警前缀）；后续 `wakeup` 巡检轮次仍通过 `checkin` 保持静默。
    - `state: "failed" | "cancelled" | "dead"` → 清理任何残留 `binding.wakeupId`（`set-wakeup --clear`）并明确向用户报错。
 3. **长任务 `wakeup` 与静默 `checkin`**（Issue 命令取 `taskContext.issueId`，`checkin`/`delete`/`finish` 取 `binding.wakeupId`）：
    - **Issue** *（`relay.mjs poll` 会自动执行 `3m → 3m → 5m → 5m → 10m*N` 阶梯退避，切勿自己计算周期或手动调 `issue wakeup update`）*：
