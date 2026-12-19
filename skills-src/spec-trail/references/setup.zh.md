@@ -57,13 +57,13 @@ multica property create --name "SpecTrail" --type text
 2. **创建 Change 约定工作流状态并分别绑定独立项目**（`topic`、`change`、`spike` **必须**使用彼此不同的项目 ID；`multica workflow create` 缺省时会自动补充 `todo`/`done`/`cancelled`；初始状态 `discuss` 请勿配置自动派发 Agent 的 handoff，避免建单误唤醒）：
 
 ```bash
-multica issue-status create --key discuss             --name "讨论中"            --category backlog   --color "#64748b" --icon dotted
-multica issue-status create --key discuss_in_progress --name "讨论中（Agent）"   --category started   --color "#3b82f6" --icon half
-multica issue-status create --key execute_in_progress --name "开发中（Agent）"   --category started   --color "#6366f1" --icon half
-multica issue-status create --key accept_in_progress  --name "验收中（Agent）"   --category started   --color "#8b5cf6" --icon three_quarters
-multica issue-status create --key accept              --name "待人工验收"        --category started   --color "#f59e0b" --icon three_quarters
-multica issue-status create --key pending_merge       --name "待合入 PR"         --category started   --color "#10b981" --icon three_quarters
-multica issue-status create --key execute             --name "开发中（疑似阻塞）" --category unstarted --color "#ef4444" --icon circle
+multica issue-status create --key discuss             --name "讨论中"            --description "需求澄清或方案讨论中，等待人工确认或补充决策。"       --category backlog   --color "#64748b" --icon dotted
+multica issue-status create --key discuss_in_progress --name "讨论中（Agent）"   --description "Agent 正在进行需求调研、技术方案设计与评审。"        --category started   --color "#3b82f6" --icon half
+multica issue-status create --key execute_in_progress --name "开发中（Agent）"   --description "Agent 正在独立工作区持续编码与自测。"               --category started   --color "#6366f1" --icon half
+multica issue-status create --key accept_in_progress  --name "验收中（Agent）"   --description "Agent 正在执行独立白盒审查与黑盒自验。"             --category started   --color "#8b5cf6" --icon three_quarters
+multica issue-status create --key accept              --name "待人工验收"        --description "自验与评审已完成，等待人工验收确认。"               --category started   --color "#f59e0b" --icon three_quarters
+multica issue-status create --key pending_merge       --name "待合入 PR"         --description "已归档并通过验收，PR 已转为 Ready 等待评审合入。"   --category started   --color "#10b981" --icon three_quarters
+multica issue-status create --key execute             --name "开发中（疑似阻塞）" --description "处于开发阶段但当前无 Agent 推进，可能阻塞或等待人工介入。" --category unstarted --color "#ef4444" --icon circle
 ```
 
 按看板列序保存 Change 工作流定义（`change-workflow.json`，非 `agent` 的 `execute` 排在末尾作为疑似阻塞列）：

@@ -57,13 +57,13 @@ multica property create --name "SpecTrail" --type text
 2. **Create custom Change workflow statuses and bind separate projects** (`topic`, `change`, `spike` **must** use distinct project IDs; `multica workflow create` auto-adds `todo`/`done`/`cancelled` when omitted; leave the initial status `discuss` without an auto-agent handoff to prevent unintended agent runs on creation):
 
 ```bash
-multica issue-status create --key discuss             --name "Discuss"          --category backlog   --color "#64748b" --icon dotted
-multica issue-status create --key discuss_in_progress --name "Discuss (Agent)"  --category started   --color "#3b82f6" --icon half
-multica issue-status create --key execute_in_progress --name "Execute (Agent)"  --category started   --color "#6366f1" --icon half
-multica issue-status create --key accept_in_progress  --name "Accept (Agent)"   --category started   --color "#8b5cf6" --icon three_quarters
-multica issue-status create --key accept              --name "Accept"           --category started   --color "#f59e0b" --icon three_quarters
-multica issue-status create --key pending_merge       --name "Pending Merge"    --category started   --color "#10b981" --icon three_quarters
-multica issue-status create --key execute             --name "Execute (Paused)" --category unstarted --color "#ef4444" --icon circle
+multica issue-status create --key discuss             --name "Discuss"          --description "Clarifying requirements or design; waiting for human input."          --category backlog   --color "#64748b" --icon dotted
+multica issue-status create --key discuss_in_progress --name "Discuss (Agent)"  --description "Agent is researching, designing, or reviewing the plan."              --category started   --color "#3b82f6" --icon half
+multica issue-status create --key execute_in_progress --name "Execute (Agent)"  --description "Agent is coding and self-testing in an isolated worktree."            --category started   --color "#6366f1" --icon half
+multica issue-status create --key accept_in_progress  --name "Accept (Agent)"   --description "Agent is running white-box review and black-box self-acceptance."     --category started   --color "#8b5cf6" --icon three_quarters
+multica issue-status create --key accept              --name "Accept"           --description "Self-checks passed; waiting for human acceptance."                    --category started   --color "#f59e0b" --icon three_quarters
+multica issue-status create --key pending_merge       --name "Pending Merge"    --description "Archived and accepted; PR is marked Ready waiting to merge."          --category started   --color "#10b981" --icon three_quarters
+multica issue-status create --key execute             --name "Execute (Paused)" --description "In execution with no active agent; possibly blocked or awaiting input." --category unstarted --color "#ef4444" --icon circle
 ```
 
 Save Change workflow steps in board order (`change-workflow.json`; `execute` sits at the end as a suspected-blocked column):
