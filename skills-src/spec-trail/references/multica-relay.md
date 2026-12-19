@@ -70,7 +70,10 @@ Let `RELAY="node <cwd>/.agents/skills/spec-trail/scripts/relay.mjs"`. Use `relay
      - Create: `multica chat wakeup create --every 10m --expires-in 48h --title "Waiting for background task" --instruction "Poll <sessionKey> via relay.mjs poll; on completed/failed/cancelled/dead finish this wakeup and reply; on running call wakeup checkin silently."`
      - Running: `multica chat wakeup checkin <wakeup_id> --note "Running in background"`
      - Done/Error: `multica chat wakeup finish <wakeup_id>` + `$RELAY set-wakeup --key <sessionKey> --clear`
-   - **On each wakeup turn**, run `$RELAY poll --cwd <cwd> --key <sessionKey>` and act on its `state` (`completed` / `running` / `failed` / `cancelled` / `dead`).
+   - **On each wakeup turn**, run `$RELAY poll --cwd <cwd> --key <sessionKey>` and act on its `state`:
+     - `completed` / `failed` / `cancelled` / `dead`: delete/finish the wakeup, run `$RELAY set-wakeup --key <sessionKey> --clear`, and reply;
+     - `running`: call `wakeup checkin` silently;
+     - `idle`: delete/finish the orphan wakeup, run `$RELAY set-wakeup --key <sessionKey> --clear`, and end silently without posting a comment.
 4. **Native `acpx` commands** (call directly whenever needed):
    - Progress / inspect: `acpx --cwd <cwd> --format json <agent> status -s <sessionKey>`, `acpx --cwd <cwd> <agent> sessions show <sessionKey>`, `acpx --cwd <cwd> <agent> sessions watch -s <sessionKey>`
    - Mid-turn steer: `acpx --cwd <cwd> <agent> steer -s <sessionKey> "<instruction>"`

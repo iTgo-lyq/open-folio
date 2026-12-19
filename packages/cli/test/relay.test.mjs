@@ -126,6 +126,12 @@ if (rest[0] === "sessions" && rest[1] === "show") {
     console.error("session not found");
     process.exit(1);
   }
+  if (cfg.failShowOnce && !db.failedShowOnceDone) {
+    db.failedShowOnceDone = true;
+    writeJson(dbPath, db);
+    console.error("transient show error");
+    process.exit(1);
+  }
   writeJson(dbPath, db);
   console.log(JSON.stringify({
     acpxRecordId: s.acpxRecordId,
@@ -258,6 +264,52 @@ if (rest.includes("--no-wait")) {
       request_id: reqId,
       result: { status: "cancelled", stopReason: "cancelled" },
     }) + "\\n");
+  } else if (mode === "long-journal") {
+    const longText = "L".repeat(10500);
+    s.messages.push({ User: { id: reqId, content: [{ Text: promptText }] } });
+    // Simulate acpx 0.27.1 8000-char truncation in sessions show
+    s.messages.push({
+      Agent: {
+        content: [{ Text: longText.slice(0, 8000) + "..." }],
+      },
+    });
+    appendFileSync(logPath, JSON.stringify({
+      jsonrpc: "2.0",
+      method: "session/update",
+      params: { sessionId: s.acpSessionId, update: { sessionUpdate: "agent_thought_chunk", content: { type: "text", text: "secret thinking" } } },
+    }) + "\\n");
+    appendFileSync(logPath, JSON.stringify({
+      jsonrpc: "2.0",
+      method: "session/update",
+      params: { sessionId: s.acpSessionId, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: longText.slice(0, 5000) } } },
+    }) + "\\n");
+    appendFileSync(logPath, JSON.stringify({
+      jsonrpc: "2.0",
+      method: "session/update",
+      params: { sessionId: s.acpSessionId, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: longText.slice(5000) } } },
+    }) + "\\n");
+    appendFileSync(logPath, JSON.stringify({
+      schema: "acpx.session.journal.v1",
+      type: "turn_result",
+      request_id: reqId,
+      result: { status: "completed", stopReason: "end_turn" },
+    }) + "\\n");
+  } else if (mode === "rotated-steer-and-queued") {
+    // turn_started(reqId) rolled into .stream.1.ndjson; active log has turn_result(reqId) + turn_started(req-next)
+    const nextReqId = "req-queued-next";
+    s.messages.push({ User: { id: reqId, content: [{ Text: promptText }] } });
+    s.messages.push({ Agent: { content: [{ Text: "Pre-steer answer" }] } });
+    s.messages.push({ User: { id: "steer-mid-1", content: [{ Text: "mid steer" }] } });
+    s.messages.push({ Agent: { content: [{ Text: "Post-steer answer" }] } });
+    s.messages.push({ User: { id: nextReqId, content: [{ Text: "Next queued prompt" }] } });
+    s.messages.push({ Agent: { content: [{ Text: "MUST NOT BLEED INTO REQ 1" }] } });
+    const rotated = logPath.replace(/\\.stream\\.ndjson$/, ".stream.1.ndjson");
+    writeFileSync(rotated, JSON.stringify({ schema: "acpx.session.journal.v1", type: "turn_started", request_id: reqId }) + "\\n");
+    writeFileSync(
+      logPath,
+      JSON.stringify({ schema: "acpx.session.journal.v1", type: "turn_result", request_id: reqId, result: { status: "completed", stopReason: "end_turn" } }) + "\\n" +
+      JSON.stringify({ schema: "acpx.session.journal.v1", type: "turn_started", request_id: nextReqId }) + "\\n",
+    );
   } else if (mode === "running") {
     // Only turn_started written; still running.
   }
@@ -299,6 +351,26 @@ db.calls.push({ serverUrl, workspaceId, profile, rest });
 
 function findIssue(key) {
   return Object.values(db.issues).find((it) => it.id === key || it.identifier === key);
+}
+
+if (rest[0] === "issue" && rest[1] === "list") {
+  const projIdx = rest.indexOf("--project");
+  const propIdx = rest.indexOf("--property");
+  const projectId = projIdx !== -1 ? rest[projIdx + 1] : null;
+  const propFilter = propIdx !== -1 ? rest[propIdx + 1] : null;
+  const [propName, propVal] = propFilter ? propFilter.split("=") : [null, null];
+  const matches = Object.values(db.issues).filter((it) => {
+    if (workspaceId && it.workspace_id !== workspaceId) return false;
+    if (projectId && it.project_id !== projectId) return false;
+    if (propName && propVal) {
+      const rows = it.resolved_properties || [];
+      return rows.some((r) => (r.name === propName || r.property_id === propName) && (r.value === propVal || r.display === propVal));
+    }
+    return true;
+  });
+  writeFileSync(dbPath, JSON.stringify(db, null, 2));
+  console.log(JSON.stringify({ issues: matches }));
+  process.exit(0);
 }
 
 if (rest[0] === "issue" && rest[1] === "get") {
@@ -754,6 +826,139 @@ describe("SpecTrail Multica relay.mjs", () => {
     assert.equal(conflictRes.json.ok, true);
     assert.equal(conflictRes.json.action, "failed_non_blocking");
     assert.match(conflictRes.json.warning, /conflict/);
+  });
+
+  it("preserves pendingRequestId on transient show failure, fails honestly on missing journal, avoids 8k truncation, and isolates rotated steer + queued turns", () => {
+    const fx = createFakeEnv();
+    writeFileSync(join(fx.relayCwd, "prompt.md"), "Regression checks");
+
+    // Prime session on turn 1 so eventLogPath is cached, then test CR-001 on turn 2
+    writeFileSync(join(fx.stateDir, "acpx-config.json"), JSON.stringify({ defaultTurnMode: "complete" }));
+    const prime = fx.runRelay([
+      "send", "--cwd", fx.repoDir, "--agent", "antigravity", "--key", "issue-cr-neon",
+      "--file", "./prompt.md", "--wait", "2", "--interval-ms", "50",
+    ]);
+    assert.equal(prime.exitCode, 0);
+
+    // CR-001: transient show failure must NOT clear pendingRequestId; subsequent poll recovers reply
+    writeFileSync(join(fx.stateDir, "acpx-config.json"), JSON.stringify({
+      defaultTurnMode: "complete",
+      failShowOnce: true,
+    }));
+    const transientFail = fx.runRelay([
+      "send", "--cwd", fx.repoDir, "--agent", "antigravity", "--key", "issue-cr-neon",
+      "--file", "./prompt.md", "--wait", "2", "--interval-ms", "50",
+    ]);
+    assert.notEqual(transientFail.exitCode, 0);
+    const bindingAfterFail = JSON.parse(
+      readFileSync(join(fx.homeDir, ".acpx/multica-bindings/issue-cr-neon.json"), "utf8"),
+    );
+    assert.ok(bindingAfterFail.pendingRequestId, "pendingRequestId must remain set after transient show failure");
+
+    const recovered = fx.runRelay(["poll", "--cwd", fx.repoDir, "--key", "issue-cr-neon"]);
+    assert.equal(recovered.exitCode, 0);
+    assert.equal(recovered.json.state, "completed");
+    assert.equal(recovered.json.reply, "[antigravity turn 2] Regression checks");
+    assert.equal(recovered.json.binding.pendingRequestId, null);
+
+    // CR-006: > 8000 char reply reconstructed untruncated from journal agent_message_chunk
+    writeFileSync(join(fx.stateDir, "acpx-config.json"), JSON.stringify({ defaultTurnMode: "long-journal" }));
+    const longRes = fx.runRelay([
+      "send", "--cwd", fx.repoDir, "--agent", "antigravity", "--key", "issue-cr-neon",
+      "--file", "./prompt.md", "--wait", "2", "--interval-ms", "50",
+    ]);
+    assert.equal(longRes.exitCode, 0);
+    assert.equal(longRes.json.state, "completed");
+    assert.equal(longRes.json.reply.length, 10500);
+    assert.ok(!longRes.json.reply.includes("secret thinking"));
+
+    // CR-004: rotated turn_started + steer + queued next turn -> gets pre+post steer, zero bleed from next turn
+    writeFileSync(join(fx.stateDir, "acpx-config.json"), JSON.stringify({ defaultTurnMode: "rotated-steer-and-queued" }));
+    const steerIsolated = fx.runRelay([
+      "send", "--cwd", fx.repoDir, "--agent", "antigravity", "--key", "issue-cr-neon",
+      "--file", "./prompt.md", "--wait", "2", "--interval-ms", "50",
+    ]);
+    assert.equal(steerIsolated.exitCode, 0);
+    assert.equal(steerIsolated.json.reply, "Pre-steer answer\n\nPost-steer answer");
+    assert.ok(!steerIsolated.json.reply.includes("MUST NOT BLEED"));
+
+    // CR-002: missing journal file while status=alive fails honestly instead of returning running forever
+    writeFileSync(join(fx.stateDir, "acpx-config.json"), JSON.stringify({
+      defaultTurnMode: "running",
+      defaultStatus: "alive",
+    }));
+    const startRun = fx.runRelay([
+      "send", "--cwd", fx.repoDir, "--agent", "antigravity", "--key", "issue-cr-neon",
+      "--file", "./prompt.md", "--wait", "0",
+    ]);
+    assert.equal(startRun.json.state, "running");
+    rmSync(startRun.json.binding.eventLogPath, { force: true });
+    const rotatedPath = startRun.json.binding.eventLogPath.replace(/\.stream\.ndjson$/, ".stream.1.ndjson");
+    rmSync(rotatedPath, { force: true });
+
+    const missingJournalPoll = fx.runRelay(["poll", "--cwd", fx.repoDir, "--key", "issue-cr-neon"]);
+    assert.notEqual(missingJournalPoll.exitCode, 0);
+    assert.equal(missingJournalPoll.json.ok, false);
+    assert.match(missingJournalPoll.json.error, /event journal not found/i);
+  });
+
+  it("falls back to Multica Custom Property lookup in link-trail for worktree-published Trails not yet in primary docs", () => {
+    const fx = createFakeEnv();
+    const wsId = "ws-uuid-wt";
+    writeFileSync(join(fx.repoDir, ".spectrail/docs/multica.json"), JSON.stringify({
+      schemaVersion: 2,
+      serverUrl: "https://multica.example.com",
+      workspaceId: wsId,
+      workspaceSlug: "demo",
+      bindingProperty: "SpecTrail",
+      projects: {
+        change: { projectId: "proj-change" },
+      },
+    }));
+
+    const multicaDbPath = join(fx.stateDir, "multica-db.json");
+    writeFileSync(multicaDbPath, JSON.stringify({
+      calls: [],
+      issues: {
+        "uuid-conv-wt": {
+          id: "uuid-conv-wt",
+          identifier: "DEMO-50",
+          workspace_id: wsId,
+          project_id: "proj-general",
+          description: "Conversation thread",
+          description_revision: 1,
+          resolved_properties: [],
+        },
+        "uuid-wt-change": {
+          id: "uuid-wt-change",
+          identifier: "DEMO-51",
+          workspace_id: wsId,
+          project_id: "proj-change",
+          status: "execute",
+          status_category: "in_progress",
+          description: "## SpecTrail",
+          description_revision: 1,
+          resolved_properties: [
+            { property_id: "prop-1", name: "SpecTrail", type: "text", value: "change/worktree-only", display: "change/worktree-only" },
+          ],
+        },
+      },
+    }));
+
+    // Note: change/worktree-only does NOT exist in primary <repoDir>/.spectrail/docs/!
+    const res = fx.runRelay([
+      "link-trail", "--cwd", fx.repoDir, "--issue", "DEMO-50", "--trail", "change/worktree-only",
+    ]);
+    assert.equal(res.exitCode, 0);
+    assert.equal(res.json.action, "linked");
+    assert.equal(res.json.trailIssue.identifier, "DEMO-51");
+
+    const dbAfter = JSON.parse(readFileSync(multicaDbPath, "utf8"));
+    assert.ok(
+      dbAfter.issues["uuid-conv-wt"].description.includes(
+        "- [DEMO-51](mention://issue/uuid-wt-change) · `change/worktree-only`",
+      ),
+    );
   });
 
   it("keeps cli.mjs completely isolated from relay helper code", () => {

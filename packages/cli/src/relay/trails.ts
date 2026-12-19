@@ -2,6 +2,9 @@ import { execFileSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import {
+  buildMulticaIssueUrl,
+  getMulticaEntityConfig,
+  listMulticaIssuesByProperty,
   readMulticaConfig,
   updateMulticaIssueDescription,
   type EntityKind,
@@ -147,7 +150,7 @@ export function getMulticaIssueResolved(
 export function resolveTrailMulticaRef(
   docDir: string,
   trailRef: string,
-): { valid: boolean; trailRef?: string; multica?: MulticaIssueRef; error?: string } {
+): { valid: boolean; kind?: EntityKind; trailRef?: string; multica?: MulticaIssueRef; error?: string } {
   const match = TRAIL_REF_RE.exec(trailRef.trim());
   if (!match || trailRef.includes("..")) {
     return {
@@ -194,17 +197,48 @@ export function resolveTrailMulticaRef(
       ) {
         return {
           valid: true,
+          kind,
           trailRef: `${kind}/${id}`,
           multica: { id: m.id.trim(), identifier: m.identifier.trim(), url: m.url.trim() },
         };
       }
-      return { valid: true, trailRef: `${kind}/${id}` };
+      return { valid: true, kind, trailRef: `${kind}/${id}` };
     } catch {
       // ignore malformed trail file
     }
   }
 
-  return { valid: true, trailRef: `${kind}/${id}` };
+  return { valid: true, kind, trailRef: `${kind}/${id}` };
+}
+
+function lookupTrailIssueByPropertyFallback(
+  config: MulticaConfig,
+  kind: EntityKind,
+  trailRef: string,
+  cwd: string,
+): { multica?: MulticaIssueRef; warning?: string } {
+  const entityCfg = getMulticaEntityConfig(config, kind);
+  if (!entityCfg) return {};
+  try {
+    const matches = listMulticaIssuesByProperty(config, entityCfg.projectId, trailRef, {
+      includeClosed: true,
+      cwd,
+    });
+    if (matches.length === 0) return {};
+    const openMatch = matches.find(
+      (m) => m.status_category !== "closed" && m.status !== "cancelled" && m.status !== "done",
+    );
+    const chosen = openMatch ?? matches[0]!;
+    return {
+      multica: {
+        id: chosen.id,
+        identifier: chosen.identifier,
+        url: buildMulticaIssueUrl(config, chosen.id),
+      },
+    };
+  } catch (err) {
+    return { warning: (err as Error).message };
+  }
 }
 
 export function appendRelatedTrailCard(
@@ -338,10 +372,29 @@ export function linkTrailToConversationIssue(params: {
   if (!trailRes.valid) {
     return { ok: false, error: trailRes.error };
   }
-  if (!trailRes.multica) {
-    return { ok: true, action: "skipped", reason: "trail_not_synced", trail: trailRes.trailRef };
+  let trailIssue = trailRes.multica;
+  let lookupWarning: string | undefined;
+  if (!trailIssue && trailRes.kind && trailRes.trailRef) {
+    // Worktree-published Trails update the remote doc repo without pulling primary <cwd>/.spectrail/docs/.
+    // Fall back to read-only Multica Custom Property lookup (zero local git mutations).
+    const fallback = lookupTrailIssueByPropertyFallback(
+      config,
+      trailRes.kind,
+      trailRes.trailRef,
+      params.cwd,
+    );
+    trailIssue = fallback.multica;
+    lookupWarning = fallback.warning;
   }
-  const trailIssue = trailRes.multica;
+  if (!trailIssue) {
+    return {
+      ok: true,
+      action: "skipped",
+      reason: "trail_not_synced",
+      trail: trailRes.trailRef,
+      ...(lookupWarning ? { warning: lookupWarning } : {}),
+    };
+  }
 
   const convRes = getMulticaIssueResolved(config, params.issueId, params.cwd);
   if (!convRes.found || !convRes.issue) {

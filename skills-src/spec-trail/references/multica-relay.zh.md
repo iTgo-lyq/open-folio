@@ -70,7 +70,10 @@
      - 创建：`multica chat wakeup create --every 10m --expires-in 48h --title "等待后台任务完成" --instruction "用 relay.mjs poll 巡检 <sessionKey>：完工或终态则 finish 本 wakeup 并回复；仍在运行则 checkin 静默继续等。"`
      - 运行中：`multica chat wakeup checkin <wakeup_id> --note "后台执行中"`
      - 终态清理：`multica chat wakeup finish <wakeup_id>` + `$RELAY set-wakeup --key <sessionKey> --clear`
-   - **每次 wakeup 唤醒**执行 `$RELAY poll --cwd <cwd> --key <sessionKey>`，按返回的 `state` 处理。
+   - **每次 wakeup 唤醒**执行 `$RELAY poll --cwd <cwd> --key <sessionKey>`，按 `state` 处理：
+     - `completed` / `failed` / `cancelled` / `dead`：删除/结束本 wakeup，执行 `$RELAY set-wakeup --key <sessionKey> --clear` 并回复用户；
+     - `running`：调用 `wakeup checkin` 静默继续等；
+     - `idle`（说明前序任务已被其他轮次收口）：清理该孤儿 wakeup，执行 `$RELAY set-wakeup --key <sessionKey> --clear` 并静默结束，不再发评论。
 4. **原生 `acpx` 命令**（随时透明直调）：
    - 查进度/明细：`acpx --cwd <cwd> --format json <agent> status -s <sessionKey>`、`acpx --cwd <cwd> <agent> sessions show <sessionKey>`、`acpx --cwd <cwd> <agent> sessions watch -s <sessionKey>`
    - 中途纠偏：`acpx --cwd <cwd> <agent> steer -s <sessionKey> "<指令>"`

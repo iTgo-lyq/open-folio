@@ -9,6 +9,7 @@ import { execFileSync } from "node:child_process";
 import { closeSync, existsSync, openSync, readFileSync, readSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { StringDecoder } from "node:string_decoder";
 var ACPX_STARTUP_TIMEOUT_MS = 7e4;
 var ACPX_QUERY_TIMEOUT_MS = 15e3;
 var ACPX_SHOW_MAX_BUFFER = 32 * 1024 * 1024;
@@ -55,6 +56,11 @@ function defaultEventLogPath(acpxRecordId) {
 function rotatedEventLogPath(activePath) {
   if (!activePath.endsWith(".stream.ndjson")) return null;
   return activePath.replace(/\.stream\.ndjson$/, ".stream.1.ndjson");
+}
+function hasAnyJournalFile(eventLogPath) {
+  if (existsSync(eventLogPath)) return true;
+  const rotated = rotatedEventLogPath(eventLogPath);
+  return Boolean(rotated && existsSync(rotated));
 }
 function ensureAcpxSession(cwd, agent, sessionKey) {
   const res = runAcpxJson(
@@ -157,18 +163,22 @@ function parseJournalLines(lines, requestId, turnStartedIds) {
   }
   return found;
 }
-function createJournalCursor(eventLogPath) {
+function createJournalCursor(eventLogPath, startAtEof = true) {
   const turnStartedIds = /* @__PURE__ */ new Set();
   let offset = 0;
-  if (eventLogPath && existsSync(eventLogPath)) {
+  if (startAtEof && eventLogPath && existsSync(eventLogPath)) {
     try {
-      const size = statSync(eventLogPath).size;
-      offset = size;
+      offset = statSync(eventLogPath).size;
     } catch {
       offset = 0;
     }
   }
-  return { offset, remainder: "", turnStartedIds };
+  return {
+    offset,
+    remainder: "",
+    decoder: new StringDecoder("utf8"),
+    turnStartedIds
+  };
 }
 function scanJournalIncremental(eventLogPath, requestId, cursor) {
   let turnResult = null;
@@ -177,6 +187,7 @@ function scanJournalIncremental(eventLogPath, requestId, cursor) {
     if (stat.size < cursor.offset) {
       cursor.offset = 0;
       cursor.remainder = "";
+      cursor.decoder = new StringDecoder("utf8");
       const rotated = rotatedEventLogPath(eventLogPath);
       if (rotated && existsSync(rotated)) {
         const rotatedLines = readFileSync(rotated, "utf8").split(/\r?\n/);
@@ -185,18 +196,22 @@ function scanJournalIncremental(eventLogPath, requestId, cursor) {
     }
     if (!turnResult && stat.size > cursor.offset) {
       const byteLen = stat.size - cursor.offset;
-      const buf = Buffer.alloc(byteLen);
+      const buf = Buffer.allocUnsafe(byteLen);
       const fd = openSync(eventLogPath, "r");
+      let bytesRead = 0;
       try {
-        readSync(fd, buf, 0, byteLen, cursor.offset);
+        bytesRead = readSync(fd, buf, 0, byteLen, cursor.offset);
       } finally {
         closeSync(fd);
       }
-      cursor.offset = stat.size;
-      const chunk = cursor.remainder + buf.toString("utf8");
-      const parts = chunk.split(/\r?\n/);
-      cursor.remainder = parts.pop() ?? "";
-      turnResult = parseJournalLines(parts, requestId, cursor.turnStartedIds);
+      if (bytesRead > 0) {
+        cursor.offset += bytesRead;
+        const decoded = cursor.decoder.write(buf.subarray(0, bytesRead));
+        const chunk = cursor.remainder + decoded;
+        const parts = chunk.split(/\r?\n/);
+        cursor.remainder = parts.pop() ?? "";
+        turnResult = parseJournalLines(parts, requestId, cursor.turnStartedIds);
+      }
     }
   }
   return { turnResult, turnStartedIds: cursor.turnStartedIds };
@@ -204,18 +219,89 @@ function scanJournalIncremental(eventLogPath, requestId, cursor) {
 function scanJournalFull(eventLogPath, requestId) {
   const turnStartedIds = /* @__PURE__ */ new Set();
   let turnResult = null;
-  const checkFile = (filePath) => {
-    if (!existsSync(filePath)) return;
+  const files = [];
+  const rotated = rotatedEventLogPath(eventLogPath);
+  if (rotated && existsSync(rotated)) files.push(rotated);
+  if (existsSync(eventLogPath)) files.push(eventLogPath);
+  for (const filePath of files) {
     const lines = readFileSync(filePath, "utf8").split(/\r?\n/);
     const hit = parseJournalLines(lines, requestId, turnStartedIds);
     if (hit) turnResult = hit;
-  };
-  checkFile(eventLogPath);
-  if (!turnResult) {
-    const rotated = rotatedEventLogPath(eventLogPath);
-    if (rotated) checkFile(rotated);
   }
   return { turnResult, turnStartedIds };
+}
+function extractReplyFromJournal(eventLogPath, requestId) {
+  const files = [];
+  const rotated = rotatedEventLogPath(eventLogPath);
+  if (rotated && existsSync(rotated)) files.push(rotated);
+  if (existsSync(eventLogPath)) files.push(eventLogPath);
+  if (files.length === 0) return null;
+  const turnStartedIds = /* @__PURE__ */ new Set();
+  let inTargetTurn = false;
+  let sawTurnStarted = false;
+  let sawTurnResult = false;
+  let sawMessageChunk = false;
+  const segments = [];
+  let currentBuf = "";
+  const flushCurrent = () => {
+    const cleaned = currentBuf.trim();
+    if (cleaned) segments.push(cleaned);
+    currentBuf = "";
+  };
+  for (const filePath of files) {
+    const lines = readFileSync(filePath, "utf8").split(/\r?\n/);
+    for (const raw of lines) {
+      const line = raw.trim();
+      if (!line || !line.startsWith("{")) continue;
+      let obj;
+      try {
+        obj = JSON.parse(line);
+      } catch {
+        continue;
+      }
+      if (obj.type === "turn_started" && typeof obj.request_id === "string") {
+        turnStartedIds.add(obj.request_id);
+        if (obj.request_id === requestId) {
+          inTargetTurn = true;
+          sawTurnStarted = true;
+          segments.length = 0;
+          currentBuf = "";
+        } else if (inTargetTurn) {
+          flushCurrent();
+          inTargetTurn = false;
+        }
+        continue;
+      }
+      if (obj.type === "turn_result" && obj.request_id === requestId) {
+        flushCurrent();
+        sawTurnResult = true;
+        inTargetTurn = false;
+        continue;
+      }
+      if (!inTargetTurn) continue;
+      if (obj.method === "session/update" && obj.params && typeof obj.params === "object") {
+        const update = obj.params.update;
+        if (!update || typeof update !== "object") continue;
+        const u = update;
+        if (u.sessionUpdate === "agent_message_chunk") {
+          const content = u.content && typeof u.content === "object" ? u.content : null;
+          if (content && content.type === "text" && typeof content.text === "string") {
+            sawMessageChunk = true;
+            currentBuf += content.text;
+          }
+        } else if (u.sessionUpdate === "tool_call" || u.sessionUpdate === "tool_call_update" || u.sessionUpdate === "agent_thought_chunk") {
+          if (currentBuf.trim()) flushCurrent();
+        }
+      } else if (obj.method === "session/prompt") {
+        if (currentBuf.trim()) flushCurrent();
+      }
+    }
+  }
+  flushCurrent();
+  if (sawTurnStarted && sawTurnResult && sawMessageChunk && segments.length > 0) {
+    return { reply: segments.join("\n\n"), turnStartedIds };
+  }
+  return null;
 }
 function extractTurnReply(messages, requestId, turnStartedIds) {
   const userIdx = messages.findIndex((m) => m.User?.id === requestId);
@@ -257,22 +343,29 @@ function extractTurnReply(messages, requestId, turnStartedIds) {
 function sleepMs(ms) {
   return new Promise((resolvePromise) => setTimeout(resolvePromise, ms));
 }
-async function readCompletedTurnReply(cwd, agent, sessionKey, requestId, turnStartedIds, options = {}) {
+async function readCompletedTurnReply(cwd, agent, sessionKey, requestId, eventLogPath, options = {}) {
+  const journalReply = extractReplyFromJournal(eventLogPath, requestId);
+  if (journalReply) {
+    return { reply: journalReply.reply, emptyReply: false, show: null };
+  }
   const maxRetries = options.maxRetries ?? DEFAULT_CHECKPOINT_MAX_RETRIES;
   const retryMs = options.retryMs ?? DEFAULT_CHECKPOINT_RETRY_MS;
-  let lastShow = showAcpxSession(cwd, agent, sessionKey);
   for (let attempt = 0; attempt <= maxRetries; attempt++) {
-    const messages = Array.isArray(lastShow.messages) ? lastShow.messages : [];
+    const show = showAcpxSession(cwd, agent, sessionKey);
+    const messages = Array.isArray(show.messages) ? show.messages : [];
+    const effectiveLogPath = show.eventLog?.active_path ?? eventLogPath;
+    const { turnStartedIds } = scanJournalFull(effectiveLogPath, requestId);
     const extracted = extractTurnReply(messages, requestId, turnStartedIds);
     if (extracted.found) {
-      return { reply: extracted.reply, emptyReply: extracted.emptyReply, show: lastShow };
+      return { reply: extracted.reply, emptyReply: extracted.emptyReply, show };
     }
     if (attempt < maxRetries) {
       await sleepMs(retryMs);
-      lastShow = showAcpxSession(cwd, agent, sessionKey);
     }
   }
-  return { reply: "", emptyReply: true, show: lastShow };
+  throw new Error(
+    `Turn "${requestId}" completed in journal, but its reply could not be found in acpx session "${sessionKey}" after ${maxRetries + 1} attempts.`
+  );
 }
 
 // packages/cli/src/relay/bindings.ts
@@ -620,6 +713,13 @@ function readMulticaConfig(docDir) {
   }
   return { exists: true, config: parsed };
 }
+function getMulticaEntityConfig(config, kind) {
+  return config.projects[kind];
+}
+function buildMulticaIssueUrl(config, issueId) {
+  const base = (config.webUrl ?? config.serverUrl).replace(/\/+$/, "");
+  return `${base}/${encodeURIComponent(config.workspaceSlug)}/issues/${encodeURIComponent(issueId)}`;
+}
 
 // packages/core/src/multica/client.ts
 import { execFileSync as execFileSync2 } from "node:child_process";
@@ -770,6 +870,28 @@ function normalizeIssueDto(raw) {
     labels,
     metadata: obj.metadata && typeof obj.metadata === "object" && !Array.isArray(obj.metadata) ? obj.metadata : {}
   };
+}
+function listMulticaIssuesByProperty(config, projectId, bindingValue, options = {}) {
+  const args = [
+    "issue",
+    "list",
+    "--project",
+    projectId,
+    "--property",
+    `${config.bindingProperty}=${bindingValue}`,
+    "--include-closed",
+    "--limit",
+    "50",
+    "--output",
+    "json"
+  ];
+  const res = runMulticaJson(config, args, options.cwd);
+  const items = Array.isArray(res) ? res : Array.isArray(res?.issues) ? res.issues : [];
+  const normalized = items.map(normalizeIssueDto);
+  if (options.includeClosed) return normalized;
+  return normalized.filter(
+    (iss) => iss.status !== "cancelled" && iss.status_category !== "closed"
+  );
 }
 function updateMulticaIssueDescription(config, issueId, description, options = {}) {
   return withTempDir((dir) => {
@@ -931,15 +1053,40 @@ function resolveTrailMulticaRef(docDir, trailRef) {
       if (m && typeof m.id === "string" && m.id.trim() && typeof m.identifier === "string" && m.identifier.trim() && typeof m.url === "string" && m.url.trim()) {
         return {
           valid: true,
+          kind,
           trailRef: `${kind}/${id}`,
           multica: { id: m.id.trim(), identifier: m.identifier.trim(), url: m.url.trim() }
         };
       }
-      return { valid: true, trailRef: `${kind}/${id}` };
+      return { valid: true, kind, trailRef: `${kind}/${id}` };
     } catch {
     }
   }
-  return { valid: true, trailRef: `${kind}/${id}` };
+  return { valid: true, kind, trailRef: `${kind}/${id}` };
+}
+function lookupTrailIssueByPropertyFallback(config, kind, trailRef, cwd) {
+  const entityCfg = getMulticaEntityConfig(config, kind);
+  if (!entityCfg) return {};
+  try {
+    const matches = listMulticaIssuesByProperty(config, entityCfg.projectId, trailRef, {
+      includeClosed: true,
+      cwd
+    });
+    if (matches.length === 0) return {};
+    const openMatch = matches.find(
+      (m) => m.status_category !== "closed" && m.status !== "cancelled" && m.status !== "done"
+    );
+    const chosen = openMatch ?? matches[0];
+    return {
+      multica: {
+        id: chosen.id,
+        identifier: chosen.identifier,
+        url: buildMulticaIssueUrl(config, chosen.id)
+      }
+    };
+  } catch (err) {
+    return { warning: err.message };
+  }
 }
 function appendRelatedTrailCard(description, trailRef, trailIssue) {
   const normalized = description.replace(/\r\n/g, "\n");
@@ -1047,10 +1194,27 @@ function linkTrailToConversationIssue(params) {
   if (!trailRes.valid) {
     return { ok: false, error: trailRes.error };
   }
-  if (!trailRes.multica) {
-    return { ok: true, action: "skipped", reason: "trail_not_synced", trail: trailRes.trailRef };
+  let trailIssue = trailRes.multica;
+  let lookupWarning;
+  if (!trailIssue && trailRes.kind && trailRes.trailRef) {
+    const fallback = lookupTrailIssueByPropertyFallback(
+      config,
+      trailRes.kind,
+      trailRes.trailRef,
+      params.cwd
+    );
+    trailIssue = fallback.multica;
+    lookupWarning = fallback.warning;
   }
-  const trailIssue = trailRes.multica;
+  if (!trailIssue) {
+    return {
+      ok: true,
+      action: "skipped",
+      reason: "trail_not_synced",
+      trail: trailRes.trailRef,
+      ...lookupWarning ? { warning: lookupWarning } : {}
+    };
+  }
   const convRes = getMulticaIssueResolved(config, params.issueId, params.cwd);
   if (!convRes.found || !convRes.issue) {
     return {
@@ -1175,11 +1339,11 @@ function printHelp() {
   );
 }
 async function resolveTerminalTurn(params) {
-  const clearedBinding = writeBindingAtomic({
-    ...params.binding,
-    pendingRequestId: null
-  });
   if (params.turnResult.status !== "completed") {
+    const clearedBinding = writeBindingAtomic({
+      ...params.binding,
+      pendingRequestId: null
+    });
     return {
       ok: true,
       state: params.turnResult.status,
@@ -1195,18 +1359,16 @@ async function resolveTerminalTurn(params) {
     params.agent,
     params.sessionKey,
     params.requestId,
-    params.turnStartedIds
+    params.eventLogPath
   );
-  let finalBinding = clearedBinding;
-  const resolvedSessionId = show.acpSessionId ?? show.acpxSessionId ?? clearedBinding.acpxSessionId;
-  const resolvedLogPath = show.eventLog?.active_path ?? clearedBinding.eventLogPath;
-  if (resolvedSessionId !== clearedBinding.acpxSessionId || resolvedLogPath !== clearedBinding.eventLogPath) {
-    finalBinding = writeBindingAtomic({
-      ...clearedBinding,
-      acpxSessionId: resolvedSessionId,
-      eventLogPath: resolvedLogPath
-    });
-  }
+  const resolvedSessionId = show?.acpSessionId ?? show?.acpxSessionId ?? params.binding.acpxSessionId;
+  const resolvedLogPath = show?.eventLog?.active_path ?? params.binding.eventLogPath;
+  const finalBinding = writeBindingAtomic({
+    ...params.binding,
+    acpxSessionId: resolvedSessionId,
+    eventLogPath: resolvedLogPath,
+    pendingRequestId: null
+  });
   return {
     ok: true,
     state: "completed",
@@ -1226,8 +1388,8 @@ function handleNonAliveStatus(params) {
       agent: params.agent,
       sessionKey: params.sessionKey,
       requestId: params.requestId,
+      eventLogPath: params.eventLogPath,
       turnResult: recheck.turnResult,
-      turnStartedIds: recheck.turnStartedIds,
       binding: params.binding,
       supersededRequestId: params.supersededRequestId
     });
@@ -1290,11 +1452,12 @@ async function cmdSend(flags) {
     }
   }
   const supersededRequestId = existing?.pendingRequestId ?? null;
-  const cursor = createJournalCursor(eventLogPath);
+  let cursor = createJournalCursor(eventLogPath, true);
   const queued = queueAcpxPrompt(cwd, agent, sessionKey, absPromptFile);
   const effectiveRecordId = queued.acpxRecordId || ensured.acpxRecordId;
   if (effectiveRecordId !== ensured.acpxRecordId) {
     eventLogPath = defaultEventLogPath(effectiveRecordId);
+    cursor = createJournalCursor(eventLogPath, false);
   }
   const binding = writeBindingAtomic({
     schemaVersion: 1,
@@ -1320,8 +1483,8 @@ async function cmdSend(flags) {
         agent,
         sessionKey,
         requestId: queued.requestId,
+        eventLogPath,
         turnResult: scan.turnResult,
-        turnStartedIds: scan.turnStartedIds,
         binding,
         supersededRequestId
       });
@@ -1359,8 +1522,8 @@ async function cmdSend(flags) {
       agent,
       sessionKey,
       requestId: queued.requestId,
+      eventLogPath,
       turnResult: finalScan.turnResult,
-      turnStartedIds: finalScan.turnStartedIds,
       binding,
       supersededRequestId
     });
@@ -1381,6 +1544,11 @@ async function cmdSend(flags) {
     });
     printJson(payload);
     return;
+  }
+  if (waitSec > 0 && !hasAnyJournalFile(eventLogPath)) {
+    throw new Error(
+      `acpx event journal not found at "${eventLogPath}" for session "${sessionKey}" (cannot track completion).`
+    );
   }
   printJson({
     ok: true,
@@ -1420,8 +1588,8 @@ async function cmdPoll(flags) {
       agent: binding.agent,
       sessionKey,
       requestId: binding.pendingRequestId,
+      eventLogPath,
       turnResult: scan.turnResult,
-      turnStartedIds: scan.turnStartedIds,
       binding
     });
     printJson(payload);
@@ -1440,6 +1608,11 @@ async function cmdPoll(flags) {
     });
     printJson(payload);
     return;
+  }
+  if (!hasAnyJournalFile(eventLogPath)) {
+    throw new Error(
+      `acpx event journal not found at "${eventLogPath}" for session "${sessionKey}" (cannot track completion).`
+    );
   }
   printJson({
     ok: true,

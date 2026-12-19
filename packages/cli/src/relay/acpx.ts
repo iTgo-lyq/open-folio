@@ -2,6 +2,7 @@ import { execFileSync } from "node:child_process";
 import { closeSync, existsSync, openSync, readFileSync, readSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { StringDecoder } from "node:string_decoder";
 
 export const ACPX_STARTUP_TIMEOUT_MS = 70_000;
 export const ACPX_QUERY_TIMEOUT_MS = 15_000;
@@ -64,6 +65,7 @@ export interface JournalScanResult {
 export interface JournalCursor {
   offset: number;
   remainder: string;
+  decoder: StringDecoder;
   turnStartedIds: Set<string>;
 }
 
@@ -101,7 +103,6 @@ function runAcpxJson<T>(
   try {
     return JSON.parse(trimmed) as T;
   } catch {
-    // Some acpx builds may emit newline-delimited JSON objects; fall back to last valid JSON line.
     const lines = trimmed
       .split(/\r?\n/)
       .map((l) => l.trim())
@@ -124,6 +125,12 @@ export function defaultEventLogPath(acpxRecordId: string): string {
 export function rotatedEventLogPath(activePath: string): string | null {
   if (!activePath.endsWith(".stream.ndjson")) return null;
   return activePath.replace(/\.stream\.ndjson$/, ".stream.1.ndjson");
+}
+
+export function hasAnyJournalFile(eventLogPath: string): boolean {
+  if (existsSync(eventLogPath)) return true;
+  const rotated = rotatedEventLogPath(eventLogPath);
+  return Boolean(rotated && existsSync(rotated));
 }
 
 export function ensureAcpxSession(cwd: string, agent: string, sessionKey: string): AcpxEnsureResult {
@@ -247,19 +254,22 @@ function parseJournalLines(
   return found;
 }
 
-export function createJournalCursor(eventLogPath: string | null): JournalCursor {
+export function createJournalCursor(eventLogPath: string | null, startAtEof = true): JournalCursor {
   const turnStartedIds = new Set<string>();
   let offset = 0;
-  if (eventLogPath && existsSync(eventLogPath)) {
+  if (startAtEof && eventLogPath && existsSync(eventLogPath)) {
     try {
-      const size = statSync(eventLogPath).size;
-      // Start from current EOF for brand-new prompt waits so we only scan newly appended bytes.
-      offset = size;
+      offset = statSync(eventLogPath).size;
     } catch {
       offset = 0;
     }
   }
-  return { offset, remainder: "", turnStartedIds };
+  return {
+    offset,
+    remainder: "",
+    decoder: new StringDecoder("utf8"),
+    turnStartedIds,
+  };
 }
 
 export function scanJournalIncremental(
@@ -271,9 +281,10 @@ export function scanJournalIncremental(
   if (existsSync(eventLogPath)) {
     const stat = statSync(eventLogPath);
     if (stat.size < cursor.offset) {
-      // File rotated or truncated; reset offset and check rotated segment too.
+      // File rotated or truncated; reset offset/decoder and check rotated segment first.
       cursor.offset = 0;
       cursor.remainder = "";
+      cursor.decoder = new StringDecoder("utf8");
       const rotated = rotatedEventLogPath(eventLogPath);
       if (rotated && existsSync(rotated)) {
         const rotatedLines = readFileSync(rotated, "utf8").split(/\r?\n/);
@@ -282,38 +293,142 @@ export function scanJournalIncremental(
     }
     if (!turnResult && stat.size > cursor.offset) {
       const byteLen = stat.size - cursor.offset;
-      const buf = Buffer.alloc(byteLen);
+      const buf = Buffer.allocUnsafe(byteLen);
       const fd = openSync(eventLogPath, "r");
+      let bytesRead = 0;
       try {
-        readSync(fd, buf, 0, byteLen, cursor.offset);
+        bytesRead = readSync(fd, buf, 0, byteLen, cursor.offset);
       } finally {
         closeSync(fd);
       }
-      cursor.offset = stat.size;
-      const chunk = cursor.remainder + buf.toString("utf8");
-      const parts = chunk.split(/\r?\n/);
-      cursor.remainder = parts.pop() ?? "";
-      turnResult = parseJournalLines(parts, requestId, cursor.turnStartedIds);
+      if (bytesRead > 0) {
+        cursor.offset += bytesRead;
+        const decoded = cursor.decoder.write(buf.subarray(0, bytesRead));
+        const chunk = cursor.remainder + decoded;
+        const parts = chunk.split(/\r?\n/);
+        cursor.remainder = parts.pop() ?? "";
+        turnResult = parseJournalLines(parts, requestId, cursor.turnStartedIds);
+      }
     }
   }
   return { turnResult, turnStartedIds: cursor.turnStartedIds };
 }
 
+/**
+ * Scan BOTH rotated (.stream.1.ndjson) and active (.stream.ndjson) segments in chronological order
+ * so `turnStartedIds` is always complete even when a turn straddles a log rotation boundary.
+ */
 export function scanJournalFull(eventLogPath: string, requestId: string): JournalScanResult {
   const turnStartedIds = new Set<string>();
   let turnResult: TurnResultEntry | null = null;
-  const checkFile = (filePath: string) => {
-    if (!existsSync(filePath)) return;
+  const files: string[] = [];
+  const rotated = rotatedEventLogPath(eventLogPath);
+  if (rotated && existsSync(rotated)) files.push(rotated);
+  if (existsSync(eventLogPath)) files.push(eventLogPath);
+
+  for (const filePath of files) {
     const lines = readFileSync(filePath, "utf8").split(/\r?\n/);
     const hit = parseJournalLines(lines, requestId, turnStartedIds);
     if (hit) turnResult = hit;
-  };
-  checkFile(eventLogPath);
-  if (!turnResult) {
-    const rotated = rotatedEventLogPath(eventLogPath);
-    if (rotated) checkFile(rotated);
   }
   return { turnResult, turnStartedIds };
+}
+
+/**
+ * Reconstruct the full untruncated assistant text for `requestId` directly from
+ * `agent_message_chunk` notifications in the journal (bypassing acpx's 8,000-char
+ * truncation in `sessions show`). Returns null if the turn's message chunks were
+ * not recorded in the journal (caller falls back to `sessions show`).
+ */
+export function extractReplyFromJournal(
+  eventLogPath: string,
+  requestId: string,
+): { reply: string; turnStartedIds: Set<string> } | null {
+  const files: string[] = [];
+  const rotated = rotatedEventLogPath(eventLogPath);
+  if (rotated && existsSync(rotated)) files.push(rotated);
+  if (existsSync(eventLogPath)) files.push(eventLogPath);
+  if (files.length === 0) return null;
+
+  const turnStartedIds = new Set<string>();
+  let inTargetTurn = false;
+  let sawTurnStarted = false;
+  let sawTurnResult = false;
+  let sawMessageChunk = false;
+  const segments: string[] = [];
+  let currentBuf = "";
+
+  const flushCurrent = () => {
+    const cleaned = currentBuf.trim();
+    if (cleaned) segments.push(cleaned);
+    currentBuf = "";
+  };
+
+  for (const filePath of files) {
+    const lines = readFileSync(filePath, "utf8").split(/\r?\n/);
+    for (const raw of lines) {
+      const line = raw.trim();
+      if (!line || !line.startsWith("{")) continue;
+      let obj: Record<string, unknown>;
+      try {
+        obj = JSON.parse(line) as Record<string, unknown>;
+      } catch {
+        continue;
+      }
+
+      if (obj.type === "turn_started" && typeof obj.request_id === "string") {
+        turnStartedIds.add(obj.request_id);
+        if (obj.request_id === requestId) {
+          inTargetTurn = true;
+          sawTurnStarted = true;
+          segments.length = 0;
+          currentBuf = "";
+        } else if (inTargetTurn) {
+          flushCurrent();
+          inTargetTurn = false;
+        }
+        continue;
+      }
+
+      if (obj.type === "turn_result" && obj.request_id === requestId) {
+        flushCurrent();
+        sawTurnResult = true;
+        inTargetTurn = false;
+        continue;
+      }
+
+      if (!inTargetTurn) continue;
+
+      if (obj.method === "session/update" && obj.params && typeof obj.params === "object") {
+        const update = (obj.params as Record<string, unknown>).update;
+        if (!update || typeof update !== "object") continue;
+        const u = update as Record<string, unknown>;
+        if (u.sessionUpdate === "agent_message_chunk") {
+          const content = u.content && typeof u.content === "object" ? (u.content as Record<string, unknown>) : null;
+          if (content && content.type === "text" && typeof content.text === "string") {
+            sawMessageChunk = true;
+            currentBuf += content.text;
+          }
+        } else if (
+          u.sessionUpdate === "tool_call" ||
+          u.sessionUpdate === "tool_call_update" ||
+          u.sessionUpdate === "agent_thought_chunk"
+        ) {
+          // Separate pre-tool and post-tool text segments cleanly.
+          if (currentBuf.trim()) flushCurrent();
+        }
+      } else if (obj.method === "session/prompt") {
+        // Mid-turn steer prompt: separate pre-steer and post-steer text segments cleanly.
+        if (currentBuf.trim()) flushCurrent();
+      }
+    }
+  }
+
+  flushCurrent();
+  if (sawTurnStarted && sawTurnResult && sawMessageChunk && segments.length > 0) {
+    return { reply: segments.join("\n\n"), turnStartedIds };
+  }
+  return null;
 }
 
 export function extractTurnReply(
@@ -372,23 +487,37 @@ export async function readCompletedTurnReply(
   agent: string,
   sessionKey: string,
   requestId: string,
-  turnStartedIds?: ReadonlySet<string>,
+  eventLogPath: string,
   options: { maxRetries?: number; retryMs?: number } = {},
-): Promise<{ reply: string; emptyReply: boolean; show: AcpxShowResult }> {
+): Promise<{ reply: string; emptyReply: boolean; show: AcpxShowResult | null }> {
+  // Fast, untruncated path: reconstruct full text from journal `agent_message_chunk` entries
+  // (avoids acpx's 8,000-char truncation in `sessions show` and avoids waiting for checkpoint flush).
+  const journalReply = extractReplyFromJournal(eventLogPath, requestId);
+  if (journalReply) {
+    return { reply: journalReply.reply, emptyReply: false, show: null };
+  }
+
+  // Fallback path: read structured `messages[]` from `sessions show`, scanning BOTH journal
+  // segments fresh AFTER `showAcpxSession` returns so `turnStartedIds` covers any queued turn
+  // or rotated `turn_started` entry.
   const maxRetries = options.maxRetries ?? DEFAULT_CHECKPOINT_MAX_RETRIES;
   const retryMs = options.retryMs ?? DEFAULT_CHECKPOINT_RETRY_MS;
 
-  let lastShow = showAcpxSession(cwd, agent, sessionKey);
   for (let attempt = 0; attempt <= maxRetries; attempt++) {
-    const messages = Array.isArray(lastShow.messages) ? lastShow.messages : [];
+    const show = showAcpxSession(cwd, agent, sessionKey);
+    const messages = Array.isArray(show.messages) ? show.messages : [];
+    const effectiveLogPath = show.eventLog?.active_path ?? eventLogPath;
+    const { turnStartedIds } = scanJournalFull(effectiveLogPath, requestId);
     const extracted = extractTurnReply(messages, requestId, turnStartedIds);
     if (extracted.found) {
-      return { reply: extracted.reply, emptyReply: extracted.emptyReply, show: lastShow };
+      return { reply: extracted.reply, emptyReply: extracted.emptyReply, show };
     }
     if (attempt < maxRetries) {
       await sleepMs(retryMs);
-      lastShow = showAcpxSession(cwd, agent, sessionKey);
     }
   }
-  return { reply: "", emptyReply: true, show: lastShow };
+
+  throw new Error(
+    `Turn "${requestId}" completed in journal, but its reply could not be found in acpx session "${sessionKey}" after ${maxRetries + 1} attempts.`,
+  );
 }

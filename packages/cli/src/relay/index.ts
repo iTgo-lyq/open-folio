@@ -5,6 +5,7 @@ import {
   defaultEventLogPath,
   ensureAcpxSession,
   getAcpxStatus,
+  hasAnyJournalFile,
   queueAcpxPrompt,
   readCompletedTurnReply,
   scanJournalFull,
@@ -115,17 +116,16 @@ async function resolveTerminalTurn(params: {
   agent: string;
   sessionKey: string;
   requestId: string;
+  eventLogPath: string;
   turnResult: TurnResultEntry;
-  turnStartedIds: ReadonlySet<string>;
   binding: RelayBinding;
   supersededRequestId?: string | null;
 }): Promise<Record<string, unknown>> {
-  const clearedBinding = writeBindingAtomic({
-    ...params.binding,
-    pendingRequestId: null,
-  });
-
   if (params.turnResult.status !== "completed") {
+    const clearedBinding = writeBindingAtomic({
+      ...params.binding,
+      pendingRequestId: null,
+    });
     return {
       ok: true,
       state: params.turnResult.status,
@@ -137,27 +137,25 @@ async function resolveTerminalTurn(params: {
     };
   }
 
+  // Extract reply BEFORE clearing pendingRequestId so transient read failures never drop the reply.
   const { reply, emptyReply, show } = await readCompletedTurnReply(
     params.cwd,
     params.agent,
     params.sessionKey,
     params.requestId,
-    params.turnStartedIds,
+    params.eventLogPath,
   );
 
-  let finalBinding = clearedBinding;
-  const resolvedSessionId = show.acpSessionId ?? show.acpxSessionId ?? clearedBinding.acpxSessionId;
-  const resolvedLogPath = show.eventLog?.active_path ?? clearedBinding.eventLogPath;
-  if (
-    resolvedSessionId !== clearedBinding.acpxSessionId ||
-    resolvedLogPath !== clearedBinding.eventLogPath
-  ) {
-    finalBinding = writeBindingAtomic({
-      ...clearedBinding,
-      acpxSessionId: resolvedSessionId,
-      eventLogPath: resolvedLogPath,
-    });
-  }
+  const resolvedSessionId =
+    show?.acpSessionId ?? show?.acpxSessionId ?? params.binding.acpxSessionId;
+  const resolvedLogPath = show?.eventLog?.active_path ?? params.binding.eventLogPath;
+
+  const finalBinding = writeBindingAtomic({
+    ...params.binding,
+    acpxSessionId: resolvedSessionId,
+    eventLogPath: resolvedLogPath,
+    pendingRequestId: null,
+  });
 
   return {
     ok: true,
@@ -189,8 +187,8 @@ function handleNonAliveStatus(params: {
       agent: params.agent,
       sessionKey: params.sessionKey,
       requestId: params.requestId,
+      eventLogPath: params.eventLogPath,
       turnResult: recheck.turnResult,
-      turnStartedIds: recheck.turnStartedIds,
       binding: params.binding,
       supersededRequestId: params.supersededRequestId,
     });
@@ -264,12 +262,14 @@ async function cmdSend(flags: Record<string, string | boolean>): Promise<void> {
   }
 
   const supersededRequestId = existing?.pendingRequestId ?? null;
-  const cursor = createJournalCursor(eventLogPath);
+  let cursor = createJournalCursor(eventLogPath, true);
 
   const queued = queueAcpxPrompt(cwd, agent, sessionKey, absPromptFile);
   const effectiveRecordId = queued.acpxRecordId || ensured.acpxRecordId;
   if (effectiveRecordId !== ensured.acpxRecordId) {
     eventLogPath = defaultEventLogPath(effectiveRecordId);
+    // New journal file: start scanning from byte 0 so turn_result written by queueAcpxPrompt is seen.
+    cursor = createJournalCursor(eventLogPath, false);
   }
 
   const binding = writeBindingAtomic({
@@ -298,8 +298,8 @@ async function cmdSend(flags: Record<string, string | boolean>): Promise<void> {
         agent,
         sessionKey,
         requestId: queued.requestId,
+        eventLogPath,
         turnResult: scan.turnResult,
-        turnStartedIds: scan.turnStartedIds,
         binding,
         supersededRequestId,
       });
@@ -334,7 +334,7 @@ async function cmdSend(flags: Record<string, string | boolean>): Promise<void> {
     await sleepMs(Math.min(intervalMs, remaining));
   }
 
-  // Final check at wait window end: status + race-free journal check.
+  // Final check at wait window end: journal check + status check.
   const finalScan = scanJournalIncremental(eventLogPath, queued.requestId, cursor);
   if (finalScan.turnResult) {
     const payload = await resolveTerminalTurn({
@@ -342,8 +342,8 @@ async function cmdSend(flags: Record<string, string | boolean>): Promise<void> {
       agent,
       sessionKey,
       requestId: queued.requestId,
+      eventLogPath,
       turnResult: finalScan.turnResult,
-      turnStartedIds: finalScan.turnStartedIds,
       binding,
       supersededRequestId,
     });
@@ -365,6 +365,13 @@ async function cmdSend(flags: Record<string, string | boolean>): Promise<void> {
     });
     printJson(payload);
     return;
+  }
+
+  // Fail honestly if journal is completely missing after waiting while session claims alive.
+  if (waitSec > 0 && !hasAnyJournalFile(eventLogPath)) {
+    throw new Error(
+      `acpx event journal not found at "${eventLogPath}" for session "${sessionKey}" (cannot track completion).`,
+    );
   }
 
   printJson({
@@ -410,8 +417,8 @@ async function cmdPoll(flags: Record<string, string | boolean>): Promise<void> {
       agent: binding.agent,
       sessionKey,
       requestId: binding.pendingRequestId,
+      eventLogPath,
       turnResult: scan.turnResult,
-      turnStartedIds: scan.turnStartedIds,
       binding,
     });
     printJson(payload);
@@ -431,6 +438,12 @@ async function cmdPoll(flags: Record<string, string | boolean>): Promise<void> {
     });
     printJson(payload);
     return;
+  }
+
+  if (!hasAnyJournalFile(eventLogPath)) {
+    throw new Error(
+      `acpx event journal not found at "${eventLogPath}" for session "${sessionKey}" (cannot track completion).`,
+    );
   }
 
   printJson({
