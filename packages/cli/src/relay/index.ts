@@ -1,0 +1,510 @@
+import { existsSync } from "node:fs";
+import { resolve } from "node:path";
+import {
+  createJournalCursor,
+  defaultEventLogPath,
+  ensureAcpxSession,
+  getAcpxStatus,
+  queueAcpxPrompt,
+  readCompletedTurnReply,
+  scanJournalFull,
+  scanJournalIncremental,
+  showAcpxSession,
+  sleepMs,
+  type AcpxStatusSnapshot,
+  type TurnResultEntry,
+} from "./acpx.ts";
+import {
+  assertBindingLock,
+  getAttachmentsDir,
+  readBinding,
+  validateSessionKey,
+  writeBindingAtomic,
+  type RelayBinding,
+} from "./bindings.ts";
+import { inspectMulticaContext, linkTrailToConversationIssue } from "./trails.ts";
+
+const DEFAULT_WAIT_SECONDS = 60;
+const DEFAULT_INTERVAL_MS = 2_000;
+const STATUS_CHECK_EVERY_MS = 10_000;
+
+interface ParsedArgs {
+  command: string;
+  flags: Record<string, string | boolean>;
+}
+
+function parseCliArgs(argv: string[]): ParsedArgs {
+  const command = argv[0] ?? "--help";
+  const flags: Record<string, string | boolean> = {};
+  for (let i = 1; i < argv.length; i++) {
+    const token = argv[i]!;
+    if (!token.startsWith("--")) {
+      throw new Error(`Unexpected positional argument "${token}".`);
+    }
+    const eqIdx = token.indexOf("=");
+    if (eqIdx !== -1) {
+      flags[token.slice(2, eqIdx)] = token.slice(eqIdx + 1);
+      continue;
+    }
+    const name = token.slice(2);
+    const next = argv[i + 1];
+    if (next === undefined || next.startsWith("--")) {
+      flags[name] = true;
+    } else {
+      flags[name] = next;
+      i += 1;
+    }
+  }
+  return { command, flags };
+}
+
+function requireStringFlag(flags: Record<string, string | boolean>, name: string): string {
+  const val = flags[name];
+  if (typeof val !== "string" || !val.trim()) {
+    throw new Error(`Missing required flag --${name}.`);
+  }
+  return val.trim();
+}
+
+function optionalStringFlag(flags: Record<string, string | boolean>, name: string): string | undefined {
+  const val = flags[name];
+  if (typeof val === "string" && val.trim()) return val.trim();
+  return undefined;
+}
+
+function optionalNumberFlag(
+  flags: Record<string, string | boolean>,
+  name: string,
+  fallback: number,
+  min = 0,
+): number {
+  const raw = flags[name];
+  if (raw === undefined) return fallback;
+  if (typeof raw !== "string") throw new Error(`Flag --${name} requires a number.`);
+  const num = Number(raw);
+  if (!Number.isFinite(num) || num < min) {
+    throw new Error(`Invalid --${name} value "${raw}": expected number >= ${min}.`);
+  }
+  return num;
+}
+
+function printJson(payload: Record<string, unknown>): void {
+  process.stdout.write(`${JSON.stringify(payload, null, 2)}\n`);
+}
+
+function printHelp(): void {
+  process.stdout.write(
+    [
+      "Usage: node .agents/skills/spec-trail/scripts/relay.mjs <command> [options]",
+      "",
+      "Thin deterministic helper for Multica pure-agent relays (isolated from SpecTrail cli.mjs).",
+      "",
+      "Commands:",
+      "  context     --cwd <dir> --key <sessionKey> [--issue <issueId>]",
+      "  send        --cwd <dir> --agent <agent> --key <sessionKey> --file <promptFile> [--wait 60] [--interval-ms 2000]",
+      "  poll        --cwd <dir> --key <sessionKey> [--agent <agent>]",
+      "  set-wakeup  --key <sessionKey> (--wakeup-id <id> | --clear)",
+      "  link-trail  --cwd <dir> --issue <convIssueId> --trail <topic|change|spike>/<id>",
+      "",
+    ].join("\n"),
+  );
+}
+
+async function resolveTerminalTurn(params: {
+  cwd: string;
+  agent: string;
+  sessionKey: string;
+  requestId: string;
+  turnResult: TurnResultEntry;
+  turnStartedIds: ReadonlySet<string>;
+  binding: RelayBinding;
+  supersededRequestId?: string | null;
+}): Promise<Record<string, unknown>> {
+  const clearedBinding = writeBindingAtomic({
+    ...params.binding,
+    pendingRequestId: null,
+  });
+
+  if (params.turnResult.status !== "completed") {
+    return {
+      ok: true,
+      state: params.turnResult.status,
+      requestId: params.requestId,
+      ...(params.turnResult.stopReason ? { stopReason: params.turnResult.stopReason } : {}),
+      ...(params.turnResult.error ? { error: params.turnResult.error } : {}),
+      ...(params.supersededRequestId ? { supersededRequestId: params.supersededRequestId } : {}),
+      binding: clearedBinding,
+    };
+  }
+
+  const { reply, emptyReply, show } = await readCompletedTurnReply(
+    params.cwd,
+    params.agent,
+    params.sessionKey,
+    params.requestId,
+    params.turnStartedIds,
+  );
+
+  let finalBinding = clearedBinding;
+  const resolvedSessionId = show.acpSessionId ?? show.acpxSessionId ?? clearedBinding.acpxSessionId;
+  const resolvedLogPath = show.eventLog?.active_path ?? clearedBinding.eventLogPath;
+  if (
+    resolvedSessionId !== clearedBinding.acpxSessionId ||
+    resolvedLogPath !== clearedBinding.eventLogPath
+  ) {
+    finalBinding = writeBindingAtomic({
+      ...clearedBinding,
+      acpxSessionId: resolvedSessionId,
+      eventLogPath: resolvedLogPath,
+    });
+  }
+
+  return {
+    ok: true,
+    state: "completed",
+    requestId: params.requestId,
+    stopReason: params.turnResult.stopReason ?? "end_turn",
+    reply,
+    ...(emptyReply ? { emptyReply: true } : {}),
+    ...(params.supersededRequestId ? { supersededRequestId: params.supersededRequestId } : {}),
+    binding: finalBinding,
+  };
+}
+
+function handleNonAliveStatus(params: {
+  eventLogPath: string;
+  requestId: string;
+  status: AcpxStatusSnapshot;
+  binding: RelayBinding;
+  cwd: string;
+  agent: string;
+  sessionKey: string;
+  supersededRequestId?: string | null;
+}): Promise<Record<string, unknown>> | Record<string, unknown> {
+  // Re-read journal once to eliminate race where turn finished just before owner exited.
+  const recheck = scanJournalFull(params.eventLogPath, params.requestId);
+  if (recheck.turnResult) {
+    return resolveTerminalTurn({
+      cwd: params.cwd,
+      agent: params.agent,
+      sessionKey: params.sessionKey,
+      requestId: params.requestId,
+      turnResult: recheck.turnResult,
+      turnStartedIds: recheck.turnStartedIds,
+      binding: params.binding,
+      supersededRequestId: params.supersededRequestId,
+    });
+  }
+  const cleared = writeBindingAtomic({
+    ...params.binding,
+    pendingRequestId: null,
+  });
+  return {
+    ok: true,
+    state: "dead",
+    requestId: params.requestId,
+    error: `acpx session is not alive (status="${params.status.status}"${params.status.summary ? `: ${params.status.summary}` : ""}).`,
+    status: params.status,
+    ...(params.supersededRequestId ? { supersededRequestId: params.supersededRequestId } : {}),
+    binding: cleared,
+  };
+}
+
+async function cmdContext(flags: Record<string, string | boolean>): Promise<void> {
+  const cwd = resolve(requireStringFlag(flags, "cwd"));
+  const sessionKey = validateSessionKey(requireStringFlag(flags, "key"));
+  const issueId = optionalStringFlag(flags, "issue");
+
+  const binding = readBinding(sessionKey);
+  const { multica, issue } = inspectMulticaContext(cwd, issueId);
+
+  printJson({
+    ok: true,
+    sessionKey,
+    cwd,
+    binding,
+    attachmentsDir: getAttachmentsDir(sessionKey),
+    multica,
+    ...(issue ? { issue } : {}),
+  });
+}
+
+async function cmdSend(flags: Record<string, string | boolean>): Promise<void> {
+  const cwd = resolve(requireStringFlag(flags, "cwd"));
+  const agent = requireStringFlag(flags, "agent");
+  const sessionKey = validateSessionKey(requireStringFlag(flags, "key"));
+  const rawFile = requireStringFlag(flags, "file");
+  const waitSec = optionalNumberFlag(flags, "wait", DEFAULT_WAIT_SECONDS, 0);
+  const intervalMs = optionalNumberFlag(flags, "interval-ms", DEFAULT_INTERVAL_MS, 50);
+
+  // Resolve relative prompt path against relay's own process.cwd(), NOT the business repo --cwd.
+  const absPromptFile = resolve(rawFile);
+  if (!existsSync(absPromptFile)) {
+    throw new Error(`Prompt file not found: ${absPromptFile}`);
+  }
+
+  const existing = readBinding(sessionKey);
+  if (existing) {
+    assertBindingLock(existing, { agent, cwd });
+  }
+
+  const ensured = ensureAcpxSession(cwd, agent, sessionKey);
+  let eventLogPath =
+    existing && existing.acpxRecordId === ensured.acpxRecordId ? existing.eventLogPath : null;
+  let acpxSessionId = ensured.acpxSessionId ?? existing?.acpxSessionId ?? null;
+
+  if (!eventLogPath) {
+    try {
+      const shown = showAcpxSession(cwd, agent, sessionKey);
+      eventLogPath = shown.eventLog?.active_path ?? defaultEventLogPath(ensured.acpxRecordId);
+      acpxSessionId = shown.acpSessionId ?? shown.acpxSessionId ?? acpxSessionId;
+    } catch {
+      eventLogPath = defaultEventLogPath(ensured.acpxRecordId);
+    }
+  }
+
+  const supersededRequestId = existing?.pendingRequestId ?? null;
+  const cursor = createJournalCursor(eventLogPath);
+
+  const queued = queueAcpxPrompt(cwd, agent, sessionKey, absPromptFile);
+  const effectiveRecordId = queued.acpxRecordId || ensured.acpxRecordId;
+  if (effectiveRecordId !== ensured.acpxRecordId) {
+    eventLogPath = defaultEventLogPath(effectiveRecordId);
+  }
+
+  const binding = writeBindingAtomic({
+    schemaVersion: 1,
+    sessionKey,
+    agent,
+    cwd,
+    acpxRecordId: effectiveRecordId,
+    acpxSessionId,
+    eventLogPath,
+    pendingRequestId: queued.requestId,
+    wakeupId: existing?.wakeupId ?? null,
+    updatedAt: new Date().toISOString(),
+  });
+
+  const startedAt = Date.now();
+  const deadline = startedAt + waitSec * 1_000;
+  let lastStatusAt = startedAt;
+  let lastStatus: AcpxStatusSnapshot | null = null;
+
+  while (true) {
+    const scan = scanJournalIncremental(eventLogPath, queued.requestId, cursor);
+    if (scan.turnResult) {
+      const payload = await resolveTerminalTurn({
+        cwd,
+        agent,
+        sessionKey,
+        requestId: queued.requestId,
+        turnResult: scan.turnResult,
+        turnStartedIds: scan.turnStartedIds,
+        binding,
+        supersededRequestId,
+      });
+      printJson(payload);
+      return;
+    }
+
+    const now = Date.now();
+    if (now >= deadline) break;
+
+    if (now - lastStatusAt >= STATUS_CHECK_EVERY_MS) {
+      lastStatus = getAcpxStatus(cwd, agent, sessionKey);
+      lastStatusAt = now;
+      if (lastStatus.status !== "alive") {
+        const payload = await handleNonAliveStatus({
+          eventLogPath,
+          requestId: queued.requestId,
+          status: lastStatus,
+          binding,
+          cwd,
+          agent,
+          sessionKey,
+          supersededRequestId,
+        });
+        printJson(payload);
+        return;
+      }
+    }
+
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) break;
+    await sleepMs(Math.min(intervalMs, remaining));
+  }
+
+  // Final check at wait window end: status + race-free journal check.
+  const finalScan = scanJournalIncremental(eventLogPath, queued.requestId, cursor);
+  if (finalScan.turnResult) {
+    const payload = await resolveTerminalTurn({
+      cwd,
+      agent,
+      sessionKey,
+      requestId: queued.requestId,
+      turnResult: finalScan.turnResult,
+      turnStartedIds: finalScan.turnStartedIds,
+      binding,
+      supersededRequestId,
+    });
+    printJson(payload);
+    return;
+  }
+
+  const status = getAcpxStatus(cwd, agent, sessionKey);
+  if (status.status !== "alive") {
+    const payload = await handleNonAliveStatus({
+      eventLogPath,
+      requestId: queued.requestId,
+      status,
+      binding,
+      cwd,
+      agent,
+      sessionKey,
+      supersededRequestId,
+    });
+    printJson(payload);
+    return;
+  }
+
+  printJson({
+    ok: true,
+    state: "running",
+    requestId: queued.requestId,
+    elapsedMs: Date.now() - startedAt,
+    status,
+    ...(supersededRequestId ? { supersededRequestId } : {}),
+    binding,
+  });
+}
+
+async function cmdPoll(flags: Record<string, string | boolean>): Promise<void> {
+  const cwd = resolve(requireStringFlag(flags, "cwd"));
+  const sessionKey = validateSessionKey(requireStringFlag(flags, "key"));
+  const agentFlag = optionalStringFlag(flags, "agent");
+
+  const binding = readBinding(sessionKey);
+  if (!binding) {
+    throw new Error(`No binding found for session "${sessionKey}".`);
+  }
+  assertBindingLock(binding, { agent: agentFlag, cwd });
+
+  if (!binding.pendingRequestId) {
+    printJson({ ok: true, state: "idle", binding });
+    return;
+  }
+
+  let eventLogPath = binding.eventLogPath;
+  if (!eventLogPath && binding.acpxRecordId) {
+    eventLogPath = defaultEventLogPath(binding.acpxRecordId);
+  }
+  if (!eventLogPath) {
+    const shown = showAcpxSession(cwd, binding.agent, sessionKey);
+    eventLogPath = shown.eventLog?.active_path ?? defaultEventLogPath(shown.acpxRecordId);
+  }
+
+  const scan = scanJournalFull(eventLogPath, binding.pendingRequestId);
+  if (scan.turnResult) {
+    const payload = await resolveTerminalTurn({
+      cwd,
+      agent: binding.agent,
+      sessionKey,
+      requestId: binding.pendingRequestId,
+      turnResult: scan.turnResult,
+      turnStartedIds: scan.turnStartedIds,
+      binding,
+    });
+    printJson(payload);
+    return;
+  }
+
+  const status = getAcpxStatus(cwd, binding.agent, sessionKey);
+  if (status.status !== "alive") {
+    const payload = await handleNonAliveStatus({
+      eventLogPath,
+      requestId: binding.pendingRequestId,
+      status,
+      binding,
+      cwd,
+      agent: binding.agent,
+      sessionKey,
+    });
+    printJson(payload);
+    return;
+  }
+
+  printJson({
+    ok: true,
+    state: "running",
+    requestId: binding.pendingRequestId,
+    status,
+    binding,
+  });
+}
+
+async function cmdSetWakeup(flags: Record<string, string | boolean>): Promise<void> {
+  const sessionKey = validateSessionKey(requireStringFlag(flags, "key"));
+  const clear = flags.clear === true;
+  const wakeupId = optionalStringFlag(flags, "wakeup-id");
+  if ((clear && wakeupId) || (!clear && !wakeupId)) {
+    throw new Error("Specify exactly one of --wakeup-id <id> or --clear.");
+  }
+
+  const existing = readBinding(sessionKey);
+  if (!existing) {
+    throw new Error(`No binding found for session "${sessionKey}".`);
+  }
+
+  const updated = writeBindingAtomic({
+    ...existing,
+    wakeupId: clear ? null : wakeupId!,
+  });
+  printJson({ ok: true, binding: updated });
+}
+
+async function cmdLinkTrail(flags: Record<string, string | boolean>): Promise<void> {
+  const cwd = resolve(requireStringFlag(flags, "cwd"));
+  const issueId = requireStringFlag(flags, "issue");
+  const trailRef = requireStringFlag(flags, "trail");
+
+  const res = linkTrailToConversationIssue({ cwd, issueId, trailRef });
+  printJson(res);
+  if (res.ok === false) process.exit(1);
+}
+
+async function main(): Promise<void> {
+  const argv = process.argv.slice(2);
+  if (argv.length === 0 || argv[0] === "--help" || argv[0] === "-h" || argv[0] === "help") {
+    printHelp();
+    return;
+  }
+  const { command, flags } = parseCliArgs(argv);
+  if (flags.help === true) {
+    printHelp();
+    return;
+  }
+  switch (command) {
+    case "context":
+      await cmdContext(flags);
+      break;
+    case "send":
+      await cmdSend(flags);
+      break;
+    case "poll":
+      await cmdPoll(flags);
+      break;
+    case "set-wakeup":
+      await cmdSetWakeup(flags);
+      break;
+    case "link-trail":
+      await cmdLinkTrail(flags);
+      break;
+    default:
+      throw new Error(`Unknown command "${command}". Run with --help for usage.`);
+  }
+}
+
+main().catch((err: unknown) => {
+  printJson({ ok: false, error: err instanceof Error ? err.message : String(err) });
+  process.exit(1);
+});

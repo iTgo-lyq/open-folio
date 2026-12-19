@@ -1,0 +1,1511 @@
+#!/usr/bin/env node
+
+// packages/cli/src/relay/index.ts
+import { existsSync as existsSync5 } from "node:fs";
+import { resolve as resolve2 } from "node:path";
+
+// packages/cli/src/relay/acpx.ts
+import { execFileSync } from "node:child_process";
+import { closeSync, existsSync, openSync, readFileSync, readSync, statSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
+var ACPX_STARTUP_TIMEOUT_MS = 7e4;
+var ACPX_QUERY_TIMEOUT_MS = 15e3;
+var ACPX_SHOW_MAX_BUFFER = 32 * 1024 * 1024;
+var DEFAULT_CHECKPOINT_RETRY_MS = 300;
+var DEFAULT_CHECKPOINT_MAX_RETRIES = 10;
+function runAcpxJson(args, options) {
+  let stdout = "";
+  try {
+    stdout = execFileSync("acpx", args, {
+      encoding: "utf8",
+      timeout: options.timeoutMs,
+      maxBuffer: options.maxBuffer ?? 8 * 1024 * 1024,
+      stdio: ["ignore", "pipe", "pipe"]
+    });
+  } catch (err) {
+    const e = err;
+    if (e.code === "ENOENT") {
+      throw new Error("`acpx` CLI not found on PATH. Install acpx first.");
+    }
+    const stderrText = typeof e.stderr === "string" ? e.stderr.trim() : Buffer.isBuffer(e.stderr) ? e.stderr.toString("utf8").trim() : "";
+    const detail = stderrText || e.message;
+    throw new Error(`acpx ${args.join(" ")} failed: ${detail}`);
+  }
+  const trimmed = stdout.trim();
+  if (!trimmed) {
+    throw new Error(`acpx ${args.join(" ")} returned empty output.`);
+  }
+  try {
+    return JSON.parse(trimmed);
+  } catch {
+    const lines = trimmed.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+    for (let i = lines.length - 1; i >= 0; i--) {
+      try {
+        return JSON.parse(lines[i]);
+      } catch {
+      }
+    }
+    throw new Error(`Failed to parse JSON from acpx output: ${trimmed.slice(0, 300)}`);
+  }
+}
+function defaultEventLogPath(acpxRecordId) {
+  return join(homedir(), ".acpx", "sessions", `${acpxRecordId}.stream.ndjson`);
+}
+function rotatedEventLogPath(activePath) {
+  if (!activePath.endsWith(".stream.ndjson")) return null;
+  return activePath.replace(/\.stream\.ndjson$/, ".stream.1.ndjson");
+}
+function ensureAcpxSession(cwd, agent, sessionKey) {
+  const res = runAcpxJson(
+    ["--cwd", cwd, "--format", "json", agent, "sessions", "ensure", "--name", sessionKey],
+    { timeoutMs: ACPX_STARTUP_TIMEOUT_MS }
+  );
+  const recordId = typeof res.acpxRecordId === "string" ? res.acpxRecordId : "";
+  if (!recordId) {
+    throw new Error(`acpx sessions ensure did not return acpxRecordId.`);
+  }
+  const sessionId = typeof res.acpxSessionId === "string" ? res.acpxSessionId : typeof res.acpSessionId === "string" ? res.acpSessionId : null;
+  return {
+    acpxRecordId: recordId,
+    acpxSessionId: sessionId,
+    name: typeof res.name === "string" ? res.name : void 0
+  };
+}
+function showAcpxSession(cwd, agent, sessionKey) {
+  return runAcpxJson(
+    ["--cwd", cwd, "--format", "json", agent, "sessions", "show", sessionKey],
+    { timeoutMs: ACPX_QUERY_TIMEOUT_MS, maxBuffer: ACPX_SHOW_MAX_BUFFER }
+  );
+}
+function queueAcpxPrompt(cwd, agent, sessionKey, absPromptFile) {
+  const res = runAcpxJson(
+    [
+      "--cwd",
+      cwd,
+      "--approve-all",
+      "--ttl",
+      "0",
+      "--format",
+      "json",
+      agent,
+      "-s",
+      sessionKey,
+      "--no-wait",
+      "-f",
+      absPromptFile
+    ],
+    { timeoutMs: ACPX_STARTUP_TIMEOUT_MS }
+  );
+  const requestId = typeof res.requestId === "string" ? res.requestId : "";
+  const acpxRecordId = typeof res.acpxRecordId === "string" ? res.acpxRecordId : "";
+  if (!requestId) {
+    throw new Error(`acpx prompt --no-wait did not return requestId.`);
+  }
+  return {
+    action: typeof res.action === "string" ? res.action : "prompt_queued",
+    acpxRecordId,
+    requestId
+  };
+}
+function getAcpxStatus(cwd, agent, sessionKey) {
+  const res = runAcpxJson(
+    ["--cwd", cwd, "--format", "json", agent, "status", "-s", sessionKey],
+    { timeoutMs: ACPX_QUERY_TIMEOUT_MS }
+  );
+  return {
+    status: typeof res.status === "string" ? res.status : "unknown",
+    summary: typeof res.summary === "string" ? res.summary : "",
+    pid: typeof res.pid === "number" ? res.pid : null,
+    acpxRecordId: typeof res.acpxRecordId === "string" ? res.acpxRecordId : null,
+    acpxSessionId: typeof res.acpxSessionId === "string" ? res.acpxSessionId : null,
+    lastPromptTime: typeof res.lastPromptTime === "string" ? res.lastPromptTime : null
+  };
+}
+function parseJournalLines(lines, requestId, turnStartedIds) {
+  let found = null;
+  for (const raw of lines) {
+    const line = raw.trim();
+    if (!line || !line.startsWith("{")) continue;
+    let obj;
+    try {
+      obj = JSON.parse(line);
+    } catch {
+      continue;
+    }
+    if (obj.type === "turn_started" && typeof obj.request_id === "string") {
+      turnStartedIds.add(obj.request_id);
+      continue;
+    }
+    if (obj.type === "turn_result" && obj.request_id === requestId) {
+      const result = obj.result && typeof obj.result === "object" ? obj.result : {};
+      const statusRaw = typeof result.status === "string" ? result.status : "completed";
+      const status = statusRaw === "failed" || statusRaw === "cancelled" ? statusRaw : "completed";
+      let errorMsg;
+      if (typeof result.error === "string") {
+        errorMsg = result.error;
+      } else if (result.error && typeof result.error === "object") {
+        const errObj = result.error;
+        errorMsg = typeof errObj.message === "string" ? errObj.message : JSON.stringify(errObj);
+      }
+      found = {
+        status,
+        stopReason: typeof result.stopReason === "string" ? result.stopReason : void 0,
+        error: errorMsg
+      };
+    }
+  }
+  return found;
+}
+function createJournalCursor(eventLogPath) {
+  const turnStartedIds = /* @__PURE__ */ new Set();
+  let offset = 0;
+  if (eventLogPath && existsSync(eventLogPath)) {
+    try {
+      const size = statSync(eventLogPath).size;
+      offset = size;
+    } catch {
+      offset = 0;
+    }
+  }
+  return { offset, remainder: "", turnStartedIds };
+}
+function scanJournalIncremental(eventLogPath, requestId, cursor) {
+  let turnResult = null;
+  if (existsSync(eventLogPath)) {
+    const stat = statSync(eventLogPath);
+    if (stat.size < cursor.offset) {
+      cursor.offset = 0;
+      cursor.remainder = "";
+      const rotated = rotatedEventLogPath(eventLogPath);
+      if (rotated && existsSync(rotated)) {
+        const rotatedLines = readFileSync(rotated, "utf8").split(/\r?\n/);
+        turnResult = parseJournalLines(rotatedLines, requestId, cursor.turnStartedIds);
+      }
+    }
+    if (!turnResult && stat.size > cursor.offset) {
+      const byteLen = stat.size - cursor.offset;
+      const buf = Buffer.alloc(byteLen);
+      const fd = openSync(eventLogPath, "r");
+      try {
+        readSync(fd, buf, 0, byteLen, cursor.offset);
+      } finally {
+        closeSync(fd);
+      }
+      cursor.offset = stat.size;
+      const chunk = cursor.remainder + buf.toString("utf8");
+      const parts = chunk.split(/\r?\n/);
+      cursor.remainder = parts.pop() ?? "";
+      turnResult = parseJournalLines(parts, requestId, cursor.turnStartedIds);
+    }
+  }
+  return { turnResult, turnStartedIds: cursor.turnStartedIds };
+}
+function scanJournalFull(eventLogPath, requestId) {
+  const turnStartedIds = /* @__PURE__ */ new Set();
+  let turnResult = null;
+  const checkFile = (filePath) => {
+    if (!existsSync(filePath)) return;
+    const lines = readFileSync(filePath, "utf8").split(/\r?\n/);
+    const hit = parseJournalLines(lines, requestId, turnStartedIds);
+    if (hit) turnResult = hit;
+  };
+  checkFile(eventLogPath);
+  if (!turnResult) {
+    const rotated = rotatedEventLogPath(eventLogPath);
+    if (rotated) checkFile(rotated);
+  }
+  return { turnResult, turnStartedIds };
+}
+function extractTurnReply(messages, requestId, turnStartedIds) {
+  const userIdx = messages.findIndex((m) => m.User?.id === requestId);
+  if (userIdx === -1) {
+    return { found: false, reply: "", emptyReply: false };
+  }
+  let sawAgent = false;
+  const textParts = [];
+  for (let i = userIdx + 1; i < messages.length; i++) {
+    const msg = messages[i];
+    if (msg.User) {
+      const nextId = msg.User.id;
+      if (nextId && nextId !== requestId && (!turnStartedIds || turnStartedIds.size === 0 || turnStartedIds.has(nextId))) {
+        break;
+      }
+      continue;
+    }
+    if (msg.Agent) {
+      sawAgent = true;
+      const content = Array.isArray(msg.Agent.content) ? msg.Agent.content : [];
+      for (const block of content) {
+        if (block && typeof block === "object" && typeof block.Text === "string") {
+          const cleaned = block.Text.trim();
+          if (cleaned) textParts.push(cleaned);
+        }
+      }
+    }
+  }
+  if (!sawAgent) {
+    return { found: false, reply: "", emptyReply: false };
+  }
+  const reply = textParts.join("\n\n");
+  return {
+    found: true,
+    reply,
+    emptyReply: reply.length === 0
+  };
+}
+function sleepMs(ms) {
+  return new Promise((resolvePromise) => setTimeout(resolvePromise, ms));
+}
+async function readCompletedTurnReply(cwd, agent, sessionKey, requestId, turnStartedIds, options = {}) {
+  const maxRetries = options.maxRetries ?? DEFAULT_CHECKPOINT_MAX_RETRIES;
+  const retryMs = options.retryMs ?? DEFAULT_CHECKPOINT_RETRY_MS;
+  let lastShow = showAcpxSession(cwd, agent, sessionKey);
+  for (let attempt = 0; attempt <= maxRetries; attempt++) {
+    const messages = Array.isArray(lastShow.messages) ? lastShow.messages : [];
+    const extracted = extractTurnReply(messages, requestId, turnStartedIds);
+    if (extracted.found) {
+      return { reply: extracted.reply, emptyReply: extracted.emptyReply, show: lastShow };
+    }
+    if (attempt < maxRetries) {
+      await sleepMs(retryMs);
+      lastShow = showAcpxSession(cwd, agent, sessionKey);
+    }
+  }
+  return { reply: "", emptyReply: true, show: lastShow };
+}
+
+// packages/cli/src/relay/bindings.ts
+import { randomBytes } from "node:crypto";
+import { existsSync as existsSync2, mkdirSync, readFileSync as readFileSync2, renameSync, rmSync, writeFileSync } from "node:fs";
+import { homedir as homedir2 } from "node:os";
+import { dirname, join as join2, resolve } from "node:path";
+var SESSION_KEY_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
+function validateSessionKey(key) {
+  const trimmed = key.trim();
+  if (!SESSION_KEY_RE.test(trimmed) || trimmed.includes("..")) {
+    throw new Error(
+      `Invalid session key "${key}": must match ${SESSION_KEY_RE.source} and contain no "..".`
+    );
+  }
+  return trimmed;
+}
+function getBindingsDir() {
+  return join2(homedir2(), ".acpx", "multica-bindings");
+}
+function getBindingPath(sessionKey) {
+  const safeKey = validateSessionKey(sessionKey);
+  return join2(getBindingsDir(), `${safeKey}.json`);
+}
+function getAttachmentsDir(sessionKey) {
+  const safeKey = validateSessionKey(sessionKey);
+  return join2(homedir2(), ".acpx", "multica-attachments", safeKey);
+}
+function asNullableString(value, field) {
+  if (value === null || value === void 0) return null;
+  if (typeof value !== "string") {
+    throw new Error(`Corrupted binding file: "${field}" must be string or null.`);
+  }
+  return value;
+}
+function readBinding(sessionKey) {
+  const filePath = getBindingPath(sessionKey);
+  if (!existsSync2(filePath)) return null;
+  let parsed;
+  try {
+    parsed = JSON.parse(readFileSync2(filePath, "utf8"));
+  } catch (err) {
+    throw new Error(`Failed to parse binding file ${filePath}: ${err.message}`);
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    throw new Error(`Corrupted binding file ${filePath}: expected JSON object.`);
+  }
+  const obj = parsed;
+  if (typeof obj.agent !== "string" || !obj.agent.trim()) {
+    throw new Error(`Corrupted binding file ${filePath}: missing "agent".`);
+  }
+  if (typeof obj.cwd !== "string" || !obj.cwd.trim()) {
+    throw new Error(`Corrupted binding file ${filePath}: missing "cwd".`);
+  }
+  return {
+    schemaVersion: 1,
+    sessionKey: typeof obj.sessionKey === "string" && obj.sessionKey.trim() ? obj.sessionKey : sessionKey,
+    agent: obj.agent,
+    cwd: resolve(obj.cwd),
+    acpxRecordId: asNullableString(obj.acpxRecordId, "acpxRecordId"),
+    acpxSessionId: asNullableString(obj.acpxSessionId, "acpxSessionId"),
+    eventLogPath: asNullableString(obj.eventLogPath, "eventLogPath"),
+    pendingRequestId: asNullableString(obj.pendingRequestId, "pendingRequestId"),
+    wakeupId: asNullableString(obj.wakeupId, "wakeupId"),
+    updatedAt: typeof obj.updatedAt === "string" ? obj.updatedAt : (/* @__PURE__ */ new Date()).toISOString()
+  };
+}
+function assertBindingLock(existing, expected) {
+  if (expected.agent && existing.agent !== expected.agent) {
+    throw new Error(
+      `Session "${existing.sessionKey}" is locked to agent "${existing.agent}" and cannot switch to "${expected.agent}". Use a separate relay agent (distinct relay_id) for another engine.`
+    );
+  }
+  if (expected.cwd) {
+    const normalized = resolve(expected.cwd);
+    if (resolve(existing.cwd) !== normalized) {
+      throw new Error(
+        `Session "${existing.sessionKey}" is locked to cwd "${existing.cwd}" and cannot switch to "${normalized}".`
+      );
+    }
+  }
+}
+function writeBindingAtomic(binding) {
+  const safeKey = validateSessionKey(binding.sessionKey);
+  const targetPath = getBindingPath(safeKey);
+  const dir = dirname(targetPath);
+  mkdirSync(dir, { recursive: true, mode: 448 });
+  const next = {
+    ...binding,
+    schemaVersion: 1,
+    sessionKey: safeKey,
+    cwd: resolve(binding.cwd),
+    updatedAt: (/* @__PURE__ */ new Date()).toISOString()
+  };
+  const tmpPath = join2(dir, `.${safeKey}.tmp-${process.pid}-${randomBytes(4).toString("hex")}`);
+  try {
+    writeFileSync(tmpPath, `${JSON.stringify(next, null, 2)}
+`, { encoding: "utf8", mode: 384 });
+    renameSync(tmpPath, targetPath);
+    return next;
+  } catch (err) {
+    try {
+      rmSync(tmpPath, { force: true });
+    } catch {
+    }
+    throw err;
+  }
+}
+
+// packages/cli/src/relay/trails.ts
+import { execFileSync as execFileSync3 } from "node:child_process";
+import { existsSync as existsSync4, readdirSync, readFileSync as readFileSync4 } from "node:fs";
+import { join as join5 } from "node:path";
+
+// packages/core/src/validation.ts
+function isNonEmptyString(value) {
+  return typeof value === "string" && value.trim().length > 0;
+}
+function isValidHttpUrlNoCredentials(value) {
+  if (typeof value !== "string" || !value.trim() || value !== value.trim() || value.length > 2048) return false;
+  try {
+    const parsed = new URL(value);
+    return (parsed.protocol === "http:" || parsed.protocol === "https:") && !parsed.username && !parsed.password;
+  } catch {
+    return false;
+  }
+}
+function isPlainObject(value) {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+function checkAllowedKeys(obj, allowed, errors) {
+  for (const key of Object.keys(obj)) {
+    if (!allowed.has(key)) errors.push(`存在未定义字段 "${key}"`);
+  }
+}
+
+// packages/core/src/storage/r2.ts
+var FULL_GET_VERIFY_MAX_BYTES = 10 * 1024 * 1024;
+
+// packages/core/src/prototypes.ts
+var VIEWPORT_KEYS = ["pc", "ipad", "mobile"];
+var VIEWPORT_KEY_SET = new Set(VIEWPORT_KEYS);
+var THEME_KEYS = ["light", "dark"];
+var THEME_KEY_SET = new Set(THEME_KEYS);
+
+// packages/core/src/multica/config.ts
+import { existsSync as existsSync3, readFileSync as readFileSync3 } from "node:fs";
+import { join as join3 } from "node:path";
+
+// packages/core/src/share.ts
+function isSafeFirstLevelDocName(value) {
+  if (!isNonEmptyString(value) || value !== value.trim() || value.length > 256) return false;
+  if (value === "." || value === "..") return false;
+  if (value.includes("/") || value.includes("\\") || /[\u0000-\u001f\u007f?#]/.test(value)) return false;
+  return true;
+}
+
+// packages/core/src/multica/config.ts
+var MULTICA_CONFIG_FILENAME = "multica.json";
+var DEFAULT_MULTICA_STATUS_MAP = {
+  topic: {
+    active: "in_progress",
+    archived: "done",
+    cancelled: "cancelled"
+  },
+  change: {
+    discuss: "discuss",
+    execute: "execute",
+    accept: "accept",
+    archived: "pending_merge",
+    merged: "done",
+    cancelled: "cancelled"
+  },
+  spike: {
+    active: "in_progress",
+    settled: "done",
+    dropped: "cancelled"
+  }
+};
+var ROOT_KEYS = /* @__PURE__ */ new Set([
+  "schemaVersion",
+  "serverUrl",
+  "webUrl",
+  "workspaceId",
+  "workspaceSlug",
+  "profile",
+  "bindingProperty",
+  "projects"
+]);
+var PROJECTS_KEYS = /* @__PURE__ */ new Set(["topic", "change", "spike"]);
+var ENTITY_CONFIG_KEYS = /* @__PURE__ */ new Set(["projectId", "summaryDocs", "statusMap"]);
+var CHANGE_ENTITY_CONFIG_KEYS = /* @__PURE__ */ new Set(["projectId", "summaryDocs", "statusMap", "agentLabelId", "blockedLabelId"]);
+var WORKSPACE_SLUG_RE = /^[A-Za-z0-9][A-Za-z0-9_-]*$/;
+var STATUS_KEY_RE = /^[a-z0-9][a-z0-9_-]*$/i;
+var BINDING_PROP_FORBIDDEN_RE = /[=<>!~]/;
+var MAX_SUMMARY_DOCS = 10;
+function validateEntityConfig(kind, value, errors) {
+  const prefix = `projects.${kind}`;
+  if (!isPlainObject(value)) {
+    errors.push(`${prefix} 必须为对象`);
+    return null;
+  }
+  const subErrors = [];
+  checkAllowedKeys(value, kind === "change" ? CHANGE_ENTITY_CONFIG_KEYS : ENTITY_CONFIG_KEYS, subErrors);
+  for (const e of subErrors) errors.push(`${prefix}.${e}`);
+  if (kind === "change") {
+    for (const key of ["agentLabelId", "blockedLabelId"]) {
+      const raw = value[key];
+      if (raw !== void 0 && (!isNonEmptyString(raw) || raw !== raw.trim() || raw.length > 128)) {
+        errors.push(`${prefix}.${key} 必须为非空字符串（不含首尾空白，长度不超过 128）`);
+      }
+    }
+    if (isNonEmptyString(value.agentLabelId) && isNonEmptyString(value.blockedLabelId) && value.agentLabelId === value.blockedLabelId) {
+      errors.push(`${prefix}.agentLabelId 与 ${prefix}.blockedLabelId 不能相同`);
+    }
+  }
+  let projectId = null;
+  if (!isNonEmptyString(value.projectId) || value.projectId !== value.projectId.trim()) {
+    errors.push(`${prefix}.projectId 必须为非空字符串（不含首尾空白）`);
+  } else {
+    projectId = value.projectId;
+  }
+  if (value.summaryDocs !== void 0) {
+    if (!Array.isArray(value.summaryDocs)) {
+      errors.push(`${prefix}.summaryDocs 必须为字符串数组`);
+    } else {
+      if (value.summaryDocs.length > MAX_SUMMARY_DOCS) {
+        errors.push(`${prefix}.summaryDocs 最多配置 ${MAX_SUMMARY_DOCS} 项`);
+      }
+      const seen = /* @__PURE__ */ new Set();
+      for (let i = 0; i < value.summaryDocs.length; i++) {
+        const item = value.summaryDocs[i];
+        if (!isSafeFirstLevelDocName(item)) {
+          errors.push(`${prefix}.summaryDocs[${i}] 必须为合法的第一层文件名`);
+        } else if (seen.has(item)) {
+          errors.push(`${prefix}.summaryDocs 存在重复项 "${item}"`);
+        } else {
+          seen.add(item);
+        }
+      }
+    }
+  }
+  if (value.statusMap !== void 0) {
+    if (!isPlainObject(value.statusMap)) {
+      errors.push(`${prefix}.statusMap 必须为对象`);
+    } else {
+      const validKeys = DEFAULT_MULTICA_STATUS_MAP[kind];
+      for (const [k, v] of Object.entries(value.statusMap)) {
+        if (!Object.prototype.hasOwnProperty.call(validKeys, k)) {
+          errors.push(`${prefix}.statusMap 包含未知状态键 "${k}"（允许：${Object.keys(validKeys).join(" | ")}）`);
+          continue;
+        }
+        if (typeof v !== "string" || !STATUS_KEY_RE.test(v)) {
+          errors.push(`${prefix}.statusMap.${k} 必须为合法 Multica status key`);
+        }
+      }
+    }
+  }
+  return projectId;
+}
+function validateMulticaConfig(value) {
+  const errors = [];
+  if (!isPlainObject(value)) return ["根对象必须为 JSON Object"];
+  checkAllowedKeys(value, ROOT_KEYS, errors);
+  if (value.schemaVersion !== 2) {
+    errors.push("schemaVersion 必须为 2");
+  }
+  if (!isValidHttpUrlNoCredentials(value.serverUrl)) {
+    errors.push("serverUrl 必须为不含凭据的合法 http/https URL");
+  } else {
+    const parsed = new URL(value.serverUrl);
+    if (parsed.search || parsed.hash) {
+      errors.push("serverUrl 不能包含查询参数或片段（#）");
+    }
+  }
+  if (value.webUrl !== void 0) {
+    if (!isValidHttpUrlNoCredentials(value.webUrl)) {
+      errors.push("webUrl 必须为不含凭据的合法 http/https URL");
+    } else {
+      const parsed = new URL(value.webUrl);
+      if (parsed.search || parsed.hash) {
+        errors.push("webUrl 不能包含查询参数或片段（#）");
+      }
+    }
+  }
+  if (!isNonEmptyString(value.workspaceId) || value.workspaceId !== value.workspaceId.trim()) {
+    errors.push("workspaceId 必须为非空字符串（不含首尾空白）");
+  }
+  if (typeof value.workspaceSlug !== "string" || !WORKSPACE_SLUG_RE.test(value.workspaceSlug)) {
+    errors.push("workspaceSlug 必须为合法的 URL 路径段（字母/数字/连字符/下划线）");
+  }
+  if (value.profile !== void 0) {
+    if (!isNonEmptyString(value.profile) || /\s/.test(value.profile)) {
+      errors.push("profile 必须为不含空白字符的非空字符串");
+    }
+  }
+  if (!isNonEmptyString(value.bindingProperty) || value.bindingProperty !== value.bindingProperty.trim() || BINDING_PROP_FORBIDDEN_RE.test(value.bindingProperty)) {
+    errors.push("bindingProperty 必须为非空字符串且不能包含 = < > ! ~");
+  }
+  if (!isPlainObject(value.projects)) {
+    errors.push("projects 必须为对象");
+  } else {
+    const projKeyErrors = [];
+    checkAllowedKeys(value.projects, PROJECTS_KEYS, projKeyErrors);
+    for (const e of projKeyErrors) errors.push(`projects.${e}`);
+    const seenProjects = /* @__PURE__ */ new Map();
+    let configuredCount = 0;
+    for (const kind of ["topic", "change", "spike"]) {
+      if (value.projects[kind] === void 0) continue;
+      configuredCount++;
+      const projectId = validateEntityConfig(kind, value.projects[kind], errors);
+      if (projectId) {
+        const existingKind = seenProjects.get(projectId);
+        if (existingKind) {
+          errors.push(`projects.${kind}.projectId（"${projectId}"）与 projects.${existingKind}.projectId 重复，三类对象必须配置各自独立的项目 ID`);
+        } else {
+          seenProjects.set(projectId, kind);
+        }
+      }
+    }
+    if (configuredCount === 0) {
+      errors.push("projects 至少需要配置 topic、change、spike 中的一项");
+    }
+  }
+  return errors;
+}
+function readMulticaConfig(docDir) {
+  const absPath = join3(docDir, MULTICA_CONFIG_FILENAME);
+  if (!existsSync3(absPath)) return { exists: false };
+  let parsed;
+  try {
+    parsed = JSON.parse(readFileSync3(absPath, "utf8"));
+  } catch (err) {
+    return {
+      exists: true,
+      error: `${MULTICA_CONFIG_FILENAME} JSON 解析失败（${err.message}）`
+    };
+  }
+  const issues = validateMulticaConfig(parsed);
+  if (issues.length > 0) {
+    return {
+      exists: true,
+      error: `${MULTICA_CONFIG_FILENAME} 校验失败：${issues.join("；")}`
+    };
+  }
+  return { exists: true, config: parsed };
+}
+
+// packages/core/src/multica/client.ts
+import { execFileSync as execFileSync2 } from "node:child_process";
+import { mkdtempSync, rmSync as rmSync2, writeFileSync as writeFileSync2 } from "node:fs";
+import { tmpdir } from "node:os";
+import { join as join4 } from "node:path";
+var DEFAULT_TIMEOUT_MS = 15e3;
+var MAX_BUFFER_BYTES = 8 * 1024 * 1024;
+var MulticaCliError = class extends Error {
+  notInstalled;
+  notFound;
+  constructor(info) {
+    super(info.message);
+    this.name = "MulticaCliError";
+    this.notInstalled = info.notInstalled;
+    this.notFound = info.notFound;
+  }
+};
+function withTempDir(fn) {
+  const dir = mkdtempSync(join4(tmpdir(), "spectrail-multica-"));
+  try {
+    return fn(dir);
+  } finally {
+    try {
+      rmSync2(dir, { recursive: true, force: true });
+    } catch {
+    }
+  }
+}
+function buildGlobalFlags(config) {
+  const args = [
+    "--server-url",
+    config.serverUrl,
+    "--workspace-id",
+    config.workspaceId
+  ];
+  if (config.profile) {
+    args.push("--profile", config.profile);
+  }
+  return args;
+}
+function classifyCliError(err) {
+  const e = err;
+  if (e?.code === "ENOENT") {
+    return new MulticaCliError({
+      notInstalled: true,
+      notFound: false,
+      message: "未检测到 `multica` CLI（请确认已安装并在 PATH 中）"
+    });
+  }
+  const stderr = typeof e?.stderr === "string" ? e.stderr.trim() : Buffer.isBuffer(e?.stderr) ? e.stderr.toString("utf8").trim() : "";
+  const stdout = typeof e?.stdout === "string" ? e.stdout.trim() : Buffer.isBuffer(e?.stdout) ? e.stdout.toString("utf8").trim() : "";
+  const detail = stderr || stdout || e?.message || "未知错误";
+  if (e?.code === "ETIMEDOUT" || e?.killed) {
+    return new MulticaCliError({
+      notInstalled: false,
+      notFound: false,
+      message: `multica CLI 调用超时（${DEFAULT_TIMEOUT_MS / 1e3}s）：${detail}`
+    });
+  }
+  const lower = detail.toLowerCase();
+  const notFound = lower.includes("404") || lower.includes("not found") || lower.includes("issue not found");
+  return new MulticaCliError({
+    notInstalled: false,
+    notFound,
+    message: detail
+  });
+}
+function runMulticaJson(config, args, cwd) {
+  const fullArgs = [...buildGlobalFlags(config), ...args];
+  let stdout;
+  try {
+    stdout = execFileSync2("multica", fullArgs, {
+      cwd,
+      encoding: "utf8",
+      timeout: DEFAULT_TIMEOUT_MS,
+      maxBuffer: MAX_BUFFER_BYTES,
+      stdio: ["ignore", "pipe", "pipe"]
+    });
+  } catch (err) {
+    throw classifyCliError(err);
+  }
+  const trimmed = stdout.trim();
+  if (!trimmed) {
+    return {};
+  }
+  try {
+    return JSON.parse(trimmed);
+  } catch (err) {
+    throw new MulticaCliError({
+      notInstalled: false,
+      notFound: false,
+      message: `multica CLI 返回了非法 JSON（${err.message}）：${trimmed.slice(0, 200)}`
+    });
+  }
+}
+function normalizeIssueDto(raw) {
+  const obj = raw && typeof raw === "object" ? raw : {};
+  const id = typeof obj.id === "string" ? obj.id : "";
+  const identifier = typeof obj.identifier === "string" ? obj.identifier : "";
+  if (!id || !identifier) {
+    throw new MulticaCliError({
+      notInstalled: false,
+      notFound: false,
+      message: "multica CLI 响应缺少 issue id 或 identifier"
+    });
+  }
+  const blockedRaw = Array.isArray(obj.blocked_by) ? obj.blocked_by : [];
+  const blockedBy = [];
+  for (const item of blockedRaw) {
+    if (typeof item === "string" && item) {
+      blockedBy.push({ id: item });
+    } else if (item && typeof item === "object" && typeof item.id === "string") {
+      const b = item;
+      blockedBy.push({
+        id: b.id,
+        identifier: typeof b.identifier === "string" ? b.identifier : void 0,
+        via: typeof b.via === "string" ? b.via : void 0,
+        closed: typeof b.closed === "boolean" ? b.closed : void 0
+      });
+    }
+  }
+  const labelsRaw = Array.isArray(obj.labels) ? obj.labels : [];
+  const labels = [];
+  for (const item of labelsRaw) {
+    if (typeof item === "string" && item) {
+      labels.push({ id: item });
+    } else if (item && typeof item === "object" && typeof item.id === "string") {
+      const l = item;
+      labels.push({
+        id: l.id,
+        name: typeof l.name === "string" ? l.name : void 0,
+        color: typeof l.color === "string" ? l.color : void 0
+      });
+    }
+  }
+  return {
+    id,
+    identifier,
+    title: typeof obj.title === "string" ? obj.title : "",
+    description: typeof obj.description === "string" ? obj.description : null,
+    description_revision: typeof obj.description_revision === "number" ? obj.description_revision : null,
+    status: typeof obj.status === "string" ? obj.status : "",
+    status_category: typeof obj.status_category === "string" ? obj.status_category : void 0,
+    parent_issue_id: typeof obj.parent_issue_id === "string" && obj.parent_issue_id ? obj.parent_issue_id : null,
+    project_id: typeof obj.project_id === "string" && obj.project_id ? obj.project_id : null,
+    blocked_by: blockedBy,
+    labels,
+    metadata: obj.metadata && typeof obj.metadata === "object" && !Array.isArray(obj.metadata) ? obj.metadata : {}
+  };
+}
+function updateMulticaIssueDescription(config, issueId, description, options = {}) {
+  return withTempDir((dir) => {
+    const descFile = join4(dir, "description.md");
+    writeFileSync2(descFile, description, "utf8");
+    const args = [
+      "issue",
+      "update",
+      issueId,
+      "--description-file",
+      descFile,
+      "--allow-external-file",
+      "--no-start",
+      "--output",
+      "json"
+    ];
+    if (!options.attachmentPath && typeof options.baseRevision === "number" && options.baseRevision > 0) {
+      args.push("--description-base-revision", String(options.baseRevision));
+    }
+    if (options.attachmentPath) {
+      args.push("--attachment", options.attachmentPath);
+    }
+    const res = runMulticaJson(config, args, options.cwd);
+    return normalizeIssueDto(res);
+  });
+}
+
+// packages/core/src/user-config.ts
+var PLUGIN_HOSTS = ["antigravity", "codex"];
+var HOST_SET = new Set(PLUGIN_HOSTS);
+
+// packages/cli/src/relay/trails.ts
+var MULTICA_TIMEOUT_MS = 15e3;
+var TRAIL_REF_RE = /^(topic|change|spike)\/([A-Za-z0-9._-]+)$/;
+var RELATED_TRAILS_HEADING_RE = /^##\s+(?:Related Trails|关联任务)\s*$/m;
+var NEXT_H2_RE = /^##\s+/m;
+function escapeRegExp(value) {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+function kindToDirPlural(kind) {
+  if (kind === "topic") return "topics";
+  if (kind === "change") return "changes";
+  return "spikes";
+}
+function buildGlobalFlags2(config) {
+  const flags = ["--server-url", config.serverUrl, "--workspace-id", config.workspaceId];
+  if (config.profile) flags.push("--profile", config.profile);
+  return flags;
+}
+function extractBoundTrailFromProperties(properties, bindingProperty) {
+  const target = bindingProperty.trim();
+  const targetLower = target.toLowerCase();
+  if (Array.isArray(properties)) {
+    for (const raw of properties) {
+      if (!raw || typeof raw !== "object") continue;
+      const row = raw;
+      const idMatch = typeof row.property_id === "string" && row.property_id === target;
+      const nameMatch = typeof row.name === "string" && row.name.trim().toLowerCase() === targetLower;
+      if (!idMatch && !nameMatch) continue;
+      if (typeof row.value === "string" && row.value.trim()) return row.value.trim();
+      if (typeof row.display === "string" && row.display.trim()) return row.display.trim();
+    }
+    return null;
+  }
+  if (properties && typeof properties === "object") {
+    const map = properties;
+    for (const [k, v] of Object.entries(map)) {
+      if ((k === target || k.toLowerCase() === targetLower) && typeof v === "string" && v.trim()) {
+        return v.trim();
+      }
+    }
+  }
+  return null;
+}
+function getMulticaIssueResolved(config, issueId, cwd) {
+  const args = [
+    ...buildGlobalFlags2(config),
+    "issue",
+    "get",
+    issueId,
+    "--resolve-properties",
+    "--output",
+    "json"
+  ];
+  let stdout = "";
+  try {
+    stdout = execFileSync3("multica", args, {
+      cwd,
+      encoding: "utf8",
+      timeout: MULTICA_TIMEOUT_MS,
+      maxBuffer: 8 * 1024 * 1024,
+      stdio: ["ignore", "pipe", "pipe"]
+    });
+  } catch (err) {
+    const e = err;
+    const stderrText = typeof e.stderr === "string" ? e.stderr.trim() : Buffer.isBuffer(e.stderr) ? e.stderr.toString("utf8").trim() : "";
+    const msg = stderrText || e.message;
+    if (e.status === 5 || /not found|未找到|404/i.test(msg)) {
+      return { found: false };
+    }
+    return { found: false, error: msg };
+  }
+  try {
+    const parsed = JSON.parse(stdout.trim());
+    const id = typeof parsed.id === "string" ? parsed.id : "";
+    const identifier = typeof parsed.identifier === "string" ? parsed.identifier : issueId;
+    if (!id) return { found: false, error: "multica issue get returned missing id." };
+    const workspaceId = typeof parsed.workspace_id === "string" ? parsed.workspace_id : null;
+    if (workspaceId && workspaceId !== config.workspaceId) {
+      return { found: false };
+    }
+    const boundTrail = extractBoundTrailFromProperties(parsed.properties, config.bindingProperty);
+    return {
+      found: true,
+      issue: {
+        id,
+        identifier,
+        workspace_id: workspaceId,
+        description: typeof parsed.description === "string" ? parsed.description : "",
+        description_revision: typeof parsed.description_revision === "number" ? parsed.description_revision : null,
+        boundTrail
+      }
+    };
+  } catch (err) {
+    return { found: false, error: `Failed to parse multica issue JSON: ${err.message}` };
+  }
+}
+function resolveTrailMulticaRef(docDir, trailRef) {
+  const match = TRAIL_REF_RE.exec(trailRef.trim());
+  if (!match || trailRef.includes("..")) {
+    return {
+      valid: false,
+      error: `Invalid trail ref "${trailRef}": expected <topic|change|spike>/<id>.`
+    };
+  }
+  const kind = match[1];
+  const id = match[2];
+  const plural = kindToDirPlural(kind);
+  const jsonName = `${kind}.json`;
+  const candidatePaths = [];
+  const activeJson = join5(docDir, plural, id, jsonName);
+  if (existsSync4(activeJson)) {
+    candidatePaths.push(activeJson);
+  } else {
+    const archiveDir = join5(docDir, "archive", plural);
+    if (existsSync4(archiveDir)) {
+      const archivePattern = new RegExp(`^\\d{4}-\\d{2}-\\d{2}-${escapeRegExp(id)}$`);
+      const matches = readdirSync(archiveDir, { withFileTypes: true }).filter((d) => d.isDirectory() && archivePattern.test(d.name)).map((d) => d.name).sort((a, b) => b.localeCompare(a));
+      for (const dirName of matches) {
+        const archivedJson = join5(archiveDir, dirName, jsonName);
+        if (existsSync4(archivedJson)) candidatePaths.push(archivedJson);
+      }
+    }
+  }
+  for (const jsonPath of candidatePaths) {
+    try {
+      const state = JSON.parse(readFileSync4(jsonPath, "utf8"));
+      const m = state.multica;
+      if (m && typeof m.id === "string" && m.id.trim() && typeof m.identifier === "string" && m.identifier.trim() && typeof m.url === "string" && m.url.trim()) {
+        return {
+          valid: true,
+          trailRef: `${kind}/${id}`,
+          multica: { id: m.id.trim(), identifier: m.identifier.trim(), url: m.url.trim() }
+        };
+      }
+      return { valid: true, trailRef: `${kind}/${id}` };
+    } catch {
+    }
+  }
+  return { valid: true, trailRef: `${kind}/${id}` };
+}
+function appendRelatedTrailCard(description, trailRef, trailIssue) {
+  const normalized = description.replace(/\r\n/g, "\n");
+  if (normalized.includes(`mention://issue/${trailIssue.id}`)) {
+    return { changed: false, description: normalized };
+  }
+  const bulletLine = `- [${trailIssue.identifier}](mention://issue/${trailIssue.id}) · \`${trailRef}\``;
+  const headingMatch = RELATED_TRAILS_HEADING_RE.exec(normalized);
+  if (!headingMatch) {
+    const trimmedEnd = normalized.trimEnd();
+    const next = trimmedEnd ? `${trimmedEnd}
+
+## Related Trails
+
+${bulletLine}
+` : `## Related Trails
+
+${bulletLine}
+`;
+    return { changed: true, description: next };
+  }
+  const sectionStart = headingMatch.index + headingMatch[0].length;
+  const rest = normalized.slice(sectionStart);
+  const nextH2 = NEXT_H2_RE.exec(rest);
+  const sectionEnd = nextH2 ? sectionStart + nextH2.index : normalized.length;
+  const beforeSection = normalized.slice(0, sectionStart);
+  const sectionBody = normalized.slice(sectionStart, sectionEnd).trimEnd();
+  const afterSection = normalized.slice(sectionEnd);
+  const updatedBody = sectionBody ? `${sectionBody}
+${bulletLine}` : `
+
+${bulletLine}`;
+  const separator = afterSection ? `
+
+${afterSection.replace(/^\n+/, "")}` : "\n";
+  return {
+    changed: true,
+    description: `${beforeSection}${updatedBody}${separator}`
+  };
+}
+function inspectMulticaContext(cwd, issueId) {
+  const docDir = join5(cwd, ".spectrail", "docs");
+  const cfgRes = readMulticaConfig(docDir);
+  if (!cfgRes.exists) {
+    return { multica: { configured: false } };
+  }
+  if ("error" in cfgRes) {
+    return {
+      multica: {
+        configured: false,
+        warning: cfgRes.error
+      }
+    };
+  }
+  const config = cfgRes.config;
+  const multica = {
+    configured: true,
+    workspaceId: config.workspaceId,
+    bindingProperty: config.bindingProperty
+  };
+  if (!issueId) {
+    return { multica };
+  }
+  const fetched = getMulticaIssueResolved(config, issueId, cwd);
+  if (!fetched.found || !fetched.issue) {
+    return {
+      multica,
+      issue: {
+        id: issueId,
+        identifier: issueId,
+        sameWorkspace: false,
+        isTrailIssue: false,
+        boundTrail: null,
+        ...fetched.error ? { warning: fetched.error } : {}
+      }
+    };
+  }
+  return {
+    multica,
+    issue: {
+      id: fetched.issue.id,
+      identifier: fetched.issue.identifier,
+      sameWorkspace: true,
+      isTrailIssue: fetched.issue.boundTrail !== null,
+      boundTrail: fetched.issue.boundTrail
+    }
+  };
+}
+function linkTrailToConversationIssue(params) {
+  const docDir = join5(params.cwd, ".spectrail", "docs");
+  const cfgRes = readMulticaConfig(docDir);
+  if (!cfgRes.exists) {
+    return { ok: true, action: "skipped", reason: "multica_not_configured" };
+  }
+  if ("error" in cfgRes) {
+    return {
+      ok: true,
+      action: "skipped",
+      reason: "multica_config_invalid",
+      warning: cfgRes.error
+    };
+  }
+  const config = cfgRes.config;
+  const trailRes = resolveTrailMulticaRef(docDir, params.trailRef);
+  if (!trailRes.valid) {
+    return { ok: false, error: trailRes.error };
+  }
+  if (!trailRes.multica) {
+    return { ok: true, action: "skipped", reason: "trail_not_synced", trail: trailRes.trailRef };
+  }
+  const trailIssue = trailRes.multica;
+  const convRes = getMulticaIssueResolved(config, params.issueId, params.cwd);
+  if (!convRes.found || !convRes.issue) {
+    return {
+      ok: true,
+      action: "skipped",
+      reason: "different_workspace_or_not_found",
+      ...convRes.error ? { warning: convRes.error } : {}
+    };
+  }
+  const convIssue = convRes.issue;
+  if (convIssue.id === trailIssue.id || convIssue.boundTrail !== null) {
+    return {
+      ok: true,
+      action: "skipped",
+      reason: "trail_issue",
+      boundTrail: convIssue.boundTrail ?? trailRes.trailRef
+    };
+  }
+  const updated = appendRelatedTrailCard(convIssue.description, trailRes.trailRef, trailIssue);
+  if (!updated.changed) {
+    return {
+      ok: true,
+      action: "already_linked",
+      issueId: convIssue.id,
+      trail: trailRes.trailRef,
+      trailIssue
+    };
+  }
+  try {
+    updateMulticaIssueDescription(config, convIssue.id, updated.description, {
+      baseRevision: convIssue.description_revision,
+      cwd: params.cwd
+    });
+    return {
+      ok: true,
+      action: "linked",
+      issueId: convIssue.id,
+      trail: trailRes.trailRef,
+      trailIssue
+    };
+  } catch (err) {
+    return {
+      ok: true,
+      action: "failed_non_blocking",
+      issueId: convIssue.id,
+      trail: trailRes.trailRef,
+      trailIssue,
+      warning: err.message
+    };
+  }
+}
+
+// packages/cli/src/relay/index.ts
+var DEFAULT_WAIT_SECONDS = 60;
+var DEFAULT_INTERVAL_MS = 2e3;
+var STATUS_CHECK_EVERY_MS = 1e4;
+function parseCliArgs(argv) {
+  const command = argv[0] ?? "--help";
+  const flags = {};
+  for (let i = 1; i < argv.length; i++) {
+    const token = argv[i];
+    if (!token.startsWith("--")) {
+      throw new Error(`Unexpected positional argument "${token}".`);
+    }
+    const eqIdx = token.indexOf("=");
+    if (eqIdx !== -1) {
+      flags[token.slice(2, eqIdx)] = token.slice(eqIdx + 1);
+      continue;
+    }
+    const name = token.slice(2);
+    const next = argv[i + 1];
+    if (next === void 0 || next.startsWith("--")) {
+      flags[name] = true;
+    } else {
+      flags[name] = next;
+      i += 1;
+    }
+  }
+  return { command, flags };
+}
+function requireStringFlag(flags, name) {
+  const val = flags[name];
+  if (typeof val !== "string" || !val.trim()) {
+    throw new Error(`Missing required flag --${name}.`);
+  }
+  return val.trim();
+}
+function optionalStringFlag(flags, name) {
+  const val = flags[name];
+  if (typeof val === "string" && val.trim()) return val.trim();
+  return void 0;
+}
+function optionalNumberFlag(flags, name, fallback, min = 0) {
+  const raw = flags[name];
+  if (raw === void 0) return fallback;
+  if (typeof raw !== "string") throw new Error(`Flag --${name} requires a number.`);
+  const num = Number(raw);
+  if (!Number.isFinite(num) || num < min) {
+    throw new Error(`Invalid --${name} value "${raw}": expected number >= ${min}.`);
+  }
+  return num;
+}
+function printJson(payload) {
+  process.stdout.write(`${JSON.stringify(payload, null, 2)}
+`);
+}
+function printHelp() {
+  process.stdout.write(
+    [
+      "Usage: node .agents/skills/spec-trail/scripts/relay.mjs <command> [options]",
+      "",
+      "Thin deterministic helper for Multica pure-agent relays (isolated from SpecTrail cli.mjs).",
+      "",
+      "Commands:",
+      "  context     --cwd <dir> --key <sessionKey> [--issue <issueId>]",
+      "  send        --cwd <dir> --agent <agent> --key <sessionKey> --file <promptFile> [--wait 60] [--interval-ms 2000]",
+      "  poll        --cwd <dir> --key <sessionKey> [--agent <agent>]",
+      "  set-wakeup  --key <sessionKey> (--wakeup-id <id> | --clear)",
+      "  link-trail  --cwd <dir> --issue <convIssueId> --trail <topic|change|spike>/<id>",
+      ""
+    ].join("\n")
+  );
+}
+async function resolveTerminalTurn(params) {
+  const clearedBinding = writeBindingAtomic({
+    ...params.binding,
+    pendingRequestId: null
+  });
+  if (params.turnResult.status !== "completed") {
+    return {
+      ok: true,
+      state: params.turnResult.status,
+      requestId: params.requestId,
+      ...params.turnResult.stopReason ? { stopReason: params.turnResult.stopReason } : {},
+      ...params.turnResult.error ? { error: params.turnResult.error } : {},
+      ...params.supersededRequestId ? { supersededRequestId: params.supersededRequestId } : {},
+      binding: clearedBinding
+    };
+  }
+  const { reply, emptyReply, show } = await readCompletedTurnReply(
+    params.cwd,
+    params.agent,
+    params.sessionKey,
+    params.requestId,
+    params.turnStartedIds
+  );
+  let finalBinding = clearedBinding;
+  const resolvedSessionId = show.acpSessionId ?? show.acpxSessionId ?? clearedBinding.acpxSessionId;
+  const resolvedLogPath = show.eventLog?.active_path ?? clearedBinding.eventLogPath;
+  if (resolvedSessionId !== clearedBinding.acpxSessionId || resolvedLogPath !== clearedBinding.eventLogPath) {
+    finalBinding = writeBindingAtomic({
+      ...clearedBinding,
+      acpxSessionId: resolvedSessionId,
+      eventLogPath: resolvedLogPath
+    });
+  }
+  return {
+    ok: true,
+    state: "completed",
+    requestId: params.requestId,
+    stopReason: params.turnResult.stopReason ?? "end_turn",
+    reply,
+    ...emptyReply ? { emptyReply: true } : {},
+    ...params.supersededRequestId ? { supersededRequestId: params.supersededRequestId } : {},
+    binding: finalBinding
+  };
+}
+function handleNonAliveStatus(params) {
+  const recheck = scanJournalFull(params.eventLogPath, params.requestId);
+  if (recheck.turnResult) {
+    return resolveTerminalTurn({
+      cwd: params.cwd,
+      agent: params.agent,
+      sessionKey: params.sessionKey,
+      requestId: params.requestId,
+      turnResult: recheck.turnResult,
+      turnStartedIds: recheck.turnStartedIds,
+      binding: params.binding,
+      supersededRequestId: params.supersededRequestId
+    });
+  }
+  const cleared = writeBindingAtomic({
+    ...params.binding,
+    pendingRequestId: null
+  });
+  return {
+    ok: true,
+    state: "dead",
+    requestId: params.requestId,
+    error: `acpx session is not alive (status="${params.status.status}"${params.status.summary ? `: ${params.status.summary}` : ""}).`,
+    status: params.status,
+    ...params.supersededRequestId ? { supersededRequestId: params.supersededRequestId } : {},
+    binding: cleared
+  };
+}
+async function cmdContext(flags) {
+  const cwd = resolve2(requireStringFlag(flags, "cwd"));
+  const sessionKey = validateSessionKey(requireStringFlag(flags, "key"));
+  const issueId = optionalStringFlag(flags, "issue");
+  const binding = readBinding(sessionKey);
+  const { multica, issue } = inspectMulticaContext(cwd, issueId);
+  printJson({
+    ok: true,
+    sessionKey,
+    cwd,
+    binding,
+    attachmentsDir: getAttachmentsDir(sessionKey),
+    multica,
+    ...issue ? { issue } : {}
+  });
+}
+async function cmdSend(flags) {
+  const cwd = resolve2(requireStringFlag(flags, "cwd"));
+  const agent = requireStringFlag(flags, "agent");
+  const sessionKey = validateSessionKey(requireStringFlag(flags, "key"));
+  const rawFile = requireStringFlag(flags, "file");
+  const waitSec = optionalNumberFlag(flags, "wait", DEFAULT_WAIT_SECONDS, 0);
+  const intervalMs = optionalNumberFlag(flags, "interval-ms", DEFAULT_INTERVAL_MS, 50);
+  const absPromptFile = resolve2(rawFile);
+  if (!existsSync5(absPromptFile)) {
+    throw new Error(`Prompt file not found: ${absPromptFile}`);
+  }
+  const existing = readBinding(sessionKey);
+  if (existing) {
+    assertBindingLock(existing, { agent, cwd });
+  }
+  const ensured = ensureAcpxSession(cwd, agent, sessionKey);
+  let eventLogPath = existing && existing.acpxRecordId === ensured.acpxRecordId ? existing.eventLogPath : null;
+  let acpxSessionId = ensured.acpxSessionId ?? existing?.acpxSessionId ?? null;
+  if (!eventLogPath) {
+    try {
+      const shown = showAcpxSession(cwd, agent, sessionKey);
+      eventLogPath = shown.eventLog?.active_path ?? defaultEventLogPath(ensured.acpxRecordId);
+      acpxSessionId = shown.acpSessionId ?? shown.acpxSessionId ?? acpxSessionId;
+    } catch {
+      eventLogPath = defaultEventLogPath(ensured.acpxRecordId);
+    }
+  }
+  const supersededRequestId = existing?.pendingRequestId ?? null;
+  const cursor = createJournalCursor(eventLogPath);
+  const queued = queueAcpxPrompt(cwd, agent, sessionKey, absPromptFile);
+  const effectiveRecordId = queued.acpxRecordId || ensured.acpxRecordId;
+  if (effectiveRecordId !== ensured.acpxRecordId) {
+    eventLogPath = defaultEventLogPath(effectiveRecordId);
+  }
+  const binding = writeBindingAtomic({
+    schemaVersion: 1,
+    sessionKey,
+    agent,
+    cwd,
+    acpxRecordId: effectiveRecordId,
+    acpxSessionId,
+    eventLogPath,
+    pendingRequestId: queued.requestId,
+    wakeupId: existing?.wakeupId ?? null,
+    updatedAt: (/* @__PURE__ */ new Date()).toISOString()
+  });
+  const startedAt = Date.now();
+  const deadline = startedAt + waitSec * 1e3;
+  let lastStatusAt = startedAt;
+  let lastStatus = null;
+  while (true) {
+    const scan = scanJournalIncremental(eventLogPath, queued.requestId, cursor);
+    if (scan.turnResult) {
+      const payload = await resolveTerminalTurn({
+        cwd,
+        agent,
+        sessionKey,
+        requestId: queued.requestId,
+        turnResult: scan.turnResult,
+        turnStartedIds: scan.turnStartedIds,
+        binding,
+        supersededRequestId
+      });
+      printJson(payload);
+      return;
+    }
+    const now = Date.now();
+    if (now >= deadline) break;
+    if (now - lastStatusAt >= STATUS_CHECK_EVERY_MS) {
+      lastStatus = getAcpxStatus(cwd, agent, sessionKey);
+      lastStatusAt = now;
+      if (lastStatus.status !== "alive") {
+        const payload = await handleNonAliveStatus({
+          eventLogPath,
+          requestId: queued.requestId,
+          status: lastStatus,
+          binding,
+          cwd,
+          agent,
+          sessionKey,
+          supersededRequestId
+        });
+        printJson(payload);
+        return;
+      }
+    }
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) break;
+    await sleepMs(Math.min(intervalMs, remaining));
+  }
+  const finalScan = scanJournalIncremental(eventLogPath, queued.requestId, cursor);
+  if (finalScan.turnResult) {
+    const payload = await resolveTerminalTurn({
+      cwd,
+      agent,
+      sessionKey,
+      requestId: queued.requestId,
+      turnResult: finalScan.turnResult,
+      turnStartedIds: finalScan.turnStartedIds,
+      binding,
+      supersededRequestId
+    });
+    printJson(payload);
+    return;
+  }
+  const status = getAcpxStatus(cwd, agent, sessionKey);
+  if (status.status !== "alive") {
+    const payload = await handleNonAliveStatus({
+      eventLogPath,
+      requestId: queued.requestId,
+      status,
+      binding,
+      cwd,
+      agent,
+      sessionKey,
+      supersededRequestId
+    });
+    printJson(payload);
+    return;
+  }
+  printJson({
+    ok: true,
+    state: "running",
+    requestId: queued.requestId,
+    elapsedMs: Date.now() - startedAt,
+    status,
+    ...supersededRequestId ? { supersededRequestId } : {},
+    binding
+  });
+}
+async function cmdPoll(flags) {
+  const cwd = resolve2(requireStringFlag(flags, "cwd"));
+  const sessionKey = validateSessionKey(requireStringFlag(flags, "key"));
+  const agentFlag = optionalStringFlag(flags, "agent");
+  const binding = readBinding(sessionKey);
+  if (!binding) {
+    throw new Error(`No binding found for session "${sessionKey}".`);
+  }
+  assertBindingLock(binding, { agent: agentFlag, cwd });
+  if (!binding.pendingRequestId) {
+    printJson({ ok: true, state: "idle", binding });
+    return;
+  }
+  let eventLogPath = binding.eventLogPath;
+  if (!eventLogPath && binding.acpxRecordId) {
+    eventLogPath = defaultEventLogPath(binding.acpxRecordId);
+  }
+  if (!eventLogPath) {
+    const shown = showAcpxSession(cwd, binding.agent, sessionKey);
+    eventLogPath = shown.eventLog?.active_path ?? defaultEventLogPath(shown.acpxRecordId);
+  }
+  const scan = scanJournalFull(eventLogPath, binding.pendingRequestId);
+  if (scan.turnResult) {
+    const payload = await resolveTerminalTurn({
+      cwd,
+      agent: binding.agent,
+      sessionKey,
+      requestId: binding.pendingRequestId,
+      turnResult: scan.turnResult,
+      turnStartedIds: scan.turnStartedIds,
+      binding
+    });
+    printJson(payload);
+    return;
+  }
+  const status = getAcpxStatus(cwd, binding.agent, sessionKey);
+  if (status.status !== "alive") {
+    const payload = await handleNonAliveStatus({
+      eventLogPath,
+      requestId: binding.pendingRequestId,
+      status,
+      binding,
+      cwd,
+      agent: binding.agent,
+      sessionKey
+    });
+    printJson(payload);
+    return;
+  }
+  printJson({
+    ok: true,
+    state: "running",
+    requestId: binding.pendingRequestId,
+    status,
+    binding
+  });
+}
+async function cmdSetWakeup(flags) {
+  const sessionKey = validateSessionKey(requireStringFlag(flags, "key"));
+  const clear = flags.clear === true;
+  const wakeupId = optionalStringFlag(flags, "wakeup-id");
+  if (clear && wakeupId || !clear && !wakeupId) {
+    throw new Error("Specify exactly one of --wakeup-id <id> or --clear.");
+  }
+  const existing = readBinding(sessionKey);
+  if (!existing) {
+    throw new Error(`No binding found for session "${sessionKey}".`);
+  }
+  const updated = writeBindingAtomic({
+    ...existing,
+    wakeupId: clear ? null : wakeupId
+  });
+  printJson({ ok: true, binding: updated });
+}
+async function cmdLinkTrail(flags) {
+  const cwd = resolve2(requireStringFlag(flags, "cwd"));
+  const issueId = requireStringFlag(flags, "issue");
+  const trailRef = requireStringFlag(flags, "trail");
+  const res = linkTrailToConversationIssue({ cwd, issueId, trailRef });
+  printJson(res);
+  if (res.ok === false) process.exit(1);
+}
+async function main() {
+  const argv = process.argv.slice(2);
+  if (argv.length === 0 || argv[0] === "--help" || argv[0] === "-h" || argv[0] === "help") {
+    printHelp();
+    return;
+  }
+  const { command, flags } = parseCliArgs(argv);
+  if (flags.help === true) {
+    printHelp();
+    return;
+  }
+  switch (command) {
+    case "context":
+      await cmdContext(flags);
+      break;
+    case "send":
+      await cmdSend(flags);
+      break;
+    case "poll":
+      await cmdPoll(flags);
+      break;
+    case "set-wakeup":
+      await cmdSetWakeup(flags);
+      break;
+    case "link-trail":
+      await cmdLinkTrail(flags);
+      break;
+    default:
+      throw new Error(`Unknown command "${command}". Run with --help for usage.`);
+  }
+}
+main().catch((err) => {
+  printJson({ ok: false, error: err instanceof Error ? err.message : String(err) });
+  process.exit(1);
+});

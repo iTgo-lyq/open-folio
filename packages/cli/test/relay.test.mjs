@@ -1,0 +1,765 @@
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
+import { afterEach, describe, it } from "node:test";
+import { fileURLToPath } from "node:url";
+
+const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
+const RELAY_BIN = join(REPO_ROOT, ".agents/skills/spec-trail/scripts/relay.mjs");
+const CLI_BIN = join(REPO_ROOT, ".agents/skills/spec-trail/cli.mjs");
+
+const tempDirs = [];
+
+function makeTempDir(prefix) {
+  const dir = mkdtempSync(join(tmpdir(), prefix));
+  tempDirs.push(dir);
+  return dir;
+}
+
+afterEach(() => {
+  while (tempDirs.length > 0) {
+    const dir = tempDirs.pop();
+    try {
+      rmSync(dir, { recursive: true, force: true });
+    } catch {
+      // ignore cleanup failures
+    }
+  }
+});
+
+function writeExecutable(filePath, content) {
+  writeFileSync(filePath, content, { encoding: "utf8", mode: 0o755 });
+  chmodSync(filePath, 0o755);
+}
+
+/**
+ * Create system-level fake `acpx` and `multica` binaries placed first on PATH.
+ * All state lives in JSON files inside `fakeStateDir` so business code has zero mock hooks.
+ */
+function createFakeEnv() {
+  const root = makeTempDir("spectrail-relay-test-");
+  const homeDir = join(root, "home");
+  const binDir = join(root, "bin");
+  const stateDir = join(root, "state");
+  const repoDir = join(root, "repo");
+  const relayCwd = join(root, "relay-workdir");
+  mkdirSync(homeDir, { recursive: true });
+  mkdirSync(binDir, { recursive: true });
+  mkdirSync(stateDir, { recursive: true });
+  mkdirSync(join(repoDir, ".spectrail/docs"), { recursive: true });
+  mkdirSync(relayCwd, { recursive: true });
+
+  const fakeAcpxScript = `#!/usr/bin/env node
+import { existsSync, mkdirSync, readFileSync, appendFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+
+const stateDir = process.env.FAKE_STATE_DIR;
+const homeDir = process.env.HOME;
+const args = process.argv.slice(2);
+
+function readJson(p, fallback) {
+  return existsSync(p) ? JSON.parse(readFileSync(p, "utf8")) : fallback;
+}
+function writeJson(p, data) {
+  writeFileSync(p, JSON.stringify(data, null, 2));
+}
+
+// Parse global flags before agent name
+let cwd = process.cwd();
+let i = 0;
+while (i < args.length && args[i].startsWith("--")) {
+  const flag = args[i];
+  if (flag === "--cwd") { cwd = args[i + 1]; i += 2; continue; }
+  if (flag === "--format" || flag === "--ttl") { i += 2; continue; }
+  if (flag === "--approve-all") { i += 1; continue; }
+  i += 1;
+}
+const agent = args[i++];
+const rest = args.slice(i);
+
+const dbPath = join(stateDir, "acpx-db.json");
+const db = readJson(dbPath, { sessions: {}, calls: [] });
+const cfg = readJson(join(stateDir, "acpx-config.json"), {});
+db.calls.push({ agent, cwd, rest });
+
+function sessionKeyOf(name) {
+  return agent + "::" + cwd + "::" + name;
+}
+
+if (rest[0] === "sessions" && rest[1] === "ensure") {
+  const nameIdx = rest.indexOf("--name");
+  const name = rest[nameIdx + 1];
+  const sk = sessionKeyOf(name);
+  if (!db.sessions[sk]) {
+    const recordId = "rec-" + Object.keys(db.sessions).length + "-" + name.replace(/[^a-zA-Z0-9_-]/g, "_");
+    const sessDir = join(homeDir, ".acpx", "sessions");
+    mkdirSync(sessDir, { recursive: true });
+    const logPath = join(sessDir, recordId + ".stream.ndjson");
+    writeFileSync(logPath, "");
+    db.sessions[sk] = {
+      acpxRecordId: recordId,
+      acpSessionId: "acp-" + recordId,
+      name,
+      agent,
+      cwd,
+      eventLog: { active_path: logPath, segment_count: 5 },
+      messages: [],
+      turnCount: 0,
+    };
+  }
+  writeJson(dbPath, db);
+  const s = db.sessions[sk];
+  console.log(JSON.stringify({
+    acpxRecordId: s.acpxRecordId,
+    acpxSessionId: s.acpSessionId,
+    name: s.name,
+  }));
+  process.exit(0);
+}
+
+if (rest[0] === "sessions" && rest[1] === "show") {
+  const name = rest[2];
+  const s = db.sessions[sessionKeyOf(name)];
+  if (!s) {
+    console.error("session not found");
+    process.exit(1);
+  }
+  writeJson(dbPath, db);
+  console.log(JSON.stringify({
+    acpxRecordId: s.acpxRecordId,
+    acpSessionId: s.acpSessionId,
+    eventLog: s.eventLog,
+    messages: s.messages,
+  }));
+  process.exit(0);
+}
+
+if (rest[0] === "status") {
+  const sIdx = rest.indexOf("-s");
+  const name = rest[sIdx + 1];
+  const s = db.sessions[sessionKeyOf(name)];
+  writeJson(dbPath, db);
+  const statusVal = (cfg.statusBySession && cfg.statusBySession[name]) || cfg.defaultStatus || "alive";
+  console.log(JSON.stringify({
+    action: "status_snapshot",
+    status: statusVal,
+    summary: "fake status " + statusVal,
+    acpxRecordId: s ? s.acpxRecordId : null,
+    acpxSessionId: s ? s.acpSessionId : null,
+    pid: statusVal === "alive" ? 12345 : null,
+  }));
+  process.exit(0);
+}
+
+// prompt --no-wait -f <file>
+if (rest.includes("--no-wait")) {
+  const sIdx = rest.indexOf("-s");
+  const name = rest[sIdx + 1];
+  const fIdx = rest.indexOf("-f");
+  const filePath = rest[fIdx + 1];
+  // Mimic real acpx: relative paths are resolved against --cwd (business repo)!
+  const resolvedPromptPath = filePath.startsWith("/") ? filePath : join(cwd, filePath);
+  if (!existsSync(resolvedPromptPath)) {
+    console.error("Prompt file not found: " + resolvedPromptPath);
+    process.exit(1);
+  }
+  const promptText = readFileSync(resolvedPromptPath, "utf8").trim();
+  const s = db.sessions[sessionKeyOf(name)];
+  s.turnCount += 1;
+  const reqId = "req-" + s.turnCount + "-" + name;
+
+  const mode = (cfg.turnModes && cfg.turnModes[name]) || cfg.defaultTurnMode || "complete";
+  const logPath = s.eventLog.active_path;
+
+  appendFileSync(logPath, JSON.stringify({ schema: "acpx.session.journal.v1", type: "turn_started", request_id: reqId }) + "\\n");
+
+  if (mode === "complete") {
+    s.messages.push({ User: { id: reqId, content: [{ Text: promptText }] } });
+    s.messages.push({
+      Agent: {
+        content: [
+          { ToolUse: { id: "tool-1", name: "read_file" } },
+          { Thinking: { text: "Internal secret reasoning that must never leak" } },
+          { Text: "[" + agent + " turn " + s.turnCount + "] " + promptText },
+        ],
+      },
+    });
+    appendFileSync(logPath, JSON.stringify({
+      schema: "acpx.session.journal.v1",
+      type: "turn_result",
+      request_id: reqId,
+      result: { status: "completed", stopReason: "end_turn" },
+    }) + "\\n");
+  } else if (mode === "steer") {
+    s.messages.push({ User: { id: reqId, content: [{ Text: promptText }] } });
+    s.messages.push({
+      Agent: {
+        content: [
+          { Thinking: { text: "Before steer thought" } },
+          { Text: "Part 1 before steer" },
+        ],
+      },
+    });
+    s.messages.push({ User: { id: "steer-msg-1", content: [{ Text: "steer adjust" }] } });
+    s.messages.push({
+      Agent: {
+        content: [
+          { Thinking: { text: "After steer thought" } },
+          { Text: "Part 2 after steer" },
+        ],
+      },
+    });
+    appendFileSync(logPath, JSON.stringify({
+      schema: "acpx.session.journal.v1",
+      type: "turn_result",
+      request_id: reqId,
+      result: { status: "completed", stopReason: "end_turn" },
+    }) + "\\n");
+  } else if (mode === "mid-tool-running") {
+    // Emit partial Text + ToolUse into messages WITHOUT writing turn_result yet!
+    s.messages.push({ User: { id: reqId, content: [{ Text: promptText }] } });
+    s.messages.push({
+      Agent: {
+        content: [
+          { Thinking: { text: "Working on tool" } },
+          { Text: "Partial interim message" },
+          { ToolUse: { id: "tool-slow", name: "run_command" } },
+        ],
+      },
+    });
+  } else if (mode === "rotated") {
+    s.messages.push({ User: { id: reqId, content: [{ Text: promptText }] } });
+    s.messages.push({
+      Agent: {
+        content: [{ Text: "Recovered from rotated segment" }],
+      },
+    });
+    const rotated = logPath.replace(/\\.stream\\.ndjson$/, ".stream.1.ndjson");
+    writeFileSync(rotated, JSON.stringify({
+      schema: "acpx.session.journal.v1",
+      type: "turn_result",
+      request_id: reqId,
+      result: { status: "completed", stopReason: "end_turn" },
+    }) + "\\n");
+    writeFileSync(logPath, "");
+  } else if (mode === "failed") {
+    appendFileSync(logPath, JSON.stringify({
+      schema: "acpx.session.journal.v1",
+      type: "turn_result",
+      request_id: reqId,
+      result: { status: "failed", error: { message: "provider timeout" } },
+    }) + "\\n");
+  } else if (mode === "cancelled") {
+    appendFileSync(logPath, JSON.stringify({
+      schema: "acpx.session.journal.v1",
+      type: "turn_result",
+      request_id: reqId,
+      result: { status: "cancelled", stopReason: "cancelled" },
+    }) + "\\n");
+  } else if (mode === "running") {
+    // Only turn_started written; still running.
+  }
+
+  writeJson(dbPath, db);
+  console.log(JSON.stringify({
+    action: "prompt_queued",
+    acpxRecordId: s.acpxRecordId,
+    requestId: reqId,
+  }));
+  process.exit(0);
+}
+
+console.error("Unhandled fake acpx args: " + JSON.stringify(args));
+process.exit(1);
+`;
+
+  const fakeMulticaScript = `#!/usr/bin/env node
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+
+const stateDir = process.env.FAKE_STATE_DIR;
+const args = process.argv.slice(2);
+const dbPath = join(stateDir, "multica-db.json");
+const db = existsSync(dbPath) ? JSON.parse(readFileSync(dbPath, "utf8")) : { issues: {}, calls: [] };
+
+let serverUrl = null;
+let workspaceId = null;
+let profile = null;
+let i = 0;
+while (i < args.length && args[i].startsWith("--")) {
+  if (args[i] === "--server-url") { serverUrl = args[i + 1]; i += 2; continue; }
+  if (args[i] === "--workspace-id") { workspaceId = args[i + 1]; i += 2; continue; }
+  if (args[i] === "--profile") { profile = args[i + 1]; i += 2; continue; }
+  i += 1;
+}
+const rest = args.slice(i);
+db.calls.push({ serverUrl, workspaceId, profile, rest });
+
+function findIssue(key) {
+  return Object.values(db.issues).find((it) => it.id === key || it.identifier === key);
+}
+
+if (rest[0] === "issue" && rest[1] === "get") {
+  const key = rest[2];
+  const resolveProps = rest.includes("--resolve-properties");
+  const issue = findIssue(key);
+  writeFileSync(dbPath, JSON.stringify(db, null, 2));
+  if (!issue || (workspaceId && issue.workspace_id !== workspaceId)) {
+    console.error("issue not found");
+    process.exit(5);
+  }
+  const out = {
+    ...issue,
+    properties: resolveProps ? (issue.resolved_properties || []) : (issue.raw_properties || {}),
+  };
+  console.log(JSON.stringify(out));
+  process.exit(0);
+}
+
+if (rest[0] === "issue" && rest[1] === "update") {
+  const key = rest[2];
+  const issue = findIssue(key);
+  if (!issue) {
+    console.error("issue not found");
+    process.exit(5);
+  }
+  const descIdx = rest.indexOf("--description-file");
+  const baseIdx = rest.indexOf("--description-base-revision");
+  if (!rest.includes("--no-start")) {
+    console.error("missing --no-start");
+    process.exit(1);
+  }
+  if (db.failUpdateConflict) {
+    writeFileSync(dbPath, JSON.stringify(db, null, 2));
+    console.error("conflict: description_revision mismatch");
+    process.exit(1);
+  }
+  if (baseIdx !== -1 && Number(rest[baseIdx + 1]) !== issue.description_revision) {
+    writeFileSync(dbPath, JSON.stringify(db, null, 2));
+    console.error("conflict: stale base revision");
+    process.exit(1);
+  }
+  const newDesc = readFileSync(rest[descIdx + 1], "utf8");
+  issue.description = newDesc;
+  issue.description_revision = (issue.description_revision || 0) + 1;
+  writeFileSync(dbPath, JSON.stringify(db, null, 2));
+  console.log(JSON.stringify(issue));
+  process.exit(0);
+}
+
+console.error("Unhandled fake multica args: " + JSON.stringify(args));
+process.exit(1);
+`;
+
+  writeExecutable(join(binDir, "acpx"), fakeAcpxScript);
+  writeExecutable(join(binDir, "multica"), fakeMulticaScript);
+
+  const env = {
+    ...process.env,
+    HOME: homeDir,
+    PATH: `${binDir}:${process.env.PATH ?? ""}`,
+    FAKE_STATE_DIR: stateDir,
+  };
+
+  function runRelay(relayArgs, options = {}) {
+    try {
+      const stdout = execFileSync(process.execPath, [RELAY_BIN, ...relayArgs], {
+        cwd: options.cwd ?? relayCwd,
+        env,
+        encoding: "utf8",
+        stdio: ["ignore", "pipe", "pipe"],
+      });
+      return { exitCode: 0, json: JSON.parse(stdout), raw: stdout };
+    } catch (err) {
+      const stdout = err.stdout ? String(err.stdout) : "";
+      let parsed = null;
+      try {
+        parsed = JSON.parse(stdout);
+      } catch {
+        // ignore
+      }
+      return { exitCode: err.status ?? 1, json: parsed, raw: stdout, stderr: String(err.stderr ?? "") };
+    }
+  }
+
+  return { root, homeDir, binDir, stateDir, repoDir, relayCwd, env, runRelay };
+}
+
+describe("SpecTrail Multica relay.mjs", () => {
+  it("handles >= 5 turns, strips Thinking/ToolUse, resolves relative --file against relay CWD, and locks engine/cwd", () => {
+    const fx = createFakeEnv();
+
+    for (let turn = 1; turn <= 5; turn++) {
+      // Relative ./prompt.md lives in relayCwd, NOT repoDir!
+      writeFileSync(join(fx.relayCwd, "prompt.md"), `Message ${turn}`);
+      const res = fx.runRelay([
+        "send",
+        "--cwd",
+        fx.repoDir,
+        "--agent",
+        "antigravity",
+        "--key",
+        "issue-100-neon",
+        "--file",
+        "./prompt.md",
+        "--wait",
+        "5",
+        "--interval-ms",
+        "50",
+      ]);
+      assert.equal(res.exitCode, 0);
+      assert.equal(res.json.ok, true);
+      assert.equal(res.json.state, "completed");
+      assert.equal(res.json.reply, `[antigravity turn ${turn}] Message ${turn}`);
+      assert.ok(!res.json.reply.includes("Internal secret reasoning"));
+      assert.ok(!res.json.reply.includes("ToolUse"));
+      assert.equal(res.json.binding.pendingRequestId, null);
+    }
+
+    // Attempting to switch engine on the same session key must fail explicitly.
+    writeFileSync(join(fx.relayCwd, "prompt.md"), "try switch");
+    const switchRes = fx.runRelay([
+      "send",
+      "--cwd",
+      fx.repoDir,
+      "--agent",
+      "codex",
+      "--key",
+      "issue-100-neon",
+      "--file",
+      "./prompt.md",
+      "--wait",
+      "1",
+    ]);
+    assert.notEqual(switchRes.exitCode, 0);
+    assert.equal(switchRes.json.ok, false);
+    assert.match(switchRes.json.error, /locked to agent "antigravity"/);
+
+    // Path traversal key must be rejected.
+    const badKeyRes = fx.runRelay(["context", "--cwd", fx.repoDir, "--key", "../escape"]);
+    assert.notEqual(badKeyRes.exitCode, 0);
+    assert.equal(badKeyRes.json.ok, false);
+  });
+
+  it("isolates multiple relays on the same Issue via 2D session keys and supports set-wakeup", () => {
+    const fx = createFakeEnv();
+    writeFileSync(join(fx.relayCwd, "prompt-a.md"), "Hello Neon");
+    writeFileSync(join(fx.relayCwd, "prompt-b.md"), "Hello Codex");
+
+    const r1 = fx.runRelay([
+      "send", "--cwd", fx.repoDir, "--agent", "antigravity", "--key", "issue-abc-neon",
+      "--file", "./prompt-a.md", "--wait", "5", "--interval-ms", "50",
+    ]);
+    const r2 = fx.runRelay([
+      "send", "--cwd", fx.repoDir, "--agent", "codex", "--key", "issue-abc-codex",
+      "--file", "./prompt-b.md", "--wait", "5", "--interval-ms", "50",
+    ]);
+    assert.equal(r1.json.reply, "[antigravity turn 1] Hello Neon");
+    assert.equal(r2.json.reply, "[codex turn 1] Hello Codex");
+    assert.notEqual(r1.json.binding.acpxRecordId, r2.json.binding.acpxRecordId);
+
+    // Independent wakeupId updates.
+    const w1 = fx.runRelay(["set-wakeup", "--key", "issue-abc-neon", "--wakeup-id", "wk-neon-1"]);
+    assert.equal(w1.exitCode, 0);
+    assert.equal(w1.json.binding.wakeupId, "wk-neon-1");
+
+    const ctxCodex = fx.runRelay(["context", "--cwd", fx.repoDir, "--key", "issue-abc-codex"]);
+    assert.equal(ctxCodex.json.binding.wakeupId, null);
+    assert.ok(ctxCodex.json.attachmentsDir.includes("multica-attachments"));
+    assert.ok(!ctxCodex.json.attachmentsDir.startsWith(fx.repoDir));
+
+    const wClear = fx.runRelay(["set-wakeup", "--key", "issue-abc-neon", "--clear"]);
+    assert.equal(wClear.exitCode, 0);
+    assert.equal(wClear.json.binding.wakeupId, null);
+  });
+
+  it("does not report completion mid-tool before turn_result; supports poll, rotated journal, and steer extraction", () => {
+    const fx = createFakeEnv();
+    writeFileSync(join(fx.stateDir, "acpx-config.json"), JSON.stringify({
+      defaultTurnMode: "mid-tool-running",
+      defaultStatus: "alive",
+    }));
+    writeFileSync(join(fx.relayCwd, "prompt.md"), "Long tool task");
+
+    const sendRes = fx.runRelay([
+      "send", "--cwd", fx.repoDir, "--agent", "antigravity", "--key", "issue-200-neon",
+      "--file", "./prompt.md", "--wait", "0.2", "--interval-ms", "50",
+    ]);
+    assert.equal(sendRes.exitCode, 0);
+    assert.equal(sendRes.json.state, "running");
+    assert.ok(sendRes.json.requestId);
+
+    // Poll while still running -> running
+    const poll1 = fx.runRelay(["poll", "--cwd", fx.repoDir, "--key", "issue-200-neon"]);
+    assert.equal(poll1.json.state, "running");
+
+    // Now finish turn_result and final Agent Text in fake state
+    const dbPath = join(fx.stateDir, "acpx-db.json");
+    const db = JSON.parse(readFileSync(dbPath, "utf8"));
+    const sess = Object.values(db.sessions)[0];
+    sess.messages[sess.messages.length - 1].Agent.content.push({ Text: "Final answer after tool" });
+    writeFileSync(dbPath, JSON.stringify(db, null, 2));
+    writeFileSync(
+      sess.eventLog.active_path,
+      readFileSync(sess.eventLog.active_path, "utf8") +
+        JSON.stringify({
+          schema: "acpx.session.journal.v1",
+          type: "turn_result",
+          request_id: sendRes.json.requestId,
+          result: { status: "completed", stopReason: "end_turn" },
+        }) + "\n",
+    );
+
+    const poll2 = fx.runRelay(["poll", "--cwd", fx.repoDir, "--key", "issue-200-neon"]);
+    assert.equal(poll2.exitCode, 0);
+    assert.equal(poll2.json.state, "completed");
+    assert.equal(poll2.json.reply, "Partial interim message\n\nFinal answer after tool");
+    assert.equal(poll2.json.binding.pendingRequestId, null);
+
+    // Poll when idle -> idle
+    const pollIdle = fx.runRelay(["poll", "--cwd", fx.repoDir, "--key", "issue-200-neon"]);
+    assert.equal(pollIdle.json.state, "idle");
+
+    // Rotated segment (.stream.1.ndjson) + steer multi-Agent extraction
+    writeFileSync(join(fx.stateDir, "acpx-config.json"), JSON.stringify({ defaultTurnMode: "rotated" }));
+    const rotRes = fx.runRelay([
+      "send", "--cwd", fx.repoDir, "--agent", "antigravity", "--key", "issue-200-neon",
+      "--file", "./prompt.md", "--wait", "2", "--interval-ms", "50",
+    ]);
+    assert.equal(rotRes.json.state, "completed");
+    assert.equal(rotRes.json.reply, "Recovered from rotated segment");
+
+    writeFileSync(join(fx.stateDir, "acpx-config.json"), JSON.stringify({ defaultTurnMode: "steer" }));
+    const steerRes = fx.runRelay([
+      "send", "--cwd", fx.repoDir, "--agent", "antigravity", "--key", "issue-200-neon",
+      "--file", "./prompt.md", "--wait", "2", "--interval-ms", "50",
+    ]);
+    assert.equal(steerRes.json.state, "completed");
+    assert.equal(steerRes.json.reply, "Part 1 before steer\n\nPart 2 after steer");
+  });
+
+  it("handles failed, cancelled, and non-alive status (dead / idle / no-session) without infinite wakeup loops", () => {
+    const fx = createFakeEnv();
+    writeFileSync(join(fx.relayCwd, "prompt.md"), "Task");
+
+    // Failed turn_result
+    writeFileSync(join(fx.stateDir, "acpx-config.json"), JSON.stringify({ defaultTurnMode: "failed" }));
+    const failRes = fx.runRelay([
+      "send", "--cwd", fx.repoDir, "--agent", "codex", "--key", "issue-err-codex",
+      "--file", "./prompt.md", "--wait", "2", "--interval-ms", "50",
+    ]);
+    assert.equal(failRes.json.state, "failed");
+    assert.match(failRes.json.error, /provider timeout/);
+    assert.equal(failRes.json.binding.pendingRequestId, null);
+
+    // Cancelled turn_result
+    writeFileSync(join(fx.stateDir, "acpx-config.json"), JSON.stringify({ defaultTurnMode: "cancelled" }));
+    const cancelRes = fx.runRelay([
+      "send", "--cwd", fx.repoDir, "--agent", "codex", "--key", "issue-err-codex",
+      "--file", "./prompt.md", "--wait", "2", "--interval-ms", "50",
+    ]);
+    assert.equal(cancelRes.json.state, "cancelled");
+    assert.equal(cancelRes.json.binding.pendingRequestId, null);
+
+    // Non-alive statuses: dead, idle, no-session all resolve to terminal dead and clear pendingRequestId
+    for (const statusVal of ["dead", "idle", "no-session"]) {
+      writeFileSync(join(fx.stateDir, "acpx-config.json"), JSON.stringify({
+        defaultTurnMode: "running",
+        defaultStatus: statusVal,
+      }));
+      const res = fx.runRelay([
+        "send", "--cwd", fx.repoDir, "--agent", "codex", "--key", "issue-err-codex",
+        "--file", "./prompt.md", "--wait", "0",
+      ]);
+      assert.equal(res.json.state, "dead");
+      assert.match(res.json.error, new RegExp(statusVal));
+      assert.equal(res.json.binding.pendingRequestId, null);
+    }
+  });
+
+  it("inspects multica.json via --resolve-properties and idempotently weak-links Trails as native mention://issue cards", () => {
+    const fx = createFakeEnv();
+
+    // Without multica.json -> graceful skip
+    const noCfgCtx = fx.runRelay(["context", "--cwd", fx.repoDir, "--key", "issue-c1-neon", "--issue", "CONV-1"]);
+    assert.equal(noCfgCtx.json.multica.configured, false);
+    const noCfgLink = fx.runRelay(["link-trail", "--cwd", fx.repoDir, "--issue", "CONV-1", "--trail", "change/feat-a"]);
+    assert.equal(noCfgLink.json.action, "skipped");
+    assert.equal(noCfgLink.json.reason, "multica_not_configured");
+
+    // Configure multica.json + active & archived trails
+    const wsId = "ws-uuid-1";
+    writeFileSync(join(fx.repoDir, ".spectrail/docs/multica.json"), JSON.stringify({
+      schemaVersion: 2,
+      serverUrl: "https://multica.example.com",
+      workspaceId: wsId,
+      workspaceSlug: "demo",
+      bindingProperty: "SpecTrail",
+      projects: {
+        change: { projectId: "proj-change" },
+        spike: { projectId: "proj-spike" },
+      },
+    }));
+
+    // Active change with multica ref
+    mkdirSync(join(fx.repoDir, ".spectrail/docs/changes/feat-a"), { recursive: true });
+    writeFileSync(join(fx.repoDir, ".spectrail/docs/changes/feat-a/change.json"), JSON.stringify({
+      schemaVersion: 2,
+      id: "feat-a",
+      title: "Feature A",
+      branch: "change/feat-a",
+      stage: "discuss",
+      status: "active",
+      multica: { id: "uuid-trail-a", identifier: "DEMO-101", url: "https://multica.example.com/demo/issues/uuid-trail-a" },
+    }));
+
+    // Unpublished change (no multica ref yet)
+    mkdirSync(join(fx.repoDir, ".spectrail/docs/changes/draft-only"), { recursive: true });
+    writeFileSync(join(fx.repoDir, ".spectrail/docs/changes/draft-only/change.json"), JSON.stringify({
+      schemaVersion: 2,
+      id: "draft-only",
+      title: "Draft",
+      branch: "change/draft-only",
+      stage: "discuss",
+      status: "active",
+    }));
+
+    // Archived changes: test strict date-prefix regex (sync must NOT match 2026-12-18-multica-issue-sync!)
+    mkdirSync(join(fx.repoDir, ".spectrail/docs/archive/changes/2026-12-18-multica-issue-sync"), { recursive: true });
+    writeFileSync(join(fx.repoDir, ".spectrail/docs/archive/changes/2026-12-18-multica-issue-sync/change.json"), JSON.stringify({
+      schemaVersion: 2,
+      id: "multica-issue-sync",
+      title: "Wrong suffix match",
+      branch: "change/multica-issue-sync",
+      stage: "archive",
+      status: "merged",
+      multica: { id: "uuid-wrong", identifier: "DEMO-999", url: "https://multica.example.com/demo/issues/uuid-wrong" },
+    }));
+    mkdirSync(join(fx.repoDir, ".spectrail/docs/archive/changes/2026-12-10-sync"), { recursive: true });
+    writeFileSync(join(fx.repoDir, ".spectrail/docs/archive/changes/2026-12-10-sync/change.json"), JSON.stringify({
+      schemaVersion: 2,
+      id: "sync",
+      title: "Older sync",
+      branch: "change/sync",
+      stage: "archive",
+      status: "merged",
+      multica: { id: "uuid-sync-old", identifier: "DEMO-200", url: "https://multica.example.com/demo/issues/uuid-sync-old" },
+    }));
+    mkdirSync(join(fx.repoDir, ".spectrail/docs/archive/changes/2026-12-19-sync"), { recursive: true });
+    writeFileSync(join(fx.repoDir, ".spectrail/docs/archive/changes/2026-12-19-sync/change.json"), JSON.stringify({
+      schemaVersion: 2,
+      id: "sync",
+      title: "Newest sync",
+      branch: "change/sync",
+      stage: "archive",
+      status: "merged",
+      multica: { id: "uuid-sync-new", identifier: "DEMO-201", url: "https://multica.example.com/demo/issues/uuid-sync-new" },
+    }));
+
+    // Seed fake Multica DB (raw_properties keyed by UUID; resolved_properties has name + value rows)
+    const multicaDbPath = join(fx.stateDir, "multica-db.json");
+    writeFileSync(multicaDbPath, JSON.stringify({
+      calls: [],
+      issues: {
+        "uuid-conv-1": {
+          id: "uuid-conv-1",
+          identifier: "DEMO-10",
+          workspace_id: wsId,
+          description: "Human discussion body\n\nKeep this untouched.",
+          description_revision: 3,
+          raw_properties: {},
+          resolved_properties: [],
+        },
+        "uuid-trail-a": {
+          id: "uuid-trail-a",
+          identifier: "DEMO-101",
+          workspace_id: wsId,
+          description: "## SpecTrail\n...",
+          description_revision: 1,
+          raw_properties: { "prop-uuid-1": "change/feat-a" },
+          resolved_properties: [
+            { property_id: "prop-uuid-1", name: "SpecTrail", type: "text", value: "change/feat-a", display: "change/feat-a" },
+          ],
+        },
+        "uuid-other-ws": {
+          id: "uuid-other-ws",
+          identifier: "OTHER-1",
+          workspace_id: "ws-other",
+          description: "Other workspace",
+          description_revision: 1,
+          raw_properties: {},
+          resolved_properties: [],
+        },
+      },
+    }));
+
+    // context on bound Trail Issue detects isTrailIssue via --resolve-properties
+    const trailCtx = fx.runRelay(["context", "--cwd", fx.repoDir, "--key", "issue-t1-neon", "--issue", "DEMO-101"]);
+    assert.equal(trailCtx.json.issue.sameWorkspace, true);
+    assert.equal(trailCtx.json.issue.isTrailIssue, true);
+    assert.equal(trailCtx.json.issue.boundTrail, "change/feat-a");
+
+    // link-trail on ANY bound Trail Issue skips (never writes ## Related Trails onto Trail Issue)
+    const skipBound = fx.runRelay(["link-trail", "--cwd", fx.repoDir, "--issue", "DEMO-101", "--trail", "change/sync"]);
+    assert.equal(skipBound.json.action, "skipped");
+    assert.equal(skipBound.json.reason, "trail_issue");
+
+    // link-trail on unpublished Trail skips
+    const skipDraft = fx.runRelay(["link-trail", "--cwd", fx.repoDir, "--issue", "DEMO-10", "--trail", "change/draft-only"]);
+    assert.equal(skipDraft.json.action, "skipped");
+    assert.equal(skipDraft.json.reason, "trail_not_synced");
+
+    // link-trail on cross-workspace Issue skips
+    const skipOtherWs = fx.runRelay(["link-trail", "--cwd", fx.repoDir, "--issue", "OTHER-1", "--trail", "change/feat-a"]);
+    assert.equal(skipOtherWs.json.action, "skipped");
+    assert.equal(skipOtherWs.json.reason, "different_workspace_or_not_found");
+
+    // link-trail #1 on conversation Issue DEMO-10
+    const link1 = fx.runRelay(["link-trail", "--cwd", fx.repoDir, "--issue", "DEMO-10", "--trail", "change/feat-a"]);
+    assert.equal(link1.exitCode, 0);
+    assert.equal(link1.json.action, "linked");
+
+    // Repeat call is idempotent
+    const link1Dup = fx.runRelay(["link-trail", "--cwd", fx.repoDir, "--issue", "DEMO-10", "--trail", "change/feat-a"]);
+    assert.equal(link1Dup.json.action, "already_linked");
+
+    // link-trail #2 picks newest exact archive `2026-12-19-sync` (not `multica-issue-sync` or `2026-12-10-sync`)
+    const link2 = fx.runRelay(["link-trail", "--cwd", fx.repoDir, "--issue", "DEMO-10", "--trail", "change/sync"]);
+    assert.equal(link2.json.action, "linked");
+    assert.equal(link2.json.trailIssue.identifier, "DEMO-201");
+
+    const dbAfter = JSON.parse(readFileSync(multicaDbPath, "utf8"));
+    const finalDesc = dbAfter.issues["uuid-conv-1"].description;
+    assert.ok(finalDesc.startsWith("Human discussion body\n\nKeep this untouched."));
+    assert.ok(finalDesc.includes("## Related Trails"));
+    assert.ok(finalDesc.includes("- [DEMO-101](mention://issue/uuid-trail-a) · `change/feat-a`"));
+    assert.ok(finalDesc.includes("- [DEMO-201](mention://issue/uuid-sync-new) · `change/sync`"));
+
+    // Simulate revision conflict -> non-blocking degradation (exit 0, ok: true)
+    dbAfter.failUpdateConflict = true;
+    writeFileSync(multicaDbPath, JSON.stringify(dbAfter, null, 2));
+    mkdirSync(join(fx.repoDir, ".spectrail/docs/spikes/proto-1"), { recursive: true });
+    writeFileSync(join(fx.repoDir, ".spectrail/docs/spikes/proto-1/spike.json"), JSON.stringify({
+      schemaVersion: 2,
+      id: "proto-1",
+      title: "Proto",
+      branch: "spike/proto-1",
+      status: "active",
+      multica: { id: "uuid-spike-1", identifier: "DEMO-301", url: "https://multica.example.com/demo/issues/uuid-spike-1" },
+    }));
+    const conflictRes = fx.runRelay(["link-trail", "--cwd", fx.repoDir, "--issue", "DEMO-10", "--trail", "spike/proto-1"]);
+    assert.equal(conflictRes.exitCode, 0);
+    assert.equal(conflictRes.json.ok, true);
+    assert.equal(conflictRes.json.action, "failed_non_blocking");
+    assert.match(conflictRes.json.warning, /conflict/);
+  });
+
+  it("keeps cli.mjs completely isolated from relay helper code", () => {
+    assert.ok(existsSync(RELAY_BIN), "relay.mjs should exist");
+    const cliSource = readFileSync(CLI_BIN, "utf8");
+    assert.ok(!cliSource.includes("multica-bindings"), "cli.mjs must not bundle relay bindings logic");
+    assert.ok(!cliSource.includes("link-trail"), "cli.mjs must not expose relay link-trail");
+  });
+});
