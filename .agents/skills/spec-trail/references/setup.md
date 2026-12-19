@@ -135,15 +135,25 @@ To chat with a local native coding agent (loaded with your repo's `AGENTS.md`, `
 ```
 
 2. **Create a lightweight Relay Agent in Multica**:
-   - Choose a fast, low-cost model for the relay (it only extracts human messages, runs `relay.mjs`, and returns the native agent's reply verbatim).
-   - Keep its Multica **Instructions** minimal (3–5 lines) pointing to the skill's relay guide so prompt updates ship with `spec-trail` automatically:
+   - **Recommended best practice (Minimal DSH + `medium` thinking + native `AGENTS.md`)**:
+     - Use a minimal **DSH (`dsh`)** runtime with a fast lightweight model and **`medium` thinking** (`thinking_level: medium`). In `~/.dsh/profiles/multica/cordis.patch.yml`, disable unused heavy plugins (`subagent`, `agent-team`, `ptc-runtime`, `workflow-ptc`, `plan-mode`, `tool-todo`, `goal`, `web`, `jobs`, `tool-fs-search`, `session-title-llm`, etc.) and set `bash-sandbox.config.timeoutMs: 240000` (≥ 240s to cover `relay.mjs`'s default 180s short-wait window).
+     - Inject `multica-relay.md` natively as `AGENTS.md` via an isolated `DSH_AGENTS_HOME` symlink (zero first-turn file-read overhead, live updates, and avoids scanning unrelated `~/.agents/skills/`):
+
+```bash
+mkdir -p ~/.dsh/relay-agents-home
+ln -sf /abs/path/to/repo/.agents/skills/spec-trail/references/multica-relay.md ~/.dsh/relay-agents-home/AGENTS.md
+```
+
+     - Set the Relay Agent's custom env to `{"DSH_AGENTS_HOME": "/abs/home/.dsh/relay-agents-home"}`, so its Multica **Instructions** stay to just 3 lines:
 
 ```markdown
-Read and strictly follow `/abs/path/to/repo/.agents/skills/spec-trail/references/multica-relay.md` at session start (re-read only if context is missing).
 - `cwd`: `/abs/path/to/repo`
 - `agent`: `antigravity`
 - `relay_id`: `neon`
 ```
+
+   - **Other runtimes (non-DSH)**: If your runtime does not support `DSH_AGENTS_HOME`, prepend one pointer line to the 3 lines above:
+     `Read and strictly follow /abs/path/to/repo/.agents/skills/spec-trail/references/multica-relay.md at session start (re-read only if context is missing).`
 
 3. **Multiple engines / roles in one Issue (optional)**:
    - Create separate Relay Agents with distinct `relay_id` values (e.g., `neon` with `antigravity`, `codex` with `codex`) and any custom platform instructions you want. Pulling multiple relays into the same Issue isolates their sessions (`issue-<id>-<relay_id>`) automatically; avoid having two relays edit the same Git worktree concurrently.

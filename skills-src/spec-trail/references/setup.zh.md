@@ -135,15 +135,25 @@ multica label create --name "疑似阻塞"       --color "#ef4444" --description
 ```
 
 2. **在 Multica 创建轻量传话筒 Agent**：
-   - 模型建议选用轻量快速模型（仅负责提纯人话、调用 `relay.mjs` 与原样回传纯血回复）。
-   - Multica 上的 **Instructions** 保持极简 3–5 行，直接引用 Skill 内的指引文件，后续提示词随 `spec-trail` 自动迭代：
+   - **推荐最佳实践（极简 DSH + 中等思考 + 原生 `AGENTS.md` 注入）**：
+     - 推荐使用极简 **DSH（`dsh`）** 运行时搭配轻量快速模型与**中等思考**（`thinking_level: medium`）。在 `~/.dsh/profiles/multica/cordis.patch.yml` 禁用未使用的重型插件（`subagent`、`agent-team`、`ptc-runtime`、`workflow-ptc`、`plan-mode`、`tool-todo`、`goal`、`web`、`jobs`、`tool-fs-search`、`session-title-llm` 等），并将 `bash-sandbox.config.timeoutMs` 设为 `240000`（≥ 240s，覆盖 `relay.mjs` 默认 180s 短等窗口）。
+     - 通过独立 `DSH_AGENTS_HOME` 软链接把 `multica-relay.md` 原生注入为 `AGENTS.md`（启动即加载、零首轮读文件开销、原文件更新实时生效，且顺带屏蔽无关的 `~/.agents/skills/` 扫描）：
+
+```bash
+mkdir -p ~/.dsh/relay-agents-home
+ln -sf /abs/path/to/repo/.agents/skills/spec-trail/references/multica-relay.md ~/.dsh/relay-agents-home/AGENTS.md
+```
+
+     - 为传话筒 Agent 配置自定义环境变量 `{"DSH_AGENTS_HOME": "/abs/home/.dsh/relay-agents-home"}`，此时 Multica 上的 **Instructions** 只需保留 3 行参数：
 
 ```markdown
-首次会话先读取并严格遵守 `/abs/path/to/repo/.agents/skills/spec-trail/references/multica-relay.md`（后续轮次上下文缺失时再回看）。
 - `cwd`: `/abs/path/to/repo`
 - `agent`: `antigravity`
 - `relay_id`: `neon`
 ```
+
+   - **其他非 DSH 运行时**：若所用运行时不支持 `DSH_AGENTS_HOME`，在上述 3 行前补 1 行指引即可：
+     `首次会话先读取并严格遵守 /abs/path/to/repo/.agents/skills/spec-trail/references/multica-relay.md（后续轮次上下文缺失时再回看）。`
 
 3. **同一 Issue 多引擎/多角色协同（可选）**：
    - 为不同引擎或角色分别建传话筒并配不同的 `relay_id`（如 `neon` 配 `antigravity`、`codex` 配 `codex`），可按需在平台追加非通用自定义指令。拉入同一 Issue 时自动按 `issue-<id>-<relay_id>` 隔离会话；避免同时让两个传话筒并发修改同一份 Git worktree 代码。
