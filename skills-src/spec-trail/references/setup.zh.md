@@ -43,3 +43,118 @@ SpecTrail 使用**独立文档仓库**存放过程档案，需 Git、Node.js 20+
   - 拦截来自 Fork 的 PR（`head.repo.id != repository.id`）；
   - 在受信 `base.sha` 检出校验器与 `workflow.json`（`fetch-depth: 0`），将 `base`/`head` 引用 fetch 到 `origin/<branch>`（供纯离线 `ci check-pr` 核验免建 diff 与提交标记）而不检出 PR 代码，并清除拉取凭据；
   - 将文档仓检出至 `<trusted>/.spectrail/docs/`（私有文档仓仅向该校验器授予只读 deploy key/token），通过 `env:` 传入参数运行 `node .agents/skills/spec-trail/cli.mjs ci check-pr --pr-url "$PR_URL" --head-branch "$HEAD_BRANCH" --base-branch "$BASE_BRANCH"`。
+
+## 4. 可选：接入 Multica 任务自动同步（`.spectrail/docs/multica.json`）
+
+当文档仓存在 `.spectrail/docs/multica.json` 且本机 `multica` CLI 已登录时，SpecTrail 会在发布与终态检查点自动同步 `Topic`、`Change`、`Spike` 的状态、跨项目父子与 `dependsOn` 关系、受管摘要区块（`## SpecTrail` … `*Managed by SpecTrail*`）、PR 关联与 `acceptance.html` 附件（零新增 CLI 子命令）。未配置时静默跳过，调用异常仅告警不阻断交付。
+
+1. **创建唯一绑定自定义属性**（工作区管理员）：
+
+```bash
+multica property create --name "SpecTrail" --type text
+```
+
+2. **创建独立的 Change 工作流与看板标签**（`topic`、`change`、`spike` **必须**使用彼此不同的项目 ID；使用 `workflow create` 的内联 `new_status` 建状态可保持内置 `Default` 工作流不被改动；`multica workflow create` 缺省时会自动补充 `todo`/`done`/`cancelled`；初始状态 `discuss` 请勿配置自动派发 Agent 的 handoff，避免建单误唤醒）：
+
+按看板列序保存 Change 工作流定义（`change-workflow.json`，共 4 个自定义状态）：
+
+```json
+[
+  { "new_status": { "name": "Discuss", "category": "backlog", "color": "#64748b", "icon": "dotted" } },
+  { "new_status": { "name": "Execute", "category": "started", "color": "#6366f1", "icon": "half" } },
+  { "new_status": { "name": "Accept", "category": "started", "color": "#f59e0b", "icon": "three_quarters" } },
+  { "new_status": { "name": "Pending Merge", "category": "started", "color": "#10b981", "icon": "three_quarters" } },
+  { "status_key": "done" },
+  { "status_key": "cancelled" }
+]
+```
+
+创建并绑定工作流，然后把状态展示名与描述更新为中文（Key 保持不变）：
+
+```bash
+multica workflow create --name "SpecTrail Change" --steps-file change-workflow.json
+multica project workflow set <CHANGE_PROJECT_ID> "SpecTrail Change"
+
+multica issue-status update discuss       --name "讨论中"     --description "需求澄清或方案讨论中，等待人工确认或补充决策。"
+multica issue-status update execute       --name "开发中"     --description "代码开发与自测阶段。"
+multica issue-status update accept        --name "待人工验收" --description "自验与评审阶段，或等待人工验收确认。"
+multica issue-status update pending_merge --name "待合入 PR"  --description "已归档并通过验收，PR 已转为 Ready 等待评审合入。"
+```
+
+创建 2 个原生看板标签（用于标记 `substage: "agent"` 与 `execute` 非 `agent` 的疑似阻塞态，避免拆分过多状态列）：
+
+```bash
+multica label create --name "Agent Working" --color "#8b5cf6" --description "Agent 正在高强度主理当前任务"
+multica label create --name "疑似阻塞"       --color "#ef4444" --description "处于开发阶段但当前无 Agent 推进，可能阻塞或等待人工介入"
+```
+
+`Topic` 与 `Spike` 项目默认使用内置状态（`in_progress` / `done` / `cancelled`），如需自定义可通过 `statusMap` 覆写。
+
+3. **创建并发布 `.spectrail/docs/multica.json`**：
+
+```json
+{
+  "schemaVersion": 2,
+  "serverUrl": "https://multica.example.com",
+  "workspaceId": "<WORKSPACE_UUID>",
+  "workspaceSlug": "my-workspace",
+  "bindingProperty": "SpecTrail",
+  "projects": {
+    "topic":  { "projectId": "<TOPIC_PROJECT_UUID>",  "summaryDocs": ["overview.md"] },
+    "change": {
+      "projectId": "<CHANGE_PROJECT_UUID>",
+      "summaryDocs": ["summary.md", "requirement.md"],
+      "agentLabelId": "<AGENT_WORKING_LABEL_UUID>",
+      "blockedLabelId": "<BLOCKED_LABEL_UUID>"
+    },
+    "spike":  { "projectId": "<SPIKE_PROJECT_UUID>",  "summaryDocs": ["notes.md"] }
+  }
+}
+```
+
+通过 `node .agents/skills/spec-trail/cli.mjs doc publish --scope multica -m "docs: configure multica sync"` 校验并发布。可选字段：`webUrl`（前端域名与 `serverUrl` 不同时指定）、`profile`（本机 `multica --profile`）及各项目 `statusMap` 覆写。
+
+4. **开启看板卡片属性显示（推荐）**：进入各项目 Multica 看板右上角 **Display（显示）** 菜单，勾选自定义属性 `SpecTrail`（并确认已开启 **Labels** 与 **Pull Requests**），以便卡片直接露出 Trail 标识、标签与关联 PR。
+
+## 5. 可选：接入 Multica 传话筒（纯血 Agent 转发）
+
+如需在 Multica 任意项目的 Issue 或 Chat 中直接驱动本机原生「纯血」Coding Agent（以本地业务仓为 `cwd` 完整加载仓内 `AGENTS.md`、`.agents/skills/` 与本机插件），可配置轻量**传话筒 Agent** 经 `acpx` 转发：
+
+1. **安装并配置 `acpx`**（Node.js 20+）：
+   - 在宿主机安装 `acpx`（`0.27+`），在 `~/.acpx/config.json` 配置 `ttl: 0`（长任务保活）、`defaultPermissions: "approve-all"` 及目标 ACP 引擎命令（如 `antigravity` → `agy acp --dangerously-skip-permissions`、`codex`、`claude`）：
+
+```json
+{
+  "defaultAgent": "codex",
+  "defaultPermissions": "approve-all",
+  "ttl": 0,
+  "agents": {
+    "antigravity": { "command": "agy acp --dangerously-skip-permissions" }
+  }
+}
+```
+
+2. **在 Multica 创建轻量传话筒 Agent**：
+   - **推荐最佳实践（极简 DSH + 中等思考 + 原生 `AGENTS.md` 注入）**：
+     - 推荐使用极简 **DSH（`dsh`）** 运行时搭配轻量快速模型与**中等思考**（`thinking_level: medium`）。在 `~/.dsh/profiles/multica/cordis.patch.yml` 禁用未使用的重型插件（`subagent`、`agent-team`、`ptc-runtime`、`workflow-ptc`、`plan-mode`、`tool-todo`、`goal`、`web`、`jobs`、`tool-fs-search`、`session-title-llm` 等），并将 `bash-sandbox.config` 设为 `timeoutMs: 960000`（16 分钟，覆盖 `relay.mjs` 默认 900s / 15 分钟短等窗口）与 `maxTimeoutMs: 1200000`（20 分钟；DSH 默认 `maxTimeoutMs` 为 `600000` 且会将 `timeoutMs` 截断到该上限）。
+     - 通过独立 `DSH_AGENTS_HOME` 软链接把 `multica-relay.md` 原生注入为 `AGENTS.md`（启动即加载、零首轮读文件开销、原文件更新实时生效，且顺带屏蔽无关的 `~/.agents/skills/` 扫描）：
+
+```bash
+mkdir -p ~/.dsh/relay-agents-home
+ln -sf /abs/path/to/repo/.agents/skills/spec-trail/references/multica-relay.md ~/.dsh/relay-agents-home/AGENTS.md
+```
+
+     - 为传话筒 Agent 配置自定义环境变量 `{"DSH_AGENTS_HOME": "/abs/home/.dsh/relay-agents-home"}`，此时 Multica 上的 **Instructions** 只需保留 3 行参数：
+
+```markdown
+- `cwd`: `/abs/path/to/repo`
+- `agent`: `antigravity`
+- `relay_id`: `neon`
+```
+
+   - **其他非 DSH 运行时**：若所用运行时不支持 `DSH_AGENTS_HOME`，在上述 3 行前补 1 行指引即可：
+     `首次会话先读取并严格遵守 /abs/path/to/repo/.agents/skills/spec-trail/references/multica-relay.md（后续轮次上下文缺失时再回看）。`
+     *（注意：仅靠平台指令文字要求轻模型“先去读某文件”并不够稳定，遇到简单问答时轻模型容易忽略该指令直接抢答；只要运行时支持，务必优先采用 `AGENTS.md` 原生注入。）*
+
+3. **同一 Issue 多引擎/多角色协同（可选）**：
+   - 为不同引擎或角色分别建传话筒并配不同的 `relay_id`（如 `neon` 配 `antigravity`、`codex` 配 `codex`），可按需在平台追加非通用自定义指令。拉入同一 Issue 时自动按 `issue-<id>-<relay_id>` 隔离会话；避免同时让两个传话筒并发修改同一份 Git worktree 代码。

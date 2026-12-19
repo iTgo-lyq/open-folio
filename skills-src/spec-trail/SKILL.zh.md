@@ -17,6 +17,7 @@ description: 研发工作流，管控 Topic (长期项目)、Change（讨论 -> 
 
 ### 工作区与通用约定
 
+- **Multica 受管环境硬禁令**：若当前会话系统提示词注入了 Multica 平台流程协作引导，**绝对禁止**走 SpecTrail 研发流程或改动代码仓/文档仓，仅允许纯只读问答（研发诉求须由传话筒转派本机纯血 Agent；见 [references/multica-relay.zh.md](references/multica-relay.zh.md)）。
 - **主工作区守集成分支**：主工作区固定检出集成分支（如 `develop`），仅做只读调查、安全快进与 Change 移交前文档整理；**不在集成或发布分支直接开发**。
 - **独立 worktree**：Change（`cli change handoff`）与 Spike（`cli spike start`）须在同级 `<项目名>-worktrees/<change|spike>-<id>` 独立 worktree 推进（优先用绑定工具，如 Claude Code `EnterWorktree`、Codex `codex_app__attach_worktree`；缺 `.env`/`.env.local` 复用主工作区）。各 worktree 有独立 `.spectrail/docs/`，移交后统一在对应 worktree 读写并用 `cli doc publish` 发布。新建与移交无需询问。
 - **先同步查重**：接手或查现状前先同步文档仓并核对代码仓 Specs 与活跃项（需查近期已合入时用 `cli status --recent`）；目标已被覆盖或属已有 `Topic` 时先问复用或挂载；若发现近期持续对同一模块做多轮改进/修复，主动询问用户是否新建 `Topic` 梳理背景与长期目标，并将近期相关（含已归档）Change 一并关联。
@@ -40,7 +41,7 @@ description: 研发工作流，管控 Topic (长期项目)、Change（讨论 -> 
 2. **执行（`execute`）**：在独立 worktree（`change/<id>`）按 Plan 推进并保持提交可运行；形成可比较提交后尽早建 Draft PR 并**立即登记 PR 链接到文档仓**。
 3. **验收（`accept`）**：开发完成、提请人工验收前须先完成自我检查（可并发派发独立 subagent 推进），主动结合环境与业务仓库已有的配套 Skill（如验收、各领域 Code Review、真实环境/E2E Skill 等），将结论与证据统一归口到验收入口文档后再交人验收（用户可显式免除）。发现问题或被打回时回到 `execute` / `discuss`，按需追加 Plan、调整文档并对受影响项复验。
 4. **归档（`archive`）**：验收与 Specs 同步通过后**先归档再合入 PR**（移入 `archive/changes/`、发布文档仓并将 PR 自动转为非草稿；合入后由 `cli status` 自动更新为 `merged` 并提示清理 worktree/分支）。
-- **`substage`**：仅在进入高强度自主推进（方案设计自审、成段开发、独立评审与黑盒自测）前，尽早用 `cli change stage --substage agent` 标记，交还人工时 `--substage none` 清除（自动推送，跨阶段自动清）；日常对话勿频繁切换。
+- **`substage`（`Agent 主理中`）**：对活跃 Change 启动任意较重自主任务前**必须先标记** `cli change stage --substage agent`——明确包括**派发 subagent 或异构三方 Agent**、编写技术方案与计划、成段开发/测试、以及执行评审/验收闭环；**交还人工等待回复前务必**用 `--substage none` 清除（自动推送，跨阶段自动清）。仅纯问答或轻量对话跳过。
 
 ## Trail 资料约定
 

@@ -8,6 +8,7 @@ const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const SRC_SKILLS_ROOT = join(ROOT, "skills-src");
 const DIST_SKILLS_ROOT = join(ROOT, ".agents/skills");
 const CLI_ENTRY = join(ROOT, "packages/cli/src/index.ts");
+const RELAY_ENTRY = join(ROOT, "packages/cli/src/relay/index.ts");
 
 // Root package.json is the sole version source of truth.
 const pkg = JSON.parse(readFileSync(join(ROOT, "package.json"), "utf8"));
@@ -100,6 +101,23 @@ for (const skillName of skillNames) {
         },
       });
       chmodSync(cliOut, 0o755);
+
+      const relayOut = join(tmpSkill, "scripts", "relay.mjs");
+      mkdirSync(dirname(relayOut), { recursive: true });
+      await build({
+        entryPoints: [RELAY_ENTRY],
+        outfile: relayOut,
+        bundle: true,
+        platform: "node",
+        target: "node20",
+        format: "esm",
+        charset: "utf8",
+        minify: false,
+        banner: {
+          js: "#!/usr/bin/env node",
+        },
+      });
+      chmodSync(relayOut, 0o755);
     }
 
     copiedFiles.sort();
@@ -120,9 +138,10 @@ for (const skillName of skillNames) {
 
     if (hasCli) {
       const cliBytes = statSync(join(distSkill, "cli.mjs")).size;
+      const relayBytes = statSync(join(distSkill, "scripts", "relay.mjs")).size;
       const pluginBytes = dirSizeBytes(join(distSkill, "plugin"));
       console.log(
-        `Built .agents/skills/${skillName} (v${pkg.version}): ${copiedFiles.length} skill files [${copiedFiles.join(", ")}] + cli.mjs (${(cliBytes / 1024).toFixed(1)} KB) + plugin/ (${(pluginBytes / 1024).toFixed(1)} KB)`,
+        `Built .agents/skills/${skillName} (v${pkg.version}): ${copiedFiles.length} skill files [${copiedFiles.join(", ")}] + cli.mjs (${(cliBytes / 1024).toFixed(1)} KB) + scripts/relay.mjs (${(relayBytes / 1024).toFixed(1)} KB) + plugin/ (${(pluginBytes / 1024).toFixed(1)} KB)`,
       );
     } else {
       console.log(

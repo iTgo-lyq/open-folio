@@ -364,7 +364,7 @@ export const HELP_TEXT: Record<string, string> = {
 
 选项:
   -m, --message <文本> 提交说明（有未提交改动时必填）
-  --scope <范围>       提交范围：topic/<id> | change/<id|YYYY-MM-DD-<id>> | spike/<id> | prototypes（可逗号分隔）
+  --scope <范围>       提交范围：topic/<id> | change/<id|YYYY-MM-DD-<id>> | spike/<id> | prototypes | multica（可逗号分隔）
   --allow-media        显式跳过本次媒体静态资源拦截检查（凭据缺失时须先经用户确认）
   --json               以 JSON 格式输出
   -h, --help           显示帮助`,

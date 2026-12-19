@@ -22,6 +22,7 @@ import {
   revCount,
   runGit,
   syncDocRepo,
+  syncMulticaChangeMergedReadOnly,
   tryBuildRepoShareLinks,
   type ChangeState,
   type CodeRepoInspection,
@@ -131,6 +132,12 @@ async function reconcileArchivedPrs(
         if (pushOutcome.outcome === "merged") {
           autoMerged.push(rec.id);
           docMutated = true;
+          const multicaMerged = syncMulticaChangeMergedReadOnly(
+            { repoRoot, docDir, workflow },
+            rec.state,
+            rec.relJsonPath,
+          );
+          actions.push(...multicaMerged.warnings);
         } else if (pushOutcome.outcome === "local_only") {
           docMutated = true;
           if (pushOutcome.warning) actions.push(pushOutcome.warning);

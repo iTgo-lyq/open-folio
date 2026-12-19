@@ -15,6 +15,7 @@ import {
 } from "./git.ts";
 import { withDocLock } from "./lock.ts";
 import { isManagedMediaPath } from "./media.ts";
+import { MULTICA_CONFIG_FILENAME, validateMulticaConfig } from "./multica/config.ts";
 import {
   DEFAULT_MAX_TRAIL_SIZE_MB,
   PROTOTYPES_FILENAME,
@@ -76,6 +77,15 @@ function readHeadPrototypesConfig(docDir: string): { config: PrototypesConfig | 
 function validateDocJsonFile(docDir: string, relPath: string): string[] {
   const absPath = join(docDir, relPath);
   if (!existsSync(absPath)) return [];
+  if (relPath === MULTICA_CONFIG_FILENAME) {
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(readFileSync(absPath, "utf8"));
+    } catch (err: unknown) {
+      return [`${relPath}: JSON 解析失败（${(err as Error).message}）`];
+    }
+    return validateMulticaConfig(parsed).map((e) => `${relPath}: ${e}`);
+  }
   if (relPath === PROTOTYPES_FILENAME) {
     let parsed: unknown;
     try {
@@ -393,6 +403,15 @@ function assertMediaGatePassed(
   });
 }
 
+export interface BeforeCommitHookResult {
+  modifiedPaths?: string[];
+  warnings?: string[];
+}
+
+export type BeforeCommitHook = (
+  matchedPaths: readonly string[],
+) => Promise<BeforeCommitHookResult | void> | BeforeCommitHookResult | void;
+
 export interface PublishDocOptions {
   docDir: string;
   docBranch: string;
@@ -404,6 +423,8 @@ export interface PublishDocOptions {
   maxTrailSizeMb?: number;
   mediaGate?: PublishMediaGateOptions;
   allowMedia?: boolean;
+  /** Runs inside doc lock after local validation passes and before `git add`/`git commit`. */
+  beforeCommit?: BeforeCommitHook;
 }
 
 export interface PublishDocResult {
@@ -414,6 +435,7 @@ export interface PublishDocResult {
   fileCount: number;
   branch: string;
   rebasedRetries: number;
+  warnings: string[];
 }
 
 export async function publishDocScopes(options: PublishDocOptions): Promise<PublishDocResult> {
@@ -427,9 +449,10 @@ export async function publishDocScopes(options: PublishDocOptions): Promise<Publ
     maxTrailSizeMb = DEFAULT_MAX_TRAIL_SIZE_MB,
     mediaGate,
     allowMedia = false,
+    beforeCommit,
   } = options;
 
-  return withDocLock(docDir, () => {
+  return withDocLock(docDir, async () => {
     assertDocCheckoutHealthy(docDir, docBranch, docRepository);
 
     const dirtyPaths = getDirtyEntries(docDir).map((e) => e.path);
@@ -437,7 +460,7 @@ export async function publishDocScopes(options: PublishDocOptions): Promise<Publ
       explicitPathPrefixes
         ? explicitPathPrefixes.some((prefix) => p === prefix || p.startsWith(`${prefix}/`))
         : scopes.some((s) => scopeMatchesPath(s, p, docDir));
-    const matchedPaths = dirtyPaths.filter(isMatched);
+    let matchedPaths = dirtyPaths.filter(isMatched);
 
     assertNoRelatedDirtyScopes(docDir, scopes, message, explicitPathPrefixes);
 
@@ -447,6 +470,7 @@ export async function publishDocScopes(options: PublishDocOptions): Promise<Publ
 
     let committed = false;
     let fileCount = 0;
+    const warnings: string[] = [];
 
     if (matchedPaths.length > 0) {
       if (!message || !message.trim()) {
@@ -467,6 +491,28 @@ export async function publishDocScopes(options: PublishDocOptions): Promise<Publ
         });
       }
       assertTrailSizesWithinLimit(docDir, matchedPaths, maxTrailSizeMb);
+
+      if (beforeCommit) {
+        const hookRes = await beforeCommit(matchedPaths);
+        if (hookRes?.warnings && hookRes.warnings.length > 0) {
+          warnings.push(...hookRes.warnings);
+        }
+        if (hookRes?.modifiedPaths && hookRes.modifiedPaths.length > 0) {
+          const merged = new Set(matchedPaths);
+          const recheckErrors: string[] = [];
+          for (const relPath of hookRes.modifiedPaths) {
+            merged.add(relPath);
+            recheckErrors.push(...validateDocJsonFile(docDir, relPath));
+          }
+          if (recheckErrors.length > 0) {
+            throw new SpecTrailError({
+              code: "GATE_FAILED",
+              message: `同步回写后文档仓 JSON 校验失败，已中止发布：\n${recheckErrors.map((e) => `  - ${e}`).join("\n")}`,
+            });
+          }
+          matchedPaths = [...merged];
+        }
+      }
 
       runGit(docDir, ["add", "-A", "--", ...matchedPaths]);
       runGit(docDir, ["commit", "-m", message.trim(), "--", ...matchedPaths]);
@@ -493,6 +539,7 @@ export async function publishDocScopes(options: PublishDocOptions): Promise<Publ
         fileCount: 0,
         branch: docBranch,
         rebasedRetries: 0,
+        warnings,
       };
     }
 
@@ -514,6 +561,7 @@ export async function publishDocScopes(options: PublishDocOptions): Promise<Publ
           fileCount,
           branch: docBranch,
           rebasedRetries,
+          warnings,
         };
       }
 
@@ -547,6 +595,7 @@ export async function autoCommitAndPush(
   explicitPathPrefixes?: string[],
   docRepository?: string,
   maxTrailSizeMb?: number,
+  beforeCommit?: BeforeCommitHook,
 ): Promise<PublishDocResult> {
   return publishDocScopes({
     docDir,
@@ -556,6 +605,7 @@ export async function autoCommitAndPush(
     message,
     explicitPathPrefixes,
     maxTrailSizeMb,
+    beforeCommit,
   });
 }
 
@@ -599,6 +649,7 @@ export async function moveAndPublishTrail<T extends object>(options: {
   maxTrailSizeMb?: number;
   extraFileRewrites?: ExtraFileRewrite[];
   mediaGate?: PublishMediaGateOptions;
+  beforeCommit?: BeforeCommitHook;
 }): Promise<PublishDocResult> {
   const {
     docDir,
@@ -615,6 +666,7 @@ export async function moveAndPublishTrail<T extends object>(options: {
     maxTrailSizeMb,
     extraFileRewrites = [],
     mediaGate,
+    beforeCommit,
   } = options;
 
   const extraPaths = extraFileRewrites.map((r) => r.relPath);
@@ -674,6 +726,7 @@ export async function moveAndPublishTrail<T extends object>(options: {
       explicitPathPrefixes: explicitPrefixes,
       maxTrailSizeMb,
       mediaGate,
+      beforeCommit,
     });
   } catch (err: unknown) {
     const committedLocally = getLocalRefSha(docDir, "HEAD") !== headBefore;
@@ -779,6 +832,7 @@ export async function deleteAndPublishTrail(options: {
         fileCount: 0,
         branch: docBranch,
         rebasedRetries: 0,
+        warnings: [],
       };
     }
 

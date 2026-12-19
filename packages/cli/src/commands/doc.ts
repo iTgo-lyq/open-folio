@@ -9,6 +9,7 @@ import {
 } from "@open-folio/core";
 import { assertNoExtraPositionals, getBoolFlag, getStringFlag, parseFlags } from "../args.js";
 import { inferBranchScope, withSyncedWorkspace, type CliRuntime, type CommandOutput } from "../context.js";
+import { appendMulticaWarnings, buildMulticaPublishBeforeCommit } from "../multica-hook.js";
 
 export async function runDoc(subcommand: string | undefined, argv: string[], runtime: CliRuntime): Promise<CommandOutput> {
   if (subcommand !== "publish") {
@@ -42,7 +43,7 @@ export async function runDoc(subcommand: string | undefined, argv: string[], run
         } else if (getDirtyEntries(ctx.docDir).length > 0) {
           throw new SpecTrailError({
             code: "INVALID_ARGS",
-            message: "在主工作区存在未提交文档改动时，必须显式传入 `--scope <topic|change|spike>/<id>` 或 `--scope prototypes`。",
+            message: "在主工作区存在未提交文档改动时，必须显式传入 `--scope <topic|change|spike>/<id>`、`--scope prototypes` 或 `--scope multica`。",
           });
         }
       }
@@ -67,6 +68,11 @@ export async function runDoc(subcommand: string | undefined, argv: string[], run
         maxTrailSizeMb: ctx.workflow.maxTrailSizeMb,
         mediaGate,
         allowMedia,
+        beforeCommit: buildMulticaPublishBeforeCommit({
+          repoRoot: ctx.repoRoot,
+          docDir: ctx.docDir,
+          workflow: ctx.workflow,
+        }),
       });
 
       if (!result.committed && !result.pushed) {
@@ -77,8 +83,10 @@ export async function runDoc(subcommand: string | undefined, argv: string[], run
       }
 
       if (!result.committed) {
+        const lines = [`已推送文档仓 \`.spectrail/docs\`（\`${result.branch}@${result.commitSha}\`）`];
+        appendMulticaWarnings(lines, result.warnings);
         return {
-          text: `已推送文档仓 \`.spectrail/docs\`（\`${result.branch}@${result.commitSha}\`）`,
+          text: lines.join("\n"),
           json: result,
         };
       }
@@ -89,6 +97,7 @@ export async function runDoc(subcommand: string | undefined, argv: string[], run
         `- 提交：\`${result.commitSha}\`（${result.fileCount} 个文件）`,
         `- 远端：已推送至 \`${result.branch}@${result.commitSha}\`${result.rebasedRetries > 0 ? `（自动变基重试 ${result.rebasedRetries} 次）` : ""}`,
       ];
+      appendMulticaWarnings(lines, result.warnings);
       return { text: lines.join("\n"), json: result };
     },
   );
