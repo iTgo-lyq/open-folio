@@ -44,6 +44,11 @@ import {
   type CliRuntime,
   type CommandOutput,
 } from "../context.js";
+import {
+  appendMulticaWarnings,
+  buildMulticaTargetsBeforeCommit,
+  reloadJsonIfExists,
+} from "../multica-hook.js";
 
 function resolveSpikeId(parsedId: string | undefined, branch: string | null): string {
   if (parsedId) return parsedId.trim();
@@ -229,6 +234,7 @@ async function spikeStart(argv: string[], runtime: CliRuntime): Promise<CommandO
     const publishScopes: DocScope[] = [makeActiveScope("spike", id)];
     const explicitPrefixes = [spikeRelDir];
 
+    let pubWarnings: string[] = [];
     try {
       writeJsonClean(spikeAbsJson, spikeState);
       if (linkedChange) {
@@ -236,7 +242,7 @@ async function spikeStart(argv: string[], runtime: CliRuntime): Promise<CommandO
         publishScopes.push(makeActiveScope("change", linkedChange.id));
         explicitPrefixes.push(linkedChange.relDir);
       }
-      await autoCommitAndPush(
+      const pubRes = await autoCommitAndPush(
         ctx.docDir,
         ctx.workflow.documentRepo.branch,
         publishScopes,
@@ -244,7 +250,12 @@ async function spikeStart(argv: string[], runtime: CliRuntime): Promise<CommandO
         explicitPrefixes,
         ctx.workflow.documentRepo.repository,
         ctx.workflow.maxTrailSizeMb,
+        buildMulticaTargetsBeforeCommit(
+          { repoRoot: ctx.repoRoot, docDir: ctx.docDir, workflow: ctx.workflow },
+          [{ kind: "spike", target: id }],
+        ),
       );
+      pubWarnings = pubRes.warnings;
     } catch (err: unknown) {
       // Revert local uncommitted doc changes if publish failed before push, and roll back worktree/branch.
       removeDir(join(ctx.docDir, spikeRelDir));
@@ -279,21 +290,24 @@ async function spikeStart(argv: string[], runtime: CliRuntime): Promise<CommandO
       trail: id,
     });
 
+    const finalSpikeState = reloadJsonIfExists(spikeAbsJson, spikeState);
     const lines = [`已启动探索 Spike \`${id}\``];
     if (ownerParts.length > 0) lines.push(`- 归属：${ownerParts.join(" / ")}`);
     lines.push(`- 分支：\`${spikeBranch}\`（基于 \`${baseBranch}\`，严禁直接合入）`);
     lines.push(`- 工作区：\`${wt.relPath}\``);
     lines.push(`- Trail 目录：\`${trailDir}\`（已自动发布至文档仓）`);
     if (share) lines.push(`- 分享链接：${share.webUrl}`);
+    appendMulticaWarnings(lines, pubWarnings);
 
     return {
       text: lines.join("\n"),
       json: {
-        spike: spikeState,
+        spike: finalSpikeState,
         baseBranch,
         worktree: wt.relPath,
         trailDir,
         ...(share ? { share: { webUrl: share.webUrl, agentUrl: share.agentUrl } } : {}),
+        ...(pubWarnings.length > 0 ? { warnings: pubWarnings } : {}),
       },
     };
   });

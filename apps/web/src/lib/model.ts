@@ -168,6 +168,12 @@ export type PullRequestInfo = {
   error?: string;
 };
 
+export type MulticaIssueRef = {
+  id: string;
+  identifier: string;
+  url: string;
+};
+
 export type TopicState = {
   schemaVersion: 2;
   id: string;
@@ -177,6 +183,7 @@ export type TopicState = {
   status: TopicStatus;
   prs?: string[];
   cancelReason?: string;
+  multica?: MulticaIssueRef;
 };
 
 export type ChangeState = {
@@ -197,6 +204,7 @@ export type ChangeState = {
   types?: string[];
   urgency?: Urgency;
   cancelReason?: string;
+  multica?: MulticaIssueRef;
 };
 
 export type SpikeState = {
@@ -208,6 +216,7 @@ export type SpikeState = {
   branch: string;
   status: SpikeStatus;
   summary?: string;
+  multica?: MulticaIssueRef;
 };
 
 export type TrailDocumentEntry = {

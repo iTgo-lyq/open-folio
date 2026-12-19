@@ -891,6 +891,18 @@ function TrailOverview({
               </code>
             </span>
           )}
+          {trail.state?.multica && (
+            <a
+              href={trail.state.multica.url}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-1 rounded-sm bg-muted px-1.5 py-0.5 text-xs font-medium text-foreground-secondary transition-colors hover:bg-muted/80 hover:text-foreground"
+              title={`在 Multica 查看 ${trail.state.multica.identifier}`}
+            >
+              <span>Multica {trail.state.multica.identifier}</span>
+              <ExternalLink size={12} aria-hidden="true" />
+            </a>
+          )}
           {trail.archiveDate && <span>归档于 {trail.archiveDate}</span>}
           {trail.createdAt && (
             <span>

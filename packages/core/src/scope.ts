@@ -2,6 +2,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { SpecTrailError } from "./errors.ts";
 import { getDirtyEntries, runGit } from "./git.ts";
+import { MULTICA_CONFIG_FILENAME } from "./multica/config.ts";
 import {
   PROTOTYPES_FILENAME,
   collectPrototypeEntitySignatures,
@@ -11,11 +12,11 @@ import { parseArchiveDirName } from "./schema.ts";
 import { findAnyChange, findAnyTopic, loadStore, type LoadedStore } from "./store.ts";
 import type { ChangeState, EntityKind, PrototypesConfig, SpikeState } from "./types.ts";
 
-export type ScopeKind = EntityKind | "prototypes";
+export type ScopeKind = EntityKind | "prototypes" | "multica";
 
 export interface DocScope {
   kind: ScopeKind;
-  /** Target segment passed by caller: active `<id>`, archive `<YYYY-MM-DD-<id>>`, or `"prototypes"`. */
+  /** Target segment passed by caller: active `<id>`, archive `<YYYY-MM-DD-<id>>`, `"prototypes"`, or `"multica"`. */
   target: string;
   /** Canonical entity id (when archive dirName, stripped of date prefix; for active id, equals target). */
   id: string;
@@ -25,7 +26,8 @@ export interface DocScope {
 }
 
 export function scopeCanonicalKey(scope: Pick<DocScope, "kind" | "id">): string {
-  return scope.kind === "prototypes" ? "prototypes" : `${scope.kind}/${scope.id}`;
+  if (scope.kind === "prototypes" || scope.kind === "multica") return scope.kind;
+  return `${scope.kind}/${scope.id}`;
 }
 
 const KIND_TO_PLURAL: Record<EntityKind, "topics" | "changes" | "spikes"> = {
@@ -42,20 +44,20 @@ const PLURAL_TO_KIND: Record<string, EntityKind> = {
 
 export function parseScope(raw: string): DocScope {
   const trimmed = raw.trim();
-  if (trimmed === "prototypes") {
+  if (trimmed === "prototypes" || trimmed === "multica") {
     return {
-      kind: "prototypes",
-      target: "prototypes",
-      id: "prototypes",
+      kind: trimmed,
+      target: trimmed,
+      id: trimmed,
       explicitArchive: false,
-      raw: "prototypes",
+      raw: trimmed,
     };
   }
   const slash = trimmed.indexOf("/");
   if (slash < 0) {
     throw new SpecTrailError({
       code: "INVALID_ARGS",
-      message: `无效的 --scope "${raw}"，应为 topic/<id>、change/<id|YYYY-MM-DD-<id>>、spike/<id> 或 prototypes。`,
+      message: `无效的 --scope "${raw}"，应为 topic/<id>、change/<id|YYYY-MM-DD-<id>>、spike/<id>、prototypes 或 multica。`,
     });
   }
   const kind = trimmed.slice(0, slash);
@@ -63,7 +65,7 @@ export function parseScope(raw: string): DocScope {
   if ((kind !== "topic" && kind !== "change" && kind !== "spike") || !target) {
     throw new SpecTrailError({
       code: "INVALID_ARGS",
-      message: `无效的 --scope "${raw}"，应为 topic/<id>、change/<id|YYYY-MM-DD-<id>>、spike/<id> 或 prototypes。`,
+      message: `无效的 --scope "${raw}"，应为 topic/<id>、change/<id|YYYY-MM-DD-<id>>、spike/<id>、prototypes 或 multica。`,
     });
   }
   const archiveParsed = parseArchiveDirName(target);
@@ -107,6 +109,15 @@ export function docPathToScope(relPath: string): DocScope | null {
       raw: "prototypes",
     };
   }
+  if (relPath === MULTICA_CONFIG_FILENAME) {
+    return {
+      kind: "multica",
+      target: "multica",
+      id: "multica",
+      explicitArchive: false,
+      raw: "multica",
+    };
+  }
   const parts = relPath.split("/");
   if (parts.length >= 2 && parts[0] && parts[1] && PLURAL_TO_KIND[parts[0]]) {
     const kind = PLURAL_TO_KIND[parts[0]]!;
@@ -132,6 +143,9 @@ export function docPathToScope(relPath: string): DocScope | null {
 export function scopeMatchesPath(scope: DocScope, relPath: string, docDir?: string): boolean {
   if (scope.kind === "prototypes") {
     return relPath === PROTOTYPES_FILENAME;
+  }
+  if (scope.kind === "multica") {
+    return relPath === MULTICA_CONFIG_FILENAME;
   }
   const pathScope = docPathToScope(relPath);
   if (!pathScope || pathScope.kind !== scope.kind) return false;

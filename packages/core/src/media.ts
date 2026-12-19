@@ -152,10 +152,10 @@ export function resolveTrailMediaTarget(
   scope: DocScope,
   now: Date = new Date(),
 ): ResolvedTrailMediaTarget {
-  if (scope.kind === "prototypes") {
+  if (scope.kind === "prototypes" || scope.kind === "multica") {
     throw new SpecTrailError({
       code: "INVALID_ARGS",
-      message: "不支持 `--scope prototypes` 作为媒体上传目标，请指定具体的 `change/<id>`、`topic/<id>` 或 `spike/<id>`。",
+      message: `不支持 \`--scope ${scope.kind}\` 作为媒体上传目标，请指定具体的 \`change/<id>\`、\`topic/<id>\` 或 \`spike/<id>\`。`,
     });
   }
   if (!existsSync(docDir)) {

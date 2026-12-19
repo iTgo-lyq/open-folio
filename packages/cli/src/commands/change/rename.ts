@@ -1,3 +1,4 @@
+import { join } from "node:path";
 import {
   DEFAULT_MAX_TRAIL_SIZE_MB,
   DOCS_REL_DIR,
@@ -35,6 +36,11 @@ import {
 } from "@open-folio/core";
 import { assertNoExtraPositionals, getStringFlag, parseFlags, requireStringFlag } from "../../args.js";
 import { makeActiveScope, withSyncedWorkspace, type CliRuntime, type CommandOutput } from "../../context.js";
+import {
+  appendMulticaWarnings,
+  buildMulticaTargetsBeforeCommit,
+  reloadJsonIfExists,
+} from "../../multica-hook.js";
 import {
   buildParentChildrenRewrite,
   deleteEmptyLocalBranchCas,
@@ -257,8 +263,9 @@ export async function changeRename(argv: string[], runtime: CliRuntime): Promise
 
     // Step 2: Move & publish Trail. Distinguish pre-commit failure (rollback new branch) vs post-commit push failure (keep new branch).
     const docHeadBefore = getLocalRefSha(ctx.docDir, "HEAD");
+    let pubWarnings: string[] = [];
     try {
-      await moveAndPublishTrail({
+      const pubRes = await moveAndPublishTrail({
         docDir: ctx.docDir,
         docBranch: ctx.workflow.documentRepo.branch,
         docRepository: ctx.workflow.documentRepo.repository,
@@ -273,7 +280,12 @@ export async function changeRename(argv: string[], runtime: CliRuntime): Promise
         maxTrailSizeMb: ctx.workflow.maxTrailSizeMb,
         extraFileRewrites,
         mediaGate,
+        beforeCommit: buildMulticaTargetsBeforeCommit(
+          { repoRoot: ctx.repoRoot, docDir: ctx.docDir, workflow: ctx.workflow },
+          [{ kind: "change", target: newId, syncBindingProperty: true }],
+        ),
       });
+      pubWarnings = pubRes.warnings;
     } catch (docErr: unknown) {
       const committedLocally = getLocalRefSha(ctx.docDir, "HEAD") !== docHeadBefore;
       if (!committedLocally) {
@@ -322,6 +334,7 @@ export async function changeRename(argv: string[], runtime: CliRuntime): Promise
       }
     }
 
+    const finalNextState = reloadJsonIfExists(join(ctx.docDir, toRelDir, "change.json"), nextState);
     const trailDir = `${DOCS_REL_DIR}/${toRelDir}`;
     const share = tryBuildRepoShareLinks(ctx.repoRoot, ctx.workflow, {
       kind: "change",
@@ -329,7 +342,7 @@ export async function changeRename(argv: string[], runtime: CliRuntime): Promise
     });
     const lines = [
       `已重命名 Change \`${oldId}\` -> \`${newId}\``,
-      `- 标题：${nextState.title}`,
+      `- 标题：${finalNextState.title}`,
       `- 分支：\`${oldBranch}\` -> \`${newBranch}\`（已切换远端分支并清理旧空分支，目标分支：\`${targetBranch}\`）`,
       `- Trail 目录：\`${trailDir}\`（已自动发布文档仓）`,
     ];
@@ -337,11 +350,12 @@ export async function changeRename(argv: string[], runtime: CliRuntime): Promise
       lines.push(`- 已同步更新父 Change \`${parentRec.id}\` 的 children`);
     }
     if (share) lines.push(`- 分享链接：${share.webUrl}`);
+    appendMulticaWarnings(lines, pubWarnings);
 
     return {
       text: lines.join("\n"),
       json: {
-        change: nextState,
+        change: finalNextState,
         oldId,
         newId,
         oldBranch,
@@ -350,6 +364,7 @@ export async function changeRename(argv: string[], runtime: CliRuntime): Promise
         trailDir,
         parentUpdated: parentRec && nextParentState ? parentRec.id : null,
         ...(share ? { share: { webUrl: share.webUrl, agentUrl: share.agentUrl } } : {}),
+        ...(pubWarnings.length > 0 ? { warnings: pubWarnings } : {}),
       },
     };
   });

@@ -63,6 +63,37 @@ export interface PrototypesConfig {
   nodes: PrototypeNode[];
 }
 
+export interface MulticaIssueRef {
+  id: string;
+  identifier: string;
+  url: string;
+}
+
+export interface MulticaEntityConfig {
+  projectId: string;
+  summaryDocs?: string[];
+  statusMap?: Record<string, string>;
+  /** Change-only: Label UUID applied when `status === "active" && substage === "agent"`. */
+  agentLabelId?: string;
+  /** Change-only: Label UUID applied when `status === "active" && stage === "execute" && substage !== "agent"`. */
+  blockedLabelId?: string;
+}
+
+export interface MulticaConfig {
+  schemaVersion: 2;
+  serverUrl: string;
+  webUrl?: string;
+  workspaceId: string;
+  workspaceSlug: string;
+  profile?: string;
+  bindingProperty: string;
+  projects: {
+    topic?: MulticaEntityConfig;
+    change?: MulticaEntityConfig;
+    spike?: MulticaEntityConfig;
+  };
+}
+
 export interface TopicState {
   schemaVersion: 2;
   id: string;
@@ -72,6 +103,7 @@ export interface TopicState {
   status: TopicStatus;
   prs?: string[];
   cancelReason?: string;
+  multica?: MulticaIssueRef;
 }
 
 export interface ChangeState {
@@ -92,6 +124,7 @@ export interface ChangeState {
   types?: string[];
   urgency?: Urgency;
   cancelReason?: string;
+  multica?: MulticaIssueRef;
 }
 
 export interface SpikeState {
@@ -103,6 +136,7 @@ export interface SpikeState {
   branch: string;
   status: SpikeStatus;
   summary?: string;
+  multica?: MulticaIssueRef;
 }
 
 export type EntityKind = "topic" | "change" | "spike";
