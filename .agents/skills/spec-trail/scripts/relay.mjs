@@ -15,6 +15,7 @@ var ACPX_QUERY_TIMEOUT_MS = 15e3;
 var ACPX_SHOW_MAX_BUFFER = 32 * 1024 * 1024;
 var DEFAULT_CHECKPOINT_RETRY_MS = 300;
 var DEFAULT_CHECKPOINT_MAX_RETRIES = 10;
+var DEFAULT_IDLE_TTL_SECONDS = 1800;
 function runAcpxJson(args, options) {
   let stdout = "";
   try {
@@ -84,14 +85,22 @@ function showAcpxSession(cwd, agent, sessionKey) {
     { timeoutMs: ACPX_QUERY_TIMEOUT_MS, maxBuffer: ACPX_SHOW_MAX_BUFFER }
   );
 }
+function hasAcpxTtl(configPath) {
+  try {
+    const config = JSON.parse(readFileSync(configPath, "utf8"));
+    return config?.ttl != null;
+  } catch {
+    return false;
+  }
+}
 function queueAcpxPrompt(cwd, agent, sessionKey, absPromptFile) {
+  const hasConfiguredTtl = hasAcpxTtl(join(cwd, ".acpxrc.json")) || hasAcpxTtl(join(homedir(), ".acpx", "config.json"));
   const res = runAcpxJson(
     [
       "--cwd",
       cwd,
       "--approve-all",
-      "--ttl",
-      "0",
+      ...hasConfiguredTtl ? [] : ["--ttl", String(DEFAULT_IDLE_TTL_SECONDS)],
       "--format",
       "json",
       agent,

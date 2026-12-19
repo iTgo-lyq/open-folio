@@ -120,19 +120,19 @@ Publish and validate via `node .agents/skills/spec-trail/cli.mjs doc publish --s
 
 To chat with a local native coding agent (loaded with your repo's `AGENTS.md`, `.agents/skills/`, and local plugins) directly from Multica Issues or Chats—without Multica's empty managed workspace—configure a lightweight **Relay Agent** backed by `acpx`:
 
-1. **Install and configure `acpx`** (Node.js 20+):
-   - Install `acpx` (`0.27+`) on the host machine and configure `~/.acpx/config.json` with `ttl: 0` (keep queue owners alive for long turns), `defaultPermissions: "approve-all"`, and your target ACP agent commands (e.g., `antigravity` → `agy acp --dangerously-skip-permissions`, `codex`, `claude`):
+1. **Install and configure `acpx`** (Node.js 20+). Make `acpx` (`0.27+`) available on the Relay's `PATH`. Add `.acpxrc.json` to the directory configured as the Relay's `cwd`. Define custom ACP agent commands in `agents` as needed.
 
-```json
-{
-  "defaultAgent": "codex",
-  "defaultPermissions": "approve-all",
-  "ttl": 0,
-  "agents": {
-    "antigravity": { "command": "agy acp --dangerously-skip-permissions" }
-  }
-}
-```
+   ```json
+   {
+     "defaultPermissions": "approve-all",
+     "ttl": 1800,
+     "agents": {
+       "antigravity": { "command": "agy acp --dangerously-skip-permissions" }
+     }
+   }
+   ```
+
+   `ttl` is the queue owner's idle timeout in seconds. The Relay uses the project value, then `~/.acpx/config.json`, then 1800 (30 minutes). Set `0` to keep the owner alive while idle. Running owners keep the TTL they started with. The Relay always passes `--approve-all` when submitting prompts. Session data is stored under the user's `~/.acpx/`.
 
 2. **Create a lightweight Relay Agent in Multica**:
    - **Recommended best practice (Minimal DSH + `medium` thinking + native `AGENTS.md`)**:
