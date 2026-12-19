@@ -33,6 +33,10 @@
 - **合入 `develop` 后必须重启服务**：每次将涉及 `apps/web` 或 `packages/ui` 的 Change 合入 `develop` 并快进主工作区后，须在主工作区执行 `pnpm service:restart`（采用双槽无中断重建并平滑切换，待双栈探活通过）。
 - **安全红线**：严禁将 Merlin 公开代理 URL 写入仓库代码、文档、Specs、Trail 或运行日志。
 
+## Multica 端到端验收
+
+- BOE `folio-test` 是本仓的 Multica 集成测试空间，可直接创建独立的测试 Issue、Chat 和临时传话筒。服务地址见主工作区根目录 `.env` 中的 `MULTICA_BOE_TEST_SERVER_URL`。验收记录写明测试 Issue 标识和复现步骤。
+
 ## 常用研发命令
 
 - 目录布局：`skills-src/`（自建 Skill 双语源码）、`.agents/skills/`（纯英文分发产物）、`apps/web/`（`@open-folio/web`）、`packages/ui/`（`@open-folio/ui`）、`packages/core/`（`@open-folio/core`）、`packages/cli/`（`@open-folio/cli`）、`packages/plugin/`（Antigravity/Codex 任务选择插件）、`docs/project/specs/`（本仓 Specs）。

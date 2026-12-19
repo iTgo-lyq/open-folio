@@ -82,7 +82,7 @@ const rest = args.slice(i);
 const dbPath = join(stateDir, "acpx-db.json");
 const db = readJson(dbPath, { sessions: {}, calls: [] });
 const cfg = readJson(join(stateDir, "acpx-config.json"), {});
-db.calls.push({ agent, cwd, rest });
+db.calls.push({ agent, cwd, rest, flags: args.slice(0, i - 1) });
 
 function sessionKeyOf(name) {
   return agent + "::" + cwd + "::" + name;
@@ -517,6 +517,41 @@ process.exit(1);
 }
 
 describe("SpecTrail Multica relay.mjs", () => {
+  it("defaults to a 30-minute idle TTL and lets acpx resolve explicit TTLs", () => {
+    const fx = createFakeEnv();
+    const projectConfig = join(fx.repoDir, ".acpxrc.json");
+    const globalConfig = join(fx.homeDir, ".acpx", "config.json");
+    const otherRepo = join(fx.root, "other-repo");
+    mkdirSync(otherRepo);
+    writeFileSync(join(fx.relayCwd, "prompt.md"), "Check relay configuration");
+
+    function promptFlags(cwd, key) {
+      const result = fx.runRelay([
+        "send", "--cwd", cwd, "--agent", "antigravity", "--key", key, "--file", "./prompt.md",
+      ]);
+      assert.equal(result.exitCode, 0, result.raw);
+      const db = JSON.parse(readFileSync(join(fx.stateDir, "acpx-db.json"), "utf8"));
+      const { flags } = db.calls.findLast((call) => call.rest.includes("--no-wait"));
+      assert.ok(flags.includes("--approve-all"));
+      return flags;
+    }
+
+    const defaultFlags = promptFlags(fx.repoDir, "chat-ttl-default");
+    assert.equal(defaultFlags[defaultFlags.indexOf("--ttl") + 1], "1800");
+
+    writeFileSync(projectConfig, JSON.stringify({ ttl: 0, defaultPermissions: "deny-all" }));
+    assert.ok(!promptFlags(fx.repoDir, "chat-ttl-project-zero").includes("--ttl"));
+    const otherFlags = promptFlags(otherRepo, "chat-ttl-other-project");
+    assert.equal(otherFlags[otherFlags.indexOf("--ttl") + 1], "1800");
+
+    writeFileSync(projectConfig, JSON.stringify({ ttl: null }));
+    const nullFlags = promptFlags(fx.repoDir, "chat-ttl-project-null");
+    assert.equal(nullFlags[nullFlags.indexOf("--ttl") + 1], "1800");
+
+    writeFileSync(globalConfig, JSON.stringify({ ttl: 300 }));
+    assert.ok(!promptFlags(fx.repoDir, "chat-ttl-global").includes("--ttl"));
+  });
+
   it("handles >= 5 turns, strips Thinking/ToolUse, resolves relative --file against relay CWD, and locks engine/cwd", () => {
     const fx = createFakeEnv();
 
