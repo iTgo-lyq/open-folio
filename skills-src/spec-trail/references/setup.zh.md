@@ -115,3 +115,35 @@ multica label create --name "疑似阻塞"       --color "#ef4444" --description
 通过 `node .agents/skills/spec-trail/cli.mjs doc publish --scope multica -m "docs: configure multica sync"` 校验并发布。可选字段：`webUrl`（前端域名与 `serverUrl` 不同时指定）、`profile`（本机 `multica --profile`）及各项目 `statusMap` 覆写。
 
 4. **开启看板卡片属性显示（推荐）**：进入各项目 Multica 看板右上角 **Display（显示）** 菜单，勾选自定义属性 `SpecTrail`（并确认已开启 **Labels** 与 **Pull Requests**），以便卡片直接露出 Trail 标识、标签与关联 PR。
+
+## 5. 可选：接入 Multica 传话筒（纯血 Agent 转发）
+
+如需在 Multica 任意项目的 Issue 或 Chat 中直接驱动本机原生「纯血」Coding Agent（以本地业务仓为 `cwd` 完整加载仓内 `AGENTS.md`、`.agents/skills/` 与本机插件），可配置轻量**传话筒 Agent** 经 `acpx` 转发：
+
+1. **安装并配置 `acpx`**（Node.js 20+）：
+   - 在宿主机安装 `acpx`（`0.27+`），在 `~/.acpx/config.json` 配置 `ttl: 0`（长任务保活）、`defaultPermissions: "approve-all"` 及目标 ACP 引擎命令（如 `antigravity` → `agy acp --dangerously-skip-permissions`、`codex`、`claude`）：
+
+```json
+{
+  "defaultAgent": "codex",
+  "defaultPermissions": "approve-all",
+  "ttl": 0,
+  "agents": {
+    "antigravity": { "command": "agy acp --dangerously-skip-permissions" }
+  }
+}
+```
+
+2. **在 Multica 创建轻量传话筒 Agent**：
+   - 模型建议选用轻量快速模型（仅负责提纯人话、调用 `relay.mjs` 与原样回传纯血回复）。
+   - Multica 上的 **Instructions** 保持极简 3–5 行，直接引用 Skill 内的指引文件，后续提示词随 `spec-trail` 自动迭代：
+
+```markdown
+每轮先读取并严格遵守 `/abs/path/to/repo/.agents/skills/spec-trail/references/multica-relay.md`。
+- `cwd`: `/abs/path/to/repo`
+- `agent`: `antigravity`
+- `relay_id`: `neon`
+```
+
+3. **同一 Issue 多引擎/多角色协同（可选）**：
+   - 为不同引擎或角色分别建传话筒并配不同的 `relay_id`（如 `neon` 配 `antigravity`、`codex` 配 `codex`），可按需在平台追加非通用自定义指令。拉入同一 Issue 时自动按 `issue-<id>-<relay_id>` 隔离会话；避免同时让两个传话筒并发修改同一份 Git worktree 代码。

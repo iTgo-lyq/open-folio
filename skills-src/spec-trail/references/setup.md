@@ -115,3 +115,35 @@ multica label create --name "Possibly Blocked" --color "#ef4444" --description "
 Publish and validate via `node .agents/skills/spec-trail/cli.mjs doc publish --scope multica -m "docs: configure multica sync"`. Optional fields: `webUrl` (if UI origin differs from `serverUrl`), `profile` (local `multica --profile`), and per-project `statusMap` overrides.
 
 4. **Enable board card properties (recommended)**: In each project's Multica board **Display** menu, toggle on the `SpecTrail` custom property (plus **Labels** and **Pull Requests**) so Trail IDs, agent/blocked chips, and linked PRs appear directly on cards.
+
+## 5. Optional: Multica Pure-Agent Relay (`acpx`)
+
+To chat with a local native coding agent (loaded with your repo's `AGENTS.md`, `.agents/skills/`, and local plugins) directly from Multica Issues or Chats—without Multica's empty managed workspace—configure a lightweight **Relay Agent** backed by `acpx`:
+
+1. **Install and configure `acpx`** (Node.js 20+):
+   - Install `acpx` (`0.27+`) on the host machine and configure `~/.acpx/config.json` with `ttl: 0` (keep queue owners alive for long turns), `defaultPermissions: "approve-all"`, and your target ACP agent commands (e.g., `antigravity` → `agy acp --dangerously-skip-permissions`, `codex`, `claude`):
+
+```json
+{
+  "defaultAgent": "codex",
+  "defaultPermissions": "approve-all",
+  "ttl": 0,
+  "agents": {
+    "antigravity": { "command": "agy acp --dangerously-skip-permissions" }
+  }
+}
+```
+
+2. **Create a lightweight Relay Agent in Multica**:
+   - Choose a fast, low-cost model for the relay (it only extracts human messages, runs `relay.mjs`, and returns the native agent's reply verbatim).
+   - Keep its Multica **Instructions** minimal (3–5 lines) pointing to the skill's relay guide so prompt updates ship with `spec-trail` automatically:
+
+```markdown
+Read and strictly follow `/abs/path/to/repo/.agents/skills/spec-trail/references/multica-relay.md` on every turn.
+- `cwd`: `/abs/path/to/repo`
+- `agent`: `antigravity`
+- `relay_id`: `neon`
+```
+
+3. **Multiple engines / roles in one Issue (optional)**:
+   - Create separate Relay Agents with distinct `relay_id` values (e.g., `neon` with `antigravity`, `codex` with `codex`) and any custom platform instructions you want. Pulling multiple relays into the same Issue isolates their sessions (`issue-<id>-<relay_id>`) automatically; avoid having two relays edit the same Git worktree concurrently.
