@@ -1271,6 +1271,25 @@ describe("Anonymous Prototypes sharing, whitelist projection, and file proxy iso
       );
       allowDocRead = true;
 
+      // Prototype index cold start (empty repository cache) reports refreshed: true
+      const coldProtoRepos = new Repositories(
+        join(dataRoot, "repositories-v3-cold-proto"),
+        sessions,
+        discoveries,
+        (dir, transport) => new GitReader(dir, transport.url),
+      );
+      const coldProtoIdxRes = await sharedPrototypesResponse(
+        new Request(`http://127.0.0.1:11117/api/shared-prototypes/index?shortId=${created.shortId}`),
+        ["index"],
+        coldProtoRepos,
+        DEFAULT_LIMITS,
+      );
+      assert.equal(coldProtoIdxRes.status, 200);
+      assert.equal(
+        ((await coldProtoIdxRes.json()) as { refreshed?: boolean }).refreshed,
+        true,
+      );
+
       // Prototype index SHARE_SOURCE_UNAVAILABLE retry reports refreshed: true
       const savedPrototypesJson = await readFile(join(docWork, "prototypes.json"), "utf8");
       await rm(join(docWork, "prototypes.json"));

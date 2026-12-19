@@ -285,17 +285,25 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   const seq = useRef(0);
   const activeController = useRef<AbortController | null>(null);
 
+  const resetWorkbench = useCallback(() => {
+    setData(null);
+    setError("");
+    setErrorCode("");
+    setLoading(false);
+    setRefreshing(false);
+  }, []);
+
+  const cleanupWorkbench = useCallback(() => {
+    seq.current += 1;
+    activeController.current?.abort();
+    activeController.current = null;
+  }, []);
+
   const loadWorkbench = useCallback(
     async (triggerRefresh: boolean, automatic: boolean): Promise<LoadOutcome> => {
       if (!projectId || !connectionId) {
-        seq.current += 1;
-        activeController.current?.abort();
-        activeController.current = null;
-        setData(null);
-        setLoading(false);
-        setRefreshing(false);
-        setError("");
-        setErrorCode("");
+        cleanupWorkbench();
+        resetWorkbench();
         return "aborted";
       }
       activeController.current?.abort();
@@ -382,22 +390,8 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
         }
       }
     },
-    [projectId, connectionId, readUrl, cache],
+    [projectId, connectionId, readUrl, cache, cleanupWorkbench, resetWorkbench],
   );
-
-  const resetWorkbench = useCallback(() => {
-    setData(null);
-    setError("");
-    setErrorCode("");
-    setLoading(false);
-    setRefreshing(false);
-  }, []);
-
-  const cleanupWorkbench = useCallback(() => {
-    seq.current += 1;
-    activeController.current?.abort();
-    activeController.current = null;
-  }, []);
 
   // Load cached snapshot immediately, then trigger silent SWR when visible + poll every 60s
   useRefreshCycle({

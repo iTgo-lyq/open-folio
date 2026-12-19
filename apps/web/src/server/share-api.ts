@@ -573,6 +573,7 @@ export async function sharedResponse(
               !isDetail ||
               requestedSnapshot ||
               q.get("refresh") === "1" ||
+              refreshed ||
               !(error instanceof AppError) ||
               error.code !== "SHARE_SOURCE_UNAVAILABLE"
             ) {
@@ -786,6 +787,7 @@ export async function sharedPrototypesResponse(
           } catch (error) {
             if (
               forceRefresh ||
+              refreshed ||
               !(error instanceof AppError) ||
               error.code !== "SHARE_SOURCE_UNAVAILABLE"
             ) {

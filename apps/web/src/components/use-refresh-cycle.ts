@@ -18,11 +18,14 @@ export function useRefreshCycle({
   onCleanup?: () => void;
 }) {
   const loadRef = useRef(load);
-  loadRef.current = load;
   const onResetRef = useRef(onReset);
-  onResetRef.current = onReset;
   const onCleanupRef = useRef(onCleanup);
-  onCleanupRef.current = onCleanup;
+
+  useEffect(() => {
+    loadRef.current = load;
+    onResetRef.current = onReset;
+    onCleanupRef.current = onCleanup;
+  });
 
   useEffect(() => {
     if (!enabled) {
@@ -42,14 +45,16 @@ export function useRefreshCycle({
       clearTimeout(timer);
       timer = setTimeout(() => {
         if (!active) return;
-        if (document.visibilityState === "visible") {
-          void loadRef.current(true, true).finally(() => {
-            if (active) schedule();
-          });
-        } else {
-          schedule();
-        }
+        if (document.visibilityState === "visible") runAutoRefresh();
+        else schedule();
       }, AUTO_REFRESH_MS);
+    };
+
+    const runAutoRefresh = () => {
+      clearTimeout(timer);
+      void loadRef.current(true, true).finally(() => {
+        if (active) schedule();
+      });
     };
 
     const runInitial = async () => {
@@ -73,10 +78,7 @@ export function useRefreshCycle({
       ) {
         return;
       }
-      clearTimeout(timer);
-      void loadRef.current(true, true).finally(() => {
-        if (active) schedule();
-      });
+      runAutoRefresh();
     };
     document.addEventListener("visibilitychange", onVisible);
 
