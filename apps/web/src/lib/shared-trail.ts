@@ -39,4 +39,5 @@ export type SharedTrail = {
   relations: SharedTrailRelations;
   linkedPrototypes: TrailPrototypeRef[];
   spacePath?: string;
+  refreshed?: boolean;
 };

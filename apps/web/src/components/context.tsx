@@ -11,7 +11,6 @@ import {
 } from "react";
 import { toast } from "@open-folio/ui/components/ui/toast";
 import {
-  AUTO_REFRESH_MS,
   encodeTrailScope,
   splitRelativeTarget,
   type Snapshot,
@@ -23,6 +22,7 @@ import type { RepositoryIdentity } from "@/server/providers/types";
 import { api, ApiError } from "./api";
 import { usePersonal } from "./personal-context";
 import { ReadingCache, type DocumentValue } from "./reading-cache";
+import { useRefreshCycle, type LoadOutcome } from "./use-refresh-cycle";
 
 export type Query = Record<string, string>;
 export type ProjectOption = {
@@ -286,8 +286,9 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   const activeController = useRef<AbortController | null>(null);
 
   const loadWorkbench = useCallback(
-    async (triggerRefresh: boolean, automatic: boolean) => {
+    async (triggerRefresh: boolean, automatic: boolean): Promise<LoadOutcome> => {
       if (!projectId || !connectionId) {
+        seq.current += 1;
         activeController.current?.abort();
         activeController.current = null;
         setData(null);
@@ -295,14 +296,14 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
         setRefreshing(false);
         setError("");
         setErrorCode("");
-        return;
+        return "aborted";
       }
       activeController.current?.abort();
       const controller = new AbortController();
       activeController.current = controller;
       const currentSeq = ++seq.current;
       const url = readUrl("workbench");
-      if (!url) return;
+      if (!url) return "aborted";
 
       if (triggerRefresh) setRefreshing(true);
       else setLoading(true);
@@ -313,24 +314,26 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
             readUrl(`refresh${automatic ? "?automatic=1" : ""}`),
             { method: "POST", signal: controller.signal },
           );
-          if (currentSeq !== seq.current) return;
+          if (currentSeq !== seq.current) return "aborted";
         }
         const wb = await api<Workbench>(url, { signal: controller.signal });
-        if (currentSeq !== seq.current) return;
+        if (currentSeq !== seq.current) return "aborted";
 
+        let outcome: LoadOutcome = triggerRefresh ? "refreshed" : "cached";
         if (!wb.snapshot && !triggerRefresh) {
           // Cold start: trigger initial fetch automatically
+          outcome = "refreshed";
           setRefreshing(true);
           await api(readUrl("refresh"), {
             method: "POST",
             signal: controller.signal,
           });
-          if (currentSeq !== seq.current) return;
+          if (currentSeq !== seq.current) return "aborted";
           const fresh = await api<Workbench>(url, { signal: controller.signal });
-          if (currentSeq !== seq.current) return;
+          if (currentSeq !== seq.current) return "aborted";
           if (fresh.snapshot) {
             await cache.prepare(fresh.snapshot, readUrl, controller.signal);
-            if (currentSeq !== seq.current) return;
+            if (currentSeq !== seq.current) return "aborted";
             setData(fresh.snapshot);
           }
           setError(fresh.refresh.error ?? "");
@@ -338,7 +341,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
         } else {
           if (wb.snapshot) {
             await cache.prepare(wb.snapshot, readUrl, controller.signal);
-            if (currentSeq !== seq.current) return;
+            if (currentSeq !== seq.current) return "aborted";
             setData(wb.snapshot);
           }
           setError(wb.refresh.error ?? "");
@@ -347,8 +350,11 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
         if (triggerRefresh && !automatic && currentSeq === seq.current) {
           setRefreshVersion((v) => v + 1);
         }
+        return outcome;
       } catch (e) {
-        if (currentSeq !== seq.current) return;
+        if (currentSeq !== seq.current || (e as Error).name === "AbortError") {
+          return "aborted";
+        }
         if (e instanceof ApiError) {
           setError(e.message);
           setErrorCode(e.code);
@@ -364,10 +370,11 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
             cache.clear();
             setData(null);
           }
-        } else if ((e as Error).name !== "AbortError") {
+        } else {
           setError("网络暂时不可用，请重试。");
           setErrorCode(NETWORK_ERROR);
         }
+        return "failed";
       } finally {
         if (currentSeq === seq.current) {
           setLoading(false);
@@ -378,48 +385,33 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     [projectId, connectionId, readUrl, cache],
   );
 
-  // Initial load only when repository / connection / epoch / branch identity changes
-  const loadWorkbenchRef = useRef(loadWorkbench);
-  loadWorkbenchRef.current = loadWorkbench;
-
-  useEffect(() => {
+  const resetWorkbench = useCallback(() => {
     setData(null);
     setError("");
     setErrorCode("");
-    if (projectId && connectionId) {
-      void loadWorkbenchRef.current(false, false);
-    }
-    return () => {
-      activeController.current?.abort();
-    };
-  }, [projectId, connectionId, personal.epoch, integrationBranch]);
+    setLoading(false);
+    setRefreshing(false);
+  }, []);
 
-  // Auto-refresh every 60s when visible
-  useEffect(() => {
-    if (!projectId || !connectionId) return;
-    let timer: ReturnType<typeof setTimeout>;
-    const schedule = () => {
-      clearTimeout(timer);
-      timer = setTimeout(() => {
-        if (document.visibilityState === "visible") {
-          void loadWorkbenchRef.current(true, true).finally(schedule);
-        } else {
-          schedule();
-        }
-      }, AUTO_REFRESH_MS);
-    };
-    schedule();
-    const onVisible = () => {
-      if (document.visibilityState === "visible") {
-        void loadWorkbenchRef.current(true, true);
-      }
-    };
-    document.addEventListener("visibilitychange", onVisible);
-    return () => {
-      clearTimeout(timer);
-      document.removeEventListener("visibilitychange", onVisible);
-    };
-  }, [projectId, connectionId, integrationBranch]);
+  const cleanupWorkbench = useCallback(() => {
+    seq.current += 1;
+    activeController.current?.abort();
+    activeController.current = null;
+  }, []);
+
+  // Load cached snapshot immediately, then trigger silent SWR when visible + poll every 60s
+  useRefreshCycle({
+    enabled: Boolean(projectId && connectionId),
+    cycleKey: JSON.stringify([
+      projectId,
+      connectionId,
+      personal.epoch,
+      integrationBranch ?? "",
+    ]),
+    load: loadWorkbench,
+    onReset: resetWorkbench,
+    onCleanup: cleanupWorkbench,
+  });
 
   // Clear reading state on explicit auth denial event
   useEffect(() => {

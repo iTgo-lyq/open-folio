@@ -9,4 +9,5 @@ export type SharedPrototypes = {
   docCommit: string | null;
   prototypes: PrototypesIndex;
   spacePath?: string;
+  refreshed?: boolean;
 };

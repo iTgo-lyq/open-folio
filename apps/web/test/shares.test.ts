@@ -386,6 +386,8 @@ describe("Anonymous Trail sharing, durable short links, trail-files proxy, and A
         DEFAULT_LIMITS,
       );
       assert.equal(coldFailoverRes.status, 200);
+      const coldFailoverBody = (await coldFailoverRes.json()) as { refreshed?: boolean };
+      assert.equal(coldFailoverBody.refreshed, true);
 
       const createRes = await createShareLinkResponse(
         new Request("http://127.0.0.1:11117/api/share-links", {
@@ -441,16 +443,66 @@ describe("Anonymous Trail sharing, durable short links, trail-files proxy, and A
       const projected = (await trailRes.json()) as {
         snapshotId: string;
         spacePath: string;
+        refreshed?: boolean;
         trail: { id: string; key: string };
         documents: Array<{ id: string; path: string; kind: string }>;
         relations: { topic?: { id: string }; spikes: Array<{ id: string }> };
       };
+      assert.equal(projected.refreshed, false);
       assert.equal(projected.trail.id, "public-feat");
       assert.equal(projected.relations.topic?.id, "alpha");
       assert.deepEqual(projected.relations.spikes.map((s) => s.id), ["explore-ui"]);
       assert.ok(projected.spacePath.includes(`repo=${repoKey}`));
       assert.ok(projected.documents.every((d) => d.path.startsWith("changes/public-feat/")));
       assert.ok(!JSON.stringify(projected).includes("secret-other"));
+
+      // 2b. Explicit ?refresh=1 forces live refresh and reports refreshed: true
+      const trailRefreshRes = await sharedResponse(
+        new Request(
+          "http://127.0.0.1:11117/api/shared-trails/trail?repository=https%3A%2F%2Fgithub.com%2Forg%2Fapp&kind=change&trail=public-feat&integrationBranch=develop&refresh=1",
+        ),
+        ["trail"],
+        repos,
+        DEFAULT_LIMITS,
+      );
+      assert.equal(trailRefreshRes.status, 200);
+      assert.equal(
+        ((await trailRefreshRes.json()) as { refreshed?: boolean }).refreshed,
+        true,
+      );
+
+      // 2c. SHARE_SOURCE_UNAVAILABLE retry on newly pushed Trail reports refreshed: true
+      await mkdir(join(docWork, "changes/late-feat"), { recursive: true });
+      await writeFile(
+        join(docWork, "changes/late-feat/change.json"),
+        JSON.stringify({
+          schemaVersion: 2,
+          id: "late-feat",
+          title: "新推送变更",
+          branch: "change/late-feat",
+          stage: "discuss",
+          status: "active",
+        }),
+      );
+      await writeFile(join(docWork, "changes/late-feat/requirement.md"), "# late\n");
+      await git(docWork, ["add", "."]);
+      await git(docWork, ["commit", "-m", "add late-feat"]);
+      await git(docWork, ["push", "origin", "main"]);
+      const lateTrailRes = await sharedResponse(
+        new Request(
+          "http://127.0.0.1:11117/api/shared-trails/trail?repository=https%3A%2F%2Fgithub.com%2Forg%2Fapp&kind=change&trail=late-feat&integrationBranch=develop",
+        ),
+        ["trail"],
+        repos,
+        DEFAULT_LIMITS,
+      );
+      assert.equal(lateTrailRes.status, 200);
+      const lateTrailBody = (await lateTrailRes.json()) as {
+        refreshed?: boolean;
+        trail: { id: string };
+      };
+      assert.equal(lateTrailBody.trail.id, "late-feat");
+      assert.equal(lateTrailBody.refreshed, true);
 
       // 3. Topic anonymous projection includes child Change & Spike summaries (never falsely 0)
       const topicRes = await sharedResponse(
@@ -1028,6 +1080,7 @@ describe("Anonymous Prototypes sharing, whitelist projection, and file proxy iso
       const idx = JSON.parse(rawIdxText) as {
         snapshotId: string;
         spacePath: string;
+        refreshed?: boolean;
         prototypes: {
           nodes: Array<{
             kind: string;
@@ -1043,9 +1096,23 @@ describe("Anonymous Prototypes sharing, whitelist projection, and file proxy iso
           trailPrototypes: Record<string, unknown>;
         };
       };
+      assert.equal(idx.refreshed, false);
       assert.ok(idx.spacePath.includes("m=prototypes"));
       assert.ok(idx.spacePath.includes("p=leaf-html"));
       assert.deepEqual(idx.prototypes.trailPrototypes, {});
+
+      // Explicit ?refresh=1 on prototype index reports refreshed: true
+      const idxRefreshRes = await sharedPrototypesResponse(
+        new Request(`http://127.0.0.1:11117/api/shared-prototypes/index?shortId=${created.shortId}&refresh=1`),
+        ["index"],
+        repos,
+        DEFAULT_LIMITS,
+      );
+      assert.equal(idxRefreshRes.status, 200);
+      assert.equal(
+        ((await idxRefreshRes.json()) as { refreshed?: boolean }).refreshed,
+        true,
+      );
       const htmlLeaf = idx.prototypes.nodes[0]!.children!.find((c) => c.id === "leaf-html")!;
       assert.equal(htmlLeaf.trailRelDir, "leaf-html");
       assert.equal(htmlLeaf.trailKey, undefined);
@@ -1203,6 +1270,40 @@ describe("Anonymous Prototypes sharing, whitelist projection, and file proxy iso
         "SHARE_UNAVAILABLE",
       );
       allowDocRead = true;
+
+      // Prototype index SHARE_SOURCE_UNAVAILABLE retry reports refreshed: true
+      const savedPrototypesJson = await readFile(join(docWork, "prototypes.json"), "utf8");
+      await rm(join(docWork, "prototypes.json"));
+      await git(docWork, ["add", "-A"]);
+      await git(docWork, ["commit", "-m", "temporarily remove prototypes.json"]);
+      await git(docWork, ["push", "origin", "main"]);
+      await repos.read(
+        reg.cookie,
+        bound.connection.id,
+        repoKey,
+        async (ctx) => {
+          const outcome = await ctx.refresh(DEFAULT_LIMITS, true);
+          assert.equal(outcome.snapshot.prototypes, undefined);
+        },
+        undefined,
+        undefined,
+        "develop",
+      );
+      await writeFile(join(docWork, "prototypes.json"), savedPrototypesJson);
+      await git(docWork, ["add", "prototypes.json"]);
+      await git(docWork, ["commit", "-m", "restore prototypes.json"]);
+      await git(docWork, ["push", "origin", "main"]);
+      const retriedProtoIdx = await sharedPrototypesResponse(
+        new Request(`http://127.0.0.1:11117/api/shared-prototypes/index?shortId=${created.shortId}`),
+        ["index"],
+        repos,
+        DEFAULT_LIMITS,
+      );
+      assert.equal(retriedProtoIdx.status, 200);
+      assert.equal(
+        ((await retriedProtoIdx.json()) as { refreshed?: boolean }).refreshed,
+        true,
+      );
 
       // Unbinding workspace blocks both index and trail-files with SHARE_UNAVAILABLE
       const currentSess = await sessions.get(reg.cookie);
