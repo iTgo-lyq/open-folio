@@ -2,8 +2,8 @@
   "schemaVersion": 1,
   "name": "spectrail-trails",
   "origin": "upstream",
-  "version": "1.8.0",
-  "upstreamBaseVersion": "1.8.0",
+  "version": "1.9.0",
+  "upstreamBaseVersion": "1.9.0",
   "cliPriority": [
     ".agents/skills/spec-trail/cli.mjs"
   ],

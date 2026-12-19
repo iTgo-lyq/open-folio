@@ -16,7 +16,41 @@ var ACPX_SHOW_MAX_BUFFER = 32 * 1024 * 1024;
 var DEFAULT_CHECKPOINT_RETRY_MS = 300;
 var DEFAULT_CHECKPOINT_MAX_RETRIES = 10;
 var DEFAULT_IDLE_TTL_SECONDS = 1800;
+function lastAcpxJson(text) {
+  try {
+    return JSON.parse(text);
+  } catch {
+    for (const line of text.trim().split(/\r?\n/).reverse()) {
+      if (!line.trimStart().startsWith("{")) continue;
+      try {
+        return JSON.parse(line);
+      } catch {
+      }
+    }
+    return void 0;
+  }
+}
+function safeDiagnostic(text) {
+  const line = text.trim().split(/[\r\n]/, 1)[0];
+  if (!line) return "";
+  const conflict = line.match(/^Agents "[\w.-]{1,100}" and "[\w.-]{1,100}" use the same command with different environments/);
+  if (conflict) return conflict[0] + ". Use distinct argv for each environment.";
+  if (line.startsWith("Failed to spawn agent command")) return "Failed to spawn agent command";
+  if (line.startsWith("ACP agent exited before initialize")) return "ACP agent exited before initialize completed";
+  if (line.startsWith("Invalid config")) return "Invalid acpx configuration";
+  if (/provider timeout/i.test(line)) return "provider timeout";
+  if (/timed? ?out/i.test(line)) return "Operation timed out";
+  if (/authenticat|unauthorized/i.test(line)) return "Authentication failed";
+  if (/permission denied/i.test(line)) return "Permission denied";
+  if (/adapter unavailable/i.test(line)) return "Adapter unavailable";
+  return "[unrecognized diagnostic omitted]";
+}
+function acpxErrorMessage(value) {
+  const message = value?.error?.message;
+  return typeof message === "string" && message.trim() ? message : void 0;
+}
 function runAcpxJson(args, options) {
+  const operation = `acpx ${options.operation}`;
   let stdout = "";
   try {
     stdout = execFileSync("acpx", args, {
@@ -30,26 +64,19 @@ function runAcpxJson(args, options) {
     if (e.code === "ENOENT") {
       throw new Error("`acpx` CLI not found on PATH. Install acpx first.");
     }
-    const stderrText = typeof e.stderr === "string" ? e.stderr.trim() : Buffer.isBuffer(e.stderr) ? e.stderr.toString("utf8").trim() : "";
-    const detail = stderrText || e.message;
-    throw new Error(`acpx ${args.join(" ")} failed: ${detail}`);
+    const message2 = acpxErrorMessage(lastAcpxJson(String(e.stdout ?? "")));
+    const stderr = String(e.stderr ?? "").trim();
+    const detail = message2 ?? acpxErrorMessage(lastAcpxJson(stderr)) ?? stderr;
+    const fallback = e.code ?? (e.status == null ? "no diagnostic" : `exit ${e.status}`);
+    throw new Error(`${operation} failed: ${safeDiagnostic(detail) || fallback}`);
   }
-  const trimmed = stdout.trim();
-  if (!trimmed) {
-    throw new Error(`acpx ${args.join(" ")} returned empty output.`);
+  const result = lastAcpxJson(stdout);
+  const message = acpxErrorMessage(result);
+  if (message) throw new Error(`${operation} failed: ${safeDiagnostic(message)}`);
+  if (!result || typeof result !== "object") {
+    throw new Error(`${operation} returned ${stdout.trim() ? "invalid JSON" : "empty output"}.`);
   }
-  try {
-    return JSON.parse(trimmed);
-  } catch {
-    const lines = trimmed.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
-    for (let i = lines.length - 1; i >= 0; i--) {
-      try {
-        return JSON.parse(lines[i]);
-      } catch {
-      }
-    }
-    throw new Error(`Failed to parse JSON from acpx output: ${trimmed.slice(0, 300)}`);
-  }
+  return result;
 }
 function defaultEventLogPath(acpxRecordId) {
   return join(homedir(), ".acpx", "sessions", `${acpxRecordId}.stream.ndjson`);
@@ -66,7 +93,7 @@ function hasAnyJournalFile(eventLogPath) {
 function ensureAcpxSession(cwd, agent, sessionKey) {
   const res = runAcpxJson(
     ["--cwd", cwd, "--format", "json", agent, "sessions", "ensure", "--name", sessionKey],
-    { timeoutMs: ACPX_STARTUP_TIMEOUT_MS }
+    { operation: "sessions ensure", timeoutMs: ACPX_STARTUP_TIMEOUT_MS }
   );
   const recordId = typeof res.acpxRecordId === "string" ? res.acpxRecordId : "";
   if (!recordId) {
@@ -82,7 +109,7 @@ function ensureAcpxSession(cwd, agent, sessionKey) {
 function showAcpxSession(cwd, agent, sessionKey) {
   return runAcpxJson(
     ["--cwd", cwd, "--format", "json", agent, "sessions", "show", sessionKey],
-    { timeoutMs: ACPX_QUERY_TIMEOUT_MS, maxBuffer: ACPX_SHOW_MAX_BUFFER }
+    { operation: "sessions show", timeoutMs: ACPX_QUERY_TIMEOUT_MS, maxBuffer: ACPX_SHOW_MAX_BUFFER }
   );
 }
 function hasAcpxTtl(configPath) {
@@ -110,7 +137,7 @@ function queueAcpxPrompt(cwd, agent, sessionKey, absPromptFile) {
       "-f",
       absPromptFile
     ],
-    { timeoutMs: ACPX_STARTUP_TIMEOUT_MS }
+    { operation: "prompt", timeoutMs: ACPX_STARTUP_TIMEOUT_MS }
   );
   const requestId = typeof res.requestId === "string" ? res.requestId : "";
   const acpxRecordId = typeof res.acpxRecordId === "string" ? res.acpxRecordId : "";
@@ -126,7 +153,7 @@ function queueAcpxPrompt(cwd, agent, sessionKey, absPromptFile) {
 function getAcpxStatus(cwd, agent, sessionKey) {
   const res = runAcpxJson(
     ["--cwd", cwd, "--format", "json", agent, "status", "-s", sessionKey],
-    { timeoutMs: ACPX_QUERY_TIMEOUT_MS }
+    { operation: "status", timeoutMs: ACPX_QUERY_TIMEOUT_MS }
   );
   return {
     status: typeof res.status === "string" ? res.status : "unknown",
@@ -146,12 +173,12 @@ function parseTurnResultEntry(obj) {
     errorMsg = result.error;
   } else if (result.error && typeof result.error === "object") {
     const errObj = result.error;
-    errorMsg = typeof errObj.message === "string" ? errObj.message : JSON.stringify(errObj);
+    errorMsg = typeof errObj.message === "string" ? errObj.message : void 0;
   }
   return {
     status,
     stopReason: typeof result.stopReason === "string" ? result.stopReason : void 0,
-    error: errorMsg
+    error: errorMsg && safeDiagnostic(errorMsg)
   };
 }
 function readToolLabel(update) {
