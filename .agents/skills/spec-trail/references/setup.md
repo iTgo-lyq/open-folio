@@ -120,16 +120,38 @@ Publish and validate via `node .agents/skills/spec-trail/cli.mjs doc publish --s
 
 To chat with a local native coding agent (loaded with your repo's `AGENTS.md`, `.agents/skills/`, and local plugins) directly from Multica Issues or Chats—without Multica's empty managed workspace—configure a lightweight **Relay Agent** backed by `acpx`:
 
-1. **Install and configure `acpx`** (Node.js 20+). Make `acpx` (`0.27+`) available on the Relay's `PATH`. Add `.acpxrc.json` to the directory configured as the Relay's `cwd`. Define custom ACP agent commands in `agents` as needed.
+1. **Configure acpx per project** (Node.js 20+, `acpx` 0.27+ on the relay's PATH). Put model routing in `.acpxrc.json` at the relay's `cwd`. Remove those definitions from `~/.acpx/config.json`. acpx merges both agent maps, with project entries winning by name. Keep machine-specific files out of Git.
+
+   Persistent sessions using one adapter with different environments need distinct launch commands. Aliases and session names alone cannot separate them. This Unix example uses `env` to include a literal `RELAY_ID` matching each relay's `relay_id` in the full argv. Substitute real paths and keep credentials out of argv.
 
    ```json
    {
-     "defaultPermissions": "approve-all",
      "ttl": 1800,
      "agents": {
-       "antigravity": { "command": "agy acp --dangerously-skip-permissions" }
+       "primary": {
+         "argv": ["env", "RELAY_ID=primary", "codex-acp"],
+         "env": { "CODEX_HOME": "/abs/home/.codex" }
+       },
+       "review": {
+         "argv": ["env", "RELAY_ID=review", "codex-acp"],
+         "env": { "CODEX_HOME": "/abs/home/.codex-review" }
+       }
      }
    }
+   ```
+
+   Test from the project root with one temporary name. Expect the same `acpxRecordId` twice per agent and distinct records across agents. Finish active work before changing argv, as old sessions may no longer resolve.
+
+   ```sh
+   name="relay-check-$$"
+   for agent in primary review; do
+     for pass in 1 2; do
+       acpx --cwd "$PWD" --format json "$agent" sessions ensure --name "$name"
+     done
+   done
+   for agent in primary review; do
+     acpx --cwd "$PWD" "$agent" sessions close "$name"
+   done
    ```
 
    `ttl` is the queue owner's idle timeout in seconds. The Relay uses the project value, then `~/.acpx/config.json`, then 1800 (30 minutes). Set `0` to keep the owner alive while idle. Running owners keep the TTL they started with. The Relay always passes `--approve-all` when submitting prompts. Session data is stored under the user's `~/.acpx/`.
@@ -144,17 +166,21 @@ mkdir -p ~/.dsh/relay-agents-home
 ln -sf /abs/path/to/repo/.agents/skills/spec-trail/references/multica-relay.md ~/.dsh/relay-agents-home/AGENTS.md
 ```
 
-     - Set the Relay Agent's custom env to `{"DSH_AGENTS_HOME": "/abs/home/.dsh/relay-agents-home"}`, so its Multica **Instructions** stay to just 3 lines:
+     - Set `{"DSH_AGENTS_HOME": "/abs/home/.dsh/relay-agents-home"}` on the relay. Without native injection, also instruct it to read and follow `/abs/path/to/repo/.agents/skills/spec-trail/references/multica-relay.md` at session start.
+
+   On every runtime, include the role boundary in Multica **Instructions** so the platform's generic coding workflow respects it. Replace the parameters with your own.
 
 ```markdown
-- `cwd`: `/abs/path/to/repo`
-- `agent`: `antigravity`
-- `relay_id`: `neon`
-```
+You are a relay only. This role takes precedence over the generic coding workflow.
+Quick-create: create one issue from the supplied input and exit. Keep the original request and links verbatim in the body.
+Issue and Chat: follow the Multica Pure-Agent Relay Guide. Forward requests via relay.mjs send. Poll existing work on wakeup. Handle only the guide's platform and session operations directly.
+Never investigate or implement tasks, open task links, inspect repositories or host configuration, or search for credentials.
+If forwarding fails, report the safe error summary and stop. Do not retry, take over, or change issue status on your own.
 
-   - **Other runtimes (non-DSH)**: If your runtime does not support `DSH_AGENTS_HOME`, prepend one pointer line to the 3 lines above:
-     `Read and strictly follow /abs/path/to/repo/.agents/skills/spec-trail/references/multica-relay.md at session start (re-read only if context is missing).`
-     *(Note: Relying solely on a platform instruction pointer is noticeably less reliable with lightweight models—they may ignore the file-read instruction on simple questions and answer directly. Prefer native `AGENTS.md` injection whenever your runtime supports it.)*
+- `cwd`: `/abs/path/to/repo`
+- `agent`: `primary`
+- `relay_id`: `primary`
+```
 
 3. **Multiple engines / roles in one Issue (optional)**:
    - Create separate Relay Agents with distinct `relay_id` values (e.g., `neon` with `antigravity`, `codex` with `codex`) and any custom platform instructions you want. Pulling multiple relays into the same Issue isolates their sessions (`issue-<id>-<relay_id>`) automatically; avoid having two relays edit the same Git worktree concurrently.
