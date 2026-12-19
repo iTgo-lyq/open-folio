@@ -154,6 +154,7 @@ ln -sf /abs/path/to/repo/.agents/skills/spec-trail/references/multica-relay.md ~
 
    - **Other runtimes (non-DSH)**: If your runtime does not support `DSH_AGENTS_HOME`, prepend one pointer line to the 3 lines above:
      `Read and strictly follow /abs/path/to/repo/.agents/skills/spec-trail/references/multica-relay.md at session start (re-read only if context is missing).`
+     *(Note: Relying solely on a platform instruction pointer is noticeably less reliable with lightweight models—they may ignore the file-read instruction on simple questions and answer directly. Prefer native `AGENTS.md` injection whenever your runtime supports it.)*
 
 3. **Multiple engines / roles in one Issue (optional)**:
    - Create separate Relay Agents with distinct `relay_id` values (e.g., `neon` with `antigravity`, `codex` with `codex`) and any custom platform instructions you want. Pulling multiple relays into the same Issue isolates their sessions (`issue-<id>-<relay_id>`) automatically; avoid having two relays edit the same Git worktree concurrently.

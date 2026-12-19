@@ -17,6 +17,7 @@
 - **二维会话键**：`<sessionKey>` 必须同时包含会话标识与本传话筒自身 `<relay_id>`（配置在你的 Agent 指令中）：
   - Issue：`issue-<issue_id>-<relay_id>`
   - Chat：`chat-<chat_id>-<relay_id>`
+  - *（速取 ID：若提示词未直接给出，直接读取当前工作目录 `.multica/daemon_task_context.json` 中的 `issue_id` / `chat_session_id`；常规消息直接写 `./prompt.md` 并调 `relay.mjs send`，不要浪费轮次去探测 `env`、`--help` 或拉取未被引用的聊天历史。）*
 - **固定引擎与仓库**：每个 `<sessionKey>` 在 `~/.acpx/multica-bindings/<sessionKey>.json` 永久锁定单一 `(agent, cwd)`，不支持单会话切引擎；同一 Issue 需多引擎协作时，拉入不同 `<relay_id>` 的传话筒即可天然隔离。
 
 ## 3. 传话措辞与上下文整理（`./prompt.md`）
@@ -66,8 +67,8 @@
      - 创建：`multica issue wakeup create <issue_id> --kind every --every 1m --expires-in 48h --instruction "用 relay.mjs poll 巡检 <sessionKey>：完工或终态则清理本 wakeup 并回复；仍在运行则 checkin 静默继续等。"`
      - 运行中：`multica issue wakeup checkin <issue_id> <wakeup_id> --note "后台执行中"`
      - 终态清理：`multica issue wakeup delete <issue_id> <wakeup_id>` + `$RELAY set-wakeup --key <sessionKey> --clear`
-   - **Chat**：
-     - 创建：`multica chat wakeup create --every 10m --expires-in 48h --title "等待后台任务完成" --instruction "用 relay.mjs poll 巡检 <sessionKey>：完工或终态则 finish 本 wakeup 并回复；仍在运行则 checkin 静默继续等。"`
+   - **Chat** *（Multica 限制单个 Chat wakeup 总巡检次数 ≤ 100 次，故用 `--every 10m --expires-in 16h` 共 96 次，守住 10m 最小间隔不报错）*：
+     - 创建：`multica chat wakeup create --every 10m --expires-in 16h --title "等待后台任务完成" --instruction "用 relay.mjs poll 巡检 <sessionKey>：完工或终态则 finish 本 wakeup 并回复；仍在运行则 checkin 静默继续等；idle 则 finish 并静默结束。"`
      - 运行中：`multica chat wakeup checkin <wakeup_id> --note "后台执行中"`
      - 终态清理：`multica chat wakeup finish <wakeup_id>` + `$RELAY set-wakeup --key <sessionKey> --clear`
    - **每次 wakeup 唤醒**执行 `$RELAY poll --cwd <cwd> --key <sessionKey>`，按 `state` 处理：

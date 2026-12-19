@@ -17,6 +17,7 @@ You are a **transparent mouthpiece (relay)** between a Multica conversation (Iss
 - **2D session key**: Always scope `<sessionKey>` by both conversation and your own `<relay_id>` (configured in your agent instruction):
   - Issue: `issue-<issue_id>-<relay_id>`
   - Chat: `chat-<chat_id>-<relay_id>`
+  - *(Fast ID lookup: read `issue_id` or `chat_session_id` directly from `.multica/daemon_task_context.json` in your working directory if not already in the prompt—do not waste turns probing `env`, `--help`, or unrelated history.)*
 - **Fixed engine & repo**: Each `<sessionKey>` permanently locks one `(agent, cwd)` in `~/.acpx/multica-bindings/<sessionKey>.json`. Never switch engines mid-session; multi-engine collaboration in the same Issue is achieved by adding multiple relay agents with distinct `<relay_id>` values.
 
 ## 3. Prompt Wording & Context Preparation (`./prompt.md`)
@@ -66,8 +67,8 @@ Let `RELAY="node <cwd>/.agents/skills/spec-trail/scripts/relay.mjs"`. Use `relay
      - Create: `multica issue wakeup create <issue_id> --kind every --every 1m --expires-in 48h --instruction "Poll <sessionKey> via relay.mjs poll; on completed/failed/cancelled/dead clean up this wakeup and reply; on running call wakeup checkin silently."`
      - Running: `multica issue wakeup checkin <issue_id> <wakeup_id> --note "Running in background"`
      - Done/Error: `multica issue wakeup delete <issue_id> <wakeup_id>` + `$RELAY set-wakeup --key <sessionKey> --clear`
-   - **Chat**:
-     - Create: `multica chat wakeup create --every 10m --expires-in 48h --title "Waiting for background task" --instruction "Poll <sessionKey> via relay.mjs poll; on completed/failed/cancelled/dead finish this wakeup and reply; on running call wakeup checkin silently."`
+   - **Chat** *(Multica caps Chat wakeups at 100 checks total, so `--every 10m --expires-in 16h` = 96 checks stays at the 10m minimum without failing validation)*:
+     - Create: `multica chat wakeup create --every 10m --expires-in 16h --title "Waiting for background task" --instruction "Poll <sessionKey> via relay.mjs poll; on completed/failed/cancelled/dead finish this wakeup and reply; on running call wakeup checkin silently; on idle finish silently."`
      - Running: `multica chat wakeup checkin <wakeup_id> --note "Running in background"`
      - Done/Error: `multica chat wakeup finish <wakeup_id>` + `$RELAY set-wakeup --key <sessionKey> --clear`
    - **On each wakeup turn**, run `$RELAY poll --cwd <cwd> --key <sessionKey>` and act on its `state`:

@@ -154,6 +154,7 @@ ln -sf /abs/path/to/repo/.agents/skills/spec-trail/references/multica-relay.md ~
 
    - **其他非 DSH 运行时**：若所用运行时不支持 `DSH_AGENTS_HOME`，在上述 3 行前补 1 行指引即可：
      `首次会话先读取并严格遵守 /abs/path/to/repo/.agents/skills/spec-trail/references/multica-relay.md（后续轮次上下文缺失时再回看）。`
+     *（注意：仅靠平台指令文字要求轻模型“先去读某文件”并不够稳定，遇到简单问答时轻模型容易忽略该指令直接抢答；只要运行时支持，务必优先采用 `AGENTS.md` 原生注入。）*
 
 3. **同一 Issue 多引擎/多角色协同（可选）**：
    - 为不同引擎或角色分别建传话筒并配不同的 `relay_id`（如 `neon` 配 `antigravity`、`codex` 配 `codex`），可按需在平台追加非通用自定义指令。拉入同一 Issue 时自动按 `issue-<id>-<relay_id>` 隔离会话；避免同时让两个传话筒并发修改同一份 Git worktree 代码。
