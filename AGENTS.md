@@ -35,7 +35,7 @@
 
 ## Multica 端到端验收
 
-- BOE `folio-test` 是本仓的 Multica 集成测试空间，可直接创建独立的测试 Issue、Chat 和临时传话筒。验收记录写明测试 Issue 标识和复现步骤。
+- BOE `folio-test` 是本仓的 Multica 集成测试空间，可直接创建独立的测试 Issue、Chat 和临时传话筒。服务地址见主工作区根目录 `.env` 中的 `MULTICA_BOE_TEST_SERVER_URL`。验收记录写明测试 Issue 标识和复现步骤。
 
 ## 常用研发命令
 
