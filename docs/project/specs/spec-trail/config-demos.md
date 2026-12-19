@@ -271,8 +271,10 @@
     },
     "change": {
       "projectId": "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb",
-      "summaryDocs": ["summary.md", "requirement.md"]
-      // "statusMap": { "discuss": "discuss", "execute_agent": "execute_in_progress", ... }
+      "summaryDocs": ["summary.md", "requirement.md"],
+      "agentLabelId": "dddddddd-dddd-dddd-dddd-dddddddddddd",   // 可选：Agent Working 原生标签 UUID（substage === "agent"）
+      "blockedLabelId": "eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee"  // 可选：疑似阻塞原生标签 UUID（active/execute 且非 agent）
+      // "statusMap": { "discuss": "discuss", "execute": "execute", "accept": "accept", "archived": "pending_merge" }
     },
     "spike": {
       "projectId": "cccccccc-cccc-cccc-cccc-cccccccccccc",

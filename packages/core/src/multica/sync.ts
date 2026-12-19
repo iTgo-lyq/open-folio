@@ -20,6 +20,7 @@ import type {
 } from "../types.ts";
 import {
   MulticaCliError,
+  addMulticaIssueLabel,
   createMulticaIssue,
   deleteMulticaIssue,
   editMulticaIssueDescription,
@@ -27,6 +28,7 @@ import {
   linkMulticaIssuePullRequest,
   listMulticaIssuePullRequests,
   listMulticaIssuesByProperty,
+  removeMulticaIssueLabel,
   setMulticaIssueMetadata,
   setMulticaIssueProperty,
   setMulticaIssueStatus,
@@ -374,6 +376,52 @@ function persistAcceptanceMetadataBestEffort(
   }
 }
 
+/**
+ * Reconciles the two managed Change labels (`agentLabelId` for `substage === "agent"`,
+ * `blockedLabelId` for `active/execute` without `agent`). Unrelated labels added by humans are untouched.
+ */
+function syncChangeLabelsBestEffort(
+  config: MulticaConfig,
+  issueId: string,
+  currentLabelIds: ReadonlySet<string>,
+  state: ChangeState,
+  repoRoot: string,
+  label: string,
+  warnings: string[],
+): void {
+  const changeCfg = config.projects.change;
+  if (!changeCfg) return;
+  const agentLabelId = changeCfg.agentLabelId;
+  const blockedLabelId = changeCfg.blockedLabelId;
+  if (!agentLabelId && !blockedLabelId) return;
+
+  const wantAgent = state.status === "active" && state.substage === "agent";
+  const wantBlocked = state.status === "active" && state.stage === "execute" && state.substage !== "agent";
+
+  const pairs: Array<{ labelId: string | undefined; desired: boolean; desc: string }> = [
+    { labelId: agentLabelId, desired: wantAgent, desc: "Agent Working" },
+    { labelId: blockedLabelId, desired: wantBlocked, desc: "疑似阻塞" },
+  ];
+
+  for (const { labelId, desired, desc } of pairs) {
+    if (!labelId) continue;
+    const present = currentLabelIds.has(labelId);
+    if (desired && !present) {
+      try {
+        addMulticaIssueLabel(config, issueId, labelId, repoRoot);
+      } catch (err: unknown) {
+        warnings.push(`Multica 同步警告：为 ${label} 添加标签 \`${desc}\` 失败（${(err as Error).message}）。`);
+      }
+    } else if (!desired && present) {
+      try {
+        removeMulticaIssueLabel(config, issueId, labelId, repoRoot);
+      } catch (err: unknown) {
+        warnings.push(`Multica 同步警告：为 ${label} 移除标签 \`${desc}\` 失败（${(err as Error).message}）。`);
+      }
+    }
+  }
+}
+
 function syncSingleEntity(
   ctx: MulticaSyncContext,
   config: MulticaConfig,
@@ -475,6 +523,17 @@ function syncSingleEntity(
         warnings,
       );
     }
+    if (rec.kind === "change") {
+      syncChangeLabelsBestEffort(
+        config,
+        createdIssue.id,
+        new Set((createdIssue.labels ?? []).map((l) => l.id)),
+        rec.state as ChangeState,
+        ctx.repoRoot,
+        label,
+        warnings,
+      );
+    }
     syncPrLinksBestEffort(config, createdIssue.id, getEntityPrUrls(rec), ctx.repoRoot, label, warnings);
     return { issue: ref, created: true };
   }
@@ -545,6 +604,7 @@ function syncSingleEntity(
       ...updated,
       description: updated.description ?? prevRemote.description,
       description_revision: updated.description_revision ?? prevRemote.description_revision,
+      labels: updated.labels && updated.labels.length > 0 ? updated.labels : prevRemote.labels,
       metadata: Object.keys(updated.metadata ?? {}).length > 0 ? updated.metadata : prevRemote.metadata,
     };
   } else if (fieldPatch.status !== undefined) {
@@ -555,8 +615,21 @@ function syncSingleEntity(
       ...updated,
       description: updated.description ?? prevRemote.description,
       description_revision: updated.description_revision ?? prevRemote.description_revision,
+      labels: updated.labels && updated.labels.length > 0 ? updated.labels : prevRemote.labels,
       metadata: Object.keys(updated.metadata ?? {}).length > 0 ? updated.metadata : prevRemote.metadata,
     };
+  }
+
+  if (rec.kind === "change") {
+    syncChangeLabelsBestEffort(
+      config,
+      remote.id,
+      new Set((remote.labels ?? []).map((l) => l.id)),
+      rec.state as ChangeState,
+      ctx.repoRoot,
+      label,
+      warnings,
+    );
   }
 
   // 3b: TipTap-safe managed description & native metadata-backed acceptance.html attachment sync.
@@ -744,14 +817,30 @@ export function syncMulticaChangeStatusFastPath(
 
   if (rec.state.multica?.id) {
     const targetStatus = resolveChangeStatusKey(config, rec.state);
+    const warnings: string[] = [];
     try {
-      setMulticaIssueStatus(config, rec.state.multica.id, targetStatus, ctx.repoRoot);
-      return {
-        skipped: false,
-        modifiedPaths: [],
-        synced: [{ kind: "change", id: rec.id, issue: rec.state.multica, created: false }],
-        warnings: [],
-      };
+      const remote = getMulticaIssue(config, rec.state.multica.id, ctx.repoRoot);
+      if (remote) {
+        if (remote.status !== targetStatus) {
+          setMulticaIssueStatus(config, rec.state.multica.id, targetStatus, ctx.repoRoot);
+        }
+        syncChangeLabelsBestEffort(
+          config,
+          remote.id,
+          new Set((remote.labels ?? []).map((l) => l.id)),
+          rec.state,
+          ctx.repoRoot,
+          `change/${rec.id}`,
+          warnings,
+        );
+        return {
+          skipped: false,
+          modifiedPaths: [],
+          synced: [{ kind: "change", id: rec.id, issue: rec.state.multica, created: false }],
+          warnings,
+        };
+      }
+      // 404 -> fall through to full sync so the missing issue is recreated & written back.
     } catch (err: unknown) {
       if (!(err instanceof MulticaCliError && err.notFound)) {
         const msg = err instanceof Error ? err.message : String(err);
@@ -762,7 +851,6 @@ export function syncMulticaChangeStatusFastPath(
           warnings: [`Multica 状态同步警告（change/${rec.id}）：${msg}`],
         };
       }
-      // 404 -> fall through to full sync so the missing issue is recreated & written back.
     }
   }
 
@@ -787,14 +875,18 @@ export function syncMulticaChangeMergedReadOnly(
   const entityCfg = getMulticaEntityConfig(config, "change");
   if (!entityCfg) return { warnings: [] };
 
-  const targetStatus = resolveChangeStatusKey(config, { ...state, status: "merged" });
+  const targetState: ChangeState = { ...state, status: "merged", substage: undefined };
+  const targetStatus = resolveChangeStatusKey(config, targetState);
+  const warnings: string[] = [];
   try {
     let issueId = state.multica?.id ?? null;
     let currentStatus: string | null = null;
+    let currentLabelIds = new Set<string>();
     if (issueId) {
       const remote = getMulticaIssue(config, issueId, ctx.repoRoot);
       if (!remote) return { warnings: [] };
       currentStatus = remote.status;
+      currentLabelIds = new Set((remote.labels ?? []).map((l) => l.id));
     } else {
       const store = loadStore(ctx.docDir);
       const claimed = collectClaimedIssueIds(store, relJsonPath);
@@ -812,11 +904,21 @@ export function syncMulticaChangeMergedReadOnly(
       }
       issueId = matches[0]!.id;
       currentStatus = matches[0]!.status;
+      currentLabelIds = new Set((matches[0]!.labels ?? []).map((l) => l.id));
     }
     if (currentStatus !== targetStatus) {
       setMulticaIssueStatus(config, issueId, targetStatus, ctx.repoRoot);
     }
-    return { warnings: [] };
+    syncChangeLabelsBestEffort(
+      config,
+      issueId,
+      currentLabelIds,
+      targetState,
+      ctx.repoRoot,
+      `change/${state.id}`,
+      warnings,
+    );
+    return { warnings };
   } catch (err: unknown) {
     const msg = err instanceof Error ? err.message : String(err);
     return { warnings: [`Multica merged 状态同步警告（change/${state.id}）：${msg}`] };

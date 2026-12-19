@@ -73,6 +73,10 @@ export interface MulticaEntityConfig {
   projectId: string;
   summaryDocs?: string[];
   statusMap?: Record<string, string>;
+  /** Change-only: Label UUID applied when `status === "active" && substage === "agent"`. */
+  agentLabelId?: string;
+  /** Change-only: Label UUID applied when `status === "active" && stage === "execute" && substage !== "agent"`. */
+  blockedLabelId?: string;
 }
 
 export interface MulticaConfig {

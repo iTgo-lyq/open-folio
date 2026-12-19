@@ -54,37 +54,38 @@ When `.spectrail/docs/multica.json` is present and the local `multica` CLI is au
 multica property create --name "SpecTrail" --type text
 ```
 
-2. **Create custom Change workflow statuses and bind separate projects** (`topic`, `change`, `spike` **must** use distinct project IDs; `multica workflow create` auto-adds `todo`/`done`/`cancelled` when omitted; leave the initial status `discuss` without an auto-agent handoff to prevent unintended agent runs on creation):
+2. **Create a standalone Change workflow and board labels** (`topic`, `change`, `spike` **must** use distinct project IDs; inline `new_status` entries in `workflow create` keep the built-in `Default` workflow untouched; `multica workflow create` auto-adds `todo`/`done`/`cancelled` when omitted; leave the initial status `discuss` without an auto-agent handoff to prevent unintended agent runs on creation):
 
-```bash
-multica issue-status create --key discuss             --name "Discuss"          --description "Clarifying requirements or design; waiting for human input."          --category backlog   --color "#64748b" --icon dotted
-multica issue-status create --key discuss_in_progress --name "Discuss (Agent)"  --description "Agent is researching, designing, or reviewing the plan."              --category started   --color "#3b82f6" --icon half
-multica issue-status create --key execute_in_progress --name "Execute (Agent)"  --description "Agent is coding and self-testing in an isolated worktree."            --category started   --color "#6366f1" --icon half
-multica issue-status create --key accept_in_progress  --name "Accept (Agent)"   --description "Agent is running white-box review and black-box self-acceptance."     --category started   --color "#8b5cf6" --icon three_quarters
-multica issue-status create --key accept              --name "Accept"           --description "Self-checks passed; waiting for human acceptance."                    --category started   --color "#f59e0b" --icon three_quarters
-multica issue-status create --key pending_merge       --name "Pending Merge"    --description "Archived and accepted; PR is marked Ready waiting to merge."          --category started   --color "#10b981" --icon three_quarters
-multica issue-status create --key execute             --name "Execute (Paused)" --description "In execution with no active agent; possibly blocked or awaiting input." --category unstarted --color "#ef4444" --icon circle
-```
-
-Save Change workflow steps in board order (`change-workflow.json`; `execute` sits at the end as a suspected-blocked column):
+Save Change workflow steps in board order (`change-workflow.json`, 4 custom statuses):
 
 ```json
 [
-  { "status_key": "discuss" },
-  { "status_key": "discuss_in_progress" },
-  { "status_key": "execute_in_progress" },
-  { "status_key": "accept_in_progress" },
-  { "status_key": "accept" },
-  { "status_key": "pending_merge" },
+  { "new_status": { "name": "Discuss", "category": "backlog", "color": "#64748b", "icon": "dotted" } },
+  { "new_status": { "name": "Execute", "category": "started", "color": "#6366f1", "icon": "half" } },
+  { "new_status": { "name": "Accept", "category": "started", "color": "#f59e0b", "icon": "three_quarters" } },
+  { "new_status": { "name": "Pending Merge", "category": "started", "color": "#10b981", "icon": "three_quarters" } },
   { "status_key": "done" },
-  { "status_key": "execute" },
   { "status_key": "cancelled" }
 ]
 ```
 
+Create and bind the workflow, then add descriptions:
+
 ```bash
 multica workflow create --name "SpecTrail Change" --steps-file change-workflow.json
 multica project workflow set <CHANGE_PROJECT_ID> "SpecTrail Change"
+
+multica issue-status update discuss       --name "Discuss"       --description "Clarifying requirements or design; waiting for human input."
+multica issue-status update execute       --name "Execute"       --description "Active implementation and self-testing stage."
+multica issue-status update accept        --name "Accept"        --description "Self-checks/review or waiting for human acceptance."
+multica issue-status update pending_merge --name "Pending Merge" --description "Archived and accepted; PR is marked Ready waiting to merge."
+```
+
+Create the 2 native board labels (`substage: "agent"` and paused `execute` without `agent`, avoiding extra workflow columns):
+
+```bash
+multica label create --name "Agent Working"    --color "#8b5cf6" --description "Agent is actively driving this Change"
+multica label create --name "Possibly Blocked" --color "#ef4444" --description "In execution with no active agent; possibly blocked or awaiting input"
 ```
 
 `Topic` and `Spike` projects use built-in statuses by default (`in_progress` / `done` / `cancelled`) and can override keys via `statusMap`.
@@ -100,7 +101,12 @@ multica project workflow set <CHANGE_PROJECT_ID> "SpecTrail Change"
   "bindingProperty": "SpecTrail",
   "projects": {
     "topic":  { "projectId": "<TOPIC_PROJECT_UUID>",  "summaryDocs": ["overview.md"] },
-    "change": { "projectId": "<CHANGE_PROJECT_UUID>", "summaryDocs": ["summary.md", "requirement.md"] },
+    "change": {
+      "projectId": "<CHANGE_PROJECT_UUID>",
+      "summaryDocs": ["summary.md", "requirement.md"],
+      "agentLabelId": "<AGENT_WORKING_LABEL_UUID>",
+      "blockedLabelId": "<BLOCKED_LABEL_UUID>"
+    },
     "spike":  { "projectId": "<SPIKE_PROJECT_UUID>",  "summaryDocs": ["notes.md"] }
   }
 }

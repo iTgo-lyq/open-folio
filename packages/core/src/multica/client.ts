@@ -14,6 +14,12 @@ export interface MulticaBlockerDto {
   closed?: boolean;
 }
 
+export interface MulticaLabelDto {
+  id: string;
+  name?: string;
+  color?: string;
+}
+
 export interface MulticaIssueDto {
   id: string;
   identifier: string;
@@ -25,6 +31,7 @@ export interface MulticaIssueDto {
   parent_issue_id: string | null;
   project_id: string | null;
   blocked_by?: MulticaBlockerDto[];
+  labels?: MulticaLabelDto[];
   metadata?: Record<string, unknown>;
 }
 
@@ -165,6 +172,20 @@ function normalizeIssueDto(raw: unknown): MulticaIssueDto {
       });
     }
   }
+  const labelsRaw = Array.isArray(obj.labels) ? obj.labels : [];
+  const labels: MulticaLabelDto[] = [];
+  for (const item of labelsRaw) {
+    if (typeof item === "string" && item) {
+      labels.push({ id: item });
+    } else if (item && typeof item === "object" && typeof (item as { id?: unknown }).id === "string") {
+      const l = item as Record<string, unknown>;
+      labels.push({
+        id: l.id as string,
+        name: typeof l.name === "string" ? l.name : undefined,
+        color: typeof l.color === "string" ? l.color : undefined,
+      });
+    }
+  }
   return {
     id,
     identifier,
@@ -176,6 +197,7 @@ function normalizeIssueDto(raw: unknown): MulticaIssueDto {
     parent_issue_id: typeof obj.parent_issue_id === "string" && obj.parent_issue_id ? obj.parent_issue_id : null,
     project_id: typeof obj.project_id === "string" && obj.project_id ? obj.project_id : null,
     blocked_by: blockedBy,
+    labels,
     metadata: obj.metadata && typeof obj.metadata === "object" && !Array.isArray(obj.metadata)
       ? (obj.metadata as Record<string, unknown>)
       : {},
@@ -443,6 +465,32 @@ export function deleteMulticaIssue(
   runMulticaJson<unknown>(
     config,
     ["issue", "delete", issueId, "--yes", "--output", "json"],
+    cwd,
+  );
+}
+
+export function addMulticaIssueLabel(
+  config: MulticaConfig,
+  issueId: string,
+  labelId: string,
+  cwd?: string,
+): void {
+  runMulticaJson<unknown>(
+    config,
+    ["issue", "label", "add", issueId, labelId, "--output", "json"],
+    cwd,
+  );
+}
+
+export function removeMulticaIssueLabel(
+  config: MulticaConfig,
+  issueId: string,
+  labelId: string,
+  cwd?: string,
+): void {
+  runMulticaJson<unknown>(
+    config,
+    ["issue", "label", "remove", issueId, labelId, "--output", "json"],
     cwd,
   );
 }

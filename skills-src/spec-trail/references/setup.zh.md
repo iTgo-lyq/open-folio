@@ -54,37 +54,38 @@ SpecTrail 使用**独立文档仓库**存放过程档案，需 Git、Node.js 20+
 multica property create --name "SpecTrail" --type text
 ```
 
-2. **创建 Change 约定工作流状态并分别绑定独立项目**（`topic`、`change`、`spike` **必须**使用彼此不同的项目 ID；`multica workflow create` 缺省时会自动补充 `todo`/`done`/`cancelled`；初始状态 `discuss` 请勿配置自动派发 Agent 的 handoff，避免建单误唤醒）：
+2. **创建独立的 Change 工作流与看板标签**（`topic`、`change`、`spike` **必须**使用彼此不同的项目 ID；使用 `workflow create` 的内联 `new_status` 建状态可保持内置 `Default` 工作流不被改动；`multica workflow create` 缺省时会自动补充 `todo`/`done`/`cancelled`；初始状态 `discuss` 请勿配置自动派发 Agent 的 handoff，避免建单误唤醒）：
 
-```bash
-multica issue-status create --key discuss             --name "讨论中"            --description "需求澄清或方案讨论中，等待人工确认或补充决策。"       --category backlog   --color "#64748b" --icon dotted
-multica issue-status create --key discuss_in_progress --name "讨论中（Agent）"   --description "Agent 正在进行需求调研、技术方案设计与评审。"        --category started   --color "#3b82f6" --icon half
-multica issue-status create --key execute_in_progress --name "开发中（Agent）"   --description "Agent 正在独立工作区持续编码与自测。"               --category started   --color "#6366f1" --icon half
-multica issue-status create --key accept_in_progress  --name "验收中（Agent）"   --description "Agent 正在执行独立白盒审查与黑盒自验。"             --category started   --color "#8b5cf6" --icon three_quarters
-multica issue-status create --key accept              --name "待人工验收"        --description "自验与评审已完成，等待人工验收确认。"               --category started   --color "#f59e0b" --icon three_quarters
-multica issue-status create --key pending_merge       --name "待合入 PR"         --description "已归档并通过验收，PR 已转为 Ready 等待评审合入。"   --category started   --color "#10b981" --icon three_quarters
-multica issue-status create --key execute             --name "开发中（疑似阻塞）" --description "处于开发阶段但当前无 Agent 推进，可能阻塞或等待人工介入。" --category unstarted --color "#ef4444" --icon circle
-```
-
-按看板列序保存 Change 工作流定义（`change-workflow.json`，非 `agent` 的 `execute` 排在末尾作为疑似阻塞列）：
+按看板列序保存 Change 工作流定义（`change-workflow.json`，共 4 个自定义状态）：
 
 ```json
 [
-  { "status_key": "discuss" },
-  { "status_key": "discuss_in_progress" },
-  { "status_key": "execute_in_progress" },
-  { "status_key": "accept_in_progress" },
-  { "status_key": "accept" },
-  { "status_key": "pending_merge" },
+  { "new_status": { "name": "Discuss", "category": "backlog", "color": "#64748b", "icon": "dotted" } },
+  { "new_status": { "name": "Execute", "category": "started", "color": "#6366f1", "icon": "half" } },
+  { "new_status": { "name": "Accept", "category": "started", "color": "#f59e0b", "icon": "three_quarters" } },
+  { "new_status": { "name": "Pending Merge", "category": "started", "color": "#10b981", "icon": "three_quarters" } },
   { "status_key": "done" },
-  { "status_key": "execute" },
   { "status_key": "cancelled" }
 ]
 ```
 
+创建并绑定工作流，然后把状态展示名与描述更新为中文（Key 保持不变）：
+
 ```bash
 multica workflow create --name "SpecTrail Change" --steps-file change-workflow.json
 multica project workflow set <CHANGE_PROJECT_ID> "SpecTrail Change"
+
+multica issue-status update discuss       --name "讨论中"     --description "需求澄清或方案讨论中，等待人工确认或补充决策。"
+multica issue-status update execute       --name "开发中"     --description "代码开发与自测阶段。"
+multica issue-status update accept        --name "待人工验收" --description "自验与评审阶段，或等待人工验收确认。"
+multica issue-status update pending_merge --name "待合入 PR"  --description "已归档并通过验收，PR 已转为 Ready 等待评审合入。"
+```
+
+创建 2 个原生看板标签（用于标记 `substage: "agent"` 与 `execute` 非 `agent` 的疑似阻塞态，避免拆分过多状态列）：
+
+```bash
+multica label create --name "Agent Working" --color "#8b5cf6" --description "Agent 正在高强度主理当前任务"
+multica label create --name "疑似阻塞"       --color "#ef4444" --description "处于开发阶段但当前无 Agent 推进，可能阻塞或等待人工介入"
 ```
 
 `Topic` 与 `Spike` 项目默认使用内置状态（`in_progress` / `done` / `cancelled`），如需自定义可通过 `statusMap` 覆写。
@@ -100,7 +101,12 @@ multica project workflow set <CHANGE_PROJECT_ID> "SpecTrail Change"
   "bindingProperty": "SpecTrail",
   "projects": {
     "topic":  { "projectId": "<TOPIC_PROJECT_UUID>",  "summaryDocs": ["overview.md"] },
-    "change": { "projectId": "<CHANGE_PROJECT_UUID>", "summaryDocs": ["summary.md", "requirement.md"] },
+    "change": {
+      "projectId": "<CHANGE_PROJECT_UUID>",
+      "summaryDocs": ["summary.md", "requirement.md"],
+      "agentLabelId": "<AGENT_WORKING_LABEL_UUID>",
+      "blockedLabelId": "<BLOCKED_LABEL_UUID>"
+    },
     "spike":  { "projectId": "<SPIKE_PROJECT_UUID>",  "summaryDocs": ["notes.md"] }
   }
 }

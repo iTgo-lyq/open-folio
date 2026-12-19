@@ -21,13 +21,10 @@ export const DEFAULT_MULTICA_STATUS_MAP: Record<EntityKind, Readonly<Record<stri
   },
   change: {
     discuss: "discuss",
-    discuss_agent: "discuss_in_progress",
-    execute_agent: "execute_in_progress",
-    accept_agent: "accept_in_progress",
+    execute: "execute",
     accept: "accept",
     archived: "pending_merge",
     merged: "done",
-    execute: "execute",
     cancelled: "cancelled",
   },
   spike: {
@@ -56,6 +53,7 @@ const ROOT_KEYS = new Set([
 
 const PROJECTS_KEYS = new Set(["topic", "change", "spike"]);
 const ENTITY_CONFIG_KEYS = new Set(["projectId", "summaryDocs", "statusMap"]);
+const CHANGE_ENTITY_CONFIG_KEYS = new Set(["projectId", "summaryDocs", "statusMap", "agentLabelId", "blockedLabelId"]);
 
 const WORKSPACE_SLUG_RE = /^[A-Za-z0-9][A-Za-z0-9_-]*$/;
 const STATUS_KEY_RE = /^[a-z0-9][a-z0-9_-]*$/i;
@@ -73,8 +71,24 @@ function validateEntityConfig(
     return null;
   }
   const subErrors: string[] = [];
-  checkAllowedKeys(value, ENTITY_CONFIG_KEYS, subErrors);
+  checkAllowedKeys(value, kind === "change" ? CHANGE_ENTITY_CONFIG_KEYS : ENTITY_CONFIG_KEYS, subErrors);
   for (const e of subErrors) errors.push(`${prefix}.${e}`);
+
+  if (kind === "change") {
+    for (const key of ["agentLabelId", "blockedLabelId"] as const) {
+      const raw = value[key];
+      if (raw !== undefined && (!isNonEmptyString(raw) || raw !== raw.trim() || raw.length > 128)) {
+        errors.push(`${prefix}.${key} 必须为非空字符串（不含首尾空白，长度不超过 128）`);
+      }
+    }
+    if (
+      isNonEmptyString(value.agentLabelId) &&
+      isNonEmptyString(value.blockedLabelId) &&
+      value.agentLabelId === value.blockedLabelId
+    ) {
+      errors.push(`${prefix}.agentLabelId 与 ${prefix}.blockedLabelId 不能相同`);
+    }
+  }
 
   let projectId: string | null = null;
   if (!isNonEmptyString(value.projectId) || value.projectId !== value.projectId.trim()) {
@@ -249,16 +263,7 @@ export function resolveTopicStatusKey(config: MulticaConfig, state: TopicState):
 }
 
 export function resolveChangeStatusKey(config: MulticaConfig, state: ChangeState): string {
-  let stateKey: string;
-  if (state.status === "archived") {
-    stateKey = "archived";
-  } else if (state.status === "merged") {
-    stateKey = "merged";
-  } else if (state.status === "cancelled") {
-    stateKey = "cancelled";
-  } else {
-    stateKey = state.substage === "agent" ? `${state.stage}_agent` : state.stage;
-  }
+  const stateKey = state.status === "active" ? state.stage : state.status;
   const custom = config.projects.change?.statusMap?.[stateKey];
   return custom ?? DEFAULT_MULTICA_STATUS_MAP.change[stateKey] ?? "discuss";
 }

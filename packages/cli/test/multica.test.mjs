@@ -211,6 +211,7 @@ if (sub === "create") {
     parent_issue_id: parentId,
     project_id: projectId,
     blocked_by: blockedBy,
+    labels: [],
     properties,
     metadata: {},
     attachments,
@@ -348,6 +349,29 @@ if (sub === "metadata" && args[2] === "set") {
   iss.metadata[first(flags, "--key")] = first(flags, "--value");
   save();
   console.log(JSON.stringify({ ok: true }));
+  process.exit(0);
+}
+
+if (sub === "label" && (args[2] === "add" || args[2] === "remove")) {
+  const { pos } = parseFlags(args.slice(3));
+  const id = pos[0];
+  const labelId = pos[1];
+  const iss = state.issues[id];
+  if (!iss) {
+    save();
+    console.error("issue not found (404): " + id);
+    process.exit(1);
+  }
+  if (!Array.isArray(iss.labels)) iss.labels = [];
+  if (args[2] === "add") {
+    if (!iss.labels.some((l) => l.id === labelId)) {
+      iss.labels.push({ id: labelId });
+    }
+  } else {
+    iss.labels = iss.labels.filter((l) => l.id !== labelId);
+  }
+  save();
+  console.log(JSON.stringify({ ok: true, labels: iss.labels }));
   process.exit(0);
 }
 
@@ -569,6 +593,50 @@ test("Multica sync skips silently when multica.json is absent and validates dupl
     writeFileSync(join(fx.docDir, "changes/other-change/requirement.md"), "# Other\n", "utf8");
     const okRes = fx.runCli(["doc", "publish", "--scope", "change/other-change", "-m", "unrelated trail"]);
     assert.match(okRes.stdout, /Multica 配置异常/);
+
+    // 4. Reject identical agentLabelId & blockedLabelId on change
+    writeFileSync(
+      join(fx.docDir, "multica.json"),
+      JSON.stringify(
+        {
+          schemaVersion: 2,
+          serverUrl: "https://multica.example.com",
+          workspaceId: "ws-1",
+          workspaceSlug: "demo",
+          bindingProperty: "SpecTrail",
+          projects: {
+            change: { projectId: "proj-change", agentLabelId: "lbl-dup", blockedLabelId: "lbl-dup" },
+          },
+        },
+        null,
+        2,
+      ),
+      "utf8",
+    );
+    const dupLabelRes = fx.runCli(["doc", "publish", "--scope", "multica", "-m", "dup labels"], { expectFail: true });
+    assert.match(dupLabelRes.stderr + dupLabelRes.stdout, /agentLabelId.*blockedLabelId|不能相同/);
+
+    // 5. Reject agentLabelId on non-change project (topic)
+    writeFileSync(
+      join(fx.docDir, "multica.json"),
+      JSON.stringify(
+        {
+          schemaVersion: 2,
+          serverUrl: "https://multica.example.com",
+          workspaceId: "ws-1",
+          workspaceSlug: "demo",
+          bindingProperty: "SpecTrail",
+          projects: {
+            topic: { projectId: "proj-topic", agentLabelId: "lbl-agent" },
+          },
+        },
+        null,
+        2,
+      ),
+      "utf8",
+    );
+    const topicLabelRes = fx.runCli(["doc", "publish", "--scope", "multica", "-m", "topic agent label"], { expectFail: true });
+    assert.match(topicLabelRes.stderr + topicLabelRes.stdout, /未定义字段|agentLabelId/);
   } finally {
     fx.cleanup();
   }
@@ -577,7 +645,10 @@ test("Multica sync skips silently when multica.json is absent and validates dupl
 test("Multica end-to-end lifecycle: cross-project hierarchy, atomic writeback, TipTap-safe description, substage fast path, acceptance.html, PRs, merge & delete", () => {
   const fx = setupFixture();
   try {
-    // Configure valid multica.json with 3 distinct projects
+    // Configure valid multica.json with 3 distinct projects and Change labels
+    const AGENT_LABEL_ID = "lbl-agent-working";
+    const BLOCKED_LABEL_ID = "lbl-possibly-blocked";
+    const MANUAL_LABEL_ID = "lbl-manual-keep";
     writeFileSync(
       join(fx.docDir, "multica.json"),
       JSON.stringify(
@@ -589,7 +660,12 @@ test("Multica end-to-end lifecycle: cross-project hierarchy, atomic writeback, T
           bindingProperty: "SpecTrail",
           projects: {
             topic: { projectId: "proj-topic", summaryDocs: ["overview.md"] },
-            change: { projectId: "proj-change", summaryDocs: ["summary.md", "requirement.md"] },
+            change: {
+              projectId: "proj-change",
+              summaryDocs: ["summary.md", "requirement.md"],
+              agentLabelId: AGENT_LABEL_ID,
+              blockedLabelId: BLOCKED_LABEL_ID,
+            },
             spike: { projectId: "proj-spike", summaryDocs: ["notes.md"] },
           },
         },
@@ -698,13 +774,23 @@ test("Multica end-to-end lifecycle: cross-project hierarchy, atomic writeback, T
     assert.equal(st4.issues[spikeJson.multica.id].parent_issue_id, parentJson.multica.id);
     assert.equal(st4.issues[spikeJson.multica.id].status, "in_progress");
 
-    // 5. Substage fast path: 1 status call, does NOT leak uncommitted working-tree summary edits
+    // 5. Substage fast path: checks issue + updates label without reading/leaking uncommitted working-tree summary edits
+    // Pre-attach a manual human label to verify it is preserved across all transitions.
+    fx.fake.mutateState((s) => {
+      s.issues[depJson.multica.id].labels = [{ id: MANUAL_LABEL_ID }];
+    });
+    const labelIdsOf = (issueId) =>
+      (fx.fake.readState().issues[issueId].labels ?? []).map((l) => l.id).sort();
+    assert.deepEqual(labelIdsOf(depJson.multica.id), [MANUAL_LABEL_ID]);
+
     const callsBeforeStage = fx.fake.readState().calls.length;
     writeFileSync(join(fx.docDir, "changes/dep-change/summary.md"), "UNPUBLISHED DRAFT SECRET\n", "utf8");
     fx.runCli(["change", "stage", "--id", "dep-change", "--substage", "agent"]);
     const st5 = fx.fake.readState();
-    assert.equal(st5.calls.length - callsBeforeStage, 1);
-    assert.equal(st5.issues[depJson.multica.id].status, "discuss_in_progress");
+    // 1 get + 1 label add (no status change needed because status stays `discuss`)
+    assert.equal(st5.calls.length - callsBeforeStage, 2);
+    assert.equal(st5.issues[depJson.multica.id].status, "discuss");
+    assert.deepEqual(labelIdsOf(depJson.multica.id), [AGENT_LABEL_ID, MANUAL_LABEL_ID].sort());
     assert.doesNotMatch(st5.issues[depJson.multica.id].description, /UNPUBLISHED DRAFT SECRET/);
     // Publish the draft summary before handoff
     fx.runCli(["doc", "publish", "--scope", "change/dep-change", "-m", "publish dep summary"]);
@@ -713,13 +799,20 @@ test("Multica end-to-end lifecycle: cross-project hierarchy, atomic writeback, T
     const handoffOut = JSON.parse(fx.runCli(["change", "handoff", "--id", "dep-change", "--json"]).stdout);
     const depWt = resolve(fx.workDir, handoffOut.worktree);
     fx.runCli(["change", "stage", "--to", "execute", "--substage", "agent"], { cwd: depWt });
-    assert.equal(fx.fake.readState().issues[depJson.multica.id].status, "execute_in_progress");
+    assert.equal(fx.fake.readState().issues[depJson.multica.id].status, "execute");
+    assert.deepEqual(labelIdsOf(depJson.multica.id), [AGENT_LABEL_ID, MANUAL_LABEL_ID].sort());
+
     fx.runCli(["change", "stage", "--substage", "none"], { cwd: depWt });
     assert.equal(fx.fake.readState().issues[depJson.multica.id].status, "execute");
+    assert.deepEqual(labelIdsOf(depJson.multica.id), [BLOCKED_LABEL_ID, MANUAL_LABEL_ID].sort());
+
     fx.runCli(["change", "stage", "--to", "accept", "--substage", "agent"], { cwd: depWt });
-    assert.equal(fx.fake.readState().issues[depJson.multica.id].status, "accept_in_progress");
+    assert.equal(fx.fake.readState().issues[depJson.multica.id].status, "accept");
+    assert.deepEqual(labelIdsOf(depJson.multica.id), [AGENT_LABEL_ID, MANUAL_LABEL_ID].sort());
+
     fx.runCli(["change", "stage", "--substage", "none"], { cwd: depWt });
     assert.equal(fx.fake.readState().issues[depJson.multica.id].status, "accept");
+    assert.deepEqual(labelIdsOf(depJson.multica.id), [MANUAL_LABEL_ID]);
 
     const depAccPath = join(depWt, ".spectrail/docs/changes/dep-change/acceptance.html");
     writeFileSync(depAccPath, '<html><body><img src="./assets/local.png" /></body></html>', "utf8");
@@ -766,6 +859,7 @@ test("Multica end-to-end lifecycle: cross-project hierarchy, atomic writeback, T
     fx.fake.setGhPr(prUrl, { state: "MERGED", isDraft: false, headRefName: "change/dep-change" });
     fx.runCli(["status"]);
     assert.equal(fx.fake.readState().issues[depJson.multica.id].status, "done");
+    assert.deepEqual(labelIdsOf(depJson.multica.id), [MANUAL_LABEL_ID]);
     assert.equal(git(fx.docDir, ["status", "--porcelain"]), "");
 
     // 8. Rename updates Custom Property; cancel --mode delete deletes issue with --yes

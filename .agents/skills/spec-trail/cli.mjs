@@ -2350,13 +2350,10 @@ var DEFAULT_MULTICA_STATUS_MAP = {
   },
   change: {
     discuss: "discuss",
-    discuss_agent: "discuss_in_progress",
-    execute_agent: "execute_in_progress",
-    accept_agent: "accept_in_progress",
+    execute: "execute",
     accept: "accept",
     archived: "pending_merge",
     merged: "done",
-    execute: "execute",
     cancelled: "cancelled"
   },
   spike: {
@@ -2382,6 +2379,7 @@ var ROOT_KEYS2 = /* @__PURE__ */ new Set([
 ]);
 var PROJECTS_KEYS = /* @__PURE__ */ new Set(["topic", "change", "spike"]);
 var ENTITY_CONFIG_KEYS = /* @__PURE__ */ new Set(["projectId", "summaryDocs", "statusMap"]);
+var CHANGE_ENTITY_CONFIG_KEYS = /* @__PURE__ */ new Set(["projectId", "summaryDocs", "statusMap", "agentLabelId", "blockedLabelId"]);
 var WORKSPACE_SLUG_RE = /^[A-Za-z0-9][A-Za-z0-9_-]*$/;
 var STATUS_KEY_RE = /^[a-z0-9][a-z0-9_-]*$/i;
 var BINDING_PROP_FORBIDDEN_RE = /[=<>!~]/;
@@ -2393,8 +2391,19 @@ function validateEntityConfig(kind, value, errors) {
     return null;
   }
   const subErrors = [];
-  checkAllowedKeys(value, ENTITY_CONFIG_KEYS, subErrors);
+  checkAllowedKeys(value, kind === "change" ? CHANGE_ENTITY_CONFIG_KEYS : ENTITY_CONFIG_KEYS, subErrors);
   for (const e of subErrors) errors.push(`${prefix}.${e}`);
+  if (kind === "change") {
+    for (const key of ["agentLabelId", "blockedLabelId"]) {
+      const raw = value[key];
+      if (raw !== void 0 && (!isNonEmptyString(raw) || raw !== raw.trim() || raw.length > 128)) {
+        errors.push(`${prefix}.${key} 必须为非空字符串（不含首尾空白，长度不超过 128）`);
+      }
+    }
+    if (isNonEmptyString(value.agentLabelId) && isNonEmptyString(value.blockedLabelId) && value.agentLabelId === value.blockedLabelId) {
+      errors.push(`${prefix}.agentLabelId 与 ${prefix}.blockedLabelId 不能相同`);
+    }
+  }
   let projectId = null;
   if (!isNonEmptyString(value.projectId) || value.projectId !== value.projectId.trim()) {
     errors.push(`${prefix}.projectId 必须为非空字符串（不含首尾空白）`);
@@ -2545,16 +2554,7 @@ function resolveTopicStatusKey(config, state) {
   return custom ?? DEFAULT_MULTICA_STATUS_MAP.topic[state.status] ?? "in_progress";
 }
 function resolveChangeStatusKey(config, state) {
-  let stateKey;
-  if (state.status === "archived") {
-    stateKey = "archived";
-  } else if (state.status === "merged") {
-    stateKey = "merged";
-  } else if (state.status === "cancelled") {
-    stateKey = "cancelled";
-  } else {
-    stateKey = state.substage === "agent" ? `${state.stage}_agent` : state.stage;
-  }
+  const stateKey = state.status === "active" ? state.stage : state.status;
   const custom = config.projects.change?.statusMap?.[stateKey];
   return custom ?? DEFAULT_MULTICA_STATUS_MAP.change[stateKey] ?? "discuss";
 }
@@ -4118,6 +4118,20 @@ function normalizeIssueDto(raw) {
       });
     }
   }
+  const labelsRaw = Array.isArray(obj.labels) ? obj.labels : [];
+  const labels = [];
+  for (const item of labelsRaw) {
+    if (typeof item === "string" && item) {
+      labels.push({ id: item });
+    } else if (item && typeof item === "object" && typeof item.id === "string") {
+      const l = item;
+      labels.push({
+        id: l.id,
+        name: typeof l.name === "string" ? l.name : void 0,
+        color: typeof l.color === "string" ? l.color : void 0
+      });
+    }
+  }
   return {
     id,
     identifier,
@@ -4129,6 +4143,7 @@ function normalizeIssueDto(raw) {
     parent_issue_id: typeof obj.parent_issue_id === "string" && obj.parent_issue_id ? obj.parent_issue_id : null,
     project_id: typeof obj.project_id === "string" && obj.project_id ? obj.project_id : null,
     blocked_by: blockedBy,
+    labels,
     metadata: obj.metadata && typeof obj.metadata === "object" && !Array.isArray(obj.metadata) ? obj.metadata : {}
   };
 }
@@ -4299,6 +4314,20 @@ function deleteMulticaIssue(config, issueId, cwd) {
   runMulticaJson(
     config,
     ["issue", "delete", issueId, "--yes", "--output", "json"],
+    cwd
+  );
+}
+function addMulticaIssueLabel(config, issueId, labelId, cwd) {
+  runMulticaJson(
+    config,
+    ["issue", "label", "add", issueId, labelId, "--output", "json"],
+    cwd
+  );
+}
+function removeMulticaIssueLabel(config, issueId, labelId, cwd) {
+  runMulticaJson(
+    config,
+    ["issue", "label", "remove", issueId, labelId, "--output", "json"],
     cwd
   );
 }
@@ -4705,6 +4734,36 @@ function persistAcceptanceMetadataBestEffort(config, issueId, sha, card, repoRoo
     warnings.push(`Multica 同步警告：记录 ${label} 的验收附件哈希 metadata 失败（${err.message}）。`);
   }
 }
+function syncChangeLabelsBestEffort(config, issueId, currentLabelIds, state, repoRoot, label, warnings) {
+  const changeCfg = config.projects.change;
+  if (!changeCfg) return;
+  const agentLabelId = changeCfg.agentLabelId;
+  const blockedLabelId = changeCfg.blockedLabelId;
+  if (!agentLabelId && !blockedLabelId) return;
+  const wantAgent = state.status === "active" && state.substage === "agent";
+  const wantBlocked = state.status === "active" && state.stage === "execute" && state.substage !== "agent";
+  const pairs = [
+    { labelId: agentLabelId, desired: wantAgent, desc: "Agent Working" },
+    { labelId: blockedLabelId, desired: wantBlocked, desc: "疑似阻塞" }
+  ];
+  for (const { labelId, desired, desc } of pairs) {
+    if (!labelId) continue;
+    const present = currentLabelIds.has(labelId);
+    if (desired && !present) {
+      try {
+        addMulticaIssueLabel(config, issueId, labelId, repoRoot);
+      } catch (err) {
+        warnings.push(`Multica 同步警告：为 ${label} 添加标签 \`${desc}\` 失败（${err.message}）。`);
+      }
+    } else if (!desired && present) {
+      try {
+        removeMulticaIssueLabel(config, issueId, labelId, repoRoot);
+      } catch (err) {
+        warnings.push(`Multica 同步警告：为 ${label} 移除标签 \`${desc}\` 失败（${err.message}）。`);
+      }
+    }
+  }
+}
 function syncSingleEntity(ctx, config, store, rec, syncBindingProperty, modifiedPaths, warnings) {
   const entityCfg = getMulticaEntityConfig(config, rec.kind);
   if (!entityCfg) return null;
@@ -4785,6 +4844,17 @@ function syncSingleEntity(ctx, config, store, rec, syncBindingProperty, modified
         warnings
       );
     }
+    if (rec.kind === "change") {
+      syncChangeLabelsBestEffort(
+        config,
+        createdIssue.id,
+        new Set((createdIssue.labels ?? []).map((l) => l.id)),
+        rec.state,
+        ctx.repoRoot,
+        label,
+        warnings
+      );
+    }
     syncPrLinksBestEffort(config, createdIssue.id, getEntityPrUrls(rec), ctx.repoRoot, label, warnings);
     return { issue: ref2, created: true };
   }
@@ -4830,6 +4900,7 @@ function syncSingleEntity(ctx, config, store, rec, syncBindingProperty, modified
       ...updated,
       description: updated.description ?? prevRemote.description,
       description_revision: updated.description_revision ?? prevRemote.description_revision,
+      labels: updated.labels && updated.labels.length > 0 ? updated.labels : prevRemote.labels,
       metadata: Object.keys(updated.metadata ?? {}).length > 0 ? updated.metadata : prevRemote.metadata
     };
   } else if (fieldPatch.status !== void 0) {
@@ -4840,8 +4911,20 @@ function syncSingleEntity(ctx, config, store, rec, syncBindingProperty, modified
       ...updated,
       description: updated.description ?? prevRemote.description,
       description_revision: updated.description_revision ?? prevRemote.description_revision,
+      labels: updated.labels && updated.labels.length > 0 ? updated.labels : prevRemote.labels,
       metadata: Object.keys(updated.metadata ?? {}).length > 0 ? updated.metadata : prevRemote.metadata
     };
+  }
+  if (rec.kind === "change") {
+    syncChangeLabelsBestEffort(
+      config,
+      remote.id,
+      new Set((remote.labels ?? []).map((l) => l.id)),
+      rec.state,
+      ctx.repoRoot,
+      label,
+      warnings
+    );
   }
   const remoteMeta = remote.metadata ?? {};
   const remoteAccSha = typeof remoteMeta[METADATA_KEY_ACCEPTANCE_SHA] === "string" ? remoteMeta[METADATA_KEY_ACCEPTANCE_SHA] : null;
@@ -4994,14 +5077,29 @@ function syncMulticaChangeStatusFastPath(ctx, changeId) {
   }
   if (rec.state.multica?.id) {
     const targetStatus = resolveChangeStatusKey(config, rec.state);
+    const warnings = [];
     try {
-      setMulticaIssueStatus(config, rec.state.multica.id, targetStatus, ctx.repoRoot);
-      return {
-        skipped: false,
-        modifiedPaths: [],
-        synced: [{ kind: "change", id: rec.id, issue: rec.state.multica, created: false }],
-        warnings: []
-      };
+      const remote = getMulticaIssue(config, rec.state.multica.id, ctx.repoRoot);
+      if (remote) {
+        if (remote.status !== targetStatus) {
+          setMulticaIssueStatus(config, rec.state.multica.id, targetStatus, ctx.repoRoot);
+        }
+        syncChangeLabelsBestEffort(
+          config,
+          remote.id,
+          new Set((remote.labels ?? []).map((l) => l.id)),
+          rec.state,
+          ctx.repoRoot,
+          `change/${rec.id}`,
+          warnings
+        );
+        return {
+          skipped: false,
+          modifiedPaths: [],
+          synced: [{ kind: "change", id: rec.id, issue: rec.state.multica, created: false }],
+          warnings
+        };
+      }
     } catch (err) {
       if (!(err instanceof MulticaCliError && err.notFound)) {
         const msg = err instanceof Error ? err.message : String(err);
@@ -5025,14 +5123,18 @@ function syncMulticaChangeMergedReadOnly(ctx, state, relJsonPath) {
   const config = cfgRes.config;
   const entityCfg = getMulticaEntityConfig(config, "change");
   if (!entityCfg) return { warnings: [] };
-  const targetStatus = resolveChangeStatusKey(config, { ...state, status: "merged" });
+  const targetState = { ...state, status: "merged", substage: void 0 };
+  const targetStatus = resolveChangeStatusKey(config, targetState);
+  const warnings = [];
   try {
     let issueId = state.multica?.id ?? null;
     let currentStatus = null;
+    let currentLabelIds = /* @__PURE__ */ new Set();
     if (issueId) {
       const remote = getMulticaIssue(config, issueId, ctx.repoRoot);
       if (!remote) return { warnings: [] };
       currentStatus = remote.status;
+      currentLabelIds = new Set((remote.labels ?? []).map((l) => l.id));
     } else {
       const store = loadStore(ctx.docDir);
       const claimed = collectClaimedIssueIds(store, relJsonPath);
@@ -5050,11 +5152,21 @@ function syncMulticaChangeMergedReadOnly(ctx, state, relJsonPath) {
       }
       issueId = matches[0].id;
       currentStatus = matches[0].status;
+      currentLabelIds = new Set((matches[0].labels ?? []).map((l) => l.id));
     }
     if (currentStatus !== targetStatus) {
       setMulticaIssueStatus(config, issueId, targetStatus, ctx.repoRoot);
     }
-    return { warnings: [] };
+    syncChangeLabelsBestEffort(
+      config,
+      issueId,
+      currentLabelIds,
+      targetState,
+      ctx.repoRoot,
+      `change/${state.id}`,
+      warnings
+    );
+    return { warnings };
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     return { warnings: [`Multica merged 状态同步警告（change/${state.id}）：${msg}`] };
