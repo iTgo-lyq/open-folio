@@ -1382,13 +1382,32 @@ describe("SpecTrail Multica relay.mjs", () => {
     assert.equal(cp2.json.wakeupBackoff, undefined);
     assert.equal(getUpdateCalls().length, updatesBeforeChat);
 
-    // New send resets wakeupPollCount and wakeupEvery
+    // New send while wakeupId is still active resets wakeupPollCount to 0 and preserves wakeupEvery so Poll #1 resets remote wakeup to 3m
     const resetSend = fx.runRelay(
       ["send", "--cwd", fx.repoDir, "--agent", "codex", "--relay-id", "codex", "--file", "./prompt.md", "--wait", "0"],
       { cwd: issueTaskDir },
     );
     assert.equal(resetSend.json.binding.wakeupPollCount, 0);
-    assert.equal(resetSend.json.binding.wakeupEvery, null);
+    assert.equal(resetSend.json.binding.wakeupEvery, "10m");
+
+    const updatesBeforeResetPoll = getUpdateCalls().length;
+    const resetPoll = runPoll();
+    assert.equal(resetPoll.exitCode, 0);
+    assert.equal(resetPoll.json.wakeupBackoff.pollCount, 1);
+    assert.equal(resetPoll.json.wakeupBackoff.updated, true);
+    assert.equal(resetPoll.json.wakeupBackoff.currentEvery, "3m");
+    const uAfterReset = getUpdateCalls();
+    assert.equal(uAfterReset.length, updatesBeforeResetPoll + 1);
+    assert.equal(uAfterReset[uAfterReset.length - 1].rest[uAfterReset[uAfterReset.length - 1].rest.indexOf("--every") + 1], "3m");
+
+    // After set-wakeup --clear, new send sets wakeupEvery to null
+    fx.runRelay(["set-wakeup", "--relay-id", "codex", "--clear"], { cwd: issueTaskDir });
+    const clearedSend = fx.runRelay(
+      ["send", "--cwd", fx.repoDir, "--agent", "codex", "--relay-id", "codex", "--file", "./prompt.md", "--wait", "0"],
+      { cwd: issueTaskDir },
+    );
+    assert.equal(clearedSend.json.binding.wakeupPollCount, 0);
+    assert.equal(clearedSend.json.binding.wakeupEvery, null);
   });
 
   it("surfaces settled interim segments via state='interim' and poll --wait, splits on usage_update, and emits only the final segment on completion", () => {
@@ -1522,6 +1541,55 @@ describe("SpecTrail Multica relay.mjs", () => {
     assert.equal(fastRes.exitCode, 0);
     assert.equal(fastRes.json.state, "completed");
     assert.equal(fastRes.json.reply, "Final fast");
+
+    // Rotated interim surfacing: turn_started + segment 1 live in .stream.1.ndjson, segment 2 in active .stream.ndjson.
+    const rotStart = fx.runRelay([
+      "send", "--cwd", fx.repoDir, "--agent", "codex", "--key", "issue-interim-codex",
+      "--file", "./prompt.md", "--wait", "0",
+    ]);
+    const rotActive = rotStart.json.binding.eventLogPath;
+    const rotReq = rotStart.json.requestId;
+    const rotPrev = rotActive.replace(/\.stream\.ndjson$/, ".stream.1.ndjson");
+    writeFileSync(
+      rotPrev,
+      [
+        JSON.stringify({ schema: "acpx.session.journal.v1", type: "turn_started", request_id: rotReq }),
+        JSON.stringify({ jsonrpc: "2.0", method: "session/update", params: { update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Pre-rotation seg 1" } } } }),
+        JSON.stringify({ jsonrpc: "2.0", method: "session/update", params: { update: { sessionUpdate: "tool_call", title: "grep" } } }),
+      ].join("\n") + "\n",
+    );
+    writeFileSync(
+      rotActive,
+      [
+        JSON.stringify({ jsonrpc: "2.0", method: "session/update", params: { update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Post-rotation seg 2" } } } }),
+        JSON.stringify({ jsonrpc: "2.0", method: "session/update", params: { update: { sessionUpdate: "usage_update", used: 200, size: 1000 } } }),
+      ].join("\n") + "\n",
+    );
+
+    const rotInterim1 = fx.runRelay([
+      "poll", "--cwd", fx.repoDir, "--key", "issue-interim-codex",
+      "--wait", "5", "--interval-ms", "50", "--interim-debounce-ms", "50",
+    ]);
+    assert.equal(rotInterim1.exitCode, 0);
+    assert.equal(rotInterim1.json.state, "interim");
+    assert.equal(rotInterim1.json.interimReply, "Pre-rotation seg 1\n\nPost-rotation seg 2");
+    assert.equal(rotInterim1.json.deliveredInterimCount, 2);
+    assert.equal(rotInterim1.json.recentTool, "grep");
+
+    writeFileSync(
+      rotActive,
+      readFileSync(rotActive, "utf8") +
+        JSON.stringify({ jsonrpc: "2.0", method: "session/update", params: { update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Post-rotation final" } } } }) + "\n" +
+        JSON.stringify({ schema: "acpx.session.journal.v1", type: "turn_result", request_id: rotReq, result: { status: "completed", stopReason: "end_turn" } }) + "\n",
+    );
+    const rotFinal = fx.runRelay([
+      "poll", "--cwd", fx.repoDir, "--key", "issue-interim-codex",
+      "--wait", "5", "--interval-ms", "50", "--interim-debounce-ms", "50",
+    ]);
+    assert.equal(rotFinal.exitCode, 0);
+    assert.equal(rotFinal.json.state, "completed");
+    assert.equal(rotFinal.json.reply, "Post-rotation final");
+    assert.equal(rotFinal.json.binding.deliveredInterimCount, 0);
   });
 
   it("keeps cli.mjs completely isolated from relay helper code", () => {

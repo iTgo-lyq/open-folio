@@ -128,108 +128,6 @@ function getAcpxStatus(cwd, agent, sessionKey) {
     lastPromptTime: typeof res.lastPromptTime === "string" ? res.lastPromptTime : null
   };
 }
-function parseJournalLines(lines, requestId, turnStartedIds) {
-  let found = null;
-  for (const raw of lines) {
-    const line = raw.trim();
-    if (!line || !line.startsWith("{")) continue;
-    let obj;
-    try {
-      obj = JSON.parse(line);
-    } catch {
-      continue;
-    }
-    if (obj.type === "turn_started" && typeof obj.request_id === "string") {
-      turnStartedIds.add(obj.request_id);
-      continue;
-    }
-    if (obj.type === "turn_result" && obj.request_id === requestId) {
-      const result = obj.result && typeof obj.result === "object" ? obj.result : {};
-      const statusRaw = typeof result.status === "string" ? result.status : "completed";
-      const status = statusRaw === "failed" || statusRaw === "cancelled" ? statusRaw : "completed";
-      let errorMsg;
-      if (typeof result.error === "string") {
-        errorMsg = result.error;
-      } else if (result.error && typeof result.error === "object") {
-        const errObj = result.error;
-        errorMsg = typeof errObj.message === "string" ? errObj.message : JSON.stringify(errObj);
-      }
-      found = {
-        status,
-        stopReason: typeof result.stopReason === "string" ? result.stopReason : void 0,
-        error: errorMsg
-      };
-    }
-  }
-  return found;
-}
-function createJournalCursor(eventLogPath, startAtEof = true) {
-  const turnStartedIds = /* @__PURE__ */ new Set();
-  let offset = 0;
-  if (startAtEof && eventLogPath && existsSync(eventLogPath)) {
-    try {
-      offset = statSync(eventLogPath).size;
-    } catch {
-      offset = 0;
-    }
-  }
-  return {
-    offset,
-    remainder: "",
-    decoder: new StringDecoder("utf8"),
-    turnStartedIds
-  };
-}
-function scanJournalIncremental(eventLogPath, requestId, cursor) {
-  let turnResult = null;
-  if (existsSync(eventLogPath)) {
-    const stat = statSync(eventLogPath);
-    if (stat.size < cursor.offset) {
-      cursor.offset = 0;
-      cursor.remainder = "";
-      cursor.decoder = new StringDecoder("utf8");
-      const rotated = rotatedEventLogPath(eventLogPath);
-      if (rotated && existsSync(rotated)) {
-        const rotatedLines = readFileSync(rotated, "utf8").split(/\r?\n/);
-        turnResult = parseJournalLines(rotatedLines, requestId, cursor.turnStartedIds);
-      }
-    }
-    if (!turnResult && stat.size > cursor.offset) {
-      const byteLen = stat.size - cursor.offset;
-      const buf = Buffer.allocUnsafe(byteLen);
-      const fd = openSync(eventLogPath, "r");
-      let bytesRead = 0;
-      try {
-        bytesRead = readSync(fd, buf, 0, byteLen, cursor.offset);
-      } finally {
-        closeSync(fd);
-      }
-      if (bytesRead > 0) {
-        cursor.offset += bytesRead;
-        const decoded = cursor.decoder.write(buf.subarray(0, bytesRead));
-        const chunk = cursor.remainder + decoded;
-        const parts = chunk.split(/\r?\n/);
-        cursor.remainder = parts.pop() ?? "";
-        turnResult = parseJournalLines(parts, requestId, cursor.turnStartedIds);
-      }
-    }
-  }
-  return { turnResult, turnStartedIds: cursor.turnStartedIds };
-}
-function scanJournalFull(eventLogPath, requestId) {
-  const turnStartedIds = /* @__PURE__ */ new Set();
-  let turnResult = null;
-  const files = [];
-  const rotated = rotatedEventLogPath(eventLogPath);
-  if (rotated && existsSync(rotated)) files.push(rotated);
-  if (existsSync(eventLogPath)) files.push(eventLogPath);
-  for (const filePath of files) {
-    const lines = readFileSync(filePath, "utf8").split(/\r?\n/);
-    const hit = parseJournalLines(lines, requestId, turnStartedIds);
-    if (hit) turnResult = hit;
-  }
-  return { turnResult, turnStartedIds };
-}
 function parseTurnResultEntry(obj) {
   const result = obj.result && typeof obj.result === "object" ? obj.result : {};
   const statusRaw = typeof result.status === "string" ? result.status : "completed";
@@ -254,85 +152,163 @@ function readToolLabel(update) {
   }
   return null;
 }
-function inspectTurnJournal(eventLogPath, requestId) {
-  const turnStartedIds = /* @__PURE__ */ new Set();
-  const settledSegments = [];
-  let inTargetTurn = false;
-  let sawTurnStarted = false;
-  let turnResult = null;
-  let currentBuf = "";
-  let recentTool = null;
-  const flushCurrent = () => {
-    const cleaned = currentBuf.trim();
-    if (cleaned) settledSegments.push(cleaned);
-    currentBuf = "";
+function createTurnJournalAccumulator(requestId, turnStartedIds = /* @__PURE__ */ new Set()) {
+  return {
+    requestId,
+    turnStartedIds,
+    inTargetTurn: false,
+    sawTurnStarted: false,
+    turnResult: null,
+    settledSegments: [],
+    currentBuf: "",
+    recentTool: null
   };
-  const files = [];
+}
+function flushAccumulatorCurrent(acc) {
+  const cleaned = acc.currentBuf.trim();
+  if (cleaned) acc.settledSegments.push(cleaned);
+  acc.currentBuf = "";
+}
+function feedTurnJournalLines(acc, lines) {
+  for (const raw of lines) {
+    const line = raw.trim();
+    if (!line || !line.startsWith("{")) continue;
+    let obj;
+    try {
+      obj = JSON.parse(line);
+    } catch {
+      continue;
+    }
+    if (obj.type === "turn_started" && typeof obj.request_id === "string") {
+      acc.turnStartedIds.add(obj.request_id);
+      if (obj.request_id === acc.requestId) {
+        acc.inTargetTurn = true;
+        acc.sawTurnStarted = true;
+        acc.turnResult = null;
+        acc.settledSegments.length = 0;
+        acc.currentBuf = "";
+        acc.recentTool = null;
+      } else if (acc.inTargetTurn) {
+        flushAccumulatorCurrent(acc);
+        acc.inTargetTurn = false;
+      }
+      continue;
+    }
+    if (obj.type === "turn_result" && obj.request_id === acc.requestId) {
+      flushAccumulatorCurrent(acc);
+      acc.turnResult = parseTurnResultEntry(obj);
+      acc.inTargetTurn = false;
+      continue;
+    }
+    if (!acc.inTargetTurn) continue;
+    if (obj.method === "session/update" && obj.params && typeof obj.params === "object") {
+      const update = obj.params.update;
+      if (!update || typeof update !== "object") continue;
+      const u = update;
+      if (u.sessionUpdate === "agent_message_chunk") {
+        const content = u.content && typeof u.content === "object" ? u.content : null;
+        if (content && content.type === "text" && typeof content.text === "string") {
+          acc.currentBuf += content.text;
+        }
+      } else if (u.sessionUpdate === "tool_call" || u.sessionUpdate === "tool_call_update" || u.sessionUpdate === "agent_thought_chunk" || u.sessionUpdate === "usage_update") {
+        if (u.sessionUpdate === "tool_call" || u.sessionUpdate === "tool_call_update") {
+          const label = readToolLabel(u);
+          if (label) acc.recentTool = label;
+        }
+        if (acc.currentBuf.trim()) flushAccumulatorCurrent(acc);
+      }
+    } else if (obj.method === "session/prompt") {
+      if (acc.currentBuf.trim()) flushAccumulatorCurrent(acc);
+    }
+  }
+}
+function snapshotAccumulator(acc) {
+  return {
+    turnStartedIds: acc.turnStartedIds,
+    sawTurnStarted: acc.sawTurnStarted,
+    turnResult: acc.turnResult,
+    settledSegments: [...acc.settledSegments],
+    pendingText: acc.currentBuf,
+    recentTool: acc.recentTool
+  };
+}
+function feedRotatedSegmentOnce(eventLogPath, acc) {
   const rotated = rotatedEventLogPath(eventLogPath);
-  if (rotated && existsSync(rotated)) files.push(rotated);
-  if (existsSync(eventLogPath)) files.push(eventLogPath);
-  for (const filePath of files) {
-    const lines = readFileSync(filePath, "utf8").split(/\r?\n/);
-    for (const raw of lines) {
-      const line = raw.trim();
-      if (!line || !line.startsWith("{")) continue;
-      let obj;
-      try {
-        obj = JSON.parse(line);
-      } catch {
-        continue;
-      }
-      if (obj.type === "turn_started" && typeof obj.request_id === "string") {
-        turnStartedIds.add(obj.request_id);
-        if (obj.request_id === requestId) {
-          inTargetTurn = true;
-          sawTurnStarted = true;
-          turnResult = null;
-          settledSegments.length = 0;
-          currentBuf = "";
-          recentTool = null;
-        } else if (inTargetTurn) {
-          flushCurrent();
-          inTargetTurn = false;
-        }
-        continue;
-      }
-      if (obj.type === "turn_result" && obj.request_id === requestId) {
-        flushCurrent();
-        turnResult = parseTurnResultEntry(obj);
-        inTargetTurn = false;
-        continue;
-      }
-      if (!inTargetTurn) continue;
-      if (obj.method === "session/update" && obj.params && typeof obj.params === "object") {
-        const update = obj.params.update;
-        if (!update || typeof update !== "object") continue;
-        const u = update;
-        if (u.sessionUpdate === "agent_message_chunk") {
-          const content = u.content && typeof u.content === "object" ? u.content : null;
-          if (content && content.type === "text" && typeof content.text === "string") {
-            currentBuf += content.text;
-          }
-        } else if (u.sessionUpdate === "tool_call" || u.sessionUpdate === "tool_call_update" || u.sessionUpdate === "agent_thought_chunk" || u.sessionUpdate === "usage_update") {
-          if (u.sessionUpdate === "tool_call" || u.sessionUpdate === "tool_call_update") {
-            const label = readToolLabel(u);
-            if (label) recentTool = label;
-          }
-          if (currentBuf.trim()) flushCurrent();
-        }
-      } else if (obj.method === "session/prompt") {
-        if (currentBuf.trim()) flushCurrent();
-      }
+  if (rotated && existsSync(rotated)) {
+    const rotatedLines = readFileSync(rotated, "utf8").split(/\r?\n/);
+    feedTurnJournalLines(acc, rotatedLines);
+  }
+}
+function createJournalCursor(eventLogPath, startAtEof = true, requestId) {
+  const turnStartedIds = /* @__PURE__ */ new Set();
+  let offset = 0;
+  let state = null;
+  if (startAtEof && eventLogPath && existsSync(eventLogPath)) {
+    try {
+      offset = statSync(eventLogPath).size;
+    } catch {
+      offset = 0;
+    }
+  } else if (!startAtEof && requestId) {
+    state = createTurnJournalAccumulator(requestId, turnStartedIds);
+    if (eventLogPath) {
+      feedRotatedSegmentOnce(eventLogPath, state);
     }
   }
   return {
+    offset,
+    remainder: "",
+    decoder: new StringDecoder("utf8"),
     turnStartedIds,
-    sawTurnStarted,
-    turnResult,
-    settledSegments,
-    pendingText: currentBuf,
-    recentTool
+    state
   };
+}
+function scanJournalIncremental(eventLogPath, requestId, cursor) {
+  if (!cursor.state || cursor.state.requestId !== requestId) {
+    cursor.state = createTurnJournalAccumulator(requestId, cursor.turnStartedIds);
+  }
+  if (existsSync(eventLogPath)) {
+    const stat = statSync(eventLogPath);
+    if (stat.size < cursor.offset) {
+      cursor.offset = 0;
+      cursor.remainder = "";
+      cursor.decoder = new StringDecoder("utf8");
+      cursor.state = createTurnJournalAccumulator(requestId, cursor.turnStartedIds);
+      feedRotatedSegmentOnce(eventLogPath, cursor.state);
+    }
+    if (stat.size > cursor.offset) {
+      const byteLen = stat.size - cursor.offset;
+      const buf = Buffer.allocUnsafe(byteLen);
+      const fd = openSync(eventLogPath, "r");
+      let bytesRead = 0;
+      try {
+        bytesRead = readSync(fd, buf, 0, byteLen, cursor.offset);
+      } finally {
+        closeSync(fd);
+      }
+      if (bytesRead > 0) {
+        cursor.offset += bytesRead;
+        const decoded = cursor.decoder.write(buf.subarray(0, bytesRead));
+        const chunk = cursor.remainder + decoded;
+        const parts = chunk.split(/\r?\n/);
+        cursor.remainder = parts.pop() ?? "";
+        feedTurnJournalLines(cursor.state, parts);
+      }
+    }
+  }
+  return snapshotAccumulator(cursor.state);
+}
+function inspectTurnJournal(eventLogPath, requestId) {
+  const acc = createTurnJournalAccumulator(requestId);
+  feedRotatedSegmentOnce(eventLogPath, acc);
+  if (existsSync(eventLogPath)) {
+    const lines = readFileSync(eventLogPath, "utf8").split(/\r?\n/);
+    feedTurnJournalLines(acc, lines);
+  }
+  return snapshotAccumulator(acc);
+}
+function scanJournalFull(eventLogPath, requestId) {
+  return inspectTurnJournal(eventLogPath, requestId);
 }
 function extractReplyFromJournal(eventLogPath, requestId) {
   const inspected = inspectTurnJournal(eventLogPath, requestId);
@@ -1453,7 +1429,6 @@ function maybeBackoffIssueWakeup(params) {
       cliBin,
       ["issue", "wakeup", "get", params.issueId, params.wakeupId, "--output", "json"],
       {
-        cwd: params.cwd,
         encoding: "utf8",
         timeout: WAKEUP_CLI_TIMEOUT_MS,
         maxBuffer: 4 * 1024 * 1024,
@@ -1499,7 +1474,6 @@ function maybeBackoffIssueWakeup(params) {
     }
     updateArgs.push("--output", "json");
     execFileSync4(cliBin, updateArgs, {
-      cwd: params.cwd,
       encoding: "utf8",
       timeout: WAKEUP_CLI_TIMEOUT_MS,
       maxBuffer: 4 * 1024 * 1024,
@@ -1732,7 +1706,6 @@ async function waitForTurn(params) {
   const deadline = startedAt + waitSec * 1e3;
   let lastStatusAt = startedAt;
   let lastStatus = null;
-  let lastInspectedOffset = -1;
   let firstInterimSeenAt = null;
   const delivered = binding.deliveredInterimCount ?? 0;
   while (true) {
@@ -1750,64 +1723,47 @@ async function waitForTurn(params) {
       });
     }
     if (waitSec > 0) {
-      const shouldInspect = cursor.offset !== lastInspectedOffset || firstInterimSeenAt !== null;
-      if (shouldInspect) {
-        const inspected = inspectTurnJournal(eventLogPath, requestId);
-        lastInspectedOffset = cursor.offset;
-        if (inspected.turnResult) {
-          return await resolveTerminalTurn({
-            cwd,
-            agent,
-            sessionKey,
-            requestId,
-            eventLogPath,
-            turnResult: inspected.turnResult,
-            binding,
-            supersededRequestId
-          });
+      if (scan.settledSegments.length > delivered) {
+        const nowInterim = Date.now();
+        if (firstInterimSeenAt === null) {
+          firstInterimSeenAt = nowInterim;
         }
-        if (inspected.settledSegments.length > delivered) {
-          const nowInterim = Date.now();
-          if (firstInterimSeenAt === null) {
-            firstInterimSeenAt = nowInterim;
+        if (nowInterim - firstInterimSeenAt >= interimDebounceMs) {
+          const latest = scanJournalIncremental(eventLogPath, requestId, cursor);
+          if (latest.turnResult) {
+            return await resolveTerminalTurn({
+              cwd,
+              agent,
+              sessionKey,
+              requestId,
+              eventLogPath,
+              turnResult: latest.turnResult,
+              binding,
+              supersededRequestId
+            });
           }
-          if (nowInterim - firstInterimSeenAt >= interimDebounceMs) {
-            const latest = inspectTurnJournal(eventLogPath, requestId);
-            if (latest.turnResult) {
-              return await resolveTerminalTurn({
-                cwd,
-                agent,
-                sessionKey,
-                requestId,
-                eventLogPath,
-                turnResult: latest.turnResult,
-                binding,
-                supersededRequestId
-              });
-            }
-            const newSegments = latest.settledSegments.slice(delivered);
-            if (newSegments.length > 0) {
-              const updatedBinding = writeBindingAtomic({
-                ...binding,
-                deliveredInterimCount: latest.settledSegments.length
-              });
-              return {
-                ok: true,
-                state: "interim",
-                requestId,
-                interimReply: newSegments.join("\n\n"),
-                deliveredInterimCount: latest.settledSegments.length,
-                ...latest.recentTool ? { recentTool: latest.recentTool } : {},
-                elapsedMs: Date.now() - startedAt,
-                nextAction: "continue_poll_wait",
-                ...supersededRequestId ? { supersededRequestId } : {},
-                binding: updatedBinding
-              };
-            }
+          const newSegments = latest.settledSegments.slice(delivered);
+          if (newSegments.length > 0) {
+            const updatedBinding = writeBindingAtomic({
+              ...binding,
+              deliveredInterimCount: latest.settledSegments.length
+            });
+            return {
+              ok: true,
+              state: "interim",
+              requestId,
+              interimReply: newSegments.join("\n\n"),
+              deliveredInterimCount: latest.settledSegments.length,
+              ...latest.recentTool ? { recentTool: latest.recentTool } : {},
+              elapsedMs: Date.now() - startedAt,
+              nextAction: "continue_poll_wait",
+              ...supersededRequestId ? { supersededRequestId } : {},
+              binding: updatedBinding
+            };
           }
-        } else {
-          firstInterimSeenAt = null;
         }
+      } else {
+        firstInterimSeenAt = null;
       }
     }
     const now = Date.now();
@@ -1913,7 +1869,7 @@ async function cmdSend(flags) {
   const effectiveRecordId = queued.acpxRecordId || ensured.acpxRecordId;
   if (effectiveRecordId !== ensured.acpxRecordId) {
     eventLogPath = defaultEventLogPath(effectiveRecordId);
-    cursor = createJournalCursor(eventLogPath, false);
+    cursor = createJournalCursor(eventLogPath, false, queued.requestId);
   }
   const binding = writeBindingAtomic({
     schemaVersion: 1,
@@ -1926,7 +1882,7 @@ async function cmdSend(flags) {
     pendingRequestId: queued.requestId,
     wakeupId: existing?.wakeupId ?? null,
     wakeupPollCount: 0,
-    wakeupEvery: null,
+    wakeupEvery: existing?.wakeupId ? existing.wakeupEvery ?? null : null,
     deliveredInterimCount: 0,
     updatedAt: (/* @__PURE__ */ new Date()).toISOString()
   });
@@ -1941,8 +1897,7 @@ async function cmdSend(flags) {
     waitSec,
     intervalMs,
     interimDebounceMs,
-    supersededRequestId,
-    taskContext
+    supersededRequestId
   });
   printJson(withSessionMeta(payload, sessionKey, taskContext));
 }
@@ -1977,7 +1932,7 @@ async function cmdPoll(flags) {
     eventLogPath = shown.eventLog?.active_path ?? defaultEventLogPath(shown.acpxRecordId);
   }
   if (waitSec > 0) {
-    const cursor = createJournalCursor(eventLogPath, false);
+    const cursor = createJournalCursor(eventLogPath, false, binding.pendingRequestId);
     const payload = await waitForTurn({
       cwd,
       agent: binding.agent,
@@ -1988,8 +1943,7 @@ async function cmdPoll(flags) {
       cursor,
       waitSec,
       intervalMs,
-      interimDebounceMs,
-      taskContext
+      interimDebounceMs
     });
     printJson(withSessionMeta(payload, sessionKey, taskContext));
     return;
@@ -2036,14 +1990,13 @@ async function cmdPoll(flags) {
   let wakeupBackoff;
   if (issueId && binding.wakeupId) {
     const nextPollCount = (binding.wakeupPollCount ?? 0) + 1;
-    const fallbackInstruction = `Poll with relay.mjs poll --cwd ${cwd} --key ${sessionKey}; on completed/failed/cancelled/dead clean up this wakeup and reply; on running call wakeup checkin silently; on idle delete silently.`;
+    const fallbackInstruction = `Poll with relay.mjs poll --cwd ${cwd} --key ${sessionKey} --issue ${issueId}; on completed/failed/cancelled/dead clean up this wakeup and reply; on running call wakeup checkin silently; on idle delete silently.`;
     const backoff = maybeBackoffIssueWakeup({
       issueId,
       wakeupId: binding.wakeupId,
       pollCount: nextPollCount,
       currentEvery: binding.wakeupEvery ?? null,
-      fallbackInstruction,
-      cwd
+      fallbackInstruction
     });
     updatedBinding = writeBindingAtomic({
       ...binding,

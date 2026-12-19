@@ -57,9 +57,26 @@ export interface TurnResultEntry {
   error?: string;
 }
 
-export interface JournalScanResult {
+export interface TurnJournalInspection {
   turnResult: TurnResultEntry | null;
   turnStartedIds: Set<string>;
+  sawTurnStarted: boolean;
+  settledSegments: string[];
+  pendingText: string;
+  recentTool: string | null;
+}
+
+export type JournalScanResult = TurnJournalInspection;
+
+interface TurnJournalAccumulator {
+  requestId: string;
+  turnStartedIds: Set<string>;
+  inTargetTurn: boolean;
+  sawTurnStarted: boolean;
+  turnResult: TurnResultEntry | null;
+  settledSegments: string[];
+  currentBuf: string;
+  recentTool: string | null;
 }
 
 export interface JournalCursor {
@@ -67,6 +84,7 @@ export interface JournalCursor {
   remainder: string;
   decoder: StringDecoder;
   turnStartedIds: Set<string>;
+  state: TurnJournalAccumulator | null;
 }
 
 function runAcpxJson<T>(
@@ -213,136 +231,6 @@ export function getAcpxStatus(cwd: string, agent: string, sessionKey: string): A
   };
 }
 
-function parseJournalLines(
-  lines: string[],
-  requestId: string,
-  turnStartedIds: Set<string>,
-): TurnResultEntry | null {
-  let found: TurnResultEntry | null = null;
-  for (const raw of lines) {
-    const line = raw.trim();
-    if (!line || !line.startsWith("{")) continue;
-    let obj: Record<string, unknown>;
-    try {
-      obj = JSON.parse(line) as Record<string, unknown>;
-    } catch {
-      continue;
-    }
-    if (obj.type === "turn_started" && typeof obj.request_id === "string") {
-      turnStartedIds.add(obj.request_id);
-      continue;
-    }
-    if (obj.type === "turn_result" && obj.request_id === requestId) {
-      const result = obj.result && typeof obj.result === "object" ? (obj.result as Record<string, unknown>) : {};
-      const statusRaw = typeof result.status === "string" ? result.status : "completed";
-      const status: TurnResultEntry["status"] =
-        statusRaw === "failed" || statusRaw === "cancelled" ? statusRaw : "completed";
-      let errorMsg: string | undefined;
-      if (typeof result.error === "string") {
-        errorMsg = result.error;
-      } else if (result.error && typeof result.error === "object") {
-        const errObj = result.error as Record<string, unknown>;
-        errorMsg = typeof errObj.message === "string" ? errObj.message : JSON.stringify(errObj);
-      }
-      found = {
-        status,
-        stopReason: typeof result.stopReason === "string" ? result.stopReason : undefined,
-        error: errorMsg,
-      };
-    }
-  }
-  return found;
-}
-
-export function createJournalCursor(eventLogPath: string | null, startAtEof = true): JournalCursor {
-  const turnStartedIds = new Set<string>();
-  let offset = 0;
-  if (startAtEof && eventLogPath && existsSync(eventLogPath)) {
-    try {
-      offset = statSync(eventLogPath).size;
-    } catch {
-      offset = 0;
-    }
-  }
-  return {
-    offset,
-    remainder: "",
-    decoder: new StringDecoder("utf8"),
-    turnStartedIds,
-  };
-}
-
-export function scanJournalIncremental(
-  eventLogPath: string,
-  requestId: string,
-  cursor: JournalCursor,
-): JournalScanResult {
-  let turnResult: TurnResultEntry | null = null;
-  if (existsSync(eventLogPath)) {
-    const stat = statSync(eventLogPath);
-    if (stat.size < cursor.offset) {
-      // File rotated or truncated; reset offset/decoder and check rotated segment first.
-      cursor.offset = 0;
-      cursor.remainder = "";
-      cursor.decoder = new StringDecoder("utf8");
-      const rotated = rotatedEventLogPath(eventLogPath);
-      if (rotated && existsSync(rotated)) {
-        const rotatedLines = readFileSync(rotated, "utf8").split(/\r?\n/);
-        turnResult = parseJournalLines(rotatedLines, requestId, cursor.turnStartedIds);
-      }
-    }
-    if (!turnResult && stat.size > cursor.offset) {
-      const byteLen = stat.size - cursor.offset;
-      const buf = Buffer.allocUnsafe(byteLen);
-      const fd = openSync(eventLogPath, "r");
-      let bytesRead = 0;
-      try {
-        bytesRead = readSync(fd, buf, 0, byteLen, cursor.offset);
-      } finally {
-        closeSync(fd);
-      }
-      if (bytesRead > 0) {
-        cursor.offset += bytesRead;
-        const decoded = cursor.decoder.write(buf.subarray(0, bytesRead));
-        const chunk = cursor.remainder + decoded;
-        const parts = chunk.split(/\r?\n/);
-        cursor.remainder = parts.pop() ?? "";
-        turnResult = parseJournalLines(parts, requestId, cursor.turnStartedIds);
-      }
-    }
-  }
-  return { turnResult, turnStartedIds: cursor.turnStartedIds };
-}
-
-/**
- * Scan BOTH rotated (.stream.1.ndjson) and active (.stream.ndjson) segments in chronological order
- * so `turnStartedIds` is always complete even when a turn straddles a log rotation boundary.
- */
-export function scanJournalFull(eventLogPath: string, requestId: string): JournalScanResult {
-  const turnStartedIds = new Set<string>();
-  let turnResult: TurnResultEntry | null = null;
-  const files: string[] = [];
-  const rotated = rotatedEventLogPath(eventLogPath);
-  if (rotated && existsSync(rotated)) files.push(rotated);
-  if (existsSync(eventLogPath)) files.push(eventLogPath);
-
-  for (const filePath of files) {
-    const lines = readFileSync(filePath, "utf8").split(/\r?\n/);
-    const hit = parseJournalLines(lines, requestId, turnStartedIds);
-    if (hit) turnResult = hit;
-  }
-  return { turnResult, turnStartedIds };
-}
-
-export interface TurnJournalInspection {
-  turnStartedIds: Set<string>;
-  sawTurnStarted: boolean;
-  turnResult: TurnResultEntry | null;
-  settledSegments: string[];
-  pendingText: string;
-  recentTool: string | null;
-}
-
 function parseTurnResultEntry(obj: Record<string, unknown>): TurnResultEntry {
   const result = obj.result && typeof obj.result === "object" ? (obj.result as Record<string, unknown>) : {};
   const statusRaw = typeof result.status === "string" ? result.status : "completed";
@@ -370,109 +258,211 @@ function readToolLabel(update: Record<string, unknown>): string | null {
   return null;
 }
 
+function createTurnJournalAccumulator(
+  requestId: string,
+  turnStartedIds: Set<string> = new Set<string>(),
+): TurnJournalAccumulator {
+  return {
+    requestId,
+    turnStartedIds,
+    inTargetTurn: false,
+    sawTurnStarted: false,
+    turnResult: null,
+    settledSegments: [],
+    currentBuf: "",
+    recentTool: null,
+  };
+}
+
+function flushAccumulatorCurrent(acc: TurnJournalAccumulator): void {
+  const cleaned = acc.currentBuf.trim();
+  if (cleaned) acc.settledSegments.push(cleaned);
+  acc.currentBuf = "";
+}
+
+/**
+ * Single unified incremental journal line parser.
+ * Flush delimiters: `tool_call`, `tool_call_update`, `agent_thought_chunk`, `usage_update`,
+ * `session/prompt` (mid-turn steer), `turn_result`, or next `turn_started`.
+ */
+function feedTurnJournalLines(acc: TurnJournalAccumulator, lines: string[]): void {
+  for (const raw of lines) {
+    const line = raw.trim();
+    if (!line || !line.startsWith("{")) continue;
+    let obj: Record<string, unknown>;
+    try {
+      obj = JSON.parse(line) as Record<string, unknown>;
+    } catch {
+      continue;
+    }
+
+    if (obj.type === "turn_started" && typeof obj.request_id === "string") {
+      acc.turnStartedIds.add(obj.request_id);
+      if (obj.request_id === acc.requestId) {
+        acc.inTargetTurn = true;
+        acc.sawTurnStarted = true;
+        acc.turnResult = null;
+        acc.settledSegments.length = 0;
+        acc.currentBuf = "";
+        acc.recentTool = null;
+      } else if (acc.inTargetTurn) {
+        flushAccumulatorCurrent(acc);
+        acc.inTargetTurn = false;
+      }
+      continue;
+    }
+
+    if (obj.type === "turn_result" && obj.request_id === acc.requestId) {
+      flushAccumulatorCurrent(acc);
+      acc.turnResult = parseTurnResultEntry(obj);
+      acc.inTargetTurn = false;
+      continue;
+    }
+
+    if (!acc.inTargetTurn) continue;
+
+    if (obj.method === "session/update" && obj.params && typeof obj.params === "object") {
+      const update = (obj.params as Record<string, unknown>).update;
+      if (!update || typeof update !== "object") continue;
+      const u = update as Record<string, unknown>;
+      if (u.sessionUpdate === "agent_message_chunk") {
+        const content = u.content && typeof u.content === "object" ? (u.content as Record<string, unknown>) : null;
+        if (content && content.type === "text" && typeof content.text === "string") {
+          acc.currentBuf += content.text;
+        }
+      } else if (
+        u.sessionUpdate === "tool_call" ||
+        u.sessionUpdate === "tool_call_update" ||
+        u.sessionUpdate === "agent_thought_chunk" ||
+        u.sessionUpdate === "usage_update"
+      ) {
+        if (u.sessionUpdate === "tool_call" || u.sessionUpdate === "tool_call_update") {
+          const label = readToolLabel(u);
+          if (label) acc.recentTool = label;
+        }
+        // Separate pre-event and post-event text segments cleanly (including sleep/wait usage_update).
+        if (acc.currentBuf.trim()) flushAccumulatorCurrent(acc);
+      }
+    } else if (obj.method === "session/prompt") {
+      // Mid-turn steer prompt: separate pre-steer and post-steer text segments cleanly.
+      if (acc.currentBuf.trim()) flushAccumulatorCurrent(acc);
+    }
+  }
+}
+
+function snapshotAccumulator(acc: TurnJournalAccumulator): TurnJournalInspection {
+  return {
+    turnStartedIds: acc.turnStartedIds,
+    sawTurnStarted: acc.sawTurnStarted,
+    turnResult: acc.turnResult,
+    settledSegments: [...acc.settledSegments],
+    pendingText: acc.currentBuf,
+    recentTool: acc.recentTool,
+  };
+}
+
+function feedRotatedSegmentOnce(eventLogPath: string, acc: TurnJournalAccumulator): void {
+  const rotated = rotatedEventLogPath(eventLogPath);
+  if (rotated && existsSync(rotated)) {
+    const rotatedLines = readFileSync(rotated, "utf8").split(/\r?\n/);
+    feedTurnJournalLines(acc, rotatedLines);
+  }
+}
+
+export function createJournalCursor(
+  eventLogPath: string | null,
+  startAtEof = true,
+  requestId?: string,
+): JournalCursor {
+  const turnStartedIds = new Set<string>();
+  let offset = 0;
+  let state: TurnJournalAccumulator | null = null;
+  if (startAtEof && eventLogPath && existsSync(eventLogPath)) {
+    try {
+      offset = statSync(eventLogPath).size;
+    } catch {
+      offset = 0;
+    }
+  } else if (!startAtEof && requestId) {
+    state = createTurnJournalAccumulator(requestId, turnStartedIds);
+    if (eventLogPath) {
+      feedRotatedSegmentOnce(eventLogPath, state);
+    }
+  }
+  return {
+    offset,
+    remainder: "",
+    decoder: new StringDecoder("utf8"),
+    turnStartedIds,
+    state,
+  };
+}
+
+export function scanJournalIncremental(
+  eventLogPath: string,
+  requestId: string,
+  cursor: JournalCursor,
+): JournalScanResult {
+  if (!cursor.state || cursor.state.requestId !== requestId) {
+    cursor.state = createTurnJournalAccumulator(requestId, cursor.turnStartedIds);
+  }
+
+  if (existsSync(eventLogPath)) {
+    const stat = statSync(eventLogPath);
+    if (stat.size < cursor.offset) {
+      // File rotated or truncated; reset offset/decoder/state and ingest rotated segment once.
+      cursor.offset = 0;
+      cursor.remainder = "";
+      cursor.decoder = new StringDecoder("utf8");
+      cursor.state = createTurnJournalAccumulator(requestId, cursor.turnStartedIds);
+      feedRotatedSegmentOnce(eventLogPath, cursor.state);
+    }
+    if (stat.size > cursor.offset) {
+      const byteLen = stat.size - cursor.offset;
+      const buf = Buffer.allocUnsafe(byteLen);
+      const fd = openSync(eventLogPath, "r");
+      let bytesRead = 0;
+      try {
+        bytesRead = readSync(fd, buf, 0, byteLen, cursor.offset);
+      } finally {
+        closeSync(fd);
+      }
+      if (bytesRead > 0) {
+        cursor.offset += bytesRead;
+        const decoded = cursor.decoder.write(buf.subarray(0, bytesRead));
+        const chunk = cursor.remainder + decoded;
+        const parts = chunk.split(/\r?\n/);
+        cursor.remainder = parts.pop() ?? "";
+        feedTurnJournalLines(cursor.state, parts);
+      }
+    }
+  }
+  return snapshotAccumulator(cursor.state);
+}
+
 /**
  * Inspect rotated (.stream.1.ndjson) and active (.stream.ndjson) segments in chronological order
  * for `requestId`, separating settled message segments from still-streaming chunks.
- * Flush delimiters: `tool_call`, `tool_call_update`, `agent_thought_chunk`, `usage_update`,
- * `session/prompt` (mid-turn steer), `turn_result`, or next `turn_started`.
  */
 export function inspectTurnJournal(
   eventLogPath: string,
   requestId: string,
 ): TurnJournalInspection {
-  const turnStartedIds = new Set<string>();
-  const settledSegments: string[] = [];
-  let inTargetTurn = false;
-  let sawTurnStarted = false;
-  let turnResult: TurnResultEntry | null = null;
-  let currentBuf = "";
-  let recentTool: string | null = null;
-
-  const flushCurrent = () => {
-    const cleaned = currentBuf.trim();
-    if (cleaned) settledSegments.push(cleaned);
-    currentBuf = "";
-  };
-
-  const files: string[] = [];
-  const rotated = rotatedEventLogPath(eventLogPath);
-  if (rotated && existsSync(rotated)) files.push(rotated);
-  if (existsSync(eventLogPath)) files.push(eventLogPath);
-
-  for (const filePath of files) {
-    const lines = readFileSync(filePath, "utf8").split(/\r?\n/);
-    for (const raw of lines) {
-      const line = raw.trim();
-      if (!line || !line.startsWith("{")) continue;
-      let obj: Record<string, unknown>;
-      try {
-        obj = JSON.parse(line) as Record<string, unknown>;
-      } catch {
-        continue;
-      }
-
-      if (obj.type === "turn_started" && typeof obj.request_id === "string") {
-        turnStartedIds.add(obj.request_id);
-        if (obj.request_id === requestId) {
-          inTargetTurn = true;
-          sawTurnStarted = true;
-          turnResult = null;
-          settledSegments.length = 0;
-          currentBuf = "";
-          recentTool = null;
-        } else if (inTargetTurn) {
-          flushCurrent();
-          inTargetTurn = false;
-        }
-        continue;
-      }
-
-      if (obj.type === "turn_result" && obj.request_id === requestId) {
-        flushCurrent();
-        turnResult = parseTurnResultEntry(obj);
-        inTargetTurn = false;
-        continue;
-      }
-
-      if (!inTargetTurn) continue;
-
-      if (obj.method === "session/update" && obj.params && typeof obj.params === "object") {
-        const update = (obj.params as Record<string, unknown>).update;
-        if (!update || typeof update !== "object") continue;
-        const u = update as Record<string, unknown>;
-        if (u.sessionUpdate === "agent_message_chunk") {
-          const content = u.content && typeof u.content === "object" ? (u.content as Record<string, unknown>) : null;
-          if (content && content.type === "text" && typeof content.text === "string") {
-            currentBuf += content.text;
-          }
-        } else if (
-          u.sessionUpdate === "tool_call" ||
-          u.sessionUpdate === "tool_call_update" ||
-          u.sessionUpdate === "agent_thought_chunk" ||
-          u.sessionUpdate === "usage_update"
-        ) {
-          if (u.sessionUpdate === "tool_call" || u.sessionUpdate === "tool_call_update") {
-            const label = readToolLabel(u);
-            if (label) recentTool = label;
-          }
-          // Separate pre-event and post-event text segments cleanly (including sleep/wait usage_update).
-          if (currentBuf.trim()) flushCurrent();
-        }
-      } else if (obj.method === "session/prompt") {
-        // Mid-turn steer prompt: separate pre-steer and post-steer text segments cleanly.
-        if (currentBuf.trim()) flushCurrent();
-      }
-    }
+  const acc = createTurnJournalAccumulator(requestId);
+  feedRotatedSegmentOnce(eventLogPath, acc);
+  if (existsSync(eventLogPath)) {
+    const lines = readFileSync(eventLogPath, "utf8").split(/\r?\n/);
+    feedTurnJournalLines(acc, lines);
   }
+  return snapshotAccumulator(acc);
+}
 
-  return {
-    turnStartedIds,
-    sawTurnStarted,
-    turnResult,
-    settledSegments,
-    pendingText: currentBuf,
-    recentTool,
-  };
+/**
+ * Scan BOTH rotated (.stream.1.ndjson) and active (.stream.ndjson) segments in chronological order
+ * so `turnStartedIds` is always complete even when a turn straddles a log rotation boundary.
+ */
+export function scanJournalFull(eventLogPath: string, requestId: string): JournalScanResult {
+  return inspectTurnJournal(eventLogPath, requestId);
 }
 
 /**

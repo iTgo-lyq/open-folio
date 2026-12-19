@@ -58,7 +58,6 @@ export function maybeBackoffIssueWakeup(params: {
   pollCount: number;
   currentEvery: string | null;
   fallbackInstruction: string;
-  cwd: string;
 }): IssueWakeupBackoffResult {
   const targetEvery = desiredIssueWakeupEvery(params.pollCount);
   const effectiveCurrent = params.currentEvery ?? "3m";
@@ -77,7 +76,6 @@ export function maybeBackoffIssueWakeup(params: {
       cliBin,
       ["issue", "wakeup", "get", params.issueId, params.wakeupId, "--output", "json"],
       {
-        cwd: params.cwd,
         encoding: "utf8",
         timeout: WAKEUP_CLI_TIMEOUT_MS,
         maxBuffer: 4 * 1024 * 1024,
@@ -131,7 +129,6 @@ export function maybeBackoffIssueWakeup(params: {
     updateArgs.push("--output", "json");
 
     execFileSync(cliBin, updateArgs, {
-      cwd: params.cwd,
       encoding: "utf8",
       timeout: WAKEUP_CLI_TIMEOUT_MS,
       maxBuffer: 4 * 1024 * 1024,
