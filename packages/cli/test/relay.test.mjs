@@ -517,6 +517,46 @@ process.exit(1);
 }
 
 describe("SpecTrail Multica relay.mjs", () => {
+  it("surfaces only the acpx error message and stops before submitting a prompt", () => {
+    const fx = createFakeEnv();
+    const message = 'Agents "first" and "second" use the same command with different environments';
+    const rpc = JSON.stringify({ jsonrpc: "2.0", error: { message, data: "private-data" } });
+    writeFileSync(join(fx.relayCwd, "prompt.md"), "private-prompt");
+    for (const [stdout, stderr, code, expected] of [
+      [rpc, "private-stderr", 1, message],
+      ["startup noise\n" + rpc, "", 1, message],
+      [rpc, "", 0, message],
+      ["not json", "adapter unavailable\nprivate-stack", 1, "Adapter unavailable"],
+      ["", rpc, 1, message],
+      [JSON.stringify({ error: { message: "Authorization: Bearer private-token" } }), "", 1, "[unrecognized diagnostic omitted]"],
+      ["", "api_key=private-key", 1, "[unrecognized diagnostic omitted]"],
+      [JSON.stringify({ error: { message: 'ACP agent exited before initialize completed (exit=1, signal=null): {"auth":{"custom":"private-value"}}' } }), "", 1, "ACP agent exited before initialize completed"],
+      ["", "Failed to spawn agent command: adapter --auth=private-value", 1, "Failed to spawn agent command"],
+      [JSON.stringify({ error: { message: message + ": private-suffix" } }), "", 1, message],
+      ["private-stdout", "", 27, "exit 27"],
+      ["private-stdout", "", 0, "invalid JSON"],
+      [JSON.stringify({ error: { message: "x".repeat(600) } }), "", 1, "[unrecognized diagnostic omitted]"],
+    ]) {
+      const calls = join(fx.stateDir, "calls");
+      writeFileSync(calls, "");
+      writeExecutable(join(fx.binDir, "acpx"), `#!/usr/bin/env node
+require("node:fs").appendFileSync(${JSON.stringify(calls)}, "called");
+console.log(${JSON.stringify(stdout)});
+console.error(${JSON.stringify(stderr)});
+process.exitCode = ${code};`);
+      const res = fx.runRelay([
+        "send", "--cwd", fx.repoDir, "--agent", "first", "--key", "issue-1-first", "--file", "prompt.md",
+      ]);
+      assert.equal(res.exitCode, 1, res.raw);
+      assert.equal(res.json.ok, false);
+      assert.ok(res.json.error.startsWith("acpx sessions ensure"), res.raw);
+      assert.ok(res.json.error.includes(expected), res.raw);
+      assert.doesNotMatch(res.raw, /private-|prompt\.md/);
+      assert.equal(readFileSync(calls, "utf8"), "called");
+      assert.equal(existsSync(join(fx.homeDir, ".acpx", "multica-bindings", "issue-1-first.json")), false);
+    }
+  });
+
   it("defaults to a 30-minute idle TTL and lets acpx resolve explicit TTLs", () => {
     const fx = createFakeEnv();
     const projectConfig = join(fx.repoDir, ".acpxrc.json");

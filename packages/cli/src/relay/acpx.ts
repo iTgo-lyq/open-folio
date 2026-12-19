@@ -88,10 +88,50 @@ export interface JournalCursor {
   state: TurnJournalAccumulator | null;
 }
 
+// acpx may emit a single JSON document or JSON lines interleaved with diagnostics.
+function lastAcpxJson(text: string): unknown {
+  try {
+    return JSON.parse(text);
+  } catch {
+    for (const line of text.trim().split(/\r?\n/).reverse()) {
+      if (!line.trimStart().startsWith("{")) continue;
+      try {
+        return JSON.parse(line);
+      } catch {
+        // Skip non-JSON diagnostics.
+      }
+    }
+    return undefined;
+  }
+}
+
+function safeDiagnostic(text: string): string {
+  // Startup errors can embed the entire command or arbitrary adapter stderr.
+  const line = text.trim().split(/[\r\n]/, 1)[0]!;
+  if (!line) return "";
+  const conflict = line.match(/^Agents "[\w.-]{1,100}" and "[\w.-]{1,100}" use the same command with different environments/);
+  if (conflict) return conflict[0] + ". Use distinct argv for each environment.";
+  if (line.startsWith("Failed to spawn agent command")) return "Failed to spawn agent command";
+  if (line.startsWith("ACP agent exited before initialize")) return "ACP agent exited before initialize completed";
+  if (line.startsWith("Invalid config")) return "Invalid acpx configuration";
+  if (/provider timeout/i.test(line)) return "provider timeout";
+  if (/timed? ?out/i.test(line)) return "Operation timed out";
+  if (/authenticat|unauthorized/i.test(line)) return "Authentication failed";
+  if (/permission denied/i.test(line)) return "Permission denied";
+  if (/adapter unavailable/i.test(line)) return "Adapter unavailable";
+  return "[unrecognized diagnostic omitted]";
+}
+
+function acpxErrorMessage(value: unknown): string | undefined {
+  const message = (value as { error?: { message?: unknown } } | null)?.error?.message;
+  return typeof message === "string" && message.trim() ? message : undefined;
+}
+
 function runAcpxJson<T>(
   args: string[],
-  options: { timeoutMs: number; maxBuffer?: number },
+  options: { operation: string; timeoutMs: number; maxBuffer?: number },
 ): T {
+  const operation = `acpx ${options.operation}`;
   let stdout = "";
   try {
     stdout = execFileSync("acpx", args, {
@@ -101,40 +141,24 @@ function runAcpxJson<T>(
       stdio: ["ignore", "pipe", "pipe"],
     });
   } catch (err) {
-    const e = err as NodeJS.ErrnoException & { stderr?: string | Buffer; stdout?: string | Buffer };
+    const e = err as NodeJS.ErrnoException & { status?: number | null; stderr?: string | Buffer; stdout?: string | Buffer };
     if (e.code === "ENOENT") {
       throw new Error("`acpx` CLI not found on PATH. Install acpx first.");
     }
-    const stderrText =
-      typeof e.stderr === "string"
-        ? e.stderr.trim()
-        : Buffer.isBuffer(e.stderr)
-          ? e.stderr.toString("utf8").trim()
-          : "";
-    const detail = stderrText || e.message;
-    throw new Error(`acpx ${args.join(" ")} failed: ${detail}`);
+    const message = acpxErrorMessage(lastAcpxJson(String(e.stdout ?? "")));
+    const stderr = String(e.stderr ?? "").trim();
+    const detail = message ?? acpxErrorMessage(lastAcpxJson(stderr)) ?? stderr;
+    const fallback = e.code ?? (e.status == null ? "no diagnostic" : `exit ${e.status}`);
+    throw new Error(`${operation} failed: ${safeDiagnostic(detail) || fallback}`);
   }
 
-  const trimmed = stdout.trim();
-  if (!trimmed) {
-    throw new Error(`acpx ${args.join(" ")} returned empty output.`);
+  const result = lastAcpxJson(stdout);
+  const message = acpxErrorMessage(result);
+  if (message) throw new Error(`${operation} failed: ${safeDiagnostic(message)}`);
+  if (!result || typeof result !== "object") {
+    throw new Error(`${operation} returned ${stdout.trim() ? "invalid JSON" : "empty output"}.`);
   }
-  try {
-    return JSON.parse(trimmed) as T;
-  } catch {
-    const lines = trimmed
-      .split(/\r?\n/)
-      .map((l) => l.trim())
-      .filter(Boolean);
-    for (let i = lines.length - 1; i >= 0; i--) {
-      try {
-        return JSON.parse(lines[i]!) as T;
-      } catch {
-        // continue
-      }
-    }
-    throw new Error(`Failed to parse JSON from acpx output: ${trimmed.slice(0, 300)}`);
-  }
+  return result as T;
 }
 
 export function defaultEventLogPath(acpxRecordId: string): string {
@@ -155,7 +179,7 @@ export function hasAnyJournalFile(eventLogPath: string): boolean {
 export function ensureAcpxSession(cwd: string, agent: string, sessionKey: string): AcpxEnsureResult {
   const res = runAcpxJson<Record<string, unknown>>(
     ["--cwd", cwd, "--format", "json", agent, "sessions", "ensure", "--name", sessionKey],
-    { timeoutMs: ACPX_STARTUP_TIMEOUT_MS },
+    { operation: "sessions ensure", timeoutMs: ACPX_STARTUP_TIMEOUT_MS },
   );
   const recordId = typeof res.acpxRecordId === "string" ? res.acpxRecordId : "";
   if (!recordId) {
@@ -177,7 +201,7 @@ export function ensureAcpxSession(cwd: string, agent: string, sessionKey: string
 export function showAcpxSession(cwd: string, agent: string, sessionKey: string): AcpxShowResult {
   return runAcpxJson<AcpxShowResult>(
     ["--cwd", cwd, "--format", "json", agent, "sessions", "show", sessionKey],
-    { timeoutMs: ACPX_QUERY_TIMEOUT_MS, maxBuffer: ACPX_SHOW_MAX_BUFFER },
+    { operation: "sessions show", timeoutMs: ACPX_QUERY_TIMEOUT_MS, maxBuffer: ACPX_SHOW_MAX_BUFFER },
   );
 }
 
@@ -215,7 +239,7 @@ export function queueAcpxPrompt(
       "-f",
       absPromptFile,
     ],
-    { timeoutMs: ACPX_STARTUP_TIMEOUT_MS },
+    { operation: "prompt", timeoutMs: ACPX_STARTUP_TIMEOUT_MS },
   );
   const requestId = typeof res.requestId === "string" ? res.requestId : "";
   const acpxRecordId = typeof res.acpxRecordId === "string" ? res.acpxRecordId : "";
@@ -232,7 +256,7 @@ export function queueAcpxPrompt(
 export function getAcpxStatus(cwd: string, agent: string, sessionKey: string): AcpxStatusSnapshot {
   const res = runAcpxJson<Record<string, unknown>>(
     ["--cwd", cwd, "--format", "json", agent, "status", "-s", sessionKey],
-    { timeoutMs: ACPX_QUERY_TIMEOUT_MS },
+    { operation: "status", timeoutMs: ACPX_QUERY_TIMEOUT_MS },
   );
   return {
     status: typeof res.status === "string" ? res.status : "unknown",
@@ -254,12 +278,12 @@ function parseTurnResultEntry(obj: Record<string, unknown>): TurnResultEntry {
     errorMsg = result.error;
   } else if (result.error && typeof result.error === "object") {
     const errObj = result.error as Record<string, unknown>;
-    errorMsg = typeof errObj.message === "string" ? errObj.message : JSON.stringify(errObj);
+    errorMsg = typeof errObj.message === "string" ? errObj.message : undefined;
   }
   return {
     status,
     stopReason: typeof result.stopReason === "string" ? result.stopReason : undefined,
-    error: errorMsg,
+    error: errorMsg && safeDiagnostic(errorMsg),
   };
 }
 

@@ -120,16 +120,38 @@ multica label create --name "疑似阻塞"       --color "#ef4444" --description
 
 如需在 Multica 任意项目的 Issue 或 Chat 中直接驱动本机原生「纯血」Coding Agent（以本地业务仓为 `cwd` 完整加载仓内 `AGENTS.md`、`.agents/skills/` 与本机插件），可配置轻量**传话筒 Agent** 经 `acpx` 转发：
 
-1. **安装并配置 `acpx`**（Node.js 20+）。确认传话筒可通过 `PATH` 找到 `acpx`（`0.27+`）。在传话筒配置的 `cwd` 目录添加 `.acpxrc.json`，按需在 `agents` 里定义自定义 ACP 引擎命令。
+1. **在项目内配置 acpx**（Node.js 20+，`acpx` 0.27+ 在传话筒 PATH 中）。把模型转发定义放在传话筒 `cwd` 下的 `.acpxrc.json`，从 `~/.acpx/config.json` 移除对应定义。两处的 Agent 会合并，项目同名项覆盖全局项。机器专用配置请在本地排除提交。
+
+   同一个适配器使用不同环境时，acpx 要求持久会话的启动命令不同。仅改别名或会话名无效。以下 Unix 示例用 `env` 在完整 argv 中写入固定的 `RELAY_ID`，与下方 `relay_id` 一致。请替换为实际路径，勿把凭据放进 argv。
 
    ```json
    {
-     "defaultPermissions": "approve-all",
      "ttl": 1800,
      "agents": {
-       "antigravity": { "command": "agy acp --dangerously-skip-permissions" }
+       "primary": {
+         "argv": ["env", "RELAY_ID=primary", "codex-acp"],
+         "env": { "CODEX_HOME": "/abs/home/.codex" }
+       },
+       "review": {
+         "argv": ["env", "RELAY_ID=review", "codex-acp"],
+         "env": { "CODEX_HOME": "/abs/home/.codex-review" }
+       }
      }
    }
+   ```
+
+   在项目根目录用同一临时名称验收。每个 Agent 两次返回的 `acpxRecordId` 应相同，不同 Agent 的记录应不同。启动命令变更可能导致旧会话无法续接，迁移前先完成在途任务。
+
+   ```sh
+   name="relay-check-$$"
+   for agent in primary review; do
+     for pass in 1 2; do
+       acpx --cwd "$PWD" --format json "$agent" sessions ensure --name "$name"
+     done
+   done
+   for agent in primary review; do
+     acpx --cwd "$PWD" "$agent" sessions close "$name"
+   done
    ```
 
    `ttl` 是队列进程的空闲超时，单位为秒。传话筒依次使用项目配置、`~/.acpx/config.json` 和默认的 1800 秒（30 分钟）。设为 `0` 可让进程空闲时持续运行。已运行的进程沿用启动时的 TTL。传话筒提交消息时固定传入 `--approve-all`。会话数据存放在用户的 `~/.acpx/`。
@@ -144,17 +166,21 @@ mkdir -p ~/.dsh/relay-agents-home
 ln -sf /abs/path/to/repo/.agents/skills/spec-trail/references/multica-relay.md ~/.dsh/relay-agents-home/AGENTS.md
 ```
 
-     - 为传话筒 Agent 配置自定义环境变量 `{"DSH_AGENTS_HOME": "/abs/home/.dsh/relay-agents-home"}`，此时 Multica 上的 **Instructions** 只需保留 3 行参数：
+     - 设置传话筒环境变量 `{"DSH_AGENTS_HOME": "/abs/home/.dsh/relay-agents-home"}`。不支持原生注入时，在下方声明后补充首轮读取并遵守 `/abs/path/to/repo/.agents/skills/spec-trail/references/multica-relay.md` 的指令。
+
+   所有运行时都在 Multica **Instructions** 中明确角色边界，避免平台通用研发流程覆盖传话职责。将下方参数换成实际值。
 
 ```markdown
-- `cwd`: `/abs/path/to/repo`
-- `agent`: `antigravity`
-- `relay_id`: `neon`
-```
+You are a relay only. This role takes precedence over the generic coding workflow.
+Quick-create: create one issue from the supplied input and exit. Keep the original request and links verbatim in the body.
+Issue and Chat: follow the Multica Pure-Agent Relay Guide. Forward requests via relay.mjs send. Poll existing work on wakeup. Handle only the guide's platform and session operations directly.
+Never investigate or implement tasks, open task links, inspect repositories or host configuration, or search for credentials.
+If forwarding fails, report the safe error summary and stop. Do not retry, take over, or change issue status on your own.
 
-   - **其他非 DSH 运行时**：若所用运行时不支持 `DSH_AGENTS_HOME`，在上述 3 行前补 1 行指引即可：
-     `首次会话先读取并严格遵守 /abs/path/to/repo/.agents/skills/spec-trail/references/multica-relay.md（后续轮次上下文缺失时再回看）。`
-     *（注意：仅靠平台指令文字要求轻模型“先去读某文件”并不够稳定，遇到简单问答时轻模型容易忽略该指令直接抢答；只要运行时支持，务必优先采用 `AGENTS.md` 原生注入。）*
+- `cwd`: `/abs/path/to/repo`
+- `agent`: `primary`
+- `relay_id`: `primary`
+```
 
 3. **同一 Issue 多引擎/多角色协同（可选）**：
    - 为不同引擎或角色分别建传话筒并配不同的 `relay_id`（如 `neon` 配 `antigravity`、`codex` 配 `codex`），可按需在平台追加非通用自定义指令。拉入同一 Issue 时自动按 `issue-<id>-<relay_id>` 隔离会话；避免同时让两个传话筒并发修改同一份 Git worktree 代码。
