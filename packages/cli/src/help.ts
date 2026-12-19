@@ -241,7 +241,7 @@ export const HELP_TEXT: Record<string, string> = {
   - --to 与 --substage 至少传入一个；跨阶段切换且未显式传 --substage 时自动清除 substage
   - 凡涉及 substage 设置或清除（含 --substage agent|none 或跨阶段自动清除），自动仅提交并推送该 Change 的 change.json（不影响同目录未发布草稿）
   - discuss -> execute：校验已通过 handoff 绑定独立 worktree、且 Trail 目录下存在至少一份非空过程资料或外部文档留痕（不强制固定文件名；不阻塞并行开发）
-  - execute -> accept：父 Change 要求全部直接子 Change 为 merged 或 cancelled
+  - execute -> accept：须在对应 Change 工作区，代码干净且与远端同步，递归检查已检出的子模块干净且已推送（不自动检出）；全部直接子 Change 须为 merged 或 cancelled
   - accept -> execute/discuss：验收打回或修复时自然回流
   - archive -> execute/discuss：必须显式传 --to；按末尾 -<id> 匹配唯一 status === "archived" 记录，要求无同名活跃项且平台 PR 未合入；先将 PR 转回草稿，再移回 changes/<id>/、恢复 active 并发布文档仓
 
@@ -263,7 +263,7 @@ export const HELP_TEXT: Record<string, string> = {
   --json               以 JSON 格式输出
   -h, --help           显示帮助`,
 
-  "change archive": `校验处于 active + accept、全部直接子项均已闭环、分支匹配且代码工作区干净并已推送远端、全部 dependsOn 最新状态均为 merged、无活跃关联 Spike、已登记 PR URL；按北京时间（UTC+8）日期移入 archive/changes/YYYY-MM-DD-<id>/（status: "archived"）、发布文档仓并将 PR 自动转为非草稿。
+  "change archive": `校验处于 active + accept、全部直接子项均已闭环、分支匹配且代码工作区干净并与远端同步、已检出的各级子模块干净且已推送（不自动检出）、全部 dependsOn 最新状态均为 merged、无活跃关联 Spike、已登记 PR URL；按北京时间（UTC+8）日期移入 archive/changes/YYYY-MM-DD-<id>/（status: "archived"）、发布文档仓并将 PR 自动转为非草稿。
 
 用法:
   cli change archive [--id <id>] [选项]
