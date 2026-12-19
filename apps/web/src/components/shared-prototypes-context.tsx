@@ -8,7 +8,7 @@ import {
   type ReactNode,
 } from "react";
 import { toast } from "@open-folio/ui/components/ui/toast";
-import { AUTO_REFRESH_MS, type Snapshot } from "@/lib/model";
+import { type Snapshot } from "@/lib/model";
 import {
   PROTOTYPE_SHARE_READING_KEYS,
   isPrototypeViewport,
@@ -26,6 +26,7 @@ import {
   type WorkspaceValue,
 } from "./context";
 import { ReadingCache } from "./reading-cache";
+import { useRefreshCycle, type LoadOutcome } from "./use-refresh-cycle";
 
 const ALLOWED_KEYS = new Set<string>(PROTOTYPE_SHARE_READING_KEYS);
 const TERMINAL_UNAVAILABLE = new Set([
@@ -187,7 +188,7 @@ export function SharedPrototypesProvider({
   const controllerRef = useRef<AbortController | null>(null);
 
   const load = useCallback(
-    async (triggerRefresh: boolean, automatic: boolean) => {
+    async (triggerRefresh: boolean, automatic: boolean): Promise<LoadOutcome> => {
       controllerRef.current?.abort();
       const controller = new AbortController();
       controllerRef.current = controller;
@@ -201,7 +202,7 @@ export function SharedPrototypesProvider({
           sharedPrototypeIndexUrl(shortId, { refresh: triggerRefresh }),
           { signal: controller.signal },
         );
-        if (currentSeq !== seq.current) return;
+        if (currentSeq !== seq.current) return "aborted";
         const nextSnap = sharedPrototypesSnapshot(value, shortId, repository);
         setSpacePath(value.spacePath);
         setData((prev) => (prev?.id === nextSnap.id ? prev : nextSnap));
@@ -210,9 +211,12 @@ export function SharedPrototypesProvider({
         if (triggerRefresh && !automatic) {
           setRefreshVersion((v) => v + 1);
         }
+        return triggerRefresh || value.refreshed === true
+          ? "refreshed"
+          : "cached";
       } catch (e) {
         if (currentSeq !== seq.current || (e as Error).name === "AbortError") {
-          return;
+          return "aborted";
         }
         if (e instanceof ApiError) {
           setError(e.message);
@@ -225,6 +229,7 @@ export function SharedPrototypesProvider({
           setError("网络暂时不可用，请重试。");
           setErrorCode("NETWORK_ERROR");
         }
+        return "failed";
       } finally {
         if (currentSeq === seq.current) {
           setLoading(false);
@@ -235,8 +240,13 @@ export function SharedPrototypesProvider({
     [shortId, repository, cache],
   );
 
+  const cleanupRequest = useCallback(() => {
+    seq.current += 1;
+    controllerRef.current?.abort();
+    controllerRef.current = null;
+  }, []);
+
   useEffect(() => {
-    let active = true;
     const syncFromLocation = () => {
       const next = Object.fromEntries(
         prototypeReadingParams(
@@ -249,38 +259,15 @@ export function SharedPrototypesProvider({
     };
     syncFromLocation();
     window.addEventListener("popstate", syncFromLocation);
-    void load(false, false);
+    return () => window.removeEventListener("popstate", syncFromLocation);
+  }, [savedLocation]);
 
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const schedule = () => {
-      if (!active) return;
-      if (timer) clearTimeout(timer);
-      timer = setTimeout(() => {
-        if (!active) return;
-        if (document.visibilityState === "visible") {
-          void load(true, true).finally(schedule);
-        } else {
-          schedule();
-        }
-      }, AUTO_REFRESH_MS);
-    };
-    schedule();
-
-    const onVisible = () => {
-      if (active && document.visibilityState === "visible") {
-        void load(true, true);
-      }
-    };
-    document.addEventListener("visibilitychange", onVisible);
-
-    return () => {
-      active = false;
-      if (timer) clearTimeout(timer);
-      controllerRef.current?.abort();
-      window.removeEventListener("popstate", syncFromLocation);
-      document.removeEventListener("visibilitychange", onVisible);
-    };
-  }, [shortId, savedLocation, load]);
+  useRefreshCycle({
+    enabled: true,
+    cycleKey: shortId,
+    load,
+    onCleanup: cleanupRequest,
+  });
 
   const refresh = useCallback(
     async (automatic = false) => {
