@@ -120,19 +120,19 @@ multica label create --name "疑似阻塞"       --color "#ef4444" --description
 
 如需在 Multica 任意项目的 Issue 或 Chat 中直接驱动本机原生「纯血」Coding Agent（以本地业务仓为 `cwd` 完整加载仓内 `AGENTS.md`、`.agents/skills/` 与本机插件），可配置轻量**传话筒 Agent** 经 `acpx` 转发：
 
-1. **安装并配置 `acpx`**（Node.js 20+）：
-   - 在宿主机安装 `acpx`（`0.27+`），在 `~/.acpx/config.json` 配置 `ttl: 0`（长任务保活）、`defaultPermissions: "approve-all"` 及目标 ACP 引擎命令（如 `antigravity` → `agy acp --dangerously-skip-permissions`、`codex`、`claude`）：
+1. **安装并配置 `acpx`**（Node.js 20+）。确认传话筒可通过 `PATH` 找到 `acpx`（`0.27+`）。在传话筒配置的 `cwd` 目录添加 `.acpxrc.json`，按需在 `agents` 里定义自定义 ACP 引擎命令。
 
-```json
-{
-  "defaultAgent": "codex",
-  "defaultPermissions": "approve-all",
-  "ttl": 0,
-  "agents": {
-    "antigravity": { "command": "agy acp --dangerously-skip-permissions" }
-  }
-}
-```
+   ```json
+   {
+     "defaultPermissions": "approve-all",
+     "ttl": 1800,
+     "agents": {
+       "antigravity": { "command": "agy acp --dangerously-skip-permissions" }
+     }
+   }
+   ```
+
+   `ttl` 是队列进程的空闲超时，单位为秒。传话筒依次使用项目配置、`~/.acpx/config.json` 和默认的 1800 秒（30 分钟）。设为 `0` 可让进程空闲时持续运行。已运行的进程沿用启动时的 TTL。传话筒提交消息时固定传入 `--approve-all`。会话数据存放在用户的 `~/.acpx/`。
 
 2. **在 Multica 创建轻量传话筒 Agent**：
    - **推荐最佳实践（极简 DSH + 中等思考 + 原生 `AGENTS.md` 注入）**：
