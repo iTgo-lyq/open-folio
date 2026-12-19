@@ -1,5 +1,5 @@
 import { existsSync, mkdirSync } from "node:fs";
-import { dirname, relative } from "node:path";
+import { dirname, join, relative } from "node:path";
 import {
   DEFAULT_MAX_TRAIL_SIZE_MB,
   DOCS_REL_DIR,
@@ -48,6 +48,12 @@ import {
   type CommandOutput,
   type SyncedWorkspaceContext,
 } from "../../context.js";
+import {
+  appendMulticaWarnings,
+  buildMulticaStageFastBeforeCommit,
+  buildMulticaTargetsBeforeCommit,
+  reloadJsonIfExists,
+} from "../../multica-hook.js";
 import { resolveChangeId } from "./shared.js";
 
 function fastForwardEmptyBranchToTarget(
@@ -304,7 +310,7 @@ async function unarchiveChange(
     status: "active",
   });
 
-  await moveAndPublishTrail({
+  const pubRes = await moveAndPublishTrail({
     docDir: ctx.docDir,
     docBranch: ctx.workflow.documentRepo.branch,
     docRepository: ctx.workflow.documentRepo.repository,
@@ -317,10 +323,15 @@ async function unarchiveChange(
     commitMessage,
     maxTrailSizeMb: ctx.workflow.maxTrailSizeMb,
     extraFileRewrites,
+    beforeCommit: buildMulticaTargetsBeforeCommit(
+      { repoRoot: ctx.repoRoot, docDir: ctx.docDir, workflow: ctx.workflow },
+      [{ kind: "change", target: id }],
+    ),
   });
 
+  const finalRestored = reloadJsonIfExists(join(ctx.docDir, toRelDir, "change.json"), restored);
   const trailDir = `${DOCS_REL_DIR}/${toRelDir}`;
-  const substageSuffix = restored.substage === "agent" ? "（Agent 主理中）" : "";
+  const substageSuffix = finalRestored.substage === "agent" ? "（Agent 主理中）" : "";
   const lines = [
     `已解归档并回流 Change \`${id}\`：\`archive\` -> \`${toStage}\`${substageSuffix}`,
     `- PR：${prState.state === "OPEN" ? `已转回草稿（${prUrl}）` : `${prUrl}（当前 ${prState.state}）`}`,
@@ -329,18 +340,20 @@ async function unarchiveChange(
   if (protoPlan.changed) {
     lines.push(`- 已同步还原 \`${PROTOTYPES_FILENAME}\` 中 ${protoPlan.count} 处引用为 \`${id}\``);
   }
+  appendMulticaWarnings(lines, pubRes.warnings);
   return {
     text: lines.join("\n"),
     json: {
-      change: restored,
+      change: finalRestored,
       from: "archive",
       to: toStage,
-      substage: restored.substage ?? null,
+      substage: finalRestored.substage ?? null,
       fromSubstage: null,
       unarchived: true,
       pr: prUrl,
       trailDir,
       prototypesRewritten: protoPlan.count,
+      ...(pubRes.warnings.length > 0 ? { warnings: pubRes.warnings } : {}),
     },
   };
 }
@@ -480,6 +493,7 @@ export async function changeStage(argv: string[], runtime: CliRuntime): Promise<
     let published = false;
     let pubBranch = ctx.workflow.documentRepo.branch;
     let pubCommitSha = "";
+    let syncWarnings: string[] = [];
 
     if (shouldAutoPublish) {
       const originalState: ChangeState = { ...activeRec.state };
@@ -498,10 +512,15 @@ export async function changeStage(argv: string[], runtime: CliRuntime): Promise<
           message: commitMessage,
           explicitPathPrefixes: [activeRec.relJsonPath],
           maxTrailSizeMb: ctx.workflow.maxTrailSizeMb,
+          beforeCommit: buildMulticaStageFastBeforeCommit(
+            { repoRoot: ctx.repoRoot, docDir: ctx.docDir, workflow: ctx.workflow },
+            id,
+          ),
         });
         published = pubRes.pushed;
         pubBranch = pubRes.branch;
         pubCommitSha = pubRes.commitSha;
+        syncWarnings = pubRes.warnings;
       } catch (docErr: unknown) {
         const committedLocally = getLocalRefSha(ctx.docDir, "HEAD") !== docHeadBefore;
         if (!committedLocally) {
@@ -547,16 +566,21 @@ export async function changeStage(argv: string[], runtime: CliRuntime): Promise<
       text = `已更新 Change \`${id}\`（阶段：\`${nextStage}\`）：已清除 \`Agent 主理中\`${pushNote}`;
     }
 
+    const finalNext = shouldAutoPublish ? reloadJsonIfExists(activeRec.absJsonPath, next) : next;
+    const textLines = [text];
+    appendMulticaWarnings(textLines, syncWarnings);
+
     return {
-      text,
+      text: textLines.join("\n"),
       json: {
-        change: next,
+        change: finalNext,
         from: fromStage,
         to: nextStage,
         substage: nextSubstage ?? null,
         fromSubstage: fromSubstage ?? null,
         changed: true,
         published,
+        ...(syncWarnings.length > 0 ? { warnings: syncWarnings } : {}),
       },
     };
   });

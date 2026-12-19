@@ -248,3 +248,36 @@
   ]
 }
 ```
+
+---
+
+## 6. `multica.json`（独立文档仓根目录，可选）
+
+```jsonc
+// 路径：.spectrail/docs/multica.json（存在时在发布与终态检查点自动同步 Multica，未配置静默跳过）
+// 约束：projects.topic / change / spike 至少配置一项，且已配置的 projectId 必须互不相同
+{
+  "schemaVersion": 2,
+  "serverUrl": "https://multica.example.com",
+  // "webUrl": "https://multica.example.com", // 可选：前端域名与 serverUrl 不同时指定
+  "workspaceId": "11111111-2222-3333-4444-555555555555",
+  "workspaceSlug": "my-workspace",
+  // "profile": "default",                    // 可选：本机 multica CLI profile
+  "bindingProperty": "SpecTrail",
+  "projects": {
+    "topic": {
+      "projectId": "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa",
+      "summaryDocs": ["overview.md"]
+    },
+    "change": {
+      "projectId": "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb",
+      "summaryDocs": ["summary.md", "requirement.md"]
+      // "statusMap": { "discuss": "discuss", "execute_agent": "execute_in_progress", ... }
+    },
+    "spike": {
+      "projectId": "cccccccc-cccc-cccc-cccc-cccccccccccc",
+      "summaryDocs": ["notes.md"]
+    }
+  }
+}
+```

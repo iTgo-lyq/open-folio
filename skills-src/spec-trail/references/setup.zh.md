@@ -43,3 +43,67 @@ SpecTrail 使用**独立文档仓库**存放过程档案，需 Git、Node.js 20+
   - 拦截来自 Fork 的 PR（`head.repo.id != repository.id`）；
   - 在受信 `base.sha` 检出校验器与 `workflow.json`（`fetch-depth: 0`），将 `base`/`head` 引用 fetch 到 `origin/<branch>`（供纯离线 `ci check-pr` 核验免建 diff 与提交标记）而不检出 PR 代码，并清除拉取凭据；
   - 将文档仓检出至 `<trusted>/.spectrail/docs/`（私有文档仓仅向该校验器授予只读 deploy key/token），通过 `env:` 传入参数运行 `node .agents/skills/spec-trail/cli.mjs ci check-pr --pr-url "$PR_URL" --head-branch "$HEAD_BRANCH" --base-branch "$BASE_BRANCH"`。
+
+## 4. 可选：接入 Multica 任务自动同步（`.spectrail/docs/multica.json`）
+
+当文档仓存在 `.spectrail/docs/multica.json` 且本机 `multica` CLI 已登录时，SpecTrail 会在发布与终态检查点自动同步 `Topic`、`Change`、`Spike` 的状态、跨项目父子与 `dependsOn` 关系、受管摘要区块（`## SpecTrail` … `*Managed by SpecTrail*`）、PR 关联与 `acceptance.html` 附件（零新增 CLI 子命令）。未配置时静默跳过，调用异常仅告警不阻断交付。
+
+1. **创建唯一绑定自定义属性**（工作区管理员）：
+
+```bash
+multica property create --name "SpecTrail" --type text
+```
+
+2. **创建 Change 约定工作流状态并分别绑定独立项目**（`topic`、`change`、`spike` **必须**使用彼此不同的项目 ID；`multica workflow create` 缺省时会自动补充 `todo`/`done`/`cancelled`；初始状态 `discuss` 请勿配置自动派发 Agent 的 handoff，避免建单误唤醒）：
+
+```bash
+multica issue-status create --key discuss             --name "讨论中"            --category backlog   --color "#64748b" --icon dotted
+multica issue-status create --key discuss_in_progress --name "讨论中（Agent）"   --category started   --color "#3b82f6" --icon half
+multica issue-status create --key execute_in_progress --name "开发中（Agent）"   --category started   --color "#6366f1" --icon half
+multica issue-status create --key accept_in_progress  --name "验收中（Agent）"   --category started   --color "#8b5cf6" --icon three_quarters
+multica issue-status create --key accept              --name "待人工验收"        --category started   --color "#f59e0b" --icon three_quarters
+multica issue-status create --key pending_merge       --name "待合入 PR"         --category started   --color "#10b981" --icon three_quarters
+multica issue-status create --key execute             --name "开发中（疑似阻塞）" --category unstarted --color "#ef4444" --icon circle
+```
+
+按看板列序保存 Change 工作流定义（`change-workflow.json`，非 `agent` 的 `execute` 排在末尾作为疑似阻塞列）：
+
+```json
+[
+  { "status_key": "discuss" },
+  { "status_key": "discuss_in_progress" },
+  { "status_key": "execute_in_progress" },
+  { "status_key": "accept_in_progress" },
+  { "status_key": "accept" },
+  { "status_key": "pending_merge" },
+  { "status_key": "done" },
+  { "status_key": "execute" },
+  { "status_key": "cancelled" }
+]
+```
+
+```bash
+multica workflow create --name "SpecTrail Change" --steps-file change-workflow.json
+multica project workflow set <CHANGE_PROJECT_ID> "SpecTrail Change"
+```
+
+`Topic` 与 `Spike` 项目默认使用内置状态（`in_progress` / `done` / `cancelled`），如需自定义可通过 `statusMap` 覆写。
+
+3. **创建并发布 `.spectrail/docs/multica.json`**：
+
+```json
+{
+  "schemaVersion": 2,
+  "serverUrl": "https://multica.example.com",
+  "workspaceId": "<WORKSPACE_UUID>",
+  "workspaceSlug": "my-workspace",
+  "bindingProperty": "SpecTrail",
+  "projects": {
+    "topic":  { "projectId": "<TOPIC_PROJECT_UUID>",  "summaryDocs": ["overview.md"] },
+    "change": { "projectId": "<CHANGE_PROJECT_UUID>", "summaryDocs": ["summary.md", "requirement.md"] },
+    "spike":  { "projectId": "<SPIKE_PROJECT_UUID>",  "summaryDocs": ["notes.md"] }
+  }
+}
+```
+
+通过 `node .agents/skills/spec-trail/cli.mjs doc publish --scope multica -m "docs: configure multica sync"` 校验并发布。可选字段：`webUrl`（前端域名与 `serverUrl` 不同时指定）、`profile`（本机 `multica --profile`）及各项目 `statusMap` 覆写。

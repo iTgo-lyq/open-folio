@@ -11,6 +11,7 @@ export * from "./sync.ts";
 export * from "./publish.ts";
 export * from "./share.ts";
 export * from "./media.ts";
+export * from "./multica/index.ts";
 export * from "./storage/index.ts";
 export * from "./user-config.ts";
 export * from "./plugin-install.ts";

@@ -152,6 +152,27 @@ export function assertWorkflow(value: unknown): asserts value is WorkflowConfig 
   }
 }
 
+const MULTICA_ISSUE_REF_KEYS = new Set(["id", "identifier", "url"]);
+
+function validateMulticaIssueRef(value: unknown, errors: string[]): void {
+  if (!isPlainObject(value)) {
+    errors.push("multica 必须为对象");
+    return;
+  }
+  const subErrors: string[] = [];
+  checkAllowedKeys(value, MULTICA_ISSUE_REF_KEYS, subErrors);
+  if (!isNonEmptyString(value.id) || value.id !== value.id.trim() || value.id.length > 128) {
+    subErrors.push("id 必须为非空字符串（长度不超过 128）");
+  }
+  if (!isNonEmptyString(value.identifier) || value.identifier !== value.identifier.trim() || value.identifier.length > 64) {
+    subErrors.push("identifier 必须为非空字符串（长度不超过 64）");
+  }
+  if (!isValidHttpUrlNoCredentials(value.url)) {
+    subErrors.push("url 必须为不含凭据的合法 http/https URL");
+  }
+  for (const e of subErrors) errors.push(`multica.${e}`);
+}
+
 const TOPIC_KEYS = new Set([
   "schemaVersion",
   "id",
@@ -161,6 +182,7 @@ const TOPIC_KEYS = new Set([
   "status",
   "prs",
   "cancelReason",
+  "multica",
 ]);
 
 export function validateTopic(value: unknown): string[] {
@@ -189,6 +211,9 @@ export function validateTopic(value: unknown): string[] {
   if (value.cancelReason !== undefined && !isNonEmptyString(value.cancelReason)) {
     errors.push("cancelReason 不能为空字符串");
   }
+  if (value.multica !== undefined) {
+    validateMulticaIssueRef(value.multica, errors);
+  }
   return errors;
 }
 
@@ -210,6 +235,7 @@ const CHANGE_KEYS = new Set([
   "types",
   "urgency",
   "cancelReason",
+  "multica",
 ]);
 
 export function validateChange(value: unknown): string[] {
@@ -277,6 +303,9 @@ export function validateChange(value: unknown): string[] {
   if (value.cancelReason !== undefined && !isNonEmptyString(value.cancelReason)) {
     errors.push("cancelReason 不能为空字符串");
   }
+  if (value.multica !== undefined) {
+    validateMulticaIssueRef(value.multica, errors);
+  }
   return errors;
 }
 
@@ -289,6 +318,7 @@ const SPIKE_KEYS = new Set([
   "branch",
   "status",
   "summary",
+  "multica",
 ]);
 
 export function validateSpike(value: unknown): string[] {
@@ -312,6 +342,9 @@ export function validateSpike(value: unknown): string[] {
   }
   if ((value.status === "settled" || value.status === "dropped") && !isNonEmptyString(value.summary)) {
     errors.push(`status 为 ${value.status} 时 summary 不能为空`);
+  }
+  if (value.multica !== undefined) {
+    validateMulticaIssueRef(value.multica, errors);
   }
   return errors;
 }

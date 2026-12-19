@@ -627,6 +627,25 @@ function validateWorkflow(value) {
   }
   return errors;
 }
+var MULTICA_ISSUE_REF_KEYS = /* @__PURE__ */ new Set(["id", "identifier", "url"]);
+function validateMulticaIssueRef(value, errors) {
+  if (!isPlainObject(value)) {
+    errors.push("multica 必须为对象");
+    return;
+  }
+  const subErrors = [];
+  checkAllowedKeys(value, MULTICA_ISSUE_REF_KEYS, subErrors);
+  if (!isNonEmptyString(value.id) || value.id !== value.id.trim() || value.id.length > 128) {
+    subErrors.push("id 必须为非空字符串（长度不超过 128）");
+  }
+  if (!isNonEmptyString(value.identifier) || value.identifier !== value.identifier.trim() || value.identifier.length > 64) {
+    subErrors.push("identifier 必须为非空字符串（长度不超过 64）");
+  }
+  if (!isValidHttpUrlNoCredentials(value.url)) {
+    subErrors.push("url 必须为不含凭据的合法 http/https URL");
+  }
+  for (const e of subErrors) errors.push(`multica.${e}`);
+}
 var TOPIC_KEYS = /* @__PURE__ */ new Set([
   "schemaVersion",
   "id",
@@ -635,7 +654,8 @@ var TOPIC_KEYS = /* @__PURE__ */ new Set([
   "milestone",
   "status",
   "prs",
-  "cancelReason"
+  "cancelReason",
+  "multica"
 ]);
 function validateTopic(value) {
   const errors = [];
@@ -662,6 +682,9 @@ function validateTopic(value) {
   if (value.cancelReason !== void 0 && !isNonEmptyString(value.cancelReason)) {
     errors.push("cancelReason 不能为空字符串");
   }
+  if (value.multica !== void 0) {
+    validateMulticaIssueRef(value.multica, errors);
+  }
   return errors;
 }
 var CHANGE_KEYS = /* @__PURE__ */ new Set([
@@ -681,7 +704,8 @@ var CHANGE_KEYS = /* @__PURE__ */ new Set([
   "previousPrs",
   "types",
   "urgency",
-  "cancelReason"
+  "cancelReason",
+  "multica"
 ]);
 function validateChange(value) {
   const errors = [];
@@ -747,6 +771,9 @@ function validateChange(value) {
   if (value.cancelReason !== void 0 && !isNonEmptyString(value.cancelReason)) {
     errors.push("cancelReason 不能为空字符串");
   }
+  if (value.multica !== void 0) {
+    validateMulticaIssueRef(value.multica, errors);
+  }
   return errors;
 }
 var SPIKE_KEYS = /* @__PURE__ */ new Set([
@@ -757,7 +784,8 @@ var SPIKE_KEYS = /* @__PURE__ */ new Set([
   "change",
   "branch",
   "status",
-  "summary"
+  "summary",
+  "multica"
 ]);
 function validateSpike(value) {
   const errors = [];
@@ -779,6 +807,9 @@ function validateSpike(value) {
   }
   if ((value.status === "settled" || value.status === "dropped") && !isNonEmptyString(value.summary)) {
     errors.push(`status 为 ${value.status} 时 summary 不能为空`);
+  }
+  if (value.multica !== void 0) {
+    validateMulticaIssueRef(value.multica, errors);
   }
   return errors;
 }
@@ -2171,10 +2202,371 @@ function updateChangeArrayField(changeRec, field, op, itemId) {
 }
 
 // packages/core/src/scope.ts
+import { existsSync as existsSync7, readFileSync as readFileSync6 } from "node:fs";
+import { join as join8 } from "node:path";
+
+// packages/core/src/multica/config.ts
 import { existsSync as existsSync6, readFileSync as readFileSync5 } from "node:fs";
 import { join as join7 } from "node:path";
+
+// packages/core/src/share.ts
+var OPENFOLIO_URL_ENV_KEY = "OPENFOLIO_URL";
+function resolveEffectiveOpenfolioUrl(repoRoot, workflowOpenfolioUrl, processEnv = process.env) {
+  const directOverride = processEnv[OPENFOLIO_URL_ENV_KEY]?.trim();
+  if (directOverride) {
+    return { url: directOverride, source: "env" };
+  }
+  const primaryRoot = resolvePrimaryWorktreeRoot(repoRoot);
+  const env = loadWorkspaceEnv(repoRoot, primaryRoot, processEnv);
+  const override = env[OPENFOLIO_URL_ENV_KEY]?.trim();
+  if (override) {
+    return { url: override, source: "env" };
+  }
+  return { url: workflowOpenfolioUrl, source: "workflow" };
+}
+var VALID_KINDS = /* @__PURE__ */ new Set(["topic", "change", "spike"]);
+function normalizeCodeRepoWebUrl(remoteUrl) {
+  const trimmed = remoteUrl.trim();
+  if (!trimmed) return null;
+  let normalizedInput = trimmed;
+  const scpMatch = /^(?:git@|ssh:\/\/git@)([A-Za-z0-9.-]+)[:/]([^?#]+)$/.exec(trimmed);
+  if (scpMatch && scpMatch[1] && scpMatch[2]) {
+    normalizedInput = `https://${scpMatch[1]}/${scpMatch[2]}`;
+  }
+  let parsed;
+  try {
+    parsed = new URL(normalizedInput);
+  } catch {
+    return null;
+  }
+  if (parsed.protocol !== "https:" || parsed.username || parsed.password || parsed.port || parsed.search || parsed.hash) {
+    return null;
+  }
+  const cleanPath = parsed.pathname.replace(/\.git\/?$/, "").replace(/\/+$/, "");
+  if (!/^\/[\w.-]+\/[\w.-]+$/.test(cleanPath)) return null;
+  return `https://${parsed.hostname.toLowerCase()}${cleanPath}`;
+}
+function isSafeFirstLevelDocName(value) {
+  if (!isNonEmptyString(value) || value !== value.trim() || value.length > 256) return false;
+  if (value === "." || value === "..") return false;
+  if (value.includes("/") || value.includes("\\") || /[\u0000-\u001f\u007f?#]/.test(value)) return false;
+  return true;
+}
+function buildShareLinks(input) {
+  if (!VALID_KINDS.has(input.kind)) {
+    throw new SpecTrailError({
+      code: "INVALID_ARGS",
+      message: `--kind 必须为 change | topic | spike，收到 "${String(input.kind)}"。`
+    });
+  }
+  if (!isValidId(input.trail) && !parseArchiveDirName(input.trail)) {
+    throw new SpecTrailError({
+      code: "INVALID_ARGS",
+      message: `Trail 标识 "${input.trail}" 必须为小写 kebab-case 或 YYYY-MM-DD-<id>。`
+    });
+  }
+  if (input.document !== void 0 && !isSafeFirstLevelDocName(input.document)) {
+    throw new SpecTrailError({
+      code: "INVALID_ARGS",
+      message: `--doc 须为 Trail 第一层文件名（不含 /、.. 或查询参数），收到 "${input.document}"。`
+    });
+  }
+  const urlLabel = input.openfolioUrlSource === "env" ? `环境配置 ${OPENFOLIO_URL_ENV_KEY}` : "workflow.json 中的 openfolioUrl";
+  if (!isValidHttpUrlNoCredentials(input.openfolioUrl)) {
+    throw new SpecTrailError({
+      code: "CONFIG_ERROR",
+      message: `${urlLabel} 须为不含凭据的 http/https 地址。`
+    });
+  }
+  const baseUrl = new URL(input.openfolioUrl);
+  if (baseUrl.search || baseUrl.hash) {
+    throw new SpecTrailError({
+      code: "CONFIG_ERROR",
+      message: `${urlLabel} 不能包含查询参数或片段（#）。`
+    });
+  }
+  const repository = normalizeCodeRepoWebUrl(input.repositoryUrl);
+  if (!repository) {
+    throw new SpecTrailError({
+      code: "CONFIG_ERROR",
+      message: `当前代码仓 origin 远端地址（${input.repositoryUrl}）不是受支持的 HTTPS/SSH 托管仓库地址，无法生成分享链接。`
+    });
+  }
+  const basePath = baseUrl.pathname.replace(/\/+$/, "");
+  const web = new URL(baseUrl.href);
+  web.pathname = `${basePath}/share`;
+  const webParams = new URLSearchParams({
+    repository,
+    kind: input.kind,
+    trail: input.trail,
+    integrationBranch: input.integrationBranch
+  });
+  if (input.document) webParams.set("tdoc", input.document);
+  web.search = webParams.toString();
+  const agent = new URL(baseUrl.href);
+  agent.pathname = `${basePath}/share/agent`;
+  const agentParams = new URLSearchParams({
+    repository,
+    kind: input.kind,
+    trail: input.trail,
+    integrationBranch: input.integrationBranch
+  });
+  if (input.document && /\.(?:md|markdown|json)$/i.test(input.document)) {
+    agentParams.set("document", input.document);
+  }
+  agent.search = agentParams.toString();
+  return {
+    webUrl: web.href,
+    agentUrl: agent.href,
+    repository
+  };
+}
+function tryBuildRepoShareLinks(repoRoot, workflow, target) {
+  const res = runGit(repoRoot, ["remote", "get-url", "origin"], { allowNonZero: true });
+  if (res.status !== 0 || !res.stdout.trim()) return null;
+  try {
+    const effective = resolveEffectiveOpenfolioUrl(repoRoot, workflow.openfolioUrl);
+    return buildShareLinks({
+      openfolioUrl: effective.url,
+      openfolioUrlSource: effective.source,
+      repositoryUrl: res.stdout.trim(),
+      integrationBranch: workflow.integrationBranch,
+      kind: target.kind,
+      trail: target.trail,
+      document: target.document
+    });
+  } catch {
+    return null;
+  }
+}
+
+// packages/core/src/multica/config.ts
+var MULTICA_CONFIG_FILENAME = "multica.json";
+var DEFAULT_MULTICA_STATUS_MAP = {
+  topic: {
+    active: "in_progress",
+    archived: "done",
+    cancelled: "cancelled"
+  },
+  change: {
+    discuss: "discuss",
+    discuss_agent: "discuss_in_progress",
+    execute_agent: "execute_in_progress",
+    accept_agent: "accept_in_progress",
+    accept: "accept",
+    archived: "pending_merge",
+    merged: "done",
+    execute: "execute",
+    cancelled: "cancelled"
+  },
+  spike: {
+    active: "in_progress",
+    settled: "done",
+    dropped: "cancelled"
+  }
+};
+var DEFAULT_MULTICA_SUMMARY_DOCS = {
+  topic: ["overview.md"],
+  change: ["summary.md", "requirement.md"],
+  spike: ["notes.md"]
+};
+var ROOT_KEYS2 = /* @__PURE__ */ new Set([
+  "schemaVersion",
+  "serverUrl",
+  "webUrl",
+  "workspaceId",
+  "workspaceSlug",
+  "profile",
+  "bindingProperty",
+  "projects"
+]);
+var PROJECTS_KEYS = /* @__PURE__ */ new Set(["topic", "change", "spike"]);
+var ENTITY_CONFIG_KEYS = /* @__PURE__ */ new Set(["projectId", "summaryDocs", "statusMap"]);
+var WORKSPACE_SLUG_RE = /^[A-Za-z0-9][A-Za-z0-9_-]*$/;
+var STATUS_KEY_RE = /^[a-z0-9][a-z0-9_-]*$/i;
+var BINDING_PROP_FORBIDDEN_RE = /[=<>!~]/;
+var MAX_SUMMARY_DOCS = 10;
+function validateEntityConfig(kind, value, errors) {
+  const prefix = `projects.${kind}`;
+  if (!isPlainObject(value)) {
+    errors.push(`${prefix} 必须为对象`);
+    return null;
+  }
+  const subErrors = [];
+  checkAllowedKeys(value, ENTITY_CONFIG_KEYS, subErrors);
+  for (const e of subErrors) errors.push(`${prefix}.${e}`);
+  let projectId = null;
+  if (!isNonEmptyString(value.projectId) || value.projectId !== value.projectId.trim()) {
+    errors.push(`${prefix}.projectId 必须为非空字符串（不含首尾空白）`);
+  } else {
+    projectId = value.projectId;
+  }
+  if (value.summaryDocs !== void 0) {
+    if (!Array.isArray(value.summaryDocs)) {
+      errors.push(`${prefix}.summaryDocs 必须为字符串数组`);
+    } else {
+      if (value.summaryDocs.length > MAX_SUMMARY_DOCS) {
+        errors.push(`${prefix}.summaryDocs 最多配置 ${MAX_SUMMARY_DOCS} 项`);
+      }
+      const seen = /* @__PURE__ */ new Set();
+      for (let i = 0; i < value.summaryDocs.length; i++) {
+        const item = value.summaryDocs[i];
+        if (!isSafeFirstLevelDocName(item)) {
+          errors.push(`${prefix}.summaryDocs[${i}] 必须为合法的第一层文件名`);
+        } else if (seen.has(item)) {
+          errors.push(`${prefix}.summaryDocs 存在重复项 "${item}"`);
+        } else {
+          seen.add(item);
+        }
+      }
+    }
+  }
+  if (value.statusMap !== void 0) {
+    if (!isPlainObject(value.statusMap)) {
+      errors.push(`${prefix}.statusMap 必须为对象`);
+    } else {
+      const validKeys = DEFAULT_MULTICA_STATUS_MAP[kind];
+      for (const [k, v] of Object.entries(value.statusMap)) {
+        if (!Object.prototype.hasOwnProperty.call(validKeys, k)) {
+          errors.push(`${prefix}.statusMap 包含未知状态键 "${k}"（允许：${Object.keys(validKeys).join(" | ")}）`);
+          continue;
+        }
+        if (typeof v !== "string" || !STATUS_KEY_RE.test(v)) {
+          errors.push(`${prefix}.statusMap.${k} 必须为合法 Multica status key`);
+        }
+      }
+    }
+  }
+  return projectId;
+}
+function validateMulticaConfig(value) {
+  const errors = [];
+  if (!isPlainObject(value)) return ["根对象必须为 JSON Object"];
+  checkAllowedKeys(value, ROOT_KEYS2, errors);
+  if (value.schemaVersion !== 2) {
+    errors.push("schemaVersion 必须为 2");
+  }
+  if (!isValidHttpUrlNoCredentials(value.serverUrl)) {
+    errors.push("serverUrl 必须为不含凭据的合法 http/https URL");
+  } else {
+    const parsed = new URL(value.serverUrl);
+    if (parsed.search || parsed.hash) {
+      errors.push("serverUrl 不能包含查询参数或片段（#）");
+    }
+  }
+  if (value.webUrl !== void 0) {
+    if (!isValidHttpUrlNoCredentials(value.webUrl)) {
+      errors.push("webUrl 必须为不含凭据的合法 http/https URL");
+    } else {
+      const parsed = new URL(value.webUrl);
+      if (parsed.search || parsed.hash) {
+        errors.push("webUrl 不能包含查询参数或片段（#）");
+      }
+    }
+  }
+  if (!isNonEmptyString(value.workspaceId) || value.workspaceId !== value.workspaceId.trim()) {
+    errors.push("workspaceId 必须为非空字符串（不含首尾空白）");
+  }
+  if (typeof value.workspaceSlug !== "string" || !WORKSPACE_SLUG_RE.test(value.workspaceSlug)) {
+    errors.push("workspaceSlug 必须为合法的 URL 路径段（字母/数字/连字符/下划线）");
+  }
+  if (value.profile !== void 0) {
+    if (!isNonEmptyString(value.profile) || /\s/.test(value.profile)) {
+      errors.push("profile 必须为不含空白字符的非空字符串");
+    }
+  }
+  if (!isNonEmptyString(value.bindingProperty) || value.bindingProperty !== value.bindingProperty.trim() || BINDING_PROP_FORBIDDEN_RE.test(value.bindingProperty)) {
+    errors.push("bindingProperty 必须为非空字符串且不能包含 = < > ! ~");
+  }
+  if (!isPlainObject(value.projects)) {
+    errors.push("projects 必须为对象");
+  } else {
+    const projKeyErrors = [];
+    checkAllowedKeys(value.projects, PROJECTS_KEYS, projKeyErrors);
+    for (const e of projKeyErrors) errors.push(`projects.${e}`);
+    const seenProjects = /* @__PURE__ */ new Map();
+    let configuredCount = 0;
+    for (const kind of ["topic", "change", "spike"]) {
+      if (value.projects[kind] === void 0) continue;
+      configuredCount++;
+      const projectId = validateEntityConfig(kind, value.projects[kind], errors);
+      if (projectId) {
+        const existingKind = seenProjects.get(projectId);
+        if (existingKind) {
+          errors.push(`projects.${kind}.projectId（"${projectId}"）与 projects.${existingKind}.projectId 重复，三类对象必须配置各自独立的项目 ID`);
+        } else {
+          seenProjects.set(projectId, kind);
+        }
+      }
+    }
+    if (configuredCount === 0) {
+      errors.push("projects 至少需要配置 topic、change、spike 中的一项");
+    }
+  }
+  return errors;
+}
+function readMulticaConfig(docDir) {
+  const absPath = join7(docDir, MULTICA_CONFIG_FILENAME);
+  if (!existsSync6(absPath)) return { exists: false };
+  let parsed;
+  try {
+    parsed = JSON.parse(readFileSync5(absPath, "utf8"));
+  } catch (err) {
+    return {
+      exists: true,
+      error: `${MULTICA_CONFIG_FILENAME} JSON 解析失败（${err.message}）`
+    };
+  }
+  const issues = validateMulticaConfig(parsed);
+  if (issues.length > 0) {
+    return {
+      exists: true,
+      error: `${MULTICA_CONFIG_FILENAME} 校验失败：${issues.join("；")}`
+    };
+  }
+  return { exists: true, config: parsed };
+}
+function getMulticaEntityConfig(config, kind) {
+  return config.projects[kind];
+}
+function buildMulticaIssueUrl(config, issueId) {
+  const base = (config.webUrl ?? config.serverUrl).replace(/\/+$/, "");
+  return `${base}/${encodeURIComponent(config.workspaceSlug)}/issues/${encodeURIComponent(issueId)}`;
+}
+function resolveMulticaSummaryDocs(config, kind) {
+  const entityCfg = config.projects[kind];
+  if (entityCfg?.summaryDocs !== void 0) {
+    return entityCfg.summaryDocs;
+  }
+  return DEFAULT_MULTICA_SUMMARY_DOCS[kind];
+}
+function resolveTopicStatusKey(config, state) {
+  const custom = config.projects.topic?.statusMap?.[state.status];
+  return custom ?? DEFAULT_MULTICA_STATUS_MAP.topic[state.status] ?? "in_progress";
+}
+function resolveChangeStatusKey(config, state) {
+  let stateKey;
+  if (state.status === "archived") {
+    stateKey = "archived";
+  } else if (state.status === "merged") {
+    stateKey = "merged";
+  } else if (state.status === "cancelled") {
+    stateKey = "cancelled";
+  } else {
+    stateKey = state.substage === "agent" ? `${state.stage}_agent` : state.stage;
+  }
+  const custom = config.projects.change?.statusMap?.[stateKey];
+  return custom ?? DEFAULT_MULTICA_STATUS_MAP.change[stateKey] ?? "discuss";
+}
+function resolveSpikeStatusKey(config, state) {
+  const custom = config.projects.spike?.statusMap?.[state.status];
+  return custom ?? DEFAULT_MULTICA_STATUS_MAP.spike[state.status] ?? "in_progress";
+}
+
+// packages/core/src/scope.ts
 function scopeCanonicalKey(scope) {
-  return scope.kind === "prototypes" ? "prototypes" : `${scope.kind}/${scope.id}`;
+  if (scope.kind === "prototypes" || scope.kind === "multica") return scope.kind;
+  return `${scope.kind}/${scope.id}`;
 }
 var KIND_TO_PLURAL = {
   topic: "topics",
@@ -2188,20 +2580,20 @@ var PLURAL_TO_KIND = {
 };
 function parseScope(raw) {
   const trimmed = raw.trim();
-  if (trimmed === "prototypes") {
+  if (trimmed === "prototypes" || trimmed === "multica") {
     return {
-      kind: "prototypes",
-      target: "prototypes",
-      id: "prototypes",
+      kind: trimmed,
+      target: trimmed,
+      id: trimmed,
       explicitArchive: false,
-      raw: "prototypes"
+      raw: trimmed
     };
   }
   const slash = trimmed.indexOf("/");
   if (slash < 0) {
     throw new SpecTrailError({
       code: "INVALID_ARGS",
-      message: `无效的 --scope "${raw}"，应为 topic/<id>、change/<id|YYYY-MM-DD-<id>>、spike/<id> 或 prototypes。`
+      message: `无效的 --scope "${raw}"，应为 topic/<id>、change/<id|YYYY-MM-DD-<id>>、spike/<id>、prototypes 或 multica。`
     });
   }
   const kind = trimmed.slice(0, slash);
@@ -2209,7 +2601,7 @@ function parseScope(raw) {
   if (kind !== "topic" && kind !== "change" && kind !== "spike" || !target) {
     throw new SpecTrailError({
       code: "INVALID_ARGS",
-      message: `无效的 --scope "${raw}"，应为 topic/<id>、change/<id|YYYY-MM-DD-<id>>、spike/<id> 或 prototypes。`
+      message: `无效的 --scope "${raw}"，应为 topic/<id>、change/<id|YYYY-MM-DD-<id>>、spike/<id>、prototypes 或 multica。`
     });
   }
   const archiveParsed = parseArchiveDirName(target);
@@ -2247,6 +2639,15 @@ function docPathToScope(relPath) {
       raw: "prototypes"
     };
   }
+  if (relPath === MULTICA_CONFIG_FILENAME) {
+    return {
+      kind: "multica",
+      target: "multica",
+      id: "multica",
+      explicitArchive: false,
+      raw: "multica"
+    };
+  }
   const parts = relPath.split("/");
   if (parts.length >= 2 && parts[0] && parts[1] && PLURAL_TO_KIND[parts[0]]) {
     const kind = PLURAL_TO_KIND[parts[0]];
@@ -2266,12 +2667,15 @@ function scopeMatchesPath(scope, relPath, docDir) {
   if (scope.kind === "prototypes") {
     return relPath === PROTOTYPES_FILENAME;
   }
+  if (scope.kind === "multica") {
+    return relPath === MULTICA_CONFIG_FILENAME;
+  }
   const pathScope = docPathToScope(relPath);
   if (!pathScope || pathScope.kind !== scope.kind) return false;
   if (pathScope.target === scope.target) return true;
   if (!scope.explicitArchive && pathScope.explicitArchive && pathScope.id === scope.id) {
     if (!docDir) return true;
-    return !existsSync6(join7(docDir, KIND_TO_PLURAL[scope.kind], scope.target));
+    return !existsSync7(join8(docDir, KIND_TO_PLURAL[scope.kind], scope.target));
   }
   return false;
 }
@@ -2336,10 +2740,10 @@ function parsePrototypesConfigSafe(raw) {
   return raw;
 }
 function readWorkingTreeJson(docDir, relPath) {
-  const abs = join7(docDir, relPath);
-  if (!existsSync6(abs)) return null;
+  const abs = join8(docDir, relPath);
+  if (!existsSync7(abs)) return null;
   try {
-    return JSON.parse(readFileSync5(abs, "utf8"));
+    return JSON.parse(readFileSync6(abs, "utf8"));
   } catch {
     return null;
   }
@@ -2449,8 +2853,8 @@ function assertNoRelatedDirtyScopes(docDir, scopes, message, explicitPathPrefixe
 }
 
 // packages/core/src/sync.ts
-import { existsSync as existsSync7 } from "node:fs";
-import { join as join8 } from "node:path";
+import { existsSync as existsSync8 } from "node:fs";
+import { join as join9 } from "node:path";
 function assertDocCheckoutHealthy(docDir, expectedBranch, expectedRepository) {
   const activeOp = hasGitOperationInProgress(docDir);
   if (activeOp) {
@@ -2501,7 +2905,7 @@ function formatDivergedMessage(ahead, behind, remoteChangedFiles, localDirtyFile
 }
 async function syncDocRepo(options) {
   const { docDir, docBranch, docRepository, readOnly, allowDivergedForRebase = false } = options;
-  if (!existsSync7(docDir) || !existsSync7(join8(docDir, ".git"))) {
+  if (!existsSync8(docDir) || !existsSync8(join9(docDir, ".git"))) {
     if (readOnly) {
       return {
         state: "missing",
@@ -2664,11 +3068,11 @@ async function syncDocRepo(options) {
 
 // packages/core/src/publish.ts
 import { createHash as createHash2 } from "node:crypto";
-import { existsSync as existsSync9, lstatSync as lstatSync2, mkdtempSync, readFileSync as readFileSync6, writeFileSync as writeFileSync3 } from "node:fs";
-import { join as join9 } from "node:path";
+import { existsSync as existsSync10, lstatSync as lstatSync2, mkdtempSync, readFileSync as readFileSync7, writeFileSync as writeFileSync3 } from "node:fs";
+import { join as join10 } from "node:path";
 
 // packages/core/src/media.ts
-import { existsSync as existsSync8 } from "node:fs";
+import { existsSync as existsSync9 } from "node:fs";
 import { basename, extname, relative, resolve as resolve3, sep } from "node:path";
 var MANAGED_MEDIA_EXTENSIONS = /* @__PURE__ */ new Set([
   ".png",
@@ -2769,13 +3173,13 @@ function resolveActiveTrailDate(docDir, kind, id, now = /* @__PURE__ */ new Date
   return formatBeijingDate(now);
 }
 function resolveTrailMediaTarget(docDir, repoPrefix, scope, now = /* @__PURE__ */ new Date()) {
-  if (scope.kind === "prototypes") {
+  if (scope.kind === "prototypes" || scope.kind === "multica") {
     throw new SpecTrailError({
       code: "INVALID_ARGS",
-      message: "不支持 `--scope prototypes` 作为媒体上传目标，请指定具体的 `change/<id>`、`topic/<id>` 或 `spike/<id>`。"
+      message: `不支持 \`--scope ${scope.kind}\` 作为媒体上传目标，请指定具体的 \`change/<id>\`、\`topic/<id>\` 或 \`spike/<id>\`。`
     });
   }
-  if (!existsSync8(docDir)) {
+  if (!existsSync9(docDir)) {
     throw new SpecTrailError({
       code: "DOC_MISSING",
       message: `文档仓 \`${DOCS_REL_DIR}\` 尚未初始化，请先运行 \`cli init\`。`,
@@ -2916,12 +3320,21 @@ function readHeadPrototypesConfig(docDir) {
   return { config: parsed };
 }
 function validateDocJsonFile(docDir, relPath) {
-  const absPath = join9(docDir, relPath);
-  if (!existsSync9(absPath)) return [];
+  const absPath = join10(docDir, relPath);
+  if (!existsSync10(absPath)) return [];
+  if (relPath === MULTICA_CONFIG_FILENAME) {
+    let parsed2;
+    try {
+      parsed2 = JSON.parse(readFileSync7(absPath, "utf8"));
+    } catch (err) {
+      return [`${relPath}: JSON 解析失败（${err.message}）`];
+    }
+    return validateMulticaConfig(parsed2).map((e) => `${relPath}: ${e}`);
+  }
   if (relPath === PROTOTYPES_FILENAME) {
     let parsed2;
     try {
-      parsed2 = JSON.parse(readFileSync6(absPath, "utf8"));
+      parsed2 = JSON.parse(readFileSync7(absPath, "utf8"));
     } catch (err) {
       return [`${relPath}: JSON 解析失败（${err.message}）`];
     }
@@ -2940,7 +3353,7 @@ function validateDocJsonFile(docDir, relPath) {
   if (!validator) return [];
   let parsed;
   try {
-    parsed = JSON.parse(readFileSync6(absPath, "utf8"));
+    parsed = JSON.parse(readFileSync7(absPath, "utf8"));
   } catch (err) {
     return [`${relPath}: JSON 解析失败（${err.message}）`];
   }
@@ -3067,7 +3480,7 @@ function computeGitBlobSha1(bytes) {
   return createHash2("sha1").update(`blob ${bytes.length}\0`).update(bytes).digest("hex");
 }
 function collectDeletedHeadBlobShas(docDir, matchedPaths) {
-  const deletedPaths = matchedPaths.filter((relPath) => !existsSync9(join9(docDir, relPath)));
+  const deletedPaths = matchedPaths.filter((relPath) => !existsSync10(join10(docDir, relPath)));
   const shas = /* @__PURE__ */ new Set();
   if (deletedPaths.length === 0) return shas;
   const hasHead = runGit(docDir, ["rev-parse", "--verify", "--quiet", "HEAD^{commit}"], { allowNonZero: true }).status === 0;
@@ -3089,8 +3502,8 @@ function findBlockedDirtyMedia(docDir, matchedPaths) {
   const candidates = [];
   for (const relPath of matchedPaths) {
     if (!isManagedMediaPath(relPath)) continue;
-    const absPath = join9(docDir, relPath);
-    if (!existsSync9(absPath)) continue;
+    const absPath = join10(docDir, relPath);
+    if (!existsSync10(absPath)) continue;
     try {
       if (!lstatSync2(absPath).isFile()) continue;
     } catch {
@@ -3102,7 +3515,7 @@ function findBlockedDirtyMedia(docDir, matchedPaths) {
   const deletedBlobShas = collectDeletedHeadBlobShas(docDir, matchedPaths);
   const blocked = [];
   for (const c of candidates) {
-    const bytes = readFileSync6(c.absPath);
+    const bytes = readFileSync7(c.absPath);
     if (deletedBlobShas.size > 0 && deletedBlobShas.has(computeGitBlobSha1(bytes))) {
       continue;
     }
@@ -3181,19 +3594,21 @@ async function publishDocScopes(options) {
     explicitPathPrefixes,
     maxTrailSizeMb = DEFAULT_MAX_TRAIL_SIZE_MB,
     mediaGate,
-    allowMedia = false
+    allowMedia = false,
+    beforeCommit
   } = options;
-  return withDocLock(docDir, () => {
+  return withDocLock(docDir, async () => {
     assertDocCheckoutHealthy(docDir, docBranch, docRepository);
     const dirtyPaths = getDirtyEntries(docDir).map((e) => e.path);
     const isMatched = (p) => explicitPathPrefixes ? explicitPathPrefixes.some((prefix) => p === prefix || p.startsWith(`${prefix}/`)) : scopes.some((s) => scopeMatchesPath(s, p, docDir));
-    const matchedPaths = dirtyPaths.filter(isMatched);
+    let matchedPaths = dirtyPaths.filter(isMatched);
     assertNoRelatedDirtyScopes(docDir, scopes, message, explicitPathPrefixes);
     if (mediaGate && !allowMedia) {
       assertMediaGatePassed(docDir, docBranch, matchedPaths, mediaGate);
     }
     let committed = false;
     let fileCount = 0;
+    const warnings = [];
     if (matchedPaths.length > 0) {
       if (!message || !message.trim()) {
         throw new SpecTrailError({
@@ -3214,6 +3629,28 @@ ${schemaErrors.map((e) => `  - ${e}`).join("\n")}`
         });
       }
       assertTrailSizesWithinLimit(docDir, matchedPaths, maxTrailSizeMb);
+      if (beforeCommit) {
+        const hookRes = await beforeCommit(matchedPaths);
+        if (hookRes?.warnings && hookRes.warnings.length > 0) {
+          warnings.push(...hookRes.warnings);
+        }
+        if (hookRes?.modifiedPaths && hookRes.modifiedPaths.length > 0) {
+          const merged = new Set(matchedPaths);
+          const recheckErrors = [];
+          for (const relPath of hookRes.modifiedPaths) {
+            merged.add(relPath);
+            recheckErrors.push(...validateDocJsonFile(docDir, relPath));
+          }
+          if (recheckErrors.length > 0) {
+            throw new SpecTrailError({
+              code: "GATE_FAILED",
+              message: `同步回写后文档仓 JSON 校验失败，已中止发布：
+${recheckErrors.map((e) => `  - ${e}`).join("\n")}`
+            });
+          }
+          matchedPaths = [...merged];
+        }
+      }
       runGit(docDir, ["add", "-A", "--", ...matchedPaths]);
       runGit(docDir, ["commit", "-m", message.trim(), "--", ...matchedPaths]);
       committed = true;
@@ -3236,7 +3673,8 @@ ${schemaErrors.map((e) => `  - ${e}`).join("\n")}`
         commitSha: sha,
         fileCount: 0,
         branch: docBranch,
-        rebasedRetries: 0
+        rebasedRetries: 0,
+        warnings
       };
     }
     let rebasedRetries = 0;
@@ -3256,7 +3694,8 @@ ${schemaErrors.map((e) => `  - ${e}`).join("\n")}`
           commitSha: sha,
           fileCount,
           branch: docBranch,
-          rebasedRetries
+          rebasedRetries,
+          warnings
         };
       }
       const isNonFf = isNonFfPushFailure(pushRes.stderr, pushRes.stdout);
@@ -3278,7 +3717,7 @@ ${schemaErrors.map((e) => `  - ${e}`).join("\n")}`
     });
   });
 }
-async function autoCommitAndPush(docDir, docBranch, scopes, message, explicitPathPrefixes, docRepository, maxTrailSizeMb) {
+async function autoCommitAndPush(docDir, docBranch, scopes, message, explicitPathPrefixes, docRepository, maxTrailSizeMb, beforeCommit) {
   return publishDocScopes({
     docDir,
     docBranch,
@@ -3286,7 +3725,8 @@ async function autoCommitAndPush(docDir, docBranch, scopes, message, explicitPat
     scopes,
     message,
     explicitPathPrefixes,
-    maxTrailSizeMb
+    maxTrailSizeMb,
+    beforeCommit
   });
 }
 function dedupeDocScopes(scopes) {
@@ -3315,7 +3755,8 @@ async function moveAndPublishTrail(options) {
     commitMessage,
     maxTrailSizeMb,
     extraFileRewrites = [],
-    mediaGate
+    mediaGate,
+    beforeCommit
   } = options;
   const extraPaths = extraFileRewrites.map((r) => r.relPath);
   const preDirty = new Set(getDirtyEntries(docDir).map((e) => e.path));
@@ -3343,10 +3784,10 @@ async function moveAndPublishTrail(options) {
   ]);
   const explicitPrefixes = [fromRelDir, toRelDir, ...extraPaths];
   assertNoRelatedDirtyScopes(docDir, scopes, commitMessage, explicitPrefixes);
-  const fromAbs = join9(docDir, fromRelDir);
-  const toAbs = join9(docDir, toRelDir);
-  const fromJsonAbs = join9(fromAbs, jsonFileName);
-  const toJsonAbs = join9(toAbs, jsonFileName);
+  const fromAbs = join10(docDir, fromRelDir);
+  const toAbs = join10(docDir, toRelDir);
+  const fromJsonAbs = join10(fromAbs, jsonFileName);
+  const toJsonAbs = join10(toAbs, jsonFileName);
   const headBefore = getLocalRefSha(docDir, "HEAD");
   let wroteJson = false;
   let moved = false;
@@ -3357,7 +3798,7 @@ async function moveAndPublishTrail(options) {
     moveDir(fromAbs, toAbs);
     moved = true;
     for (const rw of extraFileRewrites) {
-      writeFileSync3(join9(docDir, rw.relPath), rw.nextContent, "utf8");
+      writeFileSync3(join10(docDir, rw.relPath), rw.nextContent, "utf8");
       writtenExtras.push(rw);
     }
     return await publishDocScopes({
@@ -3368,18 +3809,19 @@ async function moveAndPublishTrail(options) {
       message: commitMessage,
       explicitPathPrefixes: explicitPrefixes,
       maxTrailSizeMb,
-      mediaGate
+      mediaGate,
+      beforeCommit
     });
   } catch (err) {
     const committedLocally = getLocalRefSha(docDir, "HEAD") !== headBefore;
     if (!committedLocally) {
-      if (moved && existsSync9(toAbs) && !existsSync9(fromAbs)) {
+      if (moved && existsSync10(toAbs) && !existsSync10(fromAbs)) {
         try {
           writeJsonClean(toJsonAbs, originalState);
           moveDir(toAbs, fromAbs);
         } catch {
         }
-      } else if (!moved && wroteJson && existsSync9(fromAbs)) {
+      } else if (!moved && wroteJson && existsSync10(fromAbs)) {
         try {
           writeJsonClean(fromJsonAbs, originalState);
         } catch {
@@ -3387,7 +3829,7 @@ async function moveAndPublishTrail(options) {
       }
       for (const rw of writtenExtras) {
         try {
-          writeFileSync3(join9(docDir, rw.relPath), rw.originalContent, "utf8");
+          writeFileSync3(join10(docDir, rw.relPath), rw.originalContent, "utf8");
         } catch {
         }
       }
@@ -3421,19 +3863,19 @@ async function deleteAndPublishTrail(options) {
   const scopes = dedupeDocScopes(inputScopes);
   const explicitPrefixes = [targetRelDir, ...extraPaths];
   assertNoRelatedDirtyScopes(docDir, scopes, commitMessage, explicitPrefixes);
-  const targetAbs = join9(docDir, targetRelDir);
+  const targetAbs = join10(docDir, targetRelDir);
   const headBefore = getLocalRefSha(docDir, "HEAD");
-  const backupRoot = mkdtempSync(join9(getGitDir(docDir), "spectrail-del-"));
-  const backupAbs = join9(backupRoot, "trail");
+  const backupRoot = mkdtempSync(join10(getGitDir(docDir), "spectrail-del-"));
+  const backupAbs = join10(backupRoot, "trail");
   let movedToBackup = false;
   const writtenExtras = [];
   try {
-    if (existsSync9(targetAbs)) {
+    if (existsSync10(targetAbs)) {
       moveDir(targetAbs, backupAbs);
       movedToBackup = true;
     }
     for (const rw of extraFileRewrites) {
-      writeFileSync3(join9(docDir, rw.relPath), rw.nextContent, "utf8");
+      writeFileSync3(join10(docDir, rw.relPath), rw.nextContent, "utf8");
       writtenExtras.push(rw);
     }
     const matchingDirty = getDirtyEntries(docDir).map((e) => e.path).filter((p) => explicitPrefixes.some((prefix) => p === prefix || p.startsWith(`${prefix}/`)));
@@ -3446,7 +3888,8 @@ async function deleteAndPublishTrail(options) {
         commitSha: sha,
         fileCount: 0,
         branch: docBranch,
-        rebasedRetries: 0
+        rebasedRetries: 0,
+        warnings: []
       };
     }
     return await publishDocScopes({
@@ -3461,7 +3904,7 @@ async function deleteAndPublishTrail(options) {
   } catch (err) {
     const committedLocally = getLocalRefSha(docDir, "HEAD") !== headBefore;
     if (!committedLocally) {
-      if (movedToBackup && existsSync9(backupAbs) && !existsSync9(targetAbs)) {
+      if (movedToBackup && existsSync10(backupAbs) && !existsSync10(targetAbs)) {
         try {
           moveDir(backupAbs, targetAbs);
         } catch {
@@ -3469,7 +3912,7 @@ async function deleteAndPublishTrail(options) {
       }
       for (const rw of writtenExtras) {
         try {
-          writeFileSync3(join9(docDir, rw.relPath), rw.originalContent, "utf8");
+          writeFileSync3(join10(docDir, rw.relPath), rw.originalContent, "utf8");
         } catch {
         }
       }
@@ -3497,11 +3940,11 @@ async function commitAndPushSingleArchiveMerge(docDir, docBranch, relJsonPath, e
       if (ahead > 0 || behind > 0) {
         return { outcome: "skipped_diverged", warning: `文档仓尚未同步，暂不自动推送 ${expectedId} 的 merged 状态。` };
       }
-      const absJsonPath = join9(docDir, relJsonPath);
-      if (!existsSync9(absJsonPath)) return { outcome: "skipped_changed" };
+      const absJsonPath = join10(docDir, relJsonPath);
+      if (!existsSync10(absJsonPath)) return { outcome: "skipped_changed" };
       let freshState;
       try {
-        freshState = JSON.parse(readFileSync6(absJsonPath, "utf8"));
+        freshState = JSON.parse(readFileSync7(absJsonPath, "utf8"));
       } catch {
         return { outcome: "failed", warning: `归档文件 ${relJsonPath} JSON 损坏，无法自动标记 merged。` };
       }
@@ -3554,141 +3997,1127 @@ async function commitAndPushSingleArchiveMerge(docDir, docBranch, relJsonPath, e
   }
 }
 
-// packages/core/src/share.ts
-var OPENFOLIO_URL_ENV_KEY = "OPENFOLIO_URL";
-function resolveEffectiveOpenfolioUrl(repoRoot, workflowOpenfolioUrl, processEnv = process.env) {
-  const directOverride = processEnv[OPENFOLIO_URL_ENV_KEY]?.trim();
-  if (directOverride) {
-    return { url: directOverride, source: "env" };
+// packages/core/src/multica/client.ts
+import { execFileSync as execFileSync2 } from "node:child_process";
+import { mkdtempSync as mkdtempSync2, rmSync as rmSync3, writeFileSync as writeFileSync4 } from "node:fs";
+import { tmpdir } from "node:os";
+import { join as join11 } from "node:path";
+var DEFAULT_TIMEOUT_MS = 15e3;
+var MAX_BUFFER_BYTES = 8 * 1024 * 1024;
+var MulticaCliError = class extends Error {
+  notInstalled;
+  notFound;
+  constructor(info) {
+    super(info.message);
+    this.name = "MulticaCliError";
+    this.notInstalled = info.notInstalled;
+    this.notFound = info.notFound;
   }
-  const primaryRoot = resolvePrimaryWorktreeRoot(repoRoot);
-  const env = loadWorkspaceEnv(repoRoot, primaryRoot, processEnv);
-  const override = env[OPENFOLIO_URL_ENV_KEY]?.trim();
-  if (override) {
-    return { url: override, source: "env" };
-  }
-  return { url: workflowOpenfolioUrl, source: "workflow" };
-}
-var VALID_KINDS = /* @__PURE__ */ new Set(["topic", "change", "spike"]);
-function normalizeCodeRepoWebUrl(remoteUrl) {
-  const trimmed = remoteUrl.trim();
-  if (!trimmed) return null;
-  let normalizedInput = trimmed;
-  const scpMatch = /^(?:git@|ssh:\/\/git@)([A-Za-z0-9.-]+)[:/]([^?#]+)$/.exec(trimmed);
-  if (scpMatch && scpMatch[1] && scpMatch[2]) {
-    normalizedInput = `https://${scpMatch[1]}/${scpMatch[2]}`;
-  }
-  let parsed;
+};
+function withTempDir(fn) {
+  const dir = mkdtempSync2(join11(tmpdir(), "spectrail-multica-"));
   try {
-    parsed = new URL(normalizedInput);
-  } catch {
-    return null;
+    return fn(dir);
+  } finally {
+    try {
+      rmSync3(dir, { recursive: true, force: true });
+    } catch {
+    }
   }
-  if (parsed.protocol !== "https:" || parsed.username || parsed.password || parsed.port || parsed.search || parsed.hash) {
-    return null;
-  }
-  const cleanPath = parsed.pathname.replace(/\.git\/?$/, "").replace(/\/+$/, "");
-  if (!/^\/[\w.-]+\/[\w.-]+$/.test(cleanPath)) return null;
-  return `https://${parsed.hostname.toLowerCase()}${cleanPath}`;
 }
-function isSafeFirstLevelDocName(value) {
-  if (!isNonEmptyString(value) || value !== value.trim() || value.length > 256) return false;
-  if (value === "." || value === "..") return false;
-  if (value.includes("/") || value.includes("\\") || /[\u0000-\u001f\u007f?#]/.test(value)) return false;
-  return true;
+function buildGlobalFlags(config) {
+  const args = [
+    "--server-url",
+    config.serverUrl,
+    "--workspace-id",
+    config.workspaceId
+  ];
+  if (config.profile) {
+    args.push("--profile", config.profile);
+  }
+  return args;
 }
-function buildShareLinks(input) {
-  if (!VALID_KINDS.has(input.kind)) {
-    throw new SpecTrailError({
-      code: "INVALID_ARGS",
-      message: `--kind 必须为 change | topic | spike，收到 "${String(input.kind)}"。`
+function classifyCliError(err) {
+  const e = err;
+  if (e?.code === "ENOENT") {
+    return new MulticaCliError({
+      notInstalled: true,
+      notFound: false,
+      message: "未检测到 `multica` CLI（请确认已安装并在 PATH 中）"
     });
   }
-  if (!isValidId(input.trail) && !parseArchiveDirName(input.trail)) {
-    throw new SpecTrailError({
-      code: "INVALID_ARGS",
-      message: `Trail 标识 "${input.trail}" 必须为小写 kebab-case 或 YYYY-MM-DD-<id>。`
+  const stderr = typeof e?.stderr === "string" ? e.stderr.trim() : Buffer.isBuffer(e?.stderr) ? e.stderr.toString("utf8").trim() : "";
+  const stdout = typeof e?.stdout === "string" ? e.stdout.trim() : Buffer.isBuffer(e?.stdout) ? e.stdout.toString("utf8").trim() : "";
+  const detail = stderr || stdout || e?.message || "未知错误";
+  if (e?.code === "ETIMEDOUT" || e?.killed) {
+    return new MulticaCliError({
+      notInstalled: false,
+      notFound: false,
+      message: `multica CLI 调用超时（${DEFAULT_TIMEOUT_MS / 1e3}s）：${detail}`
     });
   }
-  if (input.document !== void 0 && !isSafeFirstLevelDocName(input.document)) {
-    throw new SpecTrailError({
-      code: "INVALID_ARGS",
-      message: `--doc 须为 Trail 第一层文件名（不含 /、.. 或查询参数），收到 "${input.document}"。`
-    });
-  }
-  const urlLabel = input.openfolioUrlSource === "env" ? `环境配置 ${OPENFOLIO_URL_ENV_KEY}` : "workflow.json 中的 openfolioUrl";
-  if (!isValidHttpUrlNoCredentials(input.openfolioUrl)) {
-    throw new SpecTrailError({
-      code: "CONFIG_ERROR",
-      message: `${urlLabel} 须为不含凭据的 http/https 地址。`
-    });
-  }
-  const baseUrl = new URL(input.openfolioUrl);
-  if (baseUrl.search || baseUrl.hash) {
-    throw new SpecTrailError({
-      code: "CONFIG_ERROR",
-      message: `${urlLabel} 不能包含查询参数或片段（#）。`
-    });
-  }
-  const repository = normalizeCodeRepoWebUrl(input.repositoryUrl);
-  if (!repository) {
-    throw new SpecTrailError({
-      code: "CONFIG_ERROR",
-      message: `当前代码仓 origin 远端地址（${input.repositoryUrl}）不是受支持的 HTTPS/SSH 托管仓库地址，无法生成分享链接。`
-    });
-  }
-  const basePath = baseUrl.pathname.replace(/\/+$/, "");
-  const web = new URL(baseUrl.href);
-  web.pathname = `${basePath}/share`;
-  const webParams = new URLSearchParams({
-    repository,
-    kind: input.kind,
-    trail: input.trail,
-    integrationBranch: input.integrationBranch
+  const lower = detail.toLowerCase();
+  const notFound = lower.includes("404") || lower.includes("not found") || lower.includes("issue not found");
+  return new MulticaCliError({
+    notInstalled: false,
+    notFound,
+    message: detail
   });
-  if (input.document) webParams.set("tdoc", input.document);
-  web.search = webParams.toString();
-  const agent = new URL(baseUrl.href);
-  agent.pathname = `${basePath}/share/agent`;
-  const agentParams = new URLSearchParams({
-    repository,
-    kind: input.kind,
-    trail: input.trail,
-    integrationBranch: input.integrationBranch
-  });
-  if (input.document && /\.(?:md|markdown|json)$/i.test(input.document)) {
-    agentParams.set("document", input.document);
+}
+function runMulticaJson(config, args, cwd) {
+  const fullArgs = [...buildGlobalFlags(config), ...args];
+  let stdout;
+  try {
+    stdout = execFileSync2("multica", fullArgs, {
+      cwd,
+      encoding: "utf8",
+      timeout: DEFAULT_TIMEOUT_MS,
+      maxBuffer: MAX_BUFFER_BYTES,
+      stdio: ["ignore", "pipe", "pipe"]
+    });
+  } catch (err) {
+    throw classifyCliError(err);
   }
-  agent.search = agentParams.toString();
+  const trimmed = stdout.trim();
+  if (!trimmed) {
+    return {};
+  }
+  try {
+    return JSON.parse(trimmed);
+  } catch (err) {
+    throw new MulticaCliError({
+      notInstalled: false,
+      notFound: false,
+      message: `multica CLI 返回了非法 JSON（${err.message}）：${trimmed.slice(0, 200)}`
+    });
+  }
+}
+function normalizeIssueDto(raw) {
+  const obj = raw && typeof raw === "object" ? raw : {};
+  const id = typeof obj.id === "string" ? obj.id : "";
+  const identifier = typeof obj.identifier === "string" ? obj.identifier : "";
+  if (!id || !identifier) {
+    throw new MulticaCliError({
+      notInstalled: false,
+      notFound: false,
+      message: "multica CLI 响应缺少 issue id 或 identifier"
+    });
+  }
+  const blockedRaw = Array.isArray(obj.blocked_by) ? obj.blocked_by : [];
+  const blockedBy = [];
+  for (const item of blockedRaw) {
+    if (typeof item === "string" && item) {
+      blockedBy.push({ id: item });
+    } else if (item && typeof item === "object" && typeof item.id === "string") {
+      const b = item;
+      blockedBy.push({
+        id: b.id,
+        identifier: typeof b.identifier === "string" ? b.identifier : void 0,
+        via: typeof b.via === "string" ? b.via : void 0,
+        closed: typeof b.closed === "boolean" ? b.closed : void 0
+      });
+    }
+  }
   return {
-    webUrl: web.href,
-    agentUrl: agent.href,
-    repository
+    id,
+    identifier,
+    title: typeof obj.title === "string" ? obj.title : "",
+    description: typeof obj.description === "string" ? obj.description : null,
+    description_revision: typeof obj.description_revision === "number" ? obj.description_revision : null,
+    status: typeof obj.status === "string" ? obj.status : "",
+    status_category: typeof obj.status_category === "string" ? obj.status_category : void 0,
+    parent_issue_id: typeof obj.parent_issue_id === "string" && obj.parent_issue_id ? obj.parent_issue_id : null,
+    project_id: typeof obj.project_id === "string" && obj.project_id ? obj.project_id : null,
+    blocked_by: blockedBy,
+    metadata: obj.metadata && typeof obj.metadata === "object" && !Array.isArray(obj.metadata) ? obj.metadata : {}
   };
 }
-function tryBuildRepoShareLinks(repoRoot, workflow, target) {
-  const res = runGit(repoRoot, ["remote", "get-url", "origin"], { allowNonZero: true });
-  if (res.status !== 0 || !res.stdout.trim()) return null;
+function listMulticaIssuesByProperty(config, projectId, bindingValue, options = {}) {
+  const args = [
+    "issue",
+    "list",
+    "--project",
+    projectId,
+    "--property",
+    `${config.bindingProperty}=${bindingValue}`,
+    "--include-closed",
+    "--limit",
+    "50",
+    "--output",
+    "json"
+  ];
+  const res = runMulticaJson(config, args, options.cwd);
+  const items = Array.isArray(res) ? res : Array.isArray(res?.issues) ? res.issues : [];
+  const normalized = items.map(normalizeIssueDto);
+  if (options.includeClosed) return normalized;
+  return normalized.filter(
+    (iss) => iss.status !== "cancelled" && iss.status_category !== "closed"
+  );
+}
+function getMulticaIssue(config, issueId, cwd) {
   try {
-    const effective = resolveEffectiveOpenfolioUrl(repoRoot, workflow.openfolioUrl);
-    return buildShareLinks({
-      openfolioUrl: effective.url,
-      openfolioUrlSource: effective.source,
-      repositoryUrl: res.stdout.trim(),
-      integrationBranch: workflow.integrationBranch,
-      kind: target.kind,
-      trail: target.trail,
-      document: target.document
-    });
+    const res = runMulticaJson(config, ["issue", "get", issueId, "--output", "json"], cwd);
+    return normalizeIssueDto(res);
+  } catch (err) {
+    if (err instanceof MulticaCliError && err.notFound) {
+      return null;
+    }
+    throw err;
+  }
+}
+function createMulticaIssue(config, params) {
+  return withTempDir((dir) => {
+    const descFile = join11(dir, "description.md");
+    writeFileSync4(descFile, params.description, "utf8");
+    const args = [
+      "issue",
+      "create",
+      "--project",
+      params.projectId,
+      "--title",
+      params.title,
+      "--status",
+      params.status,
+      "--property",
+      `${config.bindingProperty}=${params.bindingValue}`,
+      "--description-file",
+      descFile,
+      "--allow-external-file",
+      "--output",
+      "json"
+    ];
+    if (params.parentIssueId) {
+      args.push("--parent", params.parentIssueId);
+    }
+    for (const blockerId of params.blockedBy ?? []) {
+      args.push("--blocked-by", blockerId);
+    }
+    if (params.prAutoComplete) {
+      args.push("--pr-auto-complete", params.prAutoComplete);
+    }
+    if (params.attachmentPath) {
+      args.push("--attachment", params.attachmentPath);
+    }
+    const res = runMulticaJson(config, args, params.cwd);
+    return normalizeIssueDto(res);
+  });
+}
+function updateMulticaIssueFields(config, issueId, params) {
+  const args = ["issue", "update", issueId, "--no-start", "--output", "json"];
+  if (params.title !== void 0) args.push("--title", params.title);
+  if (params.status !== void 0) args.push("--status", params.status);
+  if (params.projectId !== void 0) args.push("--project", params.projectId);
+  if (params.parentIssueId !== void 0) args.push("--parent", params.parentIssueId);
+  for (const id of params.addBlockedBy ?? []) args.push("--blocked-by", id);
+  for (const id of params.removeBlockedBy ?? []) args.push("--remove-blocked-by", id);
+  const res = runMulticaJson(config, args, params.cwd);
+  return normalizeIssueDto(res);
+}
+function setMulticaIssueStatus(config, issueId, statusKey, cwd) {
+  const res = runMulticaJson(
+    config,
+    ["issue", "status", issueId, statusKey, "--no-start", "--output", "json"],
+    cwd
+  );
+  return normalizeIssueDto(res);
+}
+function setMulticaIssueProperty(config, issueId, propertyName, value, cwd) {
+  runMulticaJson(
+    config,
+    ["issue", "property", "set", issueId, "--name", propertyName, "--value", value, "--output", "json"],
+    cwd
+  );
+}
+function setMulticaIssueMetadata(config, issueId, key, value, cwd) {
+  runMulticaJson(
+    config,
+    ["issue", "metadata", "set", issueId, "--key", key, "--type", "string", "--value", value, "--output", "json"],
+    cwd
+  );
+}
+function editMulticaIssueDescription(config, issueId, oldText, newText, cwd) {
+  return withTempDir((dir) => {
+    const oldFile = join11(dir, "old.md");
+    const newFile = join11(dir, "new.md");
+    writeFileSync4(oldFile, oldText, "utf8");
+    writeFileSync4(newFile, newText, "utf8");
+    const res = runMulticaJson(
+      config,
+      ["issue", "edit-description", issueId, "--old-file", oldFile, "--new-file", newFile, "--output", "json"],
+      cwd
+    );
+    return normalizeIssueDto(res);
+  });
+}
+function updateMulticaIssueDescription(config, issueId, description, options = {}) {
+  return withTempDir((dir) => {
+    const descFile = join11(dir, "description.md");
+    writeFileSync4(descFile, description, "utf8");
+    const args = [
+      "issue",
+      "update",
+      issueId,
+      "--description-file",
+      descFile,
+      "--allow-external-file",
+      "--no-start",
+      "--output",
+      "json"
+    ];
+    if (!options.attachmentPath && typeof options.baseRevision === "number" && options.baseRevision > 0) {
+      args.push("--description-base-revision", String(options.baseRevision));
+    }
+    if (options.attachmentPath) {
+      args.push("--attachment", options.attachmentPath);
+    }
+    const res = runMulticaJson(config, args, options.cwd);
+    return normalizeIssueDto(res);
+  });
+}
+function listMulticaIssuePullRequests(config, issueId, cwd) {
+  const res = runMulticaJson(
+    config,
+    ["issue", "pull-requests", issueId, "--output", "json"],
+    cwd
+  );
+  const prs = Array.isArray(res?.pull_requests) ? res.pull_requests : [];
+  const urls = [];
+  for (const pr of prs) {
+    const u = typeof pr?.html_url === "string" && pr.html_url ? pr.html_url : typeof pr?.url === "string" ? pr.url : "";
+    if (u) urls.push(u);
+  }
+  return urls;
+}
+function linkMulticaIssuePullRequest(config, issueId, prUrl, cwd) {
+  runMulticaJson(
+    config,
+    ["issue", "pull-requests", "link", issueId, prUrl, "--output", "json"],
+    cwd
+  );
+}
+function deleteMulticaIssue(config, issueId, cwd) {
+  runMulticaJson(
+    config,
+    ["issue", "delete", issueId, "--yes", "--output", "json"],
+    cwd
+  );
+}
+
+// packages/core/src/multica/description.ts
+import { createHash as createHash3 } from "node:crypto";
+import { existsSync as existsSync11, lstatSync as lstatSync3, readFileSync as readFileSync8 } from "node:fs";
+import { join as join12 } from "node:path";
+var MANAGED_SECTION_HEADING = "## SpecTrail";
+var MANAGED_SECTION_FOOTER = "*Managed by SpecTrail*";
+var ACCEPTANCE_HTML_FILENAME = "acceptance.html";
+var METADATA_KEY_ACCEPTANCE_SHA = "spectrail_acceptance_sha";
+var METADATA_KEY_ACCEPTANCE_CARD = "spectrail_acceptance_card";
+var MAX_SUMMARY_CHARS = 3e4;
+function computeFileSha256Short(absPath) {
+  const bytes = readFileSync8(absPath);
+  return createHash3("sha256").update(bytes).digest("hex").slice(0, 16);
+}
+function findLocalRelativeAssetRefs(html) {
+  const refs = /* @__PURE__ */ new Set();
+  const attrRe = /<(?:img|script|link|source|video|audio)\b[^>]*?\b(?:src|href)\s*=\s*(?:"([^"]+)"|'([^']+)')/gi;
+  let m;
+  while ((m = attrRe.exec(html)) !== null) {
+    const raw = (m[1] ?? m[2] ?? "").trim();
+    if (!raw) continue;
+    if (raw.startsWith("http://") || raw.startsWith("https://") || raw.startsWith("//") || raw.startsWith("data:") || raw.startsWith("#") || raw.startsWith("mailto:") || raw.startsWith("javascript:") || raw.startsWith("blob:")) {
+      continue;
+    }
+    refs.add(raw);
+  }
+  return [...refs];
+}
+function readSummaryBody(input) {
+  if (input.kind === "spike") {
+    const spike = input.state;
+    if (spike.summary?.trim()) {
+      return { sourceLabel: "结论摘要", body: spike.summary.trim() };
+    }
+  }
+  for (const filename of input.summaryDocs) {
+    const abs = join12(input.trailAbsDir, filename);
+    if (!existsSync11(abs)) continue;
+    try {
+      if (!lstatSync3(abs).isFile()) continue;
+      const content = readFileSync8(abs, "utf8").trim();
+      if (content) {
+        return { sourceLabel: filename, body: content };
+      }
+    } catch {
+      continue;
+    }
+  }
+  return null;
+}
+function truncateSummary(body, openfolioUrl) {
+  if (body.length <= MAX_SUMMARY_CHARS) return body;
+  const suffix = openfolioUrl ? `
+
+…（内容过长已截断，完整文档请查看 [OpenFolio](${openfolioUrl})）` : "\n\n…（内容过长已截断）";
+  return `${body.slice(0, MAX_SUMMARY_CHARS)}${suffix}`;
+}
+function sanitizeEmbeddedManagedMarkers(body) {
+  return body.replace(/^([ \t]*)[_*]Managed by SpecTrail[_*]([ \t]*\r?)$/gm, "$1Managed by SpecTrail$2").replace(/^([ \t]*)## SpecTrail([ \t]*\r?)$/gm, "$1### SpecTrail$2");
+}
+function buildManagedDescriptionBlock(input) {
+  const lines = [MANAGED_SECTION_HEADING, ""];
+  const metaLines = [];
+  if (input.openfolioUrl) {
+    metaLines.push(`- **OpenFolio**：[查看 Trail 详情](${input.openfolioUrl})`);
+  }
+  if (input.kind === "topic") {
+    const topic = input.state;
+    metaLines.push(`- **里程碑**：${topic.milestone}`);
+    if (topic.branch) metaLines.push(`- **分支**：\`${topic.branch}\``);
+    if (topic.prs && topic.prs.length > 0) {
+      metaLines.push(`- **批次 PR**：${topic.prs.join("、")}`);
+    }
+    if (topic.cancelReason) metaLines.push(`- **取消原因**：${topic.cancelReason}`);
+  } else if (input.kind === "change") {
+    const ch = input.state;
+    metaLines.push(`- **分支**：\`${ch.branch}\``);
+    if (ch.topic) metaLines.push(`- **Topic**：\`${ch.topic}\``);
+    if (ch.parent) metaLines.push(`- **父 Change**：\`${ch.parent}\``);
+    if (ch.pr) metaLines.push(`- **PR**：${ch.pr}`);
+    if (ch.cancelReason) metaLines.push(`- **取消原因**：${ch.cancelReason}`);
+  } else {
+    const sp = input.state;
+    metaLines.push(`- **分支**：\`${sp.branch}\``);
+    if (sp.change) metaLines.push(`- **关联 Change**：\`${sp.change}\``);
+    if (sp.topic) metaLines.push(`- **Topic**：\`${sp.topic}\``);
+  }
+  if (metaLines.length > 0) {
+    lines.push(...metaLines);
+  }
+  const summary = readSummaryBody(input);
+  if (summary) {
+    lines.push("", `### 摘要（${summary.sourceLabel}）`, "");
+    const safeBody = sanitizeEmbeddedManagedMarkers(truncateSummary(summary.body, input.openfolioUrl));
+    lines.push(safeBody);
+  }
+  if (input.kind === "change" && (input.acceptanceHtmlOpenfolioUrl || input.acceptanceAttachmentLine)) {
+    lines.push("", "### 验收报告", "");
+    if (input.acceptanceHtmlOpenfolioUrl) {
+      lines.push(`- **OpenFolio 在线查看**：[acceptance.html](${input.acceptanceHtmlOpenfolioUrl})`);
+    }
+    if (input.acceptanceAttachmentLine) {
+      lines.push("", input.acceptanceAttachmentLine);
+    }
+  }
+  lines.push("", MANAGED_SECTION_FOOTER);
+  return lines.join("\n").trim();
+}
+function findManagedBlock(description) {
+  const headingMatch = /^## SpecTrail[ \t]*\r?$/m.exec(description);
+  if (!headingMatch || headingMatch.index === void 0) return null;
+  const startIndex = headingMatch.index;
+  const afterHeading = description.slice(startIndex + headingMatch[0].length);
+  const footerMatch = /^[_*]Managed by SpecTrail[_*][ \t]*\r?$/m.exec(afterHeading);
+  const endIndex = footerMatch && footerMatch.index !== void 0 ? startIndex + headingMatch[0].length + footerMatch.index + footerMatch[0].length : description.length;
+  return {
+    startIndex,
+    endIndex,
+    block: description.slice(startIndex, endIndex)
+  };
+}
+function spliceManagedBlock(existingDescription, newBlock) {
+  const current = existingDescription ?? "";
+  const match = findManagedBlock(current);
+  if (match) {
+    const normalizedOld = match.block.trim();
+    const normalizedNew = newBlock.trim();
+    if (normalizedOld === normalizedNew) {
+      return { fullDescription: current, existingBlock: match.block, changed: false };
+    }
+    const before = current.slice(0, match.startIndex);
+    const after = current.slice(match.endIndex);
+    return {
+      fullDescription: `${before}${normalizedNew}${after}`,
+      existingBlock: match.block,
+      changed: true
+    };
+  }
+  const trimmed = current.trimEnd();
+  if (!trimmed) {
+    return { fullDescription: newBlock.trim(), existingBlock: null, changed: true };
+  }
+  return {
+    fullDescription: `${trimmed}
+
+${newBlock.trim()}`,
+    existingBlock: null,
+    changed: true
+  };
+}
+function extractUploadedAcceptanceCard(description, options = {}) {
+  if (!description) return null;
+  const filename = options.filename ?? ACCEPTANCE_HTML_FILENAME;
+  const excluded = new Set(
+    (options.excludeUrls ?? []).filter((u) => typeof u === "string" && u.length > 0)
+  );
+  const escaped = filename.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const cardRe = new RegExp(`(!?file\\[${escaped}\\]|\\[${escaped}\\])\\(([^)\\s]+)\\)`, "gi");
+  const scan = (text) => {
+    let fallbackLink = null;
+    cardRe.lastIndex = 0;
+    let m;
+    while ((m = cardRe.exec(text)) !== null) {
+      const prefix = m[1] ?? "";
+      const target = m[2] ?? "";
+      if (!target || excluded.has(target)) continue;
+      if (!target.startsWith("http://") && !target.startsWith("https://") && !target.startsWith("/")) {
+        continue;
+      }
+      if (/^!?file\[/i.test(prefix)) {
+        return m[0];
+      }
+      if (!fallbackLink) {
+        fallbackLink = m[0];
+      }
+    }
+    return fallbackLink;
+  };
+  const block = findManagedBlock(description)?.block;
+  if (block) {
+    const inBlock = scan(block);
+    if (inBlock) return inBlock;
+  }
+  return scan(description);
+}
+
+// packages/core/src/multica/sync.ts
+import { existsSync as existsSync12, lstatSync as lstatSync4, readFileSync as readFileSync9 } from "node:fs";
+import { join as join13 } from "node:path";
+function findNewestArchiveMatch(records, target) {
+  const exact = records.find((r) => r.dirName === target);
+  if (exact) return exact;
+  for (let i = records.length - 1; i >= 0; i--) {
+    if (records[i].id === target) return records[i];
+  }
+  return null;
+}
+function resolveTargetRecord(store, kind, target) {
+  if (kind === "topic") {
+    return store.activeTopics.find((r) => r.id === target || r.dirName === target) ?? findNewestArchiveMatch(store.archivedTopics, target);
+  }
+  if (kind === "change") {
+    return store.activeChanges.find((r) => r.id === target || r.dirName === target) ?? findNewestArchiveMatch(store.archivedChanges, target);
+  }
+  return store.activeSpikes.find((r) => r.id === target || r.dirName === target) ?? findNewestArchiveMatch(store.archivedSpikes, target);
+}
+function collectClaimedIssueIds(store, excludeRelJsonPath) {
+  const ids = /* @__PURE__ */ new Set();
+  const all = [
+    ...store.activeTopics,
+    ...store.archivedTopics,
+    ...store.activeChanges,
+    ...store.archivedChanges,
+    ...store.activeSpikes,
+    ...store.archivedSpikes
+  ];
+  for (const r of all) {
+    if (excludeRelJsonPath && r.relJsonPath === excludeRelJsonPath) continue;
+    if (r.state.multica?.id) ids.add(r.state.multica.id);
+  }
+  return ids;
+}
+function resolveStatusKey(config, rec) {
+  if (rec.kind === "topic") return resolveTopicStatusKey(config, rec.state);
+  if (rec.kind === "change") return resolveChangeStatusKey(config, rec.state);
+  return resolveSpikeStatusKey(config, rec.state);
+}
+function sortTargetsTopologically(store, targets) {
+  const topics = targets.filter((t) => t.rec.kind === "topic");
+  const changes = targets.filter((t) => t.rec.kind === "change");
+  const spikes = targets.filter((t) => t.rec.kind === "spike");
+  const changeById = /* @__PURE__ */ new Map();
+  for (const c of changes) {
+    if (!c.rec.archived || !changeById.has(c.rec.id)) {
+      changeById.set(c.rec.id, c);
+    }
+  }
+  const orderedChanges = [];
+  const visiting = /* @__PURE__ */ new Set();
+  const visited = /* @__PURE__ */ new Set();
+  const visitChange = (item) => {
+    const visitKey = item.rec.relDir;
+    if (visited.has(visitKey) || visiting.has(visitKey)) return;
+    visiting.add(visitKey);
+    const st = item.rec.state;
+    if (st.parent) {
+      const p = changeById.get(st.parent);
+      if (p && p.rec.relDir !== visitKey) visitChange(p);
+    }
+    for (const dep of st.dependsOn ?? []) {
+      const d = changeById.get(dep);
+      if (d && d.rec.relDir !== visitKey) visitChange(d);
+    }
+    visiting.delete(visitKey);
+    visited.add(visitKey);
+    orderedChanges.push(item);
+  };
+  for (const c of changes) visitChange(c);
+  return [...topics, ...orderedChanges, ...spikes];
+}
+function lookupExternalIssueReadOnly(config, store, rec, repoRoot) {
+  if (rec.state.multica?.id) return rec.state.multica.id;
+  const entityCfg = getMulticaEntityConfig(config, rec.kind);
+  if (!entityCfg) return null;
+  try {
+    const claimed = collectClaimedIssueIds(store, rec.relJsonPath);
+    const matches = listMulticaIssuesByProperty(
+      config,
+      entityCfg.projectId,
+      `${rec.kind}/${rec.id}`,
+      { includeClosed: rec.archived, cwd: repoRoot }
+    );
+    const hit = matches.find((m) => !claimed.has(m.id));
+    return hit?.id ?? null;
   } catch {
     return null;
+  }
+}
+function resolveDesiredParent(config, store, rec, repoRoot) {
+  let parentRec;
+  if (rec.kind === "change") {
+    const st = rec.state;
+    if (st.parent) {
+      parentRec = findAnyChange(store, st.parent);
+    } else if (st.topic) {
+      parentRec = findAnyTopic(store, st.topic);
+    }
+  } else if (rec.kind === "spike") {
+    const st = rec.state;
+    if (st.change) {
+      parentRec = findAnyChange(store, st.change);
+    } else if (st.topic) {
+      parentRec = findAnyTopic(store, st.topic);
+    }
+  }
+  if (!parentRec) {
+    return { hasSpecTrailParent: false, parentKindConfigured: false, parentIssueId: null };
+  }
+  if (!getMulticaEntityConfig(config, parentRec.kind)) {
+    return { hasSpecTrailParent: true, parentKindConfigured: false, parentIssueId: null };
+  }
+  const parentIssueId = lookupExternalIssueReadOnly(config, store, parentRec, repoRoot);
+  if (!parentIssueId) {
+    return {
+      hasSpecTrailParent: true,
+      parentKindConfigured: true,
+      parentIssueId: null,
+      warning: `Multica 同步提示：${rec.kind}/${rec.id} 的父项 \`${parentRec.kind}/${parentRec.id}\` 尚未同步到 Multica，本次跳过父子挂靠（父项发布后下次同步将自动补齐）。`
+    };
+  }
+  return { hasSpecTrailParent: true, parentKindConfigured: true, parentIssueId };
+}
+function resolveDesiredBlockers(config, store, rec, repoRoot) {
+  if (rec.kind !== "change") return { blockerIds: [], warnings: [] };
+  const st = rec.state;
+  const deps = st.dependsOn ?? [];
+  if (deps.length === 0 || !getMulticaEntityConfig(config, "change")) {
+    return { blockerIds: [], warnings: [] };
+  }
+  const blockerIds = [];
+  const warnings = [];
+  for (const depId of deps) {
+    const depRec = findAnyChange(store, depId);
+    if (!depRec) continue;
+    const issueId = lookupExternalIssueReadOnly(config, store, depRec, repoRoot);
+    if (issueId) {
+      if (!blockerIds.includes(issueId)) blockerIds.push(issueId);
+    } else {
+      warnings.push(
+        `Multica 同步提示：change/${rec.id} 的前置依赖 \`change/${depId}\` 尚未同步到 Multica，本次跳过 blocked-by 关联。`
+      );
+    }
+  }
+  return { blockerIds, warnings };
+}
+function getEntityPrUrls(rec) {
+  if (rec.kind === "change") {
+    const pr = rec.state.pr;
+    return pr ? [pr] : [];
+  }
+  if (rec.kind === "topic") {
+    return [...rec.state.prs ?? []];
+  }
+  return [];
+}
+function inspectAcceptanceHtml(rec) {
+  if (rec.kind !== "change") return null;
+  const absPath = join13(rec.absDir, ACCEPTANCE_HTML_FILENAME);
+  if (!existsSync12(absPath)) return null;
+  try {
+    if (!lstatSync4(absPath).isFile()) return null;
+    const sha = computeFileSha256Short(absPath);
+    const html = readFileSync9(absPath, "utf8");
+    const relativeAssetRefs = findLocalRelativeAssetRefs(html);
+    return { absPath, sha, relativeAssetRefs };
+  } catch {
+    return null;
+  }
+}
+function persistIssueRef(rec, config, issue, modifiedPaths) {
+  const ref = {
+    id: issue.id,
+    identifier: issue.identifier,
+    url: buildMulticaIssueUrl(config, issue.id)
+  };
+  const prev = rec.state.multica;
+  if (!prev || prev.id !== ref.id || prev.identifier !== ref.identifier || prev.url !== ref.url) {
+    rec.state.multica = ref;
+    writeJsonClean(rec.absJsonPath, rec.state);
+    modifiedPaths.add(rec.relJsonPath);
+  }
+  return ref;
+}
+function syncPrLinksBestEffort(config, issueId, prUrls, repoRoot, label, warnings) {
+  if (prUrls.length === 0) return;
+  let existing;
+  try {
+    existing = new Set(listMulticaIssuePullRequests(config, issueId, repoRoot));
+  } catch (err) {
+    warnings.push(`Multica 同步警告：查询 ${label} 已关联 PR 失败（${err.message}），已跳过 PR 关联。`);
+    return;
+  }
+  for (const prUrl of prUrls) {
+    if (existing.has(prUrl)) continue;
+    try {
+      linkMulticaIssuePullRequest(config, issueId, prUrl, repoRoot);
+      existing.add(prUrl);
+    } catch (err) {
+      warnings.push(`Multica 同步警告：关联 ${label} 的 PR（${prUrl}）失败（${err.message}）。`);
+    }
+  }
+}
+function persistAcceptanceMetadataBestEffort(config, issueId, sha, card, repoRoot, label, warnings) {
+  try {
+    setMulticaIssueMetadata(config, issueId, METADATA_KEY_ACCEPTANCE_SHA, sha, repoRoot);
+    if (card) {
+      setMulticaIssueMetadata(config, issueId, METADATA_KEY_ACCEPTANCE_CARD, card, repoRoot);
+    }
+  } catch (err) {
+    warnings.push(`Multica 同步警告：记录 ${label} 的验收附件哈希 metadata 失败（${err.message}）。`);
+  }
+}
+function syncSingleEntity(ctx, config, store, rec, syncBindingProperty, modifiedPaths, warnings) {
+  const entityCfg = getMulticaEntityConfig(config, rec.kind);
+  if (!entityCfg) return null;
+  const label = `${rec.kind}/${rec.id}`;
+  const bindingValue = `${rec.kind}/${rec.id}`;
+  const targetStatus = resolveStatusKey(config, rec);
+  const summaryDocs = resolveMulticaSummaryDocs(config, rec.kind);
+  const trailRef = rec.archived ? rec.dirName : rec.id;
+  const share = tryBuildRepoShareLinks(ctx.repoRoot, ctx.workflow, {
+    kind: rec.kind,
+    trail: trailRef
+  });
+  const acceptance = inspectAcceptanceHtml(rec);
+  const acceptanceShare = acceptance ? tryBuildRepoShareLinks(ctx.repoRoot, ctx.workflow, {
+    kind: rec.kind,
+    trail: trailRef,
+    document: ACCEPTANCE_HTML_FILENAME
+  }) : null;
+  const parentRes = resolveDesiredParent(config, store, rec, ctx.repoRoot);
+  if (parentRes.warning) warnings.push(parentRes.warning);
+  const blockerRes = resolveDesiredBlockers(config, store, rec, ctx.repoRoot);
+  warnings.push(...blockerRes.warnings);
+  let remote = null;
+  if (rec.state.multica?.id) {
+    remote = getMulticaIssue(config, rec.state.multica.id, ctx.repoRoot);
+  }
+  if (!remote) {
+    const claimed = collectClaimedIssueIds(store, rec.relJsonPath);
+    const includeClosed = rec.archived;
+    const candidates = listMulticaIssuesByProperty(config, entityCfg.projectId, bindingValue, {
+      includeClosed,
+      cwd: ctx.repoRoot
+    });
+    const matched = candidates.find((c) => !claimed.has(c.id));
+    if (matched) {
+      remote = getMulticaIssue(config, matched.id, ctx.repoRoot) ?? matched;
+    }
+  }
+  if (!remote) {
+    if (acceptance && acceptance.relativeAssetRefs.length > 0) {
+      warnings.push(
+        `Multica 同步提示：${label} 的 \`${ACCEPTANCE_HTML_FILENAME}\` 包含本地相对路径资源（${acceptance.relativeAssetRefs.slice(0, 3).join("、")}），Multica 附件预览可能无法加载配图，请通过 OpenFolio 链接查看完整报告。`
+      );
+    }
+    const managedBlock = buildManagedDescriptionBlock({
+      kind: rec.kind,
+      state: rec.state,
+      trailAbsDir: rec.absDir,
+      summaryDocs,
+      openfolioUrl: share?.webUrl ?? null,
+      acceptanceHtmlOpenfolioUrl: acceptanceShare?.webUrl ?? null,
+      acceptanceAttachmentLine: acceptance ? `!file[${ACCEPTANCE_HTML_FILENAME}](${acceptance.absPath})` : null
+    });
+    const createdIssue = createMulticaIssue(config, {
+      projectId: entityCfg.projectId,
+      title: rec.state.title,
+      status: targetStatus,
+      bindingValue,
+      description: managedBlock,
+      parentIssueId: parentRes.parentIssueId ?? void 0,
+      blockedBy: blockerRes.blockerIds,
+      prAutoComplete: rec.kind === "topic" ? "off" : void 0,
+      attachmentPath: acceptance?.absPath,
+      cwd: ctx.repoRoot
+    });
+    const ref2 = persistIssueRef(rec, config, createdIssue, modifiedPaths);
+    if (acceptance) {
+      const card = extractUploadedAcceptanceCard(createdIssue.description, {
+        excludeUrls: [acceptanceShare?.webUrl, acceptance.absPath]
+      });
+      persistAcceptanceMetadataBestEffort(
+        config,
+        createdIssue.id,
+        acceptance.sha,
+        card,
+        ctx.repoRoot,
+        label,
+        warnings
+      );
+    }
+    syncPrLinksBestEffort(config, createdIssue.id, getEntityPrUrls(rec), ctx.repoRoot, label, warnings);
+    return { issue: ref2, created: true };
+  }
+  const ref = persistIssueRef(rec, config, remote, modifiedPaths);
+  if (syncBindingProperty) {
+    try {
+      setMulticaIssueProperty(config, remote.id, config.bindingProperty, bindingValue, ctx.repoRoot);
+    } catch (err) {
+      warnings.push(`Multica 同步警告：更新 ${label} 绑定属性 \`${config.bindingProperty}\` 失败（${err.message}）。`);
+    }
+  }
+  const fieldPatch = {};
+  if (remote.title !== rec.state.title) {
+    fieldPatch.title = rec.state.title;
+  }
+  if (remote.status !== targetStatus) {
+    fieldPatch.status = targetStatus;
+  }
+  if (parentRes.parentIssueId && remote.parent_issue_id !== parentRes.parentIssueId) {
+    fieldPatch.projectId = entityCfg.projectId;
+    fieldPatch.parentIssueId = parentRes.parentIssueId;
+  } else if (!parentRes.hasSpecTrailParent && remote.parent_issue_id) {
+    fieldPatch.projectId = entityCfg.projectId;
+    fieldPatch.parentIssueId = "";
+  }
+  if (rec.kind === "change") {
+    const knownSpecTrailIds = collectClaimedIssueIds(store);
+    const remoteBlockerIds = new Set((remote.blocked_by ?? []).map((b) => b.id));
+    const desiredBlockerSet = new Set(blockerRes.blockerIds);
+    const toAdd = blockerRes.blockerIds.filter((id) => !remoteBlockerIds.has(id));
+    const toRemove = [...remoteBlockerIds].filter(
+      (id) => knownSpecTrailIds.has(id) && !desiredBlockerSet.has(id)
+    );
+    if (toAdd.length > 0) fieldPatch.addBlockedBy = toAdd;
+    if (toRemove.length > 0) fieldPatch.removeBlockedBy = toRemove;
+  }
+  const hasNonStatusFieldChange = fieldPatch.title !== void 0 || fieldPatch.parentIssueId !== void 0 || fieldPatch.addBlockedBy && fieldPatch.addBlockedBy.length > 0 || fieldPatch.removeBlockedBy && fieldPatch.removeBlockedBy.length > 0;
+  if (hasNonStatusFieldChange) {
+    const prevRemote = remote;
+    const updated = updateMulticaIssueFields(config, remote.id, { ...fieldPatch, cwd: ctx.repoRoot });
+    remote = {
+      ...prevRemote,
+      ...updated,
+      description: updated.description ?? prevRemote.description,
+      description_revision: updated.description_revision ?? prevRemote.description_revision,
+      metadata: Object.keys(updated.metadata ?? {}).length > 0 ? updated.metadata : prevRemote.metadata
+    };
+  } else if (fieldPatch.status !== void 0) {
+    const prevRemote = remote;
+    const updated = setMulticaIssueStatus(config, remote.id, fieldPatch.status, ctx.repoRoot);
+    remote = {
+      ...prevRemote,
+      ...updated,
+      description: updated.description ?? prevRemote.description,
+      description_revision: updated.description_revision ?? prevRemote.description_revision,
+      metadata: Object.keys(updated.metadata ?? {}).length > 0 ? updated.metadata : prevRemote.metadata
+    };
+  }
+  const remoteMeta = remote.metadata ?? {};
+  const remoteAccSha = typeof remoteMeta[METADATA_KEY_ACCEPTANCE_SHA] === "string" ? remoteMeta[METADATA_KEY_ACCEPTANCE_SHA] : null;
+  const remoteAccCard = typeof remoteMeta[METADATA_KEY_ACCEPTANCE_CARD] === "string" ? remoteMeta[METADATA_KEY_ACCEPTANCE_CARD] : null;
+  let needsAttachmentUpload = false;
+  let acceptanceAttachmentLine = null;
+  if (acceptance) {
+    if (remoteAccSha === acceptance.sha && remoteAccCard) {
+      acceptanceAttachmentLine = remoteAccCard;
+      needsAttachmentUpload = false;
+    } else {
+      acceptanceAttachmentLine = `!file[${ACCEPTANCE_HTML_FILENAME}](${acceptance.absPath})`;
+      needsAttachmentUpload = true;
+      if (acceptance.relativeAssetRefs.length > 0) {
+        warnings.push(
+          `Multica 同步提示：${label} 的 \`${ACCEPTANCE_HTML_FILENAME}\` 包含本地相对路径资源（${acceptance.relativeAssetRefs.slice(0, 3).join("、")}），Multica 附件预览可能无法加载配图，请通过 OpenFolio 链接查看完整报告。`
+        );
+      }
+    }
+  }
+  const newManagedBlock = buildManagedDescriptionBlock({
+    kind: rec.kind,
+    state: rec.state,
+    trailAbsDir: rec.absDir,
+    summaryDocs,
+    openfolioUrl: share?.webUrl ?? null,
+    acceptanceHtmlOpenfolioUrl: acceptanceShare?.webUrl ?? null,
+    acceptanceAttachmentLine
+  });
+  const spliced = spliceManagedBlock(remote.description, newManagedBlock);
+  if (needsAttachmentUpload && acceptance) {
+    const updated = updateMulticaIssueDescription(config, remote.id, spliced.fullDescription, {
+      attachmentPath: acceptance.absPath,
+      cwd: ctx.repoRoot
+    });
+    const card = extractUploadedAcceptanceCard(updated.description, {
+      excludeUrls: [acceptanceShare?.webUrl, acceptance.absPath]
+    });
+    persistAcceptanceMetadataBestEffort(
+      config,
+      remote.id,
+      acceptance.sha,
+      card,
+      ctx.repoRoot,
+      label,
+      warnings
+    );
+  } else if (spliced.changed) {
+    if (spliced.existingBlock) {
+      editMulticaIssueDescription(config, remote.id, spliced.existingBlock, newManagedBlock, ctx.repoRoot);
+    } else {
+      updateMulticaIssueDescription(config, remote.id, spliced.fullDescription, {
+        baseRevision: remote.description_revision,
+        cwd: ctx.repoRoot
+      });
+    }
+  }
+  syncPrLinksBestEffort(config, remote.id, getEntityPrUrls(rec), ctx.repoRoot, label, warnings);
+  return { issue: ref, created: false };
+}
+function syncMulticaEntities(ctx, targets) {
+  const cfgRes = readMulticaConfig(ctx.docDir);
+  if (!cfgRes.exists) {
+    return { skipped: true, modifiedPaths: [], synced: [], warnings: [] };
+  }
+  if ("error" in cfgRes) {
+    return {
+      skipped: true,
+      modifiedPaths: [],
+      synced: [],
+      warnings: [`Multica 配置异常，已跳过自动同步：${cfgRes.error}`]
+    };
+  }
+  const config = cfgRes.config;
+  const store = loadStore(ctx.docDir);
+  const uniqueMap = /* @__PURE__ */ new Map();
+  for (const t of targets) {
+    const rec = resolveTargetRecord(store, t.kind, t.target);
+    if (!rec) continue;
+    const key = `${rec.kind}:${rec.relDir}`;
+    const existing = uniqueMap.get(key);
+    if (existing) {
+      existing.syncBindingProperty = existing.syncBindingProperty || Boolean(t.syncBindingProperty);
+    } else {
+      uniqueMap.set(key, { rec, syncBindingProperty: Boolean(t.syncBindingProperty) });
+    }
+  }
+  if (uniqueMap.size === 0) {
+    return { skipped: true, modifiedPaths: [], synced: [], warnings: [] };
+  }
+  const ordered = sortTargetsTopologically(store, [...uniqueMap.values()]);
+  const modifiedPaths = /* @__PURE__ */ new Set();
+  const synced = [];
+  const warnings = [];
+  for (const item of ordered) {
+    try {
+      const outcome = syncSingleEntity(
+        ctx,
+        config,
+        store,
+        item.rec,
+        item.syncBindingProperty,
+        modifiedPaths,
+        warnings
+      );
+      if (outcome) {
+        synced.push({
+          kind: item.rec.kind,
+          id: item.rec.id,
+          issue: outcome.issue,
+          created: outcome.created
+        });
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      warnings.push(`Multica 同步警告（${item.rec.kind}/${item.rec.id}）：${msg}`);
+      if (err instanceof MulticaCliError && err.notInstalled) {
+        break;
+      }
+    }
+  }
+  return {
+    skipped: false,
+    modifiedPaths: [...modifiedPaths],
+    synced,
+    warnings
+  };
+}
+function syncMulticaChangeStatusFastPath(ctx, changeId) {
+  const cfgRes = readMulticaConfig(ctx.docDir);
+  if (!cfgRes.exists) {
+    return { skipped: true, modifiedPaths: [], synced: [], warnings: [] };
+  }
+  if ("error" in cfgRes) {
+    return {
+      skipped: true,
+      modifiedPaths: [],
+      synced: [],
+      warnings: [`Multica 配置异常，已跳过自动同步：${cfgRes.error}`]
+    };
+  }
+  const config = cfgRes.config;
+  if (!getMulticaEntityConfig(config, "change")) {
+    return { skipped: true, modifiedPaths: [], synced: [], warnings: [] };
+  }
+  const store = loadStore(ctx.docDir);
+  const rec = store.activeChanges.find((c) => c.id === changeId);
+  if (!rec) {
+    return { skipped: true, modifiedPaths: [], synced: [], warnings: [] };
+  }
+  if (rec.state.multica?.id) {
+    const targetStatus = resolveChangeStatusKey(config, rec.state);
+    try {
+      setMulticaIssueStatus(config, rec.state.multica.id, targetStatus, ctx.repoRoot);
+      return {
+        skipped: false,
+        modifiedPaths: [],
+        synced: [{ kind: "change", id: rec.id, issue: rec.state.multica, created: false }],
+        warnings: []
+      };
+    } catch (err) {
+      if (!(err instanceof MulticaCliError && err.notFound)) {
+        const msg = err instanceof Error ? err.message : String(err);
+        return {
+          skipped: false,
+          modifiedPaths: [],
+          synced: [],
+          warnings: [`Multica 状态同步警告（change/${rec.id}）：${msg}`]
+        };
+      }
+    }
+  }
+  return syncMulticaEntities(ctx, [{ kind: "change", target: changeId }]);
+}
+function syncMulticaChangeMergedReadOnly(ctx, state, relJsonPath) {
+  const cfgRes = readMulticaConfig(ctx.docDir);
+  if (!cfgRes.exists) return { warnings: [] };
+  if ("error" in cfgRes) {
+    return { warnings: [`Multica 配置异常，已跳过 merged 状态同步：${cfgRes.error}`] };
+  }
+  const config = cfgRes.config;
+  const entityCfg = getMulticaEntityConfig(config, "change");
+  if (!entityCfg) return { warnings: [] };
+  const targetStatus = resolveChangeStatusKey(config, { ...state, status: "merged" });
+  try {
+    let issueId = state.multica?.id ?? null;
+    let currentStatus = null;
+    if (issueId) {
+      const remote = getMulticaIssue(config, issueId, ctx.repoRoot);
+      if (!remote) return { warnings: [] };
+      currentStatus = remote.status;
+    } else {
+      const store = loadStore(ctx.docDir);
+      const claimed = collectClaimedIssueIds(store, relJsonPath);
+      const matches = listMulticaIssuesByProperty(config, entityCfg.projectId, `change/${state.id}`, {
+        includeClosed: true,
+        cwd: ctx.repoRoot
+      }).filter((m) => !claimed.has(m.id));
+      if (matches.length === 0) return { warnings: [] };
+      if (matches.length > 1) {
+        return {
+          warnings: [
+            `Multica merged 状态同步警告（change/${state.id}）：按属性匹配到 ${matches.length} 个未认领 Issue，已跳过自动翻 \`${targetStatus}\` 以防误改同名记录。`
+          ]
+        };
+      }
+      issueId = matches[0].id;
+      currentStatus = matches[0].status;
+    }
+    if (currentStatus !== targetStatus) {
+      setMulticaIssueStatus(config, issueId, targetStatus, ctx.repoRoot);
+    }
+    return { warnings: [] };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    return { warnings: [`Multica merged 状态同步警告（change/${state.id}）：${msg}`] };
+  }
+}
+function deleteMulticaEntityIssue(ctx, entity) {
+  const cfgRes = readMulticaConfig(ctx.docDir);
+  if (!cfgRes.exists) return { deleted: false, warnings: [] };
+  if ("error" in cfgRes) {
+    return { deleted: false, warnings: [`Multica 配置异常，已跳过删单：${cfgRes.error}`] };
+  }
+  const config = cfgRes.config;
+  const entityCfg = getMulticaEntityConfig(config, entity.kind);
+  if (!entityCfg) return { deleted: false, warnings: [] };
+  try {
+    let issueId = entity.multica?.id ?? null;
+    if (!issueId) {
+      if (entity.allowPropertyFallback === false) {
+        return { deleted: false, warnings: [] };
+      }
+      const store = loadStore(ctx.docDir);
+      const claimed = collectClaimedIssueIds(store);
+      const unclaimed = listMulticaIssuesByProperty(
+        config,
+        entityCfg.projectId,
+        `${entity.kind}/${entity.id}`,
+        { includeClosed: Boolean(entity.archived), cwd: ctx.repoRoot }
+      ).filter((m) => !claimed.has(m.id));
+      if (unclaimed.length === 0) {
+        return { deleted: false, warnings: [] };
+      }
+      if (unclaimed.length > 1) {
+        return {
+          deleted: false,
+          warnings: [
+            `Multica 删单警告（${entity.kind}/${entity.id}）：按属性匹配到 ${unclaimed.length} 个未认领 Issue，已中止删单以防误删历史记录。`
+          ]
+        };
+      }
+      issueId = unclaimed[0].id;
+    }
+    try {
+      deleteMulticaIssue(config, issueId, ctx.repoRoot);
+      return { deleted: true, warnings: [] };
+    } catch (err) {
+      if (err instanceof MulticaCliError && err.notFound) {
+        return { deleted: false, warnings: [] };
+      }
+      throw err;
+    }
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    return {
+      deleted: false,
+      warnings: [`Multica 删单警告（${entity.kind}/${entity.id}）：${msg}`]
+    };
   }
 }
 
 // packages/core/src/user-config.ts
-import { existsSync as existsSync10, mkdirSync as mkdirSync3, readFileSync as readFileSync7, renameSync as renameSync2, rmSync as rmSync3, writeFileSync as writeFileSync4 } from "node:fs";
+import { existsSync as existsSync13, mkdirSync as mkdirSync3, readFileSync as readFileSync10, renameSync as renameSync2, rmSync as rmSync4, writeFileSync as writeFileSync5 } from "node:fs";
 import { homedir } from "node:os";
-import { dirname as dirname2, join as join10, posix, resolve as resolve4 } from "node:path";
+import { dirname as dirname2, join as join14, posix, resolve as resolve4 } from "node:path";
 var PLUGIN_HOSTS = ["antigravity", "codex"];
 var DEFAULT_CLI_REL_PATH = ".agents/skills/spec-trail/cli.mjs";
 var UPSTREAM_ORIGIN = "upstream";
@@ -3787,11 +5216,11 @@ function getUserConfigPath(overridePath) {
     return resolve4(envPath);
   }
   const xdg = process.env.XDG_CONFIG_HOME?.trim();
-  const base = xdg ? resolve4(xdg) : join10(homedir(), ".config");
-  return join10(base, "spectrail", "config.json");
+  const base = xdg ? resolve4(xdg) : join14(homedir(), ".config");
+  return join14(base, "spectrail", "config.json");
 }
 function getUserPluginLockDir(configPath) {
-  return join10(dirname2(getUserConfigPath(configPath)), ".plugin.lock");
+  return join14(dirname2(getUserConfigPath(configPath)), ".plugin.lock");
 }
 function validateInstalledState(raw) {
   if (raw === void 0) return {};
@@ -3910,12 +5339,12 @@ function validateUserConfig(raw) {
 }
 function readUserConfig(overridePath) {
   const path = getUserConfigPath(overridePath);
-  if (!existsSync10(path)) {
+  if (!existsSync13(path)) {
     return { exists: false, path, config: null, error: null };
   }
   let parsed;
   try {
-    parsed = JSON.parse(readFileSync7(path, "utf8"));
+    parsed = JSON.parse(readFileSync10(path, "utf8"));
   } catch (err) {
     return {
       exists: true,
@@ -3940,21 +5369,21 @@ function writeUserConfig(config, overridePath) {
   const tmp = `${path}.${process.pid}.${Date.now()}.tmp`;
   let renamed = false;
   try {
-    writeFileSync4(tmp, `${JSON.stringify(validated, null, 2)}
+    writeFileSync5(tmp, `${JSON.stringify(validated, null, 2)}
 `, "utf8");
     renameSync2(tmp, path);
     renamed = true;
   } finally {
-    if (!renamed) rmSync3(tmp, { force: true });
+    if (!renamed) rmSync4(tmp, { force: true });
   }
   return path;
 }
 
 // packages/core/src/plugin-install.ts
-import { execFileSync as execFileSync2 } from "node:child_process";
-import { existsSync as existsSync11, mkdirSync as mkdirSync4, readFileSync as readFileSync8, renameSync as renameSync3, rmSync as rmSync4, writeFileSync as writeFileSync5 } from "node:fs";
+import { execFileSync as execFileSync3 } from "node:child_process";
+import { existsSync as existsSync14, mkdirSync as mkdirSync4, readFileSync as readFileSync11, renameSync as renameSync3, rmSync as rmSync5, writeFileSync as writeFileSync6 } from "node:fs";
 import { homedir as homedir2 } from "node:os";
-import { dirname as dirname3, join as join11, resolve as resolve5 } from "node:path";
+import { dirname as dirname3, join as join15, resolve as resolve5 } from "node:path";
 var PLUGIN_NAME = "spectrail-trails";
 var CODEX_MARKETPLACE_NAME = "spectrail-local";
 var DEFAULT_CODEX_ENV_VARS = [
@@ -4051,11 +5480,11 @@ function validatePluginMeta(raw) {
   };
 }
 function readPluginMeta(filePath) {
-  if (!existsSync11(filePath)) {
+  if (!existsSync14(filePath)) {
     return { exists: false, meta: null, error: null };
   }
   try {
-    const parsed = JSON.parse(readFileSync8(filePath, "utf8"));
+    const parsed = JSON.parse(readFileSync11(filePath, "utf8"));
     const { meta, error } = validatePluginMeta(parsed);
     return { exists: true, meta, error };
   } catch (err) {
@@ -4065,44 +5494,44 @@ function readPluginMeta(filePath) {
 function getHostInstallDir(host, homeDir = homedir2()) {
   const home = resolve5(homeDir);
   if (host === "antigravity") {
-    return join11(home, ".gemini", "config", "plugins", PLUGIN_NAME);
+    return join15(home, ".gemini", "config", "plugins", PLUGIN_NAME);
   }
-  return join11(home, ".local", "share", PLUGIN_NAME, "codex");
+  return join15(home, ".local", "share", PLUGIN_NAME, "codex");
 }
 function getHostMetaPath(host, homeDir = homedir2()) {
   const dir = getHostInstallDir(host, homeDir);
   if (host === "codex") {
-    return join11(dir, "plugins", PLUGIN_NAME, "dist", "meta.json");
+    return join15(dir, "plugins", PLUGIN_NAME, "dist", "meta.json");
   }
-  return join11(dir, "dist", "meta.json");
+  return join15(dir, "dist", "meta.json");
 }
 function writeJsonFile(filePath, value) {
   mkdirSync4(dirname3(filePath), { recursive: true });
-  writeFileSync5(filePath, `${JSON.stringify(value, null, 2)}
+  writeFileSync6(filePath, `${JSON.stringify(value, null, 2)}
 `, "utf8");
 }
 function copyFileContent(src, dst) {
   mkdirSync4(dirname3(dst), { recursive: true });
-  writeFileSync5(dst, readFileSync8(src));
+  writeFileSync6(dst, readFileSync11(src));
 }
 function swapIntoPlace(stagedDir, targetDir) {
   mkdirSync4(dirname3(targetDir), { recursive: true });
   const backupDir = `${targetDir}.old-${process.pid}-${Date.now()}`;
-  const hadOld = existsSync11(targetDir);
+  const hadOld = existsSync14(targetDir);
   if (hadOld) renameSync3(targetDir, backupDir);
   try {
     renameSync3(stagedDir, targetDir);
-    if (hadOld) rmSync4(backupDir, { recursive: true, force: true });
+    if (hadOld) rmSync5(backupDir, { recursive: true, force: true });
   } catch (err) {
-    if (hadOld && existsSync11(backupDir) && !existsSync11(targetDir)) {
+    if (hadOld && existsSync14(backupDir) && !existsSync14(targetDir)) {
       renameSync3(backupDir, targetDir);
     }
     throw err;
   }
 }
 function requireBundleFile(bundleDir, rel) {
-  const abs = join11(bundleDir, rel);
-  if (!existsSync11(abs)) {
+  const abs = join15(bundleDir, rel);
+  if (!existsSync14(abs)) {
     throw new SpecTrailError({
       code: "NOT_FOUND",
       message: `内置插件包缺少必要文件：${rel}`
@@ -4112,11 +5541,11 @@ function requireBundleFile(bundleDir, rel) {
 }
 function defaultRunCodexRegister(installDir) {
   try {
-    execFileSync2("codex", ["plugin", "marketplace", "add", installDir], {
+    execFileSync3("codex", ["plugin", "marketplace", "add", installDir], {
       stdio: "pipe",
       timeout: 15e3
     });
-    execFileSync2("codex", ["plugin", "add", `${PLUGIN_NAME}@${CODEX_MARKETPLACE_NAME}`], {
+    execFileSync3("codex", ["plugin", "add", `${PLUGIN_NAME}@${CODEX_MARKETPLACE_NAME}`], {
       stdio: "pipe",
       timeout: 15e3
     });
@@ -4133,22 +5562,22 @@ function defaultRunCodexRegister(installDir) {
 function installSingleHost(bundleDir, meta, host, options) {
   const homeDir = options.homeDir ?? homedir2();
   const targetDir = getHostInstallDir(host, homeDir);
-  const stageDir = join11(dirname3(targetDir), `.${PLUGIN_NAME}.${host}.tmp-${process.pid}-${Date.now()}`);
+  const stageDir = join15(dirname3(targetDir), `.${PLUGIN_NAME}.${host}.tmp-${process.pid}-${Date.now()}`);
   const warnings = [];
   mkdirSync4(stageDir, { recursive: true });
   try {
     if (host === "antigravity") {
-      mkdirSync4(join11(stageDir, "dist"), { recursive: true });
-      mkdirSync4(join11(stageDir, "assets"), { recursive: true });
-      mkdirSync4(join11(stageDir, "rules"), { recursive: true });
-      copyFileContent(requireBundleFile(bundleDir, "server.mjs"), join11(stageDir, "dist", "server.mjs"));
-      copyFileContent(requireBundleFile(bundleDir, "hook.mjs"), join11(stageDir, "dist", "hook.mjs"));
-      copyFileContent(requireBundleFile(bundleDir, "ui.html"), join11(stageDir, "dist", "ui.html"));
-      copyFileContent(requireBundleFile(bundleDir, "logo.svg"), join11(stageDir, "assets", "logo.svg"));
-      copyFileContent(requireBundleFile(bundleDir, "AGENTS.md"), join11(stageDir, "rules", "AGENTS.md"));
-      copyFileContent(requireBundleFile(bundleDir, "README.md"), join11(stageDir, "README.md"));
-      writeJsonFile(join11(stageDir, "dist", "meta.json"), meta);
-      writeJsonFile(join11(stageDir, "plugin.json"), {
+      mkdirSync4(join15(stageDir, "dist"), { recursive: true });
+      mkdirSync4(join15(stageDir, "assets"), { recursive: true });
+      mkdirSync4(join15(stageDir, "rules"), { recursive: true });
+      copyFileContent(requireBundleFile(bundleDir, "server.mjs"), join15(stageDir, "dist", "server.mjs"));
+      copyFileContent(requireBundleFile(bundleDir, "hook.mjs"), join15(stageDir, "dist", "hook.mjs"));
+      copyFileContent(requireBundleFile(bundleDir, "ui.html"), join15(stageDir, "dist", "ui.html"));
+      copyFileContent(requireBundleFile(bundleDir, "logo.svg"), join15(stageDir, "assets", "logo.svg"));
+      copyFileContent(requireBundleFile(bundleDir, "AGENTS.md"), join15(stageDir, "rules", "AGENTS.md"));
+      copyFileContent(requireBundleFile(bundleDir, "README.md"), join15(stageDir, "README.md"));
+      writeJsonFile(join15(stageDir, "dist", "meta.json"), meta);
+      writeJsonFile(join15(stageDir, "plugin.json"), {
         name: meta.name,
         displayName: "SpecTrail",
         version: meta.version,
@@ -4160,7 +5589,7 @@ function installSingleHost(bundleDir, meta, host, options) {
           "@SpecTrail 检查当前活跃 Change 与待合入项"
         ]
       });
-      writeJsonFile(join11(stageDir, "mcp_config.json"), {
+      writeJsonFile(join15(stageDir, "mcp_config.json"), {
         mcpServers: {
           trails: {
             command: "node",
@@ -4171,7 +5600,7 @@ function installSingleHost(bundleDir, meta, host, options) {
           }
         }
       });
-      writeJsonFile(join11(stageDir, "hooks.json"), {
+      writeJsonFile(join15(stageDir, "hooks.json"), {
         "spectrail-fast-trigger": {
           SessionStart: [{ type: "command", command: "node ./dist/hook.mjs", timeout: 5 }],
           PreInvocation: [{ type: "command", command: "node ./dist/hook.mjs", timeout: 5 }],
@@ -4182,17 +5611,17 @@ function installSingleHost(bundleDir, meta, host, options) {
       return { host, installDir: targetDir, warnings };
     }
     if (host === "codex") {
-      const pluginDir = join11(stageDir, "plugins", PLUGIN_NAME);
-      mkdirSync4(join11(pluginDir, "dist"), { recursive: true });
-      mkdirSync4(join11(pluginDir, "assets"), { recursive: true });
-      mkdirSync4(join11(pluginDir, ".codex-plugin"), { recursive: true });
-      mkdirSync4(join11(stageDir, ".agents", "plugins"), { recursive: true });
-      copyFileContent(requireBundleFile(bundleDir, "server.mjs"), join11(pluginDir, "dist", "server.mjs"));
-      copyFileContent(requireBundleFile(bundleDir, "ui.html"), join11(pluginDir, "dist", "ui.html"));
-      copyFileContent(requireBundleFile(bundleDir, "logo.svg"), join11(pluginDir, "assets", "logo.svg"));
-      copyFileContent(requireBundleFile(bundleDir, "CODEX.md"), join11(pluginDir, "README.md"));
-      writeJsonFile(join11(pluginDir, "dist", "meta.json"), meta);
-      writeJsonFile(join11(stageDir, ".agents", "plugins", "marketplace.json"), {
+      const pluginDir = join15(stageDir, "plugins", PLUGIN_NAME);
+      mkdirSync4(join15(pluginDir, "dist"), { recursive: true });
+      mkdirSync4(join15(pluginDir, "assets"), { recursive: true });
+      mkdirSync4(join15(pluginDir, ".codex-plugin"), { recursive: true });
+      mkdirSync4(join15(stageDir, ".agents", "plugins"), { recursive: true });
+      copyFileContent(requireBundleFile(bundleDir, "server.mjs"), join15(pluginDir, "dist", "server.mjs"));
+      copyFileContent(requireBundleFile(bundleDir, "ui.html"), join15(pluginDir, "dist", "ui.html"));
+      copyFileContent(requireBundleFile(bundleDir, "logo.svg"), join15(pluginDir, "assets", "logo.svg"));
+      copyFileContent(requireBundleFile(bundleDir, "CODEX.md"), join15(pluginDir, "README.md"));
+      writeJsonFile(join15(pluginDir, "dist", "meta.json"), meta);
+      writeJsonFile(join15(stageDir, ".agents", "plugins", "marketplace.json"), {
         name: CODEX_MARKETPLACE_NAME,
         plugins: [
           {
@@ -4202,7 +5631,7 @@ function installSingleHost(bundleDir, meta, host, options) {
           }
         ]
       });
-      writeJsonFile(join11(pluginDir, ".codex-plugin", "plugin.json"), {
+      writeJsonFile(join15(pluginDir, ".codex-plugin", "plugin.json"), {
         name: PLUGIN_NAME,
         version: meta.version,
         description: "在输入框选择并引用当前工作区的 SpecTrail 任务，在对话面板中同步和检查任务。",
@@ -4210,8 +5639,8 @@ function installSingleHost(bundleDir, meta, host, options) {
         mcpServers: "./.mcp.json"
       });
       const envVars = [.../* @__PURE__ */ new Set([...DEFAULT_CODEX_ENV_VARS, ...meta.extraCodexEnvVars])];
-      const finalServerPath = join11(targetDir, "plugins", PLUGIN_NAME, "dist", "server.mjs");
-      writeJsonFile(join11(pluginDir, ".mcp.json"), {
+      const finalServerPath = join15(targetDir, "plugins", PLUGIN_NAME, "dist", "server.mjs");
+      writeJsonFile(join15(pluginDir, ".mcp.json"), {
         mcpServers: {
           spectrail: {
             command: "node",
@@ -4231,7 +5660,7 @@ function installSingleHost(bundleDir, meta, host, options) {
       message: `不支持的宿主：${String(host)}`
     });
   } catch (err) {
-    rmSync4(stageDir, { recursive: true, force: true });
+    rmSync5(stageDir, { recursive: true, force: true });
     throw err;
   }
 }
@@ -4270,7 +5699,7 @@ async function reconcilePluginStatus(options) {
   if (!options.bundleDir) {
     return { summary: null, actions };
   }
-  const metaRes = readPluginMeta(join11(options.bundleDir, "meta.json"));
+  const metaRes = readPluginMeta(join15(options.bundleDir, "meta.json"));
   if (!metaRes.exists || !metaRes.meta) {
     if (metaRes.error) {
       actions.push(`当前仓库内置插件元信息异常（${metaRes.error}），已跳过插件检查。`);
@@ -4501,7 +5930,7 @@ async function installPluginCommandAction(input) {
       message: "当前仓库未包含内置插件包（缺少 `.agents/skills/spec-trail/plugin/meta.json`），无法安装。"
     });
   }
-  const metaRes = readPluginMeta(join11(input.bundleDir, "meta.json"));
+  const metaRes = readPluginMeta(join15(input.bundleDir, "meta.json"));
   if (!metaRes.exists || !metaRes.meta) {
     throw new SpecTrailError({
       code: metaRes.exists ? "CONFIG_ERROR" : "NOT_FOUND",
@@ -4664,7 +6093,7 @@ function inspectPluginCommandAction(options) {
   const configPath = getUserConfigPath(options.configPath);
   const homeDir = options.homeDir ?? homedir2();
   const cfgRes = readUserConfig(configPath);
-  const metaRes = options.bundleDir ? readPluginMeta(join11(options.bundleDir, "meta.json")) : { exists: false, meta: null, error: null };
+  const metaRes = options.bundleDir ? readPluginMeta(join15(options.bundleDir, "meta.json")) : { exists: false, meta: null, error: null };
   const hostStatus = PLUGIN_HOSTS.map((host) => {
     const installDir = getHostInstallDir(host, homeDir);
     const hostMeta = readPluginMeta(getHostMetaPath(host, homeDir));
@@ -4686,7 +6115,7 @@ function inspectPluginCommandAction(options) {
 }
 
 // packages/core/src/platform/github.ts
-import { execFileSync as execFileSync3 } from "node:child_process";
+import { execFileSync as execFileSync4 } from "node:child_process";
 function classifyGhError(stderr, errnoCode) {
   if (errnoCode === "ENOENT") return "PLATFORM_ERROR";
   const s = stderr.toLowerCase();
@@ -4703,7 +6132,7 @@ function classifyGhError(stderr, errnoCode) {
 }
 function runGh(args, cwd) {
   try {
-    return execFileSync3("gh", args, {
+    return execFileSync4("gh", args, {
       cwd,
       env: { ...stripGitEnv(process.env), LC_ALL: "C", LANG: "C" },
       encoding: "utf8",
@@ -4803,8 +6232,8 @@ function createDefaultPlatformRegistry() {
 }
 
 // packages/cli/src/commands/change/archive-cancel.ts
-import { writeFileSync as writeFileSync7 } from "node:fs";
-import { join as join13 } from "node:path";
+import { writeFileSync as writeFileSync8 } from "node:fs";
+import { join as join18 } from "node:path";
 
 // packages/cli/src/args.ts
 function parseFlags(argv, spec) {
@@ -4919,8 +6348,8 @@ function assertNoExtraPositionals(parsed, maxAllowed = 0) {
 }
 
 // packages/cli/src/context.ts
-import { chmodSync, existsSync as existsSync12, mkdirSync as mkdirSync5, readFileSync as readFileSync9, writeFileSync as writeFileSync6 } from "node:fs";
-import { basename as basename2, dirname as dirname4, join as join12, relative as relative2 } from "node:path";
+import { chmodSync, existsSync as existsSync15, mkdirSync as mkdirSync5, readFileSync as readFileSync12, writeFileSync as writeFileSync7 } from "node:fs";
+import { basename as basename2, dirname as dirname4, join as join16, relative as relative2 } from "node:path";
 import { fileURLToPath } from "node:url";
 function getCliVersion() {
   if ("1.6.0") {
@@ -4928,12 +6357,12 @@ function getCliVersion() {
   }
   const here = dirname4(fileURLToPath(import.meta.url));
   for (const candidate of [
-    join12(here, "version.json"),
-    join12(here, "..", "..", "..", "package.json")
+    join16(here, "version.json"),
+    join16(here, "..", "..", "..", "package.json")
   ]) {
-    if (existsSync12(candidate)) {
+    if (existsSync15(candidate)) {
       try {
-        const parsed = JSON.parse(readFileSync9(candidate, "utf8"));
+        const parsed = JSON.parse(readFileSync12(candidate, "utf8"));
         if (parsed.version) return parsed.version;
       } catch {
       }
@@ -4959,8 +6388,8 @@ function makeActiveScope(kind, id) {
 function getWorktreePath(repoRoot, dirPrefix, id) {
   const primaryRoot = resolvePrimaryWorktreeRoot(repoRoot);
   const projectName = basename2(primaryRoot);
-  const worktreesDir = join12(dirname4(primaryRoot), `${projectName}-worktrees`);
-  const absPath = join12(worktreesDir, `${dirPrefix}-${id}`);
+  const worktreesDir = join16(dirname4(primaryRoot), `${projectName}-worktrees`);
+  const absPath = join16(worktreesDir, `${dirPrefix}-${id}`);
   const relPath = relative2(repoRoot, absPath).split("\\").join("/");
   return { absPath, relPath };
 }
@@ -4968,7 +6397,7 @@ async function prepareSyncedWorkspace(cwd, options) {
   const repoRoot = getRepoRoot(cwd);
   const workflow = requireWorkflowConfig(repoRoot);
   const branch = getCurrentBranch(repoRoot);
-  const docDir = join12(repoRoot, DOCS_REL_DIR);
+  const docDir = join16(repoRoot, DOCS_REL_DIR);
   const scopes = [...options.targetScopes ?? []];
   const branchScope = inferBranchScope(branch);
   if (branchScope && !scopes.some((s) => s.raw === branchScope.raw)) {
@@ -4987,8 +6416,8 @@ async function prepareSyncedWorkspace(cwd, options) {
 async function withSyncedWorkspace(cwd, options, fn) {
   const repoRoot = getRepoRoot(cwd);
   const workflow = requireWorkflowConfig(repoRoot);
-  const docDir = join12(repoRoot, DOCS_REL_DIR);
-  if (!existsSync12(join12(docDir, ".git"))) {
+  const docDir = join16(repoRoot, DOCS_REL_DIR);
+  if (!existsSync15(join16(docDir, ".git"))) {
     throw new SpecTrailError({
       code: "DOC_MISSING",
       message: "文档仓 `.spectrail/docs` 尚未初始化，请先运行 `cli init`。",
@@ -5135,9 +6564,9 @@ function assertDocScopesCleanAndPushed(options) {
   });
 }
 function cloneOrSyncDocRepo(targetWorkspaceRoot, workflow) {
-  const docDir = join12(targetWorkspaceRoot, DOCS_REL_DIR);
+  const docDir = join16(targetWorkspaceRoot, DOCS_REL_DIR);
   const { repository, branch } = workflow.documentRepo;
-  if (!existsSync12(join12(docDir, ".git"))) {
+  if (!existsSync15(join16(docDir, ".git"))) {
     mkdirSync5(dirname4(docDir), { recursive: true });
     runGit(targetWorkspaceRoot, ["clone", "--branch", branch, "--single-branch", repository, docDir]);
     const sha = runGit(docDir, ["rev-parse", "--short", "HEAD"], { allowNonZero: true }).stdout.trim() || "empty";
@@ -5176,24 +6605,24 @@ function buildHookSnippet(hookName) {
 }
 function installGitHooks(repoRoot) {
   const customHooksPath = runGit(repoRoot, ["config", "--get", "core.hooksPath"], { allowNonZero: true }).stdout.trim();
-  const hooksDir = customHooksPath ? customHooksPath.startsWith("/") ? customHooksPath : join12(repoRoot, customHooksPath) : join12(getGitCommonDir(repoRoot), "hooks");
+  const hooksDir = customHooksPath ? customHooksPath.startsWith("/") ? customHooksPath : join16(repoRoot, customHooksPath) : join16(getGitCommonDir(repoRoot), "hooks");
   mkdirSync5(hooksDir, { recursive: true });
   const installed = [];
   for (const hookName of ["pre-push", "pre-commit"]) {
-    const hookFile = join12(hooksDir, hookName);
+    const hookFile = join16(hooksDir, hookName);
     const snippet = buildHookSnippet(hookName);
-    if (!existsSync12(hookFile)) {
-      writeFileSync6(hookFile, `#!/usr/bin/env sh
+    if (!existsSync15(hookFile)) {
+      writeFileSync7(hookFile, `#!/usr/bin/env sh
 ${snippet}
 `, "utf8");
       chmodSync(hookFile, 493);
       installed.push(hookName);
       continue;
     }
-    const existing = readFileSync9(hookFile, "utf8");
+    const existing = readFileSync12(hookFile, "utf8");
     if (!existing.includes(`hook ${hookName}`)) {
       const separator = existing.endsWith("\n") ? "\n" : "\n\n";
-      writeFileSync6(hookFile, `${existing}${separator}${snippet}
+      writeFileSync7(hookFile, `${existing}${separator}${snippet}
 `, "utf8");
       chmodSync(hookFile, 493);
       installed.push(hookName);
@@ -5203,7 +6632,7 @@ ${snippet}
 }
 
 // packages/cli/src/commands/change/branch-guard.ts
-import { readFileSync as readFileSync10 } from "node:fs";
+import { readFileSync as readFileSync13 } from "node:fs";
 function inspectUntouchedChangeBranch(repoRoot, rec, targetBranch, options = {}) {
   const { throwOnFetchError = true } = options;
   const reasons = [];
@@ -5296,7 +6725,7 @@ function buildParentChildrenRewrite(docDir, parentRec, oldChildId, newChildId, p
     ...parentRec.state,
     children: nextChildren.length > 0 ? nextChildren : void 0
   });
-  const originalContent = readFileSync10(parentRec.absJsonPath, "utf8");
+  const originalContent = readFileSync13(parentRec.absJsonPath, "utf8");
   const nextContent = `${JSON.stringify(nextParentState, null, 2)}
 `;
   const allowDirty = parentDirty && isParentDirtyOnlyForChildAdd(docDir, parentRec, oldChildId);
@@ -5309,6 +6738,74 @@ function buildParentChildrenRewrite(docDir, parentRec, oldChildId, newChildId, p
     },
     nextParentState
   };
+}
+
+// packages/cli/src/multica-hook.ts
+import { existsSync as existsSync16, readFileSync as readFileSync14 } from "node:fs";
+import { join as join17 } from "node:path";
+var KIND_PLURAL = {
+  topic: "topics",
+  change: "changes",
+  spike: "spikes"
+};
+function deriveTargetsFromMatchedPaths(docDir, matchedPaths) {
+  const targets = [];
+  const seen = /* @__PURE__ */ new Set();
+  for (const relPath of matchedPaths) {
+    const sc = docPathToScope(relPath);
+    if (!sc || sc.kind === "prototypes" || sc.kind === "multica") continue;
+    const plural = KIND_PLURAL[sc.kind];
+    const trailJsonPath = sc.explicitArchive ? join17(docDir, "archive", plural, sc.target, `${sc.kind}.json`) : join17(docDir, plural, sc.target, `${sc.kind}.json`);
+    if (!existsSync16(trailJsonPath)) continue;
+    const key = `${sc.kind}:${sc.explicitArchive ? "archive" : "active"}:${sc.target}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    targets.push({ kind: sc.kind, target: sc.target });
+  }
+  return targets;
+}
+function buildMulticaPublishBeforeCommit(ctx) {
+  return (matchedPaths) => {
+    const targets = deriveTargetsFromMatchedPaths(ctx.docDir, matchedPaths);
+    if (targets.length === 0) return;
+    const res = syncMulticaEntities(ctx, targets);
+    return {
+      modifiedPaths: res.modifiedPaths,
+      warnings: res.warnings
+    };
+  };
+}
+function buildMulticaTargetsBeforeCommit(ctx, targets) {
+  return () => {
+    const res = syncMulticaEntities(ctx, targets);
+    return {
+      modifiedPaths: res.modifiedPaths,
+      warnings: res.warnings
+    };
+  };
+}
+function buildMulticaStageFastBeforeCommit(ctx, changeId) {
+  return () => {
+    const res = syncMulticaChangeStatusFastPath(ctx, changeId);
+    return {
+      modifiedPaths: res.modifiedPaths,
+      warnings: res.warnings
+    };
+  };
+}
+function reloadJsonIfExists(absJsonPath, fallback) {
+  try {
+    if (!existsSync16(absJsonPath)) return fallback;
+    return JSON.parse(readFileSync14(absJsonPath, "utf8"));
+  } catch {
+    return fallback;
+  }
+}
+function appendMulticaWarnings(lines, warnings) {
+  if (!warnings || warnings.length === 0) return;
+  for (const w of warnings) {
+    lines.push(`- 警告：${w}`);
+  }
 }
 
 // packages/cli/src/commands/change/shared.ts
@@ -5448,7 +6945,7 @@ async function changeArchive(argv, runtime) {
     });
     const protoPlan = planPrototypeIdRewrite(ctx.docDir, "change", id, archiveDirName);
     const extraFileRewrites = protoPlan.changed && protoPlan.originalContent !== void 0 && protoPlan.nextContent !== void 0 ? [{ relPath: PROTOTYPES_FILENAME, originalContent: protoPlan.originalContent, nextContent: protoPlan.nextContent }] : [];
-    await moveAndPublishTrail({
+    const pubRes = await moveAndPublishTrail({
       docDir: ctx.docDir,
       docBranch: ctx.workflow.documentRepo.branch,
       docRepository: ctx.workflow.documentRepo.repository,
@@ -5460,8 +6957,13 @@ async function changeArchive(argv, runtime) {
       nextState: archivedState,
       commitMessage: `${id}: archive Change (pending merge)`,
       maxTrailSizeMb: ctx.workflow.maxTrailSizeMb,
-      extraFileRewrites
+      extraFileRewrites,
+      beforeCommit: buildMulticaTargetsBeforeCommit(
+        { repoRoot: ctx.repoRoot, docDir: ctx.docDir, workflow: ctx.workflow },
+        [{ kind: "change", target: archiveDirName }]
+      )
     });
+    const finalArchivedState = reloadJsonIfExists(join18(ctx.docDir, archiveRelDir, "change.json"), archivedState);
     const archiveTrail = `${DOCS_REL_DIR}/${archiveRelDir}`;
     try {
       await runtime.platform.setPrDraft(prUrl, false, { cwd: ctx.repoRoot });
@@ -5482,14 +6984,16 @@ async function changeArchive(argv, runtime) {
     if (protoPlan.changed) {
       lines.push(`- 已同步更新 \`${PROTOTYPES_FILENAME}\` 中 ${protoPlan.count} 处引用为 \`${archiveDirName}\``);
     }
+    appendMulticaWarnings(lines, pubRes.warnings);
     return {
       text: lines.join("\n"),
       json: {
-        change: archivedState,
+        change: finalArchivedState,
         archiveTrail,
         pr: prUrl,
         prReadyMarked: true,
-        prototypesRewritten: protoPlan.count
+        prototypesRewritten: protoPlan.count,
+        ...pubRes.warnings.length > 0 ? { warnings: pubRes.warnings } : {}
       }
     };
   });
@@ -5648,30 +7152,62 @@ async function changeCancel(argv, runtime) {
               });
             }
           }
+          const delMultica2 = deleteMulticaEntityIssue(
+            { repoRoot: ctx.repoRoot, docDir: ctx.docDir, workflow: ctx.workflow },
+            {
+              kind: "change",
+              id,
+              multica: rec.state.multica,
+              archived: rec.archived,
+              allowPropertyFallback: trackedInHead
+            }
+          );
+          const outLines2 = [
+            `已删除取消 Change \`${id}\``,
+            `- 文档仓：已删除 \`${DOCS_REL_DIR}/${rec.relDir}\`${published ? ` 并推送至 \`${pubBranch}@${pubCommitSha}\`` : "（纯本地未发布草稿，无需推送）"}`,
+            `- 分支：已自动清理未变更空分支 \`${rec.state.branch}\`${branchCheck.remoteBranchSha ? `（含远端 \`origin/${rec.state.branch}\`）` : ""}`
+          ];
+          appendMulticaWarnings(outLines2, delMultica2.warnings);
           return {
-            text: [
-              `已删除取消 Change \`${id}\``,
-              `- 文档仓：已删除 \`${DOCS_REL_DIR}/${rec.relDir}\`${published ? ` 并推送至 \`${pubBranch}@${pubCommitSha}\`` : "（纯本地未发布草稿，无需推送）"}`,
-              `- 分支：已自动清理未变更空分支 \`${rec.state.branch}\`${branchCheck.remoteBranchSha ? `（含远端 \`origin/${rec.state.branch}\`）` : ""}`
-            ].join("\n"),
+            text: outLines2.join("\n"),
             json: {
               id,
               mode: "delete",
               branch: rec.state.branch,
               branchDeleted: true,
-              published
+              published,
+              ...delMultica2.warnings.length > 0 ? { warnings: delMultica2.warnings } : {}
             }
           };
         }
       }
       detachFromParent();
       removeDir(rec.absDir);
+      const delMultica = deleteMulticaEntityIssue(
+        { repoRoot: ctx.repoRoot, docDir: ctx.docDir, workflow: ctx.workflow },
+        {
+          kind: "change",
+          id,
+          multica: rec.state.multica,
+          archived: rec.archived,
+          allowPropertyFallback: true
+        }
+      );
+      const outLines = [
+        `已删除取消 Change \`${id}\``,
+        `- 待清理分支：\`${rec.state.branch}\`（含远端 \`origin/${rec.state.branch}\`，请在发布文档仓并经用户确认后清理）`
+      ];
+      appendMulticaWarnings(outLines, delMultica.warnings);
       return {
-        text: [
-          `已删除取消 Change \`${id}\``,
-          `- 待清理分支：\`${rec.state.branch}\`（含远端 \`origin/${rec.state.branch}\`，请在发布文档仓并经用户确认后清理）`
-        ].join("\n"),
-        json: { id, mode: "delete", branch: rec.state.branch, branchDeleted: false, published: false }
+        text: outLines.join("\n"),
+        json: {
+          id,
+          mode: "delete",
+          branch: rec.state.branch,
+          branchDeleted: false,
+          published: false,
+          ...delMultica.warnings.length > 0 ? { warnings: delMultica.warnings } : {}
+        }
       };
     }
     const next = pruneEmptyKeys({
@@ -5685,12 +7221,12 @@ async function changeCancel(argv, runtime) {
     if (rec.archived) {
       writeJsonClean(rec.absJsonPath, next);
     } else {
-      const destAbs = join13(ctx.docDir, "archive", "changes", archiveDirName);
+      const destAbs = join18(ctx.docDir, "archive", "changes", archiveDirName);
       writeJsonClean(rec.absJsonPath, next);
       moveDir(rec.absDir, destAbs);
     }
     if (protoPlan.changed && protoPlan.nextContent !== void 0) {
-      writeFileSync7(join13(ctx.docDir, PROTOTYPES_FILENAME), protoPlan.nextContent, "utf8");
+      writeFileSync8(join18(ctx.docDir, PROTOTYPES_FILENAME), protoPlan.nextContent, "utf8");
     }
     detachFromParent();
     const archiveTrail = `${DOCS_REL_DIR}/archive/changes/${archiveDirName}`;
@@ -5716,7 +7252,7 @@ async function changeCancel(argv, runtime) {
 }
 
 // packages/cli/src/commands/change/create.ts
-import { join as join14 } from "node:path";
+import { join as join19 } from "node:path";
 function resolveParentAndTopic(store, parentId, requestedTopicId) {
   const parentRec = parentId ? findActiveChange(store, parentId) : void 0;
   if (parentId && !parentRec) {
@@ -5829,8 +7365,8 @@ async function changeCreate(argv, runtime) {
     const baseSha = getLocalRefSha(ctx.repoRoot, `origin/${targetBranch}`) ?? targetRemoteSha;
     createRemoteBranchAtomic(ctx.repoRoot, baseSha, branchName);
     const relDir = `changes/${id}`;
-    const absDir = join14(ctx.docDir, relDir);
-    const absJsonPath = join14(absDir, "change.json");
+    const absDir = join19(ctx.docDir, relDir);
+    const absJsonPath = join19(absDir, "change.json");
     const originalParent = parentRec ? { ...parentRec.state } : null;
     try {
       writeJsonClean(absJsonPath, state);
@@ -5881,8 +7417,8 @@ async function changeCreate(argv, runtime) {
 }
 
 // packages/cli/src/commands/change/handoff-stage.ts
-import { existsSync as existsSync13, mkdirSync as mkdirSync6 } from "node:fs";
-import { dirname as dirname5, relative as relative3 } from "node:path";
+import { existsSync as existsSync17, mkdirSync as mkdirSync6 } from "node:fs";
+import { dirname as dirname5, join as join20, relative as relative3 } from "node:path";
 function fastForwardEmptyBranchToTarget(worktreeAbsPath, branchName, targetBranch, remoteTargetSha) {
   if (!remoteTargetSha || getDirtyEntries(worktreeAbsPath).length > 0) return false;
   const headSha = getLocalRefSha(worktreeAbsPath, "HEAD");
@@ -5946,7 +7482,7 @@ async function changeHandoff(argv, runtime) {
       actualAbsPath = existingWt;
       actualRelPath = relative3(ctx.repoRoot, existingWt).split("\\").join("/") || ".";
     } else {
-      if (existsSync13(wt.absPath)) {
+      if (existsSync17(wt.absPath)) {
         throw new SpecTrailError({
           code: "ALREADY_EXISTS",
           message: `工作区目录 \`${wt.relPath}\` 已存在但未绑定分支 \`${branchName}\`，请先核实处理。`
@@ -6088,7 +7624,7 @@ ${fileIssues.map((e) => `  - ${e}`).join("\n")}`
     substage: nextSubstage,
     status: "active"
   });
-  await moveAndPublishTrail({
+  const pubRes = await moveAndPublishTrail({
     docDir: ctx.docDir,
     docBranch: ctx.workflow.documentRepo.branch,
     docRepository: ctx.workflow.documentRepo.repository,
@@ -6100,10 +7636,15 @@ ${fileIssues.map((e) => `  - ${e}`).join("\n")}`
     nextState: restored,
     commitMessage,
     maxTrailSizeMb: ctx.workflow.maxTrailSizeMb,
-    extraFileRewrites
+    extraFileRewrites,
+    beforeCommit: buildMulticaTargetsBeforeCommit(
+      { repoRoot: ctx.repoRoot, docDir: ctx.docDir, workflow: ctx.workflow },
+      [{ kind: "change", target: id }]
+    )
   });
+  const finalRestored = reloadJsonIfExists(join20(ctx.docDir, toRelDir, "change.json"), restored);
   const trailDir = `${DOCS_REL_DIR}/${toRelDir}`;
-  const substageSuffix = restored.substage === "agent" ? "（Agent 主理中）" : "";
+  const substageSuffix = finalRestored.substage === "agent" ? "（Agent 主理中）" : "";
   const lines = [
     `已解归档并回流 Change \`${id}\`：\`archive\` -> \`${toStage}\`${substageSuffix}`,
     `- PR：${prState.state === "OPEN" ? `已转回草稿（${prUrl}）` : `${prUrl}（当前 ${prState.state}）`}`,
@@ -6112,18 +7653,20 @@ ${fileIssues.map((e) => `  - ${e}`).join("\n")}`
   if (protoPlan.changed) {
     lines.push(`- 已同步还原 \`${PROTOTYPES_FILENAME}\` 中 ${protoPlan.count} 处引用为 \`${id}\``);
   }
+  appendMulticaWarnings(lines, pubRes.warnings);
   return {
     text: lines.join("\n"),
     json: {
-      change: restored,
+      change: finalRestored,
       from: "archive",
       to: toStage,
-      substage: restored.substage ?? null,
+      substage: finalRestored.substage ?? null,
       fromSubstage: null,
       unarchived: true,
       pr: prUrl,
       trailDir,
-      prototypesRewritten: protoPlan.count
+      prototypesRewritten: protoPlan.count,
+      ...pubRes.warnings.length > 0 ? { warnings: pubRes.warnings } : {}
     }
   };
 }
@@ -6245,6 +7788,7 @@ async function changeStage(argv, runtime) {
     let published = false;
     let pubBranch = ctx.workflow.documentRepo.branch;
     let pubCommitSha = "";
+    let syncWarnings = [];
     if (shouldAutoPublish) {
       const originalState = { ...activeRec.state };
       const docHeadBefore = getLocalRefSha(ctx.docDir, "HEAD");
@@ -6258,11 +7802,16 @@ async function changeStage(argv, runtime) {
           scopes: [makeActiveScope("change", id)],
           message: commitMessage,
           explicitPathPrefixes: [activeRec.relJsonPath],
-          maxTrailSizeMb: ctx.workflow.maxTrailSizeMb
+          maxTrailSizeMb: ctx.workflow.maxTrailSizeMb,
+          beforeCommit: buildMulticaStageFastBeforeCommit(
+            { repoRoot: ctx.repoRoot, docDir: ctx.docDir, workflow: ctx.workflow },
+            id
+          )
         });
         published = pubRes.pushed;
         pubBranch = pubRes.branch;
         pubCommitSha = pubRes.commitSha;
+        syncWarnings = pubRes.warnings;
       } catch (docErr) {
         const committedLocally = getLocalRefSha(ctx.docDir, "HEAD") !== docHeadBefore;
         if (!committedLocally) {
@@ -6298,16 +7847,20 @@ async function changeStage(argv, runtime) {
     } else {
       text = `已更新 Change \`${id}\`（阶段：\`${nextStage}\`）：已清除 \`Agent 主理中\`${pushNote}`;
     }
+    const finalNext = shouldAutoPublish ? reloadJsonIfExists(activeRec.absJsonPath, next) : next;
+    const textLines = [text];
+    appendMulticaWarnings(textLines, syncWarnings);
     return {
-      text,
+      text: textLines.join("\n"),
       json: {
-        change: next,
+        change: finalNext,
         from: fromStage,
         to: nextStage,
         substage: nextSubstage ?? null,
         fromSubstage: fromSubstage ?? null,
         changed: true,
-        published
+        published,
+        ...syncWarnings.length > 0 ? { warnings: syncWarnings } : {}
       }
     };
   });
@@ -6359,6 +7912,7 @@ async function changeRegisterPr(argv, runtime) {
 }
 
 // packages/cli/src/commands/change/rename.ts
+import { join as join21 } from "node:path";
 function assertNoInboundReferences(docDir, store, rec) {
   const oldId = rec.id;
   if (rec.state.children && rec.state.children.length > 0) {
@@ -6548,8 +8102,9 @@ async function changeRename(argv, runtime) {
     })() : void 0;
     createRemoteBranchAtomic(ctx.repoRoot, branchCheck.targetSha, newBranch);
     const docHeadBefore = getLocalRefSha(ctx.docDir, "HEAD");
+    let pubWarnings = [];
     try {
-      await moveAndPublishTrail({
+      const pubRes = await moveAndPublishTrail({
         docDir: ctx.docDir,
         docBranch: ctx.workflow.documentRepo.branch,
         docRepository: ctx.workflow.documentRepo.repository,
@@ -6563,8 +8118,13 @@ async function changeRename(argv, runtime) {
         commitMessage,
         maxTrailSizeMb: ctx.workflow.maxTrailSizeMb,
         extraFileRewrites,
-        mediaGate
+        mediaGate,
+        beforeCommit: buildMulticaTargetsBeforeCommit(
+          { repoRoot: ctx.repoRoot, docDir: ctx.docDir, workflow: ctx.workflow },
+          [{ kind: "change", target: newId, syncBindingProperty: true }]
+        )
       });
+      pubWarnings = pubRes.warnings;
     } catch (docErr) {
       const committedLocally = getLocalRefSha(ctx.docDir, "HEAD") !== docHeadBefore;
       if (!committedLocally) {
@@ -6609,6 +8169,7 @@ async function changeRename(argv, runtime) {
         });
       }
     }
+    const finalNextState = reloadJsonIfExists(join21(ctx.docDir, toRelDir, "change.json"), nextState);
     const trailDir = `${DOCS_REL_DIR}/${toRelDir}`;
     const share = tryBuildRepoShareLinks(ctx.repoRoot, ctx.workflow, {
       kind: "change",
@@ -6616,7 +8177,7 @@ async function changeRename(argv, runtime) {
     });
     const lines = [
       `已重命名 Change \`${oldId}\` -> \`${newId}\``,
-      `- 标题：${nextState.title}`,
+      `- 标题：${finalNextState.title}`,
       `- 分支：\`${oldBranch}\` -> \`${newBranch}\`（已切换远端分支并清理旧空分支，目标分支：\`${targetBranch}\`）`,
       `- Trail 目录：\`${trailDir}\`（已自动发布文档仓）`
     ];
@@ -6624,10 +8185,11 @@ async function changeRename(argv, runtime) {
       lines.push(`- 已同步更新父 Change \`${parentRec.id}\` 的 children`);
     }
     if (share) lines.push(`- 分享链接：${share.webUrl}`);
+    appendMulticaWarnings(lines, pubWarnings);
     return {
       text: lines.join("\n"),
       json: {
-        change: nextState,
+        change: finalNextState,
         oldId,
         newId,
         oldBranch,
@@ -6635,7 +8197,8 @@ async function changeRename(argv, runtime) {
         targetBranch,
         trailDir,
         parentUpdated: parentRec && nextParentState ? parentRec.id : null,
-        ...share ? { share: { webUrl: share.webUrl, agentUrl: share.agentUrl } } : {}
+        ...share ? { share: { webUrl: share.webUrl, agentUrl: share.agentUrl } } : {},
+        ...pubWarnings.length > 0 ? { warnings: pubWarnings } : {}
       }
     };
   });
@@ -6966,8 +8529,8 @@ async function runChange(subcommand, argv, runtime) {
 }
 
 // packages/cli/src/commands/ci.ts
-import { existsSync as existsSync14 } from "node:fs";
-import { join as join15 } from "node:path";
+import { existsSync as existsSync18 } from "node:fs";
+import { join as join22 } from "node:path";
 var SKIP_MARKER = "[skip-spectrail]";
 async function runCi(subcommand, argv, runtime) {
   if (subcommand !== "check-pr") {
@@ -6993,8 +8556,8 @@ async function runCi(subcommand, argv, runtime) {
   }
   const repoRoot = getRepoRoot(runtime.cwd);
   const workflow = requireWorkflowConfig(repoRoot);
-  const docDir = join15(repoRoot, DOCS_REL_DIR);
-  if (!existsSync14(docDir)) {
+  const docDir = join22(repoRoot, DOCS_REL_DIR);
+  if (!existsSync18(docDir)) {
     throw new SpecTrailError({
       code: "DOC_MISSING",
       message: `未找到文档仓目录 \`${DOCS_REL_DIR}\`，请确认 CI 已将独立文档仓检出至该路径。`
@@ -7125,7 +8688,7 @@ async function runDoc(subcommand, argv, runtime) {
         } else if (getDirtyEntries(ctx.docDir).length > 0) {
           throw new SpecTrailError({
             code: "INVALID_ARGS",
-            message: "在主工作区存在未提交文档改动时，必须显式传入 `--scope <topic|change|spike>/<id>` 或 `--scope prototypes`。"
+            message: "在主工作区存在未提交文档改动时，必须显式传入 `--scope <topic|change|spike>/<id>`、`--scope prototypes` 或 `--scope multica`。"
           });
         }
       }
@@ -7145,7 +8708,12 @@ async function runDoc(subcommand, argv, runtime) {
         message,
         maxTrailSizeMb: ctx.workflow.maxTrailSizeMb,
         mediaGate,
-        allowMedia
+        allowMedia,
+        beforeCommit: buildMulticaPublishBeforeCommit({
+          repoRoot: ctx.repoRoot,
+          docDir: ctx.docDir,
+          workflow: ctx.workflow
+        })
       });
       if (!result.committed && !result.pushed) {
         return {
@@ -7154,8 +8722,10 @@ async function runDoc(subcommand, argv, runtime) {
         };
       }
       if (!result.committed) {
+        const lines2 = [`已推送文档仓 \`.spectrail/docs\`（\`${result.branch}@${result.commitSha}\`）`];
+        appendMulticaWarnings(lines2, result.warnings);
         return {
-          text: `已推送文档仓 \`.spectrail/docs\`（\`${result.branch}@${result.commitSha}\`）`,
+          text: lines2.join("\n"),
           json: result
         };
       }
@@ -7165,14 +8735,15 @@ async function runDoc(subcommand, argv, runtime) {
         `- 提交：\`${result.commitSha}\`（${result.fileCount} 个文件）`,
         `- 远端：已推送至 \`${result.branch}@${result.commitSha}\`${result.rebasedRetries > 0 ? `（自动变基重试 ${result.rebasedRetries} 次）` : ""}`
       ];
+      appendMulticaWarnings(lines, result.warnings);
       return { text: lines.join("\n"), json: result };
     }
   );
 }
 
 // packages/cli/src/commands/hook.ts
-import { readFileSync as readFileSync11 } from "node:fs";
-import { join as join16 } from "node:path";
+import { readFileSync as readFileSync15 } from "node:fs";
+import { join as join23 } from "node:path";
 var SKIP_MARKER2 = "[skip-spectrail]";
 function parsePrePushStdin(raw) {
   const updates = [];
@@ -7202,7 +8773,7 @@ async function runPrePush(argv, runtime) {
   const repoRoot = getRepoRoot(runtime.cwd);
   const workflow = requireWorkflowConfig(repoRoot);
   const currentBranch = getCurrentBranch(repoRoot);
-  const rawStdin = runtime.stdin !== void 0 ? runtime.stdin : process.stdin.isTTY ? "" : readFileSync11(0, "utf8");
+  const rawStdin = runtime.stdin !== void 0 ? runtime.stdin : process.stdin.isTTY ? "" : readFileSync15(0, "utf8");
   const updates = parsePrePushStdin(rawStdin);
   const formalPushes = [];
   const directProtectedPushes = [];
@@ -7258,7 +8829,7 @@ async function runPrePush(argv, runtime) {
     const sc = inferBranchScope(upd.remoteBranch);
     if (sc) targetScopes.push(sc);
   }
-  const docDir = join16(repoRoot, DOCS_REL_DIR);
+  const docDir = join23(repoRoot, DOCS_REL_DIR);
   await syncDocRepo({
     docDir,
     docBranch: workflow.documentRepo.branch,
@@ -7383,12 +8954,12 @@ async function runInit(argv, runtime) {
 }
 
 // packages/cli/src/commands/media.ts
-import { existsSync as existsSync15, lstatSync as lstatSync3, readFileSync as readFileSync12, unlinkSync } from "node:fs";
-import { basename as basename3, join as join17, relative as relative4, resolve as resolve6, sep as sep2 } from "node:path";
+import { existsSync as existsSync19, lstatSync as lstatSync5, readFileSync as readFileSync16, unlinkSync } from "node:fs";
+import { basename as basename3, join as join24, relative as relative4, resolve as resolve6, sep as sep2 } from "node:path";
 function prepareMediaWorkspace(cwd) {
   const repoRoot = getRepoRoot(cwd);
   const primaryRoot = resolvePrimaryWorktreeRoot(repoRoot);
-  const docDir = join17(repoRoot, DOCS_REL_DIR);
+  const docDir = join24(repoRoot, DOCS_REL_DIR);
   const branch = getCurrentBranch(repoRoot);
   const workflow = requireWorkflowConfig(repoRoot);
   if (!workflow.mediaStorage) {
@@ -7418,13 +8989,13 @@ function displayLocalPath(cwd, rawArg, absPath) {
   return rawArg;
 }
 function assertUploadableFile(absPath, displayPath) {
-  if (!existsSync15(absPath)) {
+  if (!existsSync19(absPath)) {
     throw new SpecTrailError({
       code: "NOT_FOUND",
       message: `文件不存在：\`${displayPath}\``
     });
   }
-  const st = lstatSync3(absPath);
+  const st = lstatSync5(absPath);
   if (st.isSymbolicLink()) {
     throw new SpecTrailError({
       code: "INVALID_ARGS",
@@ -7538,7 +9109,7 @@ async function runUpload(argv, runtime) {
   const completedSteps = [];
   for (const item of planned) {
     try {
-      const bytes = readFileSync12(item.absPath);
+      const bytes = readFileSync16(item.absPath);
       const info = await ctx.adapter.upload({
         key: item.key,
         body: bytes,
@@ -7651,7 +9222,7 @@ async function runUpdate(argv, runtime) {
     const explicitScope = scopeRaw ? parseScope(scopeRaw) : null;
     item = planTrailUploadItem(ctx, runtime.cwd, rawArg, explicitScope, customPath);
   }
-  const bytes = readFileSync12(item.absPath);
+  const bytes = readFileSync16(item.absPath);
   const info = await ctx.adapter.upload({
     key: item.key,
     body: bytes,
@@ -7820,8 +9391,8 @@ async function runMedia(subcommand, argv, runtime) {
 }
 
 // packages/cli/src/commands/plugin.ts
-import { existsSync as existsSync16, realpathSync } from "node:fs";
-import { dirname as dirname6, join as join18, resolve as resolve7, sep as sep3 } from "node:path";
+import { existsSync as existsSync20, realpathSync } from "node:fs";
+import { dirname as dirname6, join as join25, resolve as resolve7, sep as sep3 } from "node:path";
 function canonicalPath(p) {
   try {
     return realpathSync(p);
@@ -7834,13 +9405,13 @@ function resolveBundledPluginDir(repoRoot) {
   const normRepo = canonicalPath(repoRoot);
   const entry = process.argv[1] ? canonicalPath(process.argv[1]) : null;
   if (entry && (entry === normRepo || entry.startsWith(`${normRepo}${sep3}`))) {
-    const siblingPlugin = join18(dirname6(entry), "plugin");
-    if (existsSync16(join18(siblingPlugin, "meta.json"))) {
+    const siblingPlugin = join25(dirname6(entry), "plugin");
+    if (existsSync20(join25(siblingPlugin, "meta.json"))) {
       return siblingPlugin;
     }
   }
-  const defaultPlugin = join18(normRepo, ".agents", "skills", "spec-trail", "plugin");
-  if (existsSync16(join18(defaultPlugin, "meta.json"))) {
+  const defaultPlugin = join25(normRepo, ".agents", "skills", "spec-trail", "plugin");
+  if (existsSync20(join25(defaultPlugin, "meta.json"))) {
     return defaultPlugin;
   }
   return null;
@@ -7996,8 +9567,8 @@ async function runPlugin(sub, argv, runtime) {
 }
 
 // packages/cli/src/commands/share.ts
-import { existsSync as existsSync17 } from "node:fs";
-import { join as join19 } from "node:path";
+import { existsSync as existsSync21 } from "node:fs";
+import { join as join26 } from "node:path";
 var KIND_LABELS = {
   topic: "Topic",
   change: "Change",
@@ -8005,7 +9576,7 @@ var KIND_LABELS = {
 };
 var VALID_KINDS2 = /* @__PURE__ */ new Set(["topic", "change", "spike"]);
 function inferKindFromLocalDocs(docDir, trailRef) {
-  if (!existsSync17(docDir)) return null;
+  if (!existsSync21(docDir)) return null;
   try {
     const store = loadStore(docDir);
     const matches = /* @__PURE__ */ new Set();
@@ -8067,7 +9638,7 @@ async function runShare(subcommand, argv, runtime) {
     kind = inferred.kind;
   }
   if (!kind) {
-    const fromDocs = inferKindFromLocalDocs(join19(repoRoot, DOCS_REL_DIR), trail);
+    const fromDocs = inferKindFromLocalDocs(join26(repoRoot, DOCS_REL_DIR), trail);
     if (fromDocs) kind = fromDocs;
   }
   if (!kind) {
@@ -8113,8 +9684,8 @@ async function runShare(subcommand, argv, runtime) {
 }
 
 // packages/cli/src/commands/spike.ts
-import { existsSync as existsSync18, mkdirSync as mkdirSync7, writeFileSync as writeFileSync8 } from "node:fs";
-import { dirname as dirname7, join as join20 } from "node:path";
+import { existsSync as existsSync22, mkdirSync as mkdirSync7, writeFileSync as writeFileSync9 } from "node:fs";
+import { dirname as dirname7, join as join27 } from "node:path";
 function resolveSpikeId(parsedId, branch) {
   if (parsedId) return parsedId.trim();
   const ent = inferBranchEntity(branch);
@@ -8215,7 +9786,7 @@ async function spikeStart(argv, runtime) {
       });
     }
     const wt = getWorktreePath(ctx.repoRoot, "spike", id);
-    if (existsSync18(wt.absPath)) {
+    if (existsSync22(wt.absPath)) {
       throw new SpecTrailError({
         code: "ALREADY_EXISTS",
         message: `探索工作区目录已存在：\`${wt.relPath}\`，请先确认清理后再启动。`
@@ -8265,10 +9836,11 @@ async function spikeStart(argv, runtime) {
       throw err;
     }
     const spikeRelDir = `spikes/${id}`;
-    const spikeAbsJson = join20(ctx.docDir, spikeRelDir, "spike.json");
+    const spikeAbsJson = join27(ctx.docDir, spikeRelDir, "spike.json");
     const originalChange = linkedChange ? { ...linkedChange.state } : null;
     const publishScopes = [makeActiveScope("spike", id)];
     const explicitPrefixes = [spikeRelDir];
+    let pubWarnings = [];
     try {
       writeJsonClean(spikeAbsJson, spikeState);
       if (linkedChange) {
@@ -8276,17 +9848,22 @@ async function spikeStart(argv, runtime) {
         publishScopes.push(makeActiveScope("change", linkedChange.id));
         explicitPrefixes.push(linkedChange.relDir);
       }
-      await autoCommitAndPush(
+      const pubRes = await autoCommitAndPush(
         ctx.docDir,
         ctx.workflow.documentRepo.branch,
         publishScopes,
         `spike(${id}): start exploration`,
         explicitPrefixes,
         ctx.workflow.documentRepo.repository,
-        ctx.workflow.maxTrailSizeMb
+        ctx.workflow.maxTrailSizeMb,
+        buildMulticaTargetsBeforeCommit(
+          { repoRoot: ctx.repoRoot, docDir: ctx.docDir, workflow: ctx.workflow },
+          [{ kind: "spike", target: id }]
+        )
       );
+      pubWarnings = pubRes.warnings;
     } catch (err) {
-      removeDir(join20(ctx.docDir, spikeRelDir));
+      removeDir(join27(ctx.docDir, spikeRelDir));
       if (linkedChange && originalChange) {
         try {
           writeJsonClean(linkedChange.absJsonPath, originalChange);
@@ -8312,20 +9889,23 @@ async function spikeStart(argv, runtime) {
       kind: "spike",
       trail: id
     });
+    const finalSpikeState = reloadJsonIfExists(spikeAbsJson, spikeState);
     const lines = [`已启动探索 Spike \`${id}\``];
     if (ownerParts.length > 0) lines.push(`- 归属：${ownerParts.join(" / ")}`);
     lines.push(`- 分支：\`${spikeBranch}\`（基于 \`${baseBranch}\`，严禁直接合入）`);
     lines.push(`- 工作区：\`${wt.relPath}\``);
     lines.push(`- Trail 目录：\`${trailDir}\`（已自动发布至文档仓）`);
     if (share) lines.push(`- 分享链接：${share.webUrl}`);
+    appendMulticaWarnings(lines, pubWarnings);
     return {
       text: lines.join("\n"),
       json: {
-        spike: spikeState,
+        spike: finalSpikeState,
         baseBranch,
         worktree: wt.relPath,
         trailDir,
-        ...share ? { share: { webUrl: share.webUrl, agentUrl: share.agentUrl } } : {}
+        ...share ? { share: { webUrl: share.webUrl, agentUrl: share.agentUrl } } : {},
+        ...pubWarnings.length > 0 ? { warnings: pubWarnings } : {}
       }
     };
   });
@@ -8458,7 +10038,7 @@ async function spikeArchive(argv, runtime) {
       throw new SpecTrailError({ code: "NOT_FOUND", message: `未找到活跃 Change \`${changeId}\`。` });
     }
     const archiveDirName = buildArchiveDirName(ctx.docDir, "spikes", id);
-    const destAbs = join20(ctx.docDir, "archive", "spikes", archiveDirName);
+    const destAbs = join27(ctx.docDir, "archive", "spikes", archiveDirName);
     const protoPlan = planPrototypeIdRewrite(ctx.docDir, "spike", id, archiveDirName);
     const next = {
       ...rec.state,
@@ -8483,7 +10063,7 @@ async function spikeArchive(argv, runtime) {
     writeJsonClean(rec.absJsonPath, cleanedNext);
     moveDir(rec.absDir, destAbs);
     if (protoPlan.changed && protoPlan.nextContent !== void 0) {
-      writeFileSync8(join20(ctx.docDir, PROTOTYPES_FILENAME), protoPlan.nextContent, "utf8");
+      writeFileSync9(join27(ctx.docDir, PROTOTYPES_FILENAME), protoPlan.nextContent, "utf8");
     }
     const archiveTrail = `${DOCS_REL_DIR}/archive/spikes/${archiveDirName}`;
     const wt = getWorktreePath(ctx.repoRoot, "spike", id);
@@ -8512,8 +10092,8 @@ async function spikeArchive(argv, runtime) {
 }
 
 // packages/cli/src/commands/status.ts
-import { existsSync as existsSync19 } from "node:fs";
-import { join as join21, relative as relative5 } from "node:path";
+import { existsSync as existsSync23 } from "node:fs";
+import { join as join28, relative as relative5 } from "node:path";
 
 // packages/cli/src/commands/status-render.ts
 var RECENT_LIMIT = 20;
@@ -8963,6 +10543,12 @@ async function reconcileArchivedPrs(repoRoot, docDir, workflow, store, docSync, 
         if (pushOutcome.outcome === "merged") {
           autoMerged.push(rec.id);
           docMutated = true;
+          const multicaMerged = syncMulticaChangeMergedReadOnly(
+            { repoRoot, docDir, workflow },
+            rec.state,
+            rec.relJsonPath
+          );
+          actions.push(...multicaMerged.warnings);
         } else if (pushOutcome.outcome === "local_only") {
           docMutated = true;
           if (pushOutcome.warning) actions.push(pushOutcome.warning);
@@ -9076,7 +10662,7 @@ function collectCleanupWorktrees(repoRoot, store, pendingMerge) {
     if (!ent || ent.kind !== "change" && ent.kind !== "spike") continue;
     if (erroredEntities.has(`${ent.kind}/${ent.id}`)) continue;
     const plural = ent.kind === "change" ? "changes" : "spikes";
-    if (existsSync19(join21(store.docDir, plural, ent.id))) continue;
+    if (existsSync23(join28(store.docDir, plural, ent.id))) continue;
     const relPath = relative5(repoRoot, wt.path).split("\\").join("/") || ".";
     const current = relPath === ".";
     if (ent.kind === "change") {
@@ -9239,8 +10825,8 @@ async function runStatus(argv, runtime) {
     );
   }
   const workflow = wfResult.config;
-  const docDir = join21(repoRoot, DOCS_REL_DIR);
-  if (!existsSync19(join21(docDir, ".git"))) {
+  const docDir = join28(repoRoot, DOCS_REL_DIR);
+  if (!existsSync23(join28(docDir, ".git"))) {
     actions.push("运行 `cli init` 初始化 `.spectrail/docs`。");
     appendCodeRepoTodos(actions, repoInfo);
     const pluginRes2 = await runLocalPluginCheck(repoRoot, actions, skipPluginCheck);
@@ -9297,7 +10883,7 @@ async function runStatus(argv, runtime) {
 }
 
 // packages/cli/src/commands/topic.ts
-import { join as join22 } from "node:path";
+import { join as join29 } from "node:path";
 function resolveTopicId(parsedId, branch) {
   if (parsedId) return parsedId.trim();
   const ent = inferBranchEntity(branch);
@@ -9383,11 +10969,11 @@ async function topicCreate(argv, runtime) {
       createdRemoteSha = baseSha;
     }
     const relDir = `topics/${id}`;
-    const absJsonPath = join22(ctx.docDir, relDir, "topic.json");
+    const absJsonPath = join29(ctx.docDir, relDir, "topic.json");
     try {
       writeJsonClean(absJsonPath, state);
     } catch (writeErr) {
-      removeDir(join22(ctx.docDir, relDir));
+      removeDir(join29(ctx.docDir, relDir));
       if (branchName && createdRemoteSha) {
         const rb = deleteRemoteBranchCas(ctx.repoRoot, branchName, createdRemoteSha);
         if (rb.status !== 0) {
@@ -9569,7 +11155,7 @@ async function topicArchive(argv, runtime) {
       }
     }
     const archiveDirName = buildArchiveDirName(ctx.docDir, "topics", id);
-    const destAbs = join22(ctx.docDir, "archive", "topics", archiveDirName);
+    const destAbs = join29(ctx.docDir, "archive", "topics", archiveDirName);
     const next = { ...rec.state, status: "archived" };
     writeJsonClean(rec.absJsonPath, next);
     moveDir(rec.absDir, destAbs);
@@ -9651,15 +11237,37 @@ async function topicCancel(argv, runtime) {
           });
         }
       }
+      const trackedInHead = runGit(ctx.docDir, ["ls-tree", "-r", "--name-only", "HEAD", "--", rec.relDir], {
+        allowNonZero: true
+      }).stdout.trim().length > 0;
       removeDir(rec.absDir);
+      const delMultica = deleteMulticaEntityIssue(
+        { repoRoot: ctx.repoRoot, docDir: ctx.docDir, workflow: ctx.workflow },
+        {
+          kind: "topic",
+          id,
+          multica: rec.state.multica,
+          archived: false,
+          allowPropertyFallback: trackedInHead
+        }
+      );
       const lines2 = [`已删除取消 Topic \`${id}\``];
       if (rec.state.branch) {
         lines2.push(`- 待清理分支：\`${rec.state.branch}\`（含远端 \`origin/${rec.state.branch}\`，请在发布文档仓并经用户确认后清理）`);
       }
-      return { text: lines2.join("\n"), json: { id, mode: "delete", branch: rec.state.branch ?? null } };
+      appendMulticaWarnings(lines2, delMultica.warnings);
+      return {
+        text: lines2.join("\n"),
+        json: {
+          id,
+          mode: "delete",
+          branch: rec.state.branch ?? null,
+          ...delMultica.warnings.length > 0 ? { warnings: delMultica.warnings } : {}
+        }
+      };
     }
     const archiveDirName = buildArchiveDirName(ctx.docDir, "topics", id);
-    const destAbs = join22(ctx.docDir, "archive", "topics", archiveDirName);
+    const destAbs = join29(ctx.docDir, "archive", "topics", archiveDirName);
     const next = { ...rec.state, status: "cancelled", cancelReason: reason };
     writeJsonClean(rec.absJsonPath, next);
     moveDir(rec.absDir, destAbs);
@@ -10031,7 +11639,7 @@ var HELP_TEXT = {
 
 选项:
   -m, --message <文本> 提交说明（有未提交改动时必填）
-  --scope <范围>       提交范围：topic/<id> | change/<id|YYYY-MM-DD-<id>> | spike/<id> | prototypes（可逗号分隔）
+  --scope <范围>       提交范围：topic/<id> | change/<id|YYYY-MM-DD-<id>> | spike/<id> | prototypes | multica（可逗号分隔）
   --allow-media        显式跳过本次媒体静态资源拦截检查（凭据缺失时须先经用户确认）
   --json               以 JSON 格式输出
   -h, --help           显示帮助`,

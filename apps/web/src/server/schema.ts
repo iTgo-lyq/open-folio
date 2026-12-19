@@ -34,6 +34,14 @@ const httpUrl = z
 
 const nonEmptyText = z.string().trim().min(1).max(1000);
 
+const multicaIssueRefSchema = z
+  .object({
+    id: z.string().min(1).max(128).refine((v) => v === v.trim()),
+    identifier: z.string().min(1).max(64).refine((v) => v === v.trim()),
+    url: httpUrl,
+  })
+  .strict();
+
 export const workflowV2Schema = z
   .object({
     schemaVersion: z.literal(2),
@@ -75,6 +83,7 @@ export const topicStateSchema: z.ZodType<TopicState> = z
     status: z.enum(["active", "archived", "cancelled"]),
     prs: z.array(httpUrl).max(200).optional(),
     cancelReason: z.string().trim().min(1).max(2000).optional(),
+    multica: multicaIssueRefSchema.optional(),
   })
   .strict();
 
@@ -97,6 +106,7 @@ export const changeStateSchema: z.ZodType<ChangeState> = z
     types: z.array(z.string().trim().min(1).max(60)).max(20).optional(),
     urgency: z.enum(["urgent", "high", "normal", "low"]).optional(),
     cancelReason: z.string().trim().min(1).max(2000).optional(),
+    multica: multicaIssueRefSchema.optional(),
   })
   .strict()
   .refine((data) => !data.substage || data.status === "active", {
@@ -115,6 +125,7 @@ export const spikeStateSchema: z.ZodType<SpikeState> = z
       .refine((v) => validBranchName(v) && v.startsWith("spike/")),
     status: z.enum(["active", "settled", "dropped"]),
     summary: z.string().trim().min(1).max(4000).optional(),
+    multica: multicaIssueRefSchema.optional(),
   })
   .strict();
 

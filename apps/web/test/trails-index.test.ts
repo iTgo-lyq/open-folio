@@ -14,7 +14,12 @@ import {
   readTrailsFilter,
   resolveLatestById,
 } from "../src/lib/trails-view.ts";
-import { changeStateSchema, parseWorkflowV2 } from "../src/server/schema.ts";
+import {
+  changeStateSchema,
+  parseWorkflowV2,
+  spikeStateSchema,
+  topicStateSchema,
+} from "../src/server/schema.ts";
 import { GitReader, parseGitAuthor } from "../src/server/git.ts";
 import {
   DEFAULT_TRAIL_DOC_RULES,
@@ -587,5 +592,59 @@ describe("GitReader + SnapshotStore + Trails unified views (end-to-end local Git
       ok: true,
       rules: [{ file: "technical.md", label: "技术方案" }, { file: "plan.md" }],
     });
+  });
+
+  it("accepts optional multica issue references on topic, change, and spike schemas and rejects credentialed URLs", () => {
+    const validRef = {
+      id: "11111111-2222-3333-4444-555555555555",
+      identifier: "MUL-42",
+      url: "https://multica.example.com/demo/issues/11111111-2222-3333-4444-555555555555",
+    };
+
+    const parsedTopic = topicStateSchema.safeParse({
+      schemaVersion: 2,
+      id: "demo-topic",
+      title: "Demo Topic",
+      milestone: "v1",
+      status: "active",
+      multica: validRef,
+    });
+    assert.equal(parsedTopic.success, true);
+
+    const parsedChange = changeStateSchema.safeParse({
+      schemaVersion: 2,
+      id: "demo-change",
+      title: "Demo Change",
+      branch: "change/demo-change",
+      stage: "execute",
+      substage: "agent",
+      status: "active",
+      multica: validRef,
+    });
+    assert.equal(parsedChange.success, true);
+
+    const parsedSpike = spikeStateSchema.safeParse({
+      schemaVersion: 2,
+      id: "demo-spike",
+      title: "Demo Spike",
+      branch: "spike/demo-spike",
+      status: "active",
+      multica: validRef,
+    });
+    assert.equal(parsedSpike.success, true);
+
+    const badCreds = changeStateSchema.safeParse({
+      schemaVersion: 2,
+      id: "demo-change",
+      title: "Demo Change",
+      branch: "change/demo-change",
+      stage: "discuss",
+      status: "active",
+      multica: {
+        ...validRef,
+        url: "https://user:pass@multica.example.com/demo/issues/123",
+      },
+    });
+    assert.equal(badCreds.success, false);
   });
 });
