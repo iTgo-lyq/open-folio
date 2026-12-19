@@ -13,7 +13,7 @@
    - 达成归档里程碑且其下无活跃或待合入 Change / Spike（若有专属分支还需批次 PR 均已合入）后，归档至 `archive/topics/`（若有专属分支再经用户确认清理）。
 2. **`Change`**（正式交付单元）
    - **取消规模档位枚举**（无 `small/medium/large/xlarge` 机选状态分支）。仅当整体方向已定、细节难以一次讨论清楚且明确部分可先行推进时，才拆分为**不限层级**的父子 Change（仅防成环；细节已明时不因代码体量大而拆分）；父 Change 只管整体需求、架构与拆分，子 Change 各自独立讨论、验收并逐层合入父分支。
-   - **统一 4 阶段 + 轻量 `substage`**：`discuss`（出现明显迭代意图即先建 Change 写 `requirement.md` 梗概发布；需求澄清收敛后、进入技术方案与 Plan 前输出一屏决策摘要并经用户确认，长讨论中途同样输出一屏决策摘要收束；技术方案与 Plan 确定后再输出一次技术方案摘要，无阻断时直接 `handoff` 推进）→ `execute` ↔ `accept` → `archive`。活跃 Change 可按需设置可选 `substage: "agent"`（展示为 `Agent 主理中`，仅在进入高强度自主推进任务前设置，跨阶段未显式指定或归档/取消时自动清除，禁日常对话锁式占用）。
+   - **统一 4 阶段 + 轻量 `substage`**：`discuss`（出现明显迭代意图即先建 Change 写 `requirement.md` 梗概发布；需求澄清收敛后、进入技术方案与 Plan 前输出一屏决策摘要并经用户确认，长讨论中途同样输出一屏决策摘要收束；技术方案与 Plan 确定后再输出一次技术方案摘要，无阻断时直接 `handoff` 推进）→ `execute` ↔ `accept` → `archive`。活跃 Change 可按需设置可选 `substage: "agent"`（展示为 `Agent 主理中`，进入较重自主推进——含派发 subagent / 异构三方 Agent、成段设计开发与评审验收——前必须设置，交还人工前清除；跨阶段未显式指定或归档/取消时自动清除，禁日常轻量对话占用）。
    - **归档与合入分离（4 态 `status`）**：`active`（推进中）→ `archived`（已归档待合入）→ `merged`（PR 已合入交付）或 `cancelled`。验收后**先归档再合入 PR**（归档先发布文档仓再自动将 PR 转为非草稿，触发代码仓 `ready_for_review` CI）；后续由 `cli status` 检查 `archived` 项的 PR 状态，确认合入后带锁同步定向更新为 `merged` 并推送。归档后 PR Review 不改行为的小修推代码后由 PR 平台 Review 审批把关；实质改行为则通过 `change stage` 解归档回流 `execute`/`discuss`（先把 PR 转回草稿锁死合入，再移回 `changes/`）。父项进 `accept`、`dependsOn` 归档门禁均以 `merged`（平台 PR 已合入）为交付判据；`dependsOn` 不阻塞并行开发与部分验收，仅在 `archive` 时强校验，并在创建/更新时对「父等待子 + 前置依赖」统一等待图做防环校验。
 3. **`Spike`**（有界探索与原型验证）
    - 是否切入由用户自主决定；当出现**画原型/看 UI 效果**或**验证某链路需大范围试改代码**时，Agent 主动询问是否先切出探索工作区（`spike/<id>`）。不设并发硬上限。
