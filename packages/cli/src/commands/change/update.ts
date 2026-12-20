@@ -534,30 +534,31 @@ export async function changeUpdate(argv: string[], runtime: CliRuntime): Promise
       recordFileBackup(backups, activeRec.relJsonPath, activeRec.absJsonPath);
       const docHeadBefore = getLocalRefSha(ctx.docDir, "HEAD");
       let branchResetDone = false;
-
-      writeJsonClean(activeRec.absJsonPath, cleanedNext);
-      const linkRes = syncParentAndDescendantLinks(store, activeRec, oldState, cleanedNext, backups);
-      syncedDescendants = linkRes.syncedDescendants;
-      syncedSpikes = linkRes.syncedSpikes;
-
-      const touchedRelPaths = [...new Set([activeRec.relJsonPath, ...linkRes.modifiedPaths])];
-      const scopeByRaw = new Map<string, DocScope>();
-      const selfScope = makeActiveScope("change", activeRec.id);
-      scopeByRaw.set(selfScope.raw, selfScope);
-      for (const s of linkRes.modifiedScopes) scopeByRaw.set(s.raw, s);
-      const touchedScopes = [...scopeByRaw.values()];
-
-      const syncTargetsMap = new Map<string, MulticaSyncTarget>();
-      syncTargetsMap.set(`change:${activeRec.id}`, { kind: "change", target: activeRec.id });
-      for (const t of linkRes.modifiedTargets) {
-        syncTargetsMap.set(`${t.kind}:${t.target}`, t);
-      }
-      const affectedSyncTargets = [...syncTargetsMap.values()];
-
-      const touchedSet = new Set(touchedRelPaths);
-      const hasTouchedDiff = getDirtyEntries(ctx.docDir).some((e) => touchedSet.has(e.path));
+      let hasTouchedDiff = false;
 
       try {
+        writeJsonClean(activeRec.absJsonPath, cleanedNext);
+        const linkRes = syncParentAndDescendantLinks(store, activeRec, oldState, cleanedNext, backups);
+        syncedDescendants = linkRes.syncedDescendants;
+        syncedSpikes = linkRes.syncedSpikes;
+
+        const touchedRelPaths = [...new Set([activeRec.relJsonPath, ...linkRes.modifiedPaths])];
+        const scopeByRaw = new Map<string, DocScope>();
+        const selfScope = makeActiveScope("change", activeRec.id);
+        scopeByRaw.set(selfScope.raw, selfScope);
+        for (const s of linkRes.modifiedScopes) scopeByRaw.set(s.raw, s);
+        const touchedScopes = [...scopeByRaw.values()];
+
+        const syncTargetsMap = new Map<string, MulticaSyncTarget>();
+        syncTargetsMap.set(`change:${activeRec.id}`, { kind: "change", target: activeRec.id });
+        for (const t of linkRes.modifiedTargets) {
+          syncTargetsMap.set(`${t.kind}:${t.target}`, t);
+        }
+        const affectedSyncTargets = [...syncTargetsMap.values()];
+
+        const touchedSet = new Set(touchedRelPaths);
+        hasTouchedDiff = getDirtyEntries(ctx.docDir).some((e) => touchedSet.has(e.path));
+
         if (hasTouchedDiff) {
           const commitMessage = `${activeRec.id}: update urgency${cleanedNext.urgency ? ` -> ${cleanedNext.urgency}` : " (clear)"}`;
           const pubRes = await publishDocScopes({
@@ -569,6 +570,10 @@ export async function changeUpdate(argv: string[], runtime: CliRuntime): Promise
             explicitPathPrefixes: touchedRelPaths,
             maxTrailSizeMb: ctx.workflow.maxTrailSizeMb,
             beforeCommit: () => {
+              if (resetPlan) {
+                resetRemoteBranchCas(ctx.repoRoot, activeRec.state.branch, resetPlan.fromSha, resetPlan.toSha);
+                branchResetDone = true;
+              }
               applyMulticaChangePriority(
                 inspection.config,
                 inspection.remote.id,
@@ -576,10 +581,6 @@ export async function changeUpdate(argv: string[], runtime: CliRuntime): Promise
                 inspection.remote.priority,
                 ctx.repoRoot,
               );
-              if (resetPlan) {
-                resetRemoteBranchCas(ctx.repoRoot, activeRec.state.branch, resetPlan.fromSha, resetPlan.toSha);
-                branchResetDone = true;
-              }
               if (hasOtherMulticaFields || hadPreExistingDirtyJson) {
                 const syncRes = syncMulticaEntities(multicaCtx, affectedSyncTargets);
                 return {

@@ -978,6 +978,11 @@ test("Multica native priority: create passthrough, silent write-back, missing fi
     assert.equal(st1.issues[highJson.multica.id].priority, "high");
     assert.equal(st1.issues[normalJson.multica.id].priority, "medium");
     assert.equal(st1.issues[unsetJson.multica.id].priority, "none");
+    const unsetCreateCall = st1.calls.find(
+      (args) => args.includes("create") && args.includes("SpecTrail=change/prio-unset"),
+    );
+    assert.ok(unsetCreateCall, "Expected issue create call for prio-unset");
+    assert.equal(unsetCreateCall.includes("--priority"), false, "Unset urgency must omit --priority on create");
 
     // 2. Normal doc publish silently writes back remote priority change (medium -> urgent) without overwriting Multica
     fx.fake.mutateState((s) => {
@@ -1046,6 +1051,25 @@ test("Multica native priority: create passthrough, silent write-back, missing fi
     writeFileSync(join(wtPath, ".spectrail/docs/archive/changes", archivedDirs[0], "note.md"), "Post merge note.\n", "utf8");
     fx.runCli(["doc", "publish", "--scope", `change/${archivedDirs[0]}`, "-m", "note on merged"], { cwd: wtPath });
     assert.equal(JSON.parse(readFileSync(archivedJsonPath, "utf8")).urgency, "urgent");
+
+    // 7. Terminal archived Change (`cancelled`) is read-only and never overwritten by remote priority
+    fx.runCli(["change", "create", "--id", "prio-cancel", "--title", "Cancelled", "--urgency", "high"]);
+    writeFileSync(join(fx.docDir, "changes/prio-cancel/requirement.md"), "Cancel.\n", "utf8");
+    fx.runCli(["doc", "publish", "--scope", "change/prio-cancel", "-m", "publish cancel"]);
+    const cancelJson0 = JSON.parse(readFileSync(join(fx.docDir, "changes/prio-cancel/change.json"), "utf8"));
+    fx.runCli(["change", "cancel", "--id", "prio-cancel", "--mode", "keep", "--reason", "not needed"]);
+    const cancelArchiveDir = execFileSync("ls", [join(fx.docDir, "archive/changes")], { encoding: "utf8" })
+      .trim()
+      .split("\n")
+      .find((d) => d.endsWith("-prio-cancel"));
+    assert.ok(cancelArchiveDir);
+    const cancelJsonPath = join(fx.docDir, "archive/changes", cancelArchiveDir, "change.json");
+    fx.fake.mutateState((s) => {
+      s.issues[cancelJson0.multica.id].priority = "low";
+    });
+    writeFileSync(join(fx.docDir, "archive/changes", cancelArchiveDir, "note.md"), "Post cancel note.\n", "utf8");
+    fx.runCli(["doc", "publish", "--scope", `change/${cancelArchiveDir}`, "-m", "note on cancelled"]);
+    assert.equal(JSON.parse(readFileSync(cancelJsonPath, "utf8")).urgency, "high");
   } finally {
     fx.cleanup();
   }
@@ -1183,6 +1207,69 @@ test("cli change update --urgency: instant push, conflict guard, --force overrid
     assert.equal(rolledChild.parent, "parent-ch");
     assert.deepEqual(rolledParent.children, ["sync-ch"]);
     assert.equal(git(fx.docDir, ["status", "--porcelain", "--", "changes/sync-ch", "changes/parent-ch"]), "");
+
+    // 6b. Reparent with target-branch reset + update-error rolls back remote branch CAS and preserves remote priority
+    fx.fake.mutateState((s) => {
+      s.failMode = null;
+    });
+    git(fx.workDir, ["checkout", "-B", "tmp-parent-adv", "origin/change/parent-ch"]);
+    writeFileSync(join(fx.workDir, "parent-adv.txt"), "adv\n", "utf8");
+    git(fx.workDir, ["add", "parent-adv.txt"]);
+    git(fx.workDir, ["commit", "-m", "advance parent branch"]);
+    git(fx.workDir, ["push", "origin", "tmp-parent-adv:refs/heads/change/parent-ch"]);
+    git(fx.workDir, ["checkout", "develop"]);
+    git(fx.workDir, ["branch", "-D", "tmp-parent-adv"]);
+
+    fx.runCli(["change", "create", "--id", "reparent-ch", "--title", "Reparent Ch", "--urgency", "normal"]);
+    writeFileSync(join(fx.docDir, "changes/reparent-ch/requirement.md"), "Reparent.\n", "utf8");
+    fx.runCli(["doc", "publish", "--scope", "change/reparent-ch", "-m", "publish reparent-ch"]);
+    const reparentJson0 = JSON.parse(readFileSync(join(fx.docDir, "changes/reparent-ch/change.json"), "utf8"));
+    const remoteBranchBefore = git(fx.workDir, ["ls-remote", "origin", "refs/heads/change/reparent-ch"]).split(/\s+/)[0];
+
+    fx.fake.mutateState((s) => {
+      s.failMode = "update-error";
+    });
+    const reparentFail = fx.runCli(
+      ["change", "update", "--id", "reparent-ch", "--parent", "parent-ch", "--urgency", "urgent"],
+      { expectFail: true },
+    );
+    assert.match(reparentFail.stderr + reparentFail.stdout, /PLATFORM_ERROR|更新 Multica 优先级/);
+    const remoteBranchAfter = git(fx.workDir, ["ls-remote", "origin", "refs/heads/change/reparent-ch"]).split(/\s+/)[0];
+    assert.equal(remoteBranchAfter, remoteBranchBefore, "Remote branch CAS must roll back when priority update fails");
+    assert.equal(fx.fake.readState().issues[reparentJson0.multica.id].priority, "medium");
+    assert.equal(JSON.parse(readFileSync(join(fx.docDir, "changes/reparent-ch/change.json"), "utf8")).urgency, "normal");
+    assert.equal(JSON.parse(readFileSync(join(fx.docDir, "changes/reparent-ch/change.json"), "utf8")).parent, undefined);
+
+    // 7. Property-fallback binding (no change.json.multica): detects conflict, persists boundRef on --force
+    fx.fake.mutateState((s) => {
+      s.failMode = null;
+      s.issues["iss-fallback-prop"] = {
+        id: "iss-fallback-prop",
+        identifier: "MUL-901",
+        title: "Fallback Prop",
+        description: "",
+        description_revision: 1,
+        status: "discuss",
+        status_category: "backlog",
+        priority: "urgent",
+        parent_issue_id: null,
+        project_id: "proj-change",
+        blocked_by: [],
+        labels: [],
+        properties: { SpecTrail: "change/prop-fallback" },
+        metadata: {},
+        attachments: [],
+        pr_auto_complete: "on",
+      };
+    });
+    fx.runCli(["change", "create", "--id", "prop-fallback", "--title", "Fallback Prop"]);
+    const fbConflict = fx.runCli(["change", "update", "--id", "prop-fallback", "--urgency", "low"], { expectFail: true });
+    assert.match(fbConflict.stderr + fbConflict.stdout, /MUL-901/);
+    fx.runCli(["change", "update", "--id", "prop-fallback", "--urgency", "low", "--force"]);
+    const fbJson = JSON.parse(readFileSync(join(fx.docDir, "changes/prop-fallback/change.json"), "utf8"));
+    assert.equal(fbJson.multica?.id, "iss-fallback-prop");
+    assert.equal(fbJson.urgency, "low");
+    assert.equal(fx.fake.readState().issues["iss-fallback-prop"].priority, "low");
   } finally {
     fx.cleanup();
   }

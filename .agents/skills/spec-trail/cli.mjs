@@ -4537,6 +4537,151 @@ function extractUploadedAcceptanceCard(description, options = {}) {
   return scan(description);
 }
 
+// packages/core/src/multica/urgency.ts
+function collectClaimedIssueIds(store, excludeRelJsonPath) {
+  const ids = /* @__PURE__ */ new Set();
+  const all = [
+    ...store.activeTopics,
+    ...store.archivedTopics,
+    ...store.activeChanges,
+    ...store.archivedChanges,
+    ...store.activeSpikes,
+    ...store.archivedSpikes
+  ];
+  for (const r of all) {
+    if (excludeRelJsonPath && r.relJsonPath === excludeRelJsonPath) continue;
+    if (r.state.multica?.id) ids.add(r.state.multica.id);
+  }
+  return ids;
+}
+function reconcileChangeUrgencyFromRemote(rec, remote, modifiedPaths) {
+  if (rec.state.status === "merged" || rec.state.status === "cancelled") return false;
+  if (remote.priority === void 0) return false;
+  const remoteUrgency = multicaPriorityToUrgency(remote.priority);
+  if (remoteUrgency === rec.state.urgency) return false;
+  if (remoteUrgency === void 0) {
+    delete rec.state.urgency;
+  } else {
+    rec.state.urgency = remoteUrgency;
+  }
+  writeJsonClean(rec.absJsonPath, rec.state);
+  modifiedPaths.add(rec.relJsonPath);
+  return true;
+}
+function toMulticaSpecTrailError(err, actionDesc) {
+  if (err instanceof SpecTrailError) return err;
+  if (err instanceof MulticaCliError && err.notInstalled) {
+    return new SpecTrailError({
+      code: "CONFIG_ERROR",
+      retryable: false,
+      message: `${actionDesc}失败：${err.message}`
+    });
+  }
+  const msg = err instanceof Error ? err.message : String(err);
+  return new SpecTrailError({
+    code: "PLATFORM_ERROR",
+    retryable: true,
+    message: `${actionDesc}失败：${msg}`
+  });
+}
+function inspectMulticaChangeUrgencyBeforeUpdate(ctx, store, rec) {
+  const cfgRes = readMulticaConfig(ctx.docDir);
+  if (!cfgRes.exists) {
+    return { mode: "skip", warnings: [] };
+  }
+  if ("error" in cfgRes) {
+    if (rec.state.multica?.id) {
+      throw new SpecTrailError({
+        code: "CONFIG_ERROR",
+        retryable: false,
+        message: `Multica 配置异常，无法核对 change/${rec.id} 优先级：${cfgRes.error}`
+      });
+    }
+    return {
+      mode: "skip",
+      warnings: [`Multica 配置异常，已跳过优先级核对：${cfgRes.error}`]
+    };
+  }
+  const config = cfgRes.config;
+  const entityCfg = getMulticaEntityConfig(config, "change");
+  if (!entityCfg) {
+    return { mode: "skip", warnings: [] };
+  }
+  let remote = null;
+  if (rec.state.multica?.id) {
+    try {
+      remote = getMulticaIssue(config, rec.state.multica.id, ctx.repoRoot);
+    } catch (err) {
+      throw toMulticaSpecTrailError(err, `核对 Multica 优先级（change/${rec.id}）`);
+    }
+    if (!remote) {
+      return {
+        mode: "unbound",
+        warnings: [
+          `Multica 同步提示：未找到 change/${rec.id} 已绑定的 Issue（${rec.state.multica.identifier}），本次仅更新本地。`
+        ]
+      };
+    }
+  } else {
+    const claimed = collectClaimedIssueIds(store, rec.relJsonPath);
+    let matches;
+    try {
+      matches = listMulticaIssuesByProperty(config, entityCfg.projectId, `change/${rec.id}`, {
+        includeClosed: false,
+        cwd: ctx.repoRoot
+      }).filter((m) => !claimed.has(m.id));
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      return {
+        mode: "unbound",
+        warnings: [`Multica 优先级核对提示（change/${rec.id}）：按属性查询失败（${msg}），本次仅更新本地。`]
+      };
+    }
+    if (matches.length === 0) {
+      return { mode: "unbound", warnings: [] };
+    }
+    if (matches.length > 1) {
+      return {
+        mode: "unbound",
+        warnings: [
+          `Multica 优先级核对提示（change/${rec.id}）：按属性匹配到 ${matches.length} 个未认领 Issue，已跳过远端核对，本次仅更新本地。`
+        ]
+      };
+    }
+    const candidate = matches[0];
+    try {
+      remote = getMulticaIssue(config, candidate.id, ctx.repoRoot) ?? candidate;
+    } catch {
+      remote = candidate;
+    }
+  }
+  const boundRef = {
+    id: remote.id,
+    identifier: remote.identifier,
+    url: buildMulticaIssueUrl(config, remote.id)
+  };
+  const remoteUrgency = remote.priority !== void 0 ? multicaPriorityToUrgency(remote.priority) : void 0;
+  const conflict = remote.priority !== void 0 && remoteUrgency !== rec.state.urgency;
+  return {
+    mode: "bound",
+    config,
+    remote,
+    boundRef,
+    remoteUrgency,
+    conflict,
+    warnings: []
+  };
+}
+function applyMulticaChangePriority(config, issueId, priority, currentRemotePriority, repoRoot) {
+  if (currentRemotePriority === priority) return false;
+  try {
+    updateMulticaIssueFields(config, issueId, { priority, cwd: repoRoot });
+    return true;
+  } catch (err) {
+    throw toMulticaSpecTrailError(err, `更新 Multica 优先级（${issueId} -> ${priority}）`);
+  }
+}
+
 // packages/core/src/multica/sync.ts
 import { existsSync as existsSync12, lstatSync as lstatSync4, readFileSync as readFileSync9 } from "node:fs";
 import { join as join13 } from "node:path";
@@ -4556,22 +4701,6 @@ function resolveTargetRecord(store, kind, target) {
     return store.activeChanges.find((r) => r.id === target || r.dirName === target) ?? findNewestArchiveMatch(store.archivedChanges, target);
   }
   return store.activeSpikes.find((r) => r.id === target || r.dirName === target) ?? findNewestArchiveMatch(store.archivedSpikes, target);
-}
-function collectClaimedIssueIds(store, excludeRelJsonPath) {
-  const ids = /* @__PURE__ */ new Set();
-  const all = [
-    ...store.activeTopics,
-    ...store.archivedTopics,
-    ...store.activeChanges,
-    ...store.archivedChanges,
-    ...store.activeSpikes,
-    ...store.archivedSpikes
-  ];
-  for (const r of all) {
-    if (excludeRelJsonPath && r.relJsonPath === excludeRelJsonPath) continue;
-    if (r.state.multica?.id) ids.add(r.state.multica.id);
-  }
-  return ids;
 }
 function resolveStatusKey(config, rec) {
   if (rec.kind === "topic") return resolveTopicStatusKey(config, rec.state);
@@ -4782,20 +4911,6 @@ function syncChangeLabelsBestEffort(config, issueId, currentLabelIds, state, rep
       }
     }
   }
-}
-function reconcileChangeUrgencyFromRemote(rec, remote, modifiedPaths) {
-  if (rec.state.status === "merged" || rec.state.status === "cancelled") return false;
-  if (remote.priority === void 0) return false;
-  const remoteUrgency = multicaPriorityToUrgency(remote.priority);
-  if (remoteUrgency === rec.state.urgency) return false;
-  if (remoteUrgency === void 0) {
-    delete rec.state.urgency;
-  } else {
-    rec.state.urgency = remoteUrgency;
-  }
-  writeJsonClean(rec.absJsonPath, rec.state);
-  modifiedPaths.add(rec.relJsonPath);
-  return true;
 }
 function syncSingleEntity(ctx, config, store, rec, syncBindingProperty, modifiedPaths, warnings) {
   const entityCfg = getMulticaEntityConfig(config, rec.kind);
@@ -5262,119 +5377,6 @@ function deleteMulticaEntityIssue(ctx, entity) {
       deleted: false,
       warnings: [`Multica 删单警告（${entity.kind}/${entity.id}）：${msg}`]
     };
-  }
-}
-function toMulticaSpecTrailError(err, actionDesc) {
-  if (err instanceof SpecTrailError) return err;
-  if (err instanceof MulticaCliError && err.notInstalled) {
-    return new SpecTrailError({
-      code: "CONFIG_ERROR",
-      retryable: false,
-      message: `${actionDesc}失败：${err.message}`
-    });
-  }
-  const msg = err instanceof Error ? err.message : String(err);
-  return new SpecTrailError({
-    code: "PLATFORM_ERROR",
-    retryable: true,
-    message: `${actionDesc}失败：${msg}`
-  });
-}
-function inspectMulticaChangeUrgencyBeforeUpdate(ctx, store, rec) {
-  const cfgRes = readMulticaConfig(ctx.docDir);
-  if (!cfgRes.exists) {
-    return { mode: "skip", warnings: [] };
-  }
-  if ("error" in cfgRes) {
-    if (rec.state.multica?.id) {
-      throw new SpecTrailError({
-        code: "CONFIG_ERROR",
-        retryable: false,
-        message: `Multica 配置异常，无法核对 change/${rec.id} 优先级：${cfgRes.error}`
-      });
-    }
-    return {
-      mode: "skip",
-      warnings: [`Multica 配置异常，已跳过优先级核对：${cfgRes.error}`]
-    };
-  }
-  const config = cfgRes.config;
-  const entityCfg = getMulticaEntityConfig(config, "change");
-  if (!entityCfg) {
-    return { mode: "skip", warnings: [] };
-  }
-  let remote = null;
-  if (rec.state.multica?.id) {
-    try {
-      remote = getMulticaIssue(config, rec.state.multica.id, ctx.repoRoot);
-    } catch (err) {
-      throw toMulticaSpecTrailError(err, `核对 Multica 优先级（change/${rec.id}）`);
-    }
-    if (!remote) {
-      return {
-        mode: "unbound",
-        warnings: [
-          `Multica 同步提示：未找到 change/${rec.id} 已绑定的 Issue（${rec.state.multica.identifier}），本次仅更新本地。`
-        ]
-      };
-    }
-  } else {
-    const claimed = collectClaimedIssueIds(store, rec.relJsonPath);
-    let matches;
-    try {
-      matches = listMulticaIssuesByProperty(config, entityCfg.projectId, `change/${rec.id}`, {
-        includeClosed: false,
-        cwd: ctx.repoRoot
-      }).filter((m) => !claimed.has(m.id));
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      return {
-        mode: "unbound",
-        warnings: [`Multica 优先级核对提示（change/${rec.id}）：按属性查询失败（${msg}），本次仅更新本地。`]
-      };
-    }
-    if (matches.length === 0) {
-      return { mode: "unbound", warnings: [] };
-    }
-    if (matches.length > 1) {
-      return {
-        mode: "unbound",
-        warnings: [
-          `Multica 优先级核对提示（change/${rec.id}）：按属性匹配到 ${matches.length} 个未认领 Issue，已跳过远端核对，本次仅更新本地。`
-        ]
-      };
-    }
-    const candidate = matches[0];
-    try {
-      remote = getMulticaIssue(config, candidate.id, ctx.repoRoot) ?? candidate;
-    } catch {
-      remote = candidate;
-    }
-  }
-  const boundRef = {
-    id: remote.id,
-    identifier: remote.identifier,
-    url: buildMulticaIssueUrl(config, remote.id)
-  };
-  const remoteUrgency = remote.priority !== void 0 ? multicaPriorityToUrgency(remote.priority) : void 0;
-  const conflict = remote.priority !== void 0 && remoteUrgency !== rec.state.urgency;
-  return {
-    mode: "bound",
-    config,
-    remote,
-    boundRef,
-    remoteUrgency,
-    conflict,
-    warnings: []
-  };
-}
-function applyMulticaChangePriority(config, issueId, priority, currentRemotePriority, repoRoot) {
-  if (currentRemotePriority === priority) return false;
-  try {
-    updateMulticaIssueFields(config, issueId, { priority, cwd: repoRoot });
-    return true;
-  } catch (err) {
-    throw toMulticaSpecTrailError(err, `更新 Multica 优先级（${issueId} -> ${priority}）`);
   }
 }
 
@@ -8890,25 +8892,26 @@ async function changeUpdate(argv, runtime) {
       recordFileBackup(backups, activeRec.relJsonPath, activeRec.absJsonPath);
       const docHeadBefore = getLocalRefSha(ctx.docDir, "HEAD");
       let branchResetDone = false;
-      writeJsonClean(activeRec.absJsonPath, cleanedNext);
-      const linkRes = syncParentAndDescendantLinks(store, activeRec, oldState, cleanedNext, backups);
-      syncedDescendants = linkRes.syncedDescendants;
-      syncedSpikes = linkRes.syncedSpikes;
-      const touchedRelPaths = [.../* @__PURE__ */ new Set([activeRec.relJsonPath, ...linkRes.modifiedPaths])];
-      const scopeByRaw = /* @__PURE__ */ new Map();
-      const selfScope = makeActiveScope("change", activeRec.id);
-      scopeByRaw.set(selfScope.raw, selfScope);
-      for (const s of linkRes.modifiedScopes) scopeByRaw.set(s.raw, s);
-      const touchedScopes = [...scopeByRaw.values()];
-      const syncTargetsMap = /* @__PURE__ */ new Map();
-      syncTargetsMap.set(`change:${activeRec.id}`, { kind: "change", target: activeRec.id });
-      for (const t of linkRes.modifiedTargets) {
-        syncTargetsMap.set(`${t.kind}:${t.target}`, t);
-      }
-      const affectedSyncTargets = [...syncTargetsMap.values()];
-      const touchedSet = new Set(touchedRelPaths);
-      const hasTouchedDiff = getDirtyEntries(ctx.docDir).some((e) => touchedSet.has(e.path));
+      let hasTouchedDiff = false;
       try {
+        writeJsonClean(activeRec.absJsonPath, cleanedNext);
+        const linkRes = syncParentAndDescendantLinks(store, activeRec, oldState, cleanedNext, backups);
+        syncedDescendants = linkRes.syncedDescendants;
+        syncedSpikes = linkRes.syncedSpikes;
+        const touchedRelPaths = [.../* @__PURE__ */ new Set([activeRec.relJsonPath, ...linkRes.modifiedPaths])];
+        const scopeByRaw = /* @__PURE__ */ new Map();
+        const selfScope = makeActiveScope("change", activeRec.id);
+        scopeByRaw.set(selfScope.raw, selfScope);
+        for (const s of linkRes.modifiedScopes) scopeByRaw.set(s.raw, s);
+        const touchedScopes = [...scopeByRaw.values()];
+        const syncTargetsMap = /* @__PURE__ */ new Map();
+        syncTargetsMap.set(`change:${activeRec.id}`, { kind: "change", target: activeRec.id });
+        for (const t of linkRes.modifiedTargets) {
+          syncTargetsMap.set(`${t.kind}:${t.target}`, t);
+        }
+        const affectedSyncTargets = [...syncTargetsMap.values()];
+        const touchedSet = new Set(touchedRelPaths);
+        hasTouchedDiff = getDirtyEntries(ctx.docDir).some((e) => touchedSet.has(e.path));
         if (hasTouchedDiff) {
           const commitMessage = `${activeRec.id}: update urgency${cleanedNext.urgency ? ` -> ${cleanedNext.urgency}` : " (clear)"}`;
           const pubRes = await publishDocScopes({
@@ -8920,6 +8923,10 @@ async function changeUpdate(argv, runtime) {
             explicitPathPrefixes: touchedRelPaths,
             maxTrailSizeMb: ctx.workflow.maxTrailSizeMb,
             beforeCommit: () => {
+              if (resetPlan) {
+                resetRemoteBranchCas(ctx.repoRoot, activeRec.state.branch, resetPlan.fromSha, resetPlan.toSha);
+                branchResetDone = true;
+              }
               applyMulticaChangePriority(
                 inspection.config,
                 inspection.remote.id,
@@ -8927,10 +8934,6 @@ async function changeUpdate(argv, runtime) {
                 inspection.remote.priority,
                 ctx.repoRoot
               );
-              if (resetPlan) {
-                resetRemoteBranchCas(ctx.repoRoot, activeRec.state.branch, resetPlan.fromSha, resetPlan.toSha);
-                branchResetDone = true;
-              }
               if (hasOtherMulticaFields || hadPreExistingDirtyJson) {
                 const syncRes = syncMulticaEntities(multicaCtx, affectedSyncTargets);
                 return {
