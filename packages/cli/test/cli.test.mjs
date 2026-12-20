@@ -264,6 +264,113 @@ test("cold-start init, status, and missing workflow onboarding", () => {
   }
 });
 
+test("accept and archive require clean, published worktrees including checked-out nested submodules", () => {
+  const f = createFixture();
+  try {
+    f.writeWorkflow();
+    assert.equal(f.cli(["init"]).status, 0);
+    const id = "workspace-gate";
+    const branch = "change/" + id;
+    assert.equal(f.cli(["change", "create", "--id", id, "--title", "Workspace gate"]).status, 0);
+    writeFileSync(join(f.codeRepo, ".spectrail/docs/changes", id, "requirement.md"), "# Gate\n");
+    assert.equal(f.cli(["doc", "publish", "--scope", branch, "-m", "create gate"]).status, 0);
+    const handoff = f.cli(["change", "handoff", "--id", id, "--json"]);
+    const cwd = resolve(f.codeRepo, JSON.parse(handoff.stdout).worktree);
+    const state = join(cwd, ".spectrail/docs/changes", id, "change.json");
+    const accept = ["change", "stage", "--to", "accept"];
+    const archive = ["change", "archive"];
+    const run = (args) => {
+      const result = f.cli(args, { cwd });
+      assert.equal(result.status, 0, result.stderr);
+    };
+    const blocked = (args, message) => {
+      const before = readFileSync(state, "utf8");
+      const result = f.cli([...args, "--json"], { cwd });
+      assert.equal(result.status, 1, result.stdout);
+      const { error } = JSON.parse(result.stdout);
+      assert.equal(error.code, "GATE_FAILED");
+      assert.match(error.message, message);
+      assert.equal(readFileSync(state, "utf8"), before);
+    };
+    run(["change", "stage", "--to", "execute", "--substage", "agent"]);
+    assert.equal(f.cli(["status"]).status, 0);
+    const wrong = f.cli([...accept, "--id", id]);
+    assert.equal(wrong.status, 1);
+    assert.match(wrong.stderr, /对应工作区/);
+    writeFileSync(join(cwd, "pending"), "local");
+    blocked(accept, /未提交.*pending/);
+    git(cwd, ["add", "pending"]);
+    blocked(accept, /未提交.*pending/);
+
+    const local = ["-c", "protocol.file.allow=always", "submodule"];
+    for (const name of ["leaf", "parent"]) {
+      git(f.baseDir, ["init", "-b", "main", name]);
+      git(join(f.baseDir, name), ["commit", "--allow-empty", "-m", "initial"]);
+    }
+    const parent = join(f.baseDir, "parent");
+    const leaf = join(f.baseDir, "leaf");
+    git(parent, [...local, "add", leaf, "nested"]);
+    git(parent, ["commit", "-m", "add nested module"]);
+    git(cwd, [...local, "add", parent, "my lib"]);
+    git(cwd, ["commit", "-m", "add dependency"]);
+    git(cwd, ["push", "origin", branch]);
+    const lib = join(cwd, "my lib");
+    const nested = join(lib, "nested");
+
+    // An uninitialized submodule must remain untouched, even if its remote is unavailable.
+    git(lib, ["config", "submodule.nested.url", join(f.baseDir, "unavailable")]);
+    run(accept);
+    assert.equal(existsSync(join(nested, ".git")), false);
+    run(["change", "stage", "--to", "execute", "--substage", "agent"]);
+    git(lib, ["config", "--unset", "submodule.nested.url"]);
+    git(lib, [...local, "update", "--init"]);
+    git(cwd, ["config", "submodule.my lib.ignore", "all"]);
+    git(lib, ["config", "submodule.nested.ignore", "all"]);
+    writeFileSync(join(nested, "file.txt"), "local");
+    assert.equal(git(cwd, ["status", "--porcelain"]), "");
+    blocked(accept, /my lib\/nested.*未提交.*file.txt/);
+    git(nested, ["add", "file.txt"]);
+    blocked(accept, /my lib\/nested.*未提交/);
+    git(nested, ["commit", "-m", "unpublished detached HEAD"]);
+    blocked(accept, /nested/);
+    git(lib, ["add", "nested"]);
+    blocked(accept, /未提交/);
+    git(lib, ["commit", "-m", "record local child"]);
+    git(cwd, ["add", "my lib"]);
+    git(cwd, ["commit", "-m", "record local parent"]);
+    git(cwd, ["push", "origin", branch]);
+    blocked(accept, /my lib\/nested.*未推送/);
+    git(nested, ["push", "origin", "HEAD:refs/heads/feature"]);
+    blocked(accept, /my lib.*未推送/);
+    git(lib, ["push", "origin", "HEAD:refs/heads/feature"]);
+    // The pinned commit is published even when the remote advances independently.
+    git(nested, ["remote", "set-url", "origin", join(f.baseDir, "missing-remote")]);
+    blocked(accept, /nested.*无法核对远端/);
+    git(nested, ["remote", "set-url", "origin", leaf]);
+    git(leaf, ["checkout", "feature"]);
+    git(leaf, ["commit", "--allow-empty", "-m", "newer remote tip"]);
+    run(accept);
+    const pr = "https://github.com/org/repo/pull/303";
+    f.setPr(pr, "OPEN", true, { headBranch: branch, baseBranch: "develop" });
+    run(["change", "register-pr", "--url", pr]);
+    run(["doc", "publish", "-m", "ready"]);
+    writeFileSync(join(nested, "file.txt"), "edited");
+    run(["change", "stage", "--substage", "agent"]);
+    run(["change", "stage", "--substage", "none"]);
+    blocked(archive, /my lib\/nested.*未提交/);
+    git(nested, ["restore", "file.txt"]);
+    git(leaf, ["checkout", "main"]);
+    git(leaf, ["branch", "-D", "feature"]);
+    blocked(archive, /nested.*未推送/);
+    assert.equal(f.getPr(pr).isDraft, true);
+    git(nested, ["push", "origin", "HEAD:refs/tags/published"]);
+    run(archive);
+    assert.equal(f.getPr(pr).isDraft, false);
+  } finally {
+    f.cleanup();
+  }
+});
+
 test("full Change lifecycle, dependsOn at archive, unarchive rework, and status auto-merge", () => {
   const f = createFixture();
   try {
@@ -345,10 +452,15 @@ test("full Change lifecycle, dependsOn at archive, unarchive rework, and status 
     assert.equal(chJson.pr, prNew);
     assert.deepEqual(chJson.previousPrs, [prOld]);
 
-    // Advance to accept & push code & docs
+    // Entering accept must fail before any state change until code is pushed.
+    const unpushed = f.cli(["change", "stage", "--to", "accept", "--substage", "agent"], { cwd: featWt });
+    assert.equal(unpushed.status, 1);
+    assert.match(unpushed.stderr, /未与远端同步/);
+    assert.deepEqual(JSON.parse(readFileSync(join(featWt, ".spectrail/docs/changes/feat-main/change.json"), "utf8")), chJson);
+    assert.equal(f.cli(["doc", "publish", "-m", "feat ready for review"], { cwd: featWt }).status, 0);
+    git(featWt, ["push", "origin", "change/feat-main"]);
     assert.equal(f.cli(["change", "stage", "--to", "accept"], { cwd: featWt }).status, 0);
     assert.equal(f.cli(["doc", "publish", "-m", "feat ready for accept"], { cwd: featWt }).status, 0);
-    git(featWt, ["push", "origin", "change/feat-main"]);
 
     // P1-7: Archive MUST be blocked because dependsOn `dep-base` is not merged yet!
     const archBlocked = f.cli(["change", "archive"], { cwd: featWt });
@@ -366,9 +478,10 @@ test("full Change lifecycle, dependsOn at archive, unarchive rework, and status 
     const depPr = "https://github.com/org/repo/pull/90";
     f.setPr(depPr, "OPEN", true);
     assert.equal(f.cli(["change", "register-pr", "--url", depPr], { cwd: depWt }).status, 0);
+    assert.equal(f.cli(["doc", "publish", "-m", "dep ready for review"], { cwd: depWt }).status, 0);
+    git(depWt, ["push", "origin", "change/dep-base"]);
     assert.equal(f.cli(["change", "stage", "--to", "accept"], { cwd: depWt }).status, 0);
     assert.equal(f.cli(["doc", "publish", "-m", "dep accept"], { cwd: depWt }).status, 0);
-    git(depWt, ["push", "origin", "change/dep-base"]);
 
     // Archive dep-base -> auto-publishes & marks PR non-draft (P0-5)
     const depArch = f.cli(["change", "archive"], { cwd: depWt });
