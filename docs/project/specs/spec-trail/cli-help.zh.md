@@ -250,8 +250,8 @@ $ cli change update --help
   --parent <id>        更新父 Change id（传 "" 清空）
   --depends-on <ids>   更新前置依赖 id 列表，逗号分隔（传 "" 清空）
   --types <json>       更新短标签 JSON 数组（传 '[]' 清空）
-  --urgency <值>       更新优先级：urgent | high | normal | low
-  --force              改挂改变目标分支且已有独有提交或 PR 时，手动对齐代码与 PR 后强制更新关系
+  --urgency <值>       更新优先级：urgent | high | normal | low（传 "" 清空；已绑定 Multica 时即时核对远端，冲突默认拦截，一致或带 --force 立即更新并定向推送）
+  --force              强制覆盖（改挂改变目标分支且已有提交/PR 时强制更新关系；或与 Multica 优先级不一致时强制覆盖远端）
   --json               以 JSON 格式输出
   -h, --help           显示帮助
 ```

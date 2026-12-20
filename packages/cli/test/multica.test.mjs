@@ -1050,3 +1050,140 @@ test("Multica native priority: create passthrough, silent write-back, missing fi
     fx.cleanup();
   }
 });
+
+test("cli change update --urgency: instant push, conflict guard, --force override, mixed sync, failure rollback, and unbound fallback", () => {
+  const fx = setupFixture();
+  try {
+    // 0. Without multica.json -> pure local update, zero multica calls
+    fx.runCli(["change", "create", "--id", "local-only", "--title", "Local Only"]);
+    fx.runCli(["change", "update", "--id", "local-only", "--urgency", "high"]);
+    assert.equal(JSON.parse(readFileSync(join(fx.docDir, "changes/local-only/change.json"), "utf8")).urgency, "high");
+    assert.equal(fx.fake.readState().calls.length, 0);
+    assert.notEqual(git(fx.docDir, ["status", "--porcelain"]), "");
+    fx.runCli(["doc", "publish", "--scope", "change/local-only", "-m", "publish local only"]);
+
+    // Configure multica.json
+    writeFileSync(
+      join(fx.docDir, "multica.json"),
+      JSON.stringify(
+        {
+          schemaVersion: 2,
+          serverUrl: "https://multica.example.com",
+          workspaceId: "ws-1",
+          workspaceSlug: "demo",
+          bindingProperty: "SpecTrail",
+          projects: {
+            change: { projectId: "proj-change" },
+          },
+        },
+        null,
+        2,
+      ),
+      "utf8",
+    );
+    fx.runCli(["doc", "publish", "--scope", "multica", "-m", "configure multica"]);
+
+    // 1. Unbound change -> pure local update without auto-push
+    fx.runCli(["change", "create", "--id", "unbound-ch", "--title", "Unbound"]);
+    fx.runCli(["change", "update", "--id", "unbound-ch", "--urgency", "low"]);
+    assert.equal(JSON.parse(readFileSync(join(fx.docDir, "changes/unbound-ch/change.json"), "utf8")).urgency, "low");
+    assert.match(git(fx.docDir, ["status", "--porcelain"]), /unbound-ch/);
+
+    // 2. Bound change in sync -> immediate update (with --no-start) + auto-commit & push
+    fx.runCli(["change", "create", "--id", "sync-ch", "--title", "Sync Change", "--urgency", "normal"]);
+    writeFileSync(join(fx.docDir, "changes/sync-ch/requirement.md"), "Sync req.\n", "utf8");
+    fx.runCli(["doc", "publish", "--scope", "change/sync-ch", "-m", "publish sync-ch"]);
+    const syncJson0 = JSON.parse(readFileSync(join(fx.docDir, "changes/sync-ch/change.json"), "utf8"));
+    const issueId = syncJson0.multica.id;
+    assert.equal(fx.fake.readState().issues[issueId].priority, "medium");
+
+    const updOk = fx.runCli(["change", "update", "--id", "sync-ch", "--urgency", "urgent"]);
+    assert.match(updOk.stdout, /已同步推送/);
+    assert.equal(JSON.parse(readFileSync(join(fx.docDir, "changes/sync-ch/change.json"), "utf8")).urgency, "urgent");
+    assert.equal(fx.fake.readState().issues[issueId].priority, "urgent");
+    assert.equal(git(fx.docDir, ["status", "--porcelain", "--", "changes/sync-ch"]), "");
+    assert.match(git(fx.docDir, ["status", "--porcelain"]), /unbound-ch/);
+
+    // Clear with --urgency "" -> Multica priority becomes "none"
+    fx.runCli(["change", "update", "--id", "sync-ch", "--urgency", ""]);
+    const clearedLocal = JSON.parse(readFileSync(join(fx.docDir, "changes/sync-ch/change.json"), "utf8"));
+    assert.equal(Object.prototype.hasOwnProperty.call(clearedLocal, "urgency"), false);
+    assert.equal(fx.fake.readState().issues[issueId].priority, "none");
+    assert.equal(git(fx.docDir, ["status", "--porcelain", "--", "changes/sync-ch"]), "");
+
+    // 3. Conflict without --force -> GATE_FAILED, quoted --urgency "" hints, zero local/remote mutation
+    fx.fake.mutateState((s) => {
+      s.issues[issueId].priority = "high";
+    });
+    const conflictClear = fx.runCli(["change", "update", "--id", "sync-ch", "--urgency", ""], { expectFail: true });
+    assert.match(conflictClear.stderr + conflictClear.stdout, /不一致|GATE_FAILED/);
+    assert.match(conflictClear.stderr + conflictClear.stdout, /--urgency "" --force/);
+    assert.equal(fx.fake.readState().issues[issueId].priority, "high");
+    assert.equal(git(fx.docDir, ["status", "--porcelain", "--", "changes/sync-ch"]), "");
+
+    // Accept/overwrite with --force (local already unset, remote drifted to high -> force push "none", no empty commit)
+    const headBeforeNoDiffForce = git(fx.docDir, ["rev-parse", "HEAD"]);
+    fx.runCli(["change", "update", "--id", "sync-ch", "--urgency", "", "--force"]);
+    assert.equal(fx.fake.readState().issues[issueId].priority, "none");
+    assert.equal(git(fx.docDir, ["rev-parse", "HEAD"]), headBeforeNoDiffForce);
+
+    // 4. Conflict with local diff + --force -> overwrites remote and pushes
+    fx.fake.mutateState((s) => {
+      s.issues[issueId].priority = "urgent";
+    });
+    fx.runCli(["change", "update", "--id", "sync-ch", "--urgency", "low", "--force"]);
+    assert.equal(JSON.parse(readFileSync(join(fx.docDir, "changes/sync-ch/change.json"), "utf8")).urgency, "low");
+    assert.equal(fx.fake.readState().issues[issueId].priority, "low");
+    assert.equal(git(fx.docDir, ["status", "--porcelain", "--", "changes/sync-ch"]), "");
+
+    // 5. Mixed update (--title + --parent + --urgency) syncs both priority AND title/parent via syncMulticaEntities
+    fx.runCli(["change", "create", "--id", "parent-ch", "--title", "Parent Change"]);
+    writeFileSync(join(fx.docDir, "changes/parent-ch/requirement.md"), "Parent.\n", "utf8");
+    fx.runCli(["doc", "publish", "--scope", "change/parent-ch", "-m", "publish parent"]);
+    const parentJson = JSON.parse(readFileSync(join(fx.docDir, "changes/parent-ch/change.json"), "utf8"));
+
+    fx.runCli([
+      "change",
+      "update",
+      "--id",
+      "sync-ch",
+      "--title",
+      "Sync Renamed",
+      "--parent",
+      "parent-ch",
+      "--urgency",
+      "high",
+    ]);
+    const stMixed = fx.fake.readState();
+    assert.equal(stMixed.issues[issueId].priority, "high");
+    assert.equal(stMixed.issues[issueId].title, "Sync Renamed");
+    assert.equal(stMixed.issues[issueId].parent_issue_id, parentJson.multica.id);
+    assert.deepEqual(JSON.parse(readFileSync(join(fx.docDir, "changes/parent-ch/change.json"), "utf8")).children, ["sync-ch"]);
+    assert.equal(git(fx.docDir, ["status", "--porcelain", "--", "changes/sync-ch", "changes/parent-ch"]), "");
+
+    // 6. Failure rollback: get-error fails closed without touching local JSON; update-error rolls back child AND parent children!
+    fx.fake.mutateState((s) => {
+      s.failMode = "get-error";
+    });
+    const getFail = fx.runCli(["change", "update", "--id", "sync-ch", "--urgency", "urgent"], { expectFail: true });
+    assert.match(getFail.stderr + getFail.stdout, /PLATFORM_ERROR|核对 Multica 优先级/);
+    assert.equal(JSON.parse(readFileSync(join(fx.docDir, "changes/sync-ch/change.json"), "utf8")).urgency, "high");
+
+    fx.fake.mutateState((s) => {
+      s.failMode = "update-error";
+    });
+    const updFail = fx.runCli(
+      ["change", "update", "--id", "sync-ch", "--parent", "", "--urgency", "urgent"],
+      { expectFail: true },
+    );
+    assert.match(updFail.stderr + updFail.stdout, /PLATFORM_ERROR|更新 Multica 优先级/);
+    const rolledChild = JSON.parse(readFileSync(join(fx.docDir, "changes/sync-ch/change.json"), "utf8"));
+    const rolledParent = JSON.parse(readFileSync(join(fx.docDir, "changes/parent-ch/change.json"), "utf8"));
+    assert.equal(rolledChild.urgency, "high");
+    assert.equal(rolledChild.parent, "parent-ch");
+    assert.deepEqual(rolledParent.children, ["sync-ch"]);
+    assert.equal(git(fx.docDir, ["status", "--porcelain", "--", "changes/sync-ch", "changes/parent-ch"]), "");
+  } finally {
+    fx.cleanup();
+  }
+});

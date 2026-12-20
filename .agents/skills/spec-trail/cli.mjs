@@ -5264,6 +5264,119 @@ function deleteMulticaEntityIssue(ctx, entity) {
     };
   }
 }
+function toMulticaSpecTrailError(err, actionDesc) {
+  if (err instanceof SpecTrailError) return err;
+  if (err instanceof MulticaCliError && err.notInstalled) {
+    return new SpecTrailError({
+      code: "CONFIG_ERROR",
+      retryable: false,
+      message: `${actionDesc}失败：${err.message}`
+    });
+  }
+  const msg = err instanceof Error ? err.message : String(err);
+  return new SpecTrailError({
+    code: "PLATFORM_ERROR",
+    retryable: true,
+    message: `${actionDesc}失败：${msg}`
+  });
+}
+function inspectMulticaChangeUrgencyBeforeUpdate(ctx, store, rec) {
+  const cfgRes = readMulticaConfig(ctx.docDir);
+  if (!cfgRes.exists) {
+    return { mode: "skip", warnings: [] };
+  }
+  if ("error" in cfgRes) {
+    if (rec.state.multica?.id) {
+      throw new SpecTrailError({
+        code: "CONFIG_ERROR",
+        retryable: false,
+        message: `Multica 配置异常，无法核对 change/${rec.id} 优先级：${cfgRes.error}`
+      });
+    }
+    return {
+      mode: "skip",
+      warnings: [`Multica 配置异常，已跳过优先级核对：${cfgRes.error}`]
+    };
+  }
+  const config = cfgRes.config;
+  const entityCfg = getMulticaEntityConfig(config, "change");
+  if (!entityCfg) {
+    return { mode: "skip", warnings: [] };
+  }
+  let remote = null;
+  if (rec.state.multica?.id) {
+    try {
+      remote = getMulticaIssue(config, rec.state.multica.id, ctx.repoRoot);
+    } catch (err) {
+      throw toMulticaSpecTrailError(err, `核对 Multica 优先级（change/${rec.id}）`);
+    }
+    if (!remote) {
+      return {
+        mode: "unbound",
+        warnings: [
+          `Multica 同步提示：未找到 change/${rec.id} 已绑定的 Issue（${rec.state.multica.identifier}），本次仅更新本地。`
+        ]
+      };
+    }
+  } else {
+    const claimed = collectClaimedIssueIds(store, rec.relJsonPath);
+    let matches;
+    try {
+      matches = listMulticaIssuesByProperty(config, entityCfg.projectId, `change/${rec.id}`, {
+        includeClosed: false,
+        cwd: ctx.repoRoot
+      }).filter((m) => !claimed.has(m.id));
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      return {
+        mode: "unbound",
+        warnings: [`Multica 优先级核对提示（change/${rec.id}）：按属性查询失败（${msg}），本次仅更新本地。`]
+      };
+    }
+    if (matches.length === 0) {
+      return { mode: "unbound", warnings: [] };
+    }
+    if (matches.length > 1) {
+      return {
+        mode: "unbound",
+        warnings: [
+          `Multica 优先级核对提示（change/${rec.id}）：按属性匹配到 ${matches.length} 个未认领 Issue，已跳过远端核对，本次仅更新本地。`
+        ]
+      };
+    }
+    const candidate = matches[0];
+    try {
+      remote = getMulticaIssue(config, candidate.id, ctx.repoRoot) ?? candidate;
+    } catch {
+      remote = candidate;
+    }
+  }
+  const boundRef = {
+    id: remote.id,
+    identifier: remote.identifier,
+    url: buildMulticaIssueUrl(config, remote.id)
+  };
+  const remoteUrgency = remote.priority !== void 0 ? multicaPriorityToUrgency(remote.priority) : void 0;
+  const conflict = remote.priority !== void 0 && remoteUrgency !== rec.state.urgency;
+  return {
+    mode: "bound",
+    config,
+    remote,
+    boundRef,
+    remoteUrgency,
+    conflict,
+    warnings: []
+  };
+}
+function applyMulticaChangePriority(config, issueId, priority, currentRemotePriority, repoRoot) {
+  if (currentRemotePriority === priority) return false;
+  try {
+    updateMulticaIssueFields(config, issueId, { priority, cwd: repoRoot });
+    return true;
+  } catch (err) {
+    throw toMulticaSpecTrailError(err, `更新 Multica 优先级（${issueId} -> ${priority}）`);
+  }
+}
 
 // packages/core/src/user-config.ts
 import { existsSync as existsSync13, mkdirSync as mkdirSync3, readFileSync as readFileSync10, renameSync as renameSync2, rmSync as rmSync4, writeFileSync as writeFileSync5 } from "node:fs";
@@ -8402,6 +8515,7 @@ async function changeRename(argv, runtime) {
 }
 
 // packages/cli/src/commands/change/update.ts
+import { existsSync as existsSync18, readFileSync as readFileSync15, unlinkSync, writeFileSync as writeFileSync9 } from "node:fs";
 function updateArchivedChange(store, workflow, idOrDir, inputs) {
   const archivedMatches = findArchivedChanges(store, idOrDir);
   if (archivedMatches.length === 0) {
@@ -8526,7 +8640,7 @@ function buildUpdatedActiveState(rec, store, inputs) {
   }
   return pruneEmptyKeys(next);
 }
-function alignOrGuardTargetBranchChange(repoRoot, rec, oldTarget, newTarget, force) {
+function planTargetBranchChange(repoRoot, rec, oldTarget, newTarget, force) {
   const fNew = fetchBranch(repoRoot, newTarget);
   if (fNew.status !== 0) {
     throw new SpecTrailError({
@@ -8582,18 +8696,62 @@ function alignOrGuardTargetBranchChange(repoRoot, rec, oldTarget, newTarget, for
     });
   }
   if (!force && !hasPr && !hasUniqueCommits && checkedRemoteBranchSha && checkedRemoteBranchSha !== newTargetSha) {
-    resetRemoteBranchCas(repoRoot, rec.state.branch, checkedRemoteBranchSha, newTargetSha);
+    return { fromSha: checkedRemoteBranchSha, toSha: newTargetSha };
+  }
+  return null;
+}
+function recordFileBackup(backups, relPath, absPath) {
+  if (backups.has(relPath)) return;
+  backups.set(relPath, {
+    absPath,
+    content: existsSync18(absPath) ? readFileSync15(absPath, "utf8") : null
+  });
+}
+function restoreFileBackups(docDir, backups) {
+  const relPaths = [...backups.keys()];
+  for (const { absPath, content } of backups.values()) {
+    try {
+      if (content === null) {
+        if (existsSync18(absPath)) unlinkSync(absPath);
+      } else {
+        writeFileSync9(absPath, content, "utf8");
+      }
+    } catch {
+    }
+  }
+  if (relPaths.length > 0) {
+    try {
+      runGit(docDir, ["reset", "--", ...relPaths], { allowNonZero: true });
+    } catch {
+    }
   }
 }
-function syncParentAndDescendantLinks(store, rec, oldState, cleanedNext) {
+function syncParentAndDescendantLinks(store, rec, oldState, cleanedNext, backups) {
+  const modifiedPaths = [];
+  const modifiedScopes = [];
+  const modifiedTargets = [];
   if (oldState.parent !== cleanedNext.parent) {
     if (oldState.parent) {
       const oldParent = findActiveChange(store, oldState.parent);
-      if (oldParent) updateChangeArrayField(oldParent, "children", "remove", rec.id);
+      if (oldParent) {
+        if (backups) recordFileBackup(backups, oldParent.relJsonPath, oldParent.absJsonPath);
+        if (updateChangeArrayField(oldParent, "children", "remove", rec.id)) {
+          modifiedPaths.push(oldParent.relJsonPath);
+          modifiedScopes.push(makeActiveScope("change", oldParent.id));
+          modifiedTargets.push({ kind: "change", target: oldParent.id });
+        }
+      }
     }
     if (cleanedNext.parent) {
       const newParent = findActiveChange(store, cleanedNext.parent);
-      if (newParent) updateChangeArrayField(newParent, "children", "add", rec.id);
+      if (newParent) {
+        if (backups) recordFileBackup(backups, newParent.relJsonPath, newParent.absJsonPath);
+        if (updateChangeArrayField(newParent, "children", "add", rec.id)) {
+          modifiedPaths.push(newParent.relJsonPath);
+          modifiedScopes.push(makeActiveScope("change", newParent.id));
+          modifiedTargets.push({ kind: "change", target: newParent.id });
+        }
+      }
     }
   }
   const syncedDescendants = [];
@@ -8603,20 +8761,31 @@ function syncParentAndDescendantLinks(store, rec, oldState, cleanedNext) {
     const affectedChangeIds = /* @__PURE__ */ new Set([rec.id, ...descendants.map((d) => d.id)]);
     for (const desc of descendants) {
       if (desc.state.topic !== cleanedNext.topic) {
+        if (backups) recordFileBackup(backups, desc.relJsonPath, desc.absJsonPath);
         const upd = pruneEmptyKeys({ ...desc.state, topic: cleanedNext.topic });
         writeJsonClean(desc.absJsonPath, upd);
         syncedDescendants.push(desc.id);
+        modifiedPaths.push(desc.relJsonPath);
+        modifiedScopes.push(makeActiveScope("change", desc.id));
+        modifiedTargets.push({ kind: "change", target: desc.id });
       }
     }
     for (const sp of store.activeSpikes) {
       if (sp.state.change && affectedChangeIds.has(sp.state.change) && sp.state.topic !== cleanedNext.topic) {
+        if (backups) recordFileBackup(backups, sp.relJsonPath, sp.absJsonPath);
         const upd = pruneEmptyKeys({ ...sp.state, topic: cleanedNext.topic });
         writeJsonClean(sp.absJsonPath, upd);
         syncedSpikes.push(sp.id);
+        modifiedPaths.push(sp.relJsonPath);
+        modifiedScopes.push(makeActiveScope("spike", sp.id));
+        modifiedTargets.push({ kind: "spike", target: sp.id });
       }
     }
   }
-  return { syncedDescendants, syncedSpikes };
+  return { syncedDescendants, syncedSpikes, modifiedPaths, modifiedScopes, modifiedTargets };
+}
+function formatUrgencyFlagArg(urgency) {
+  return urgency ? urgency : '""';
 }
 async function changeUpdate(argv, runtime) {
   const parsed = parseFlags(argv, {
@@ -8656,7 +8825,7 @@ async function changeUpdate(argv, runtime) {
       return updateArchivedChange(store, ctx.workflow, idOrDir, inputs);
     }
     const oldState = activeRec.state;
-    const cleanedNext = buildUpdatedActiveState(activeRec, store, inputs);
+    let cleanedNext = buildUpdatedActiveState(activeRec, store, inputs);
     const issues = validateChange(cleanedNext);
     if (issues.length > 0) {
       throw new SpecTrailError({ code: "GATE_FAILED", message: `change.json 校验失败：${issues.join("；")}` });
@@ -8671,29 +8840,179 @@ async function changeUpdate(argv, runtime) {
         message: `检测到工作流等待环路，已拒绝更新：${cycle.join(" -> ")}`
       });
     }
+    const multicaCtx = { repoRoot: ctx.repoRoot, docDir: ctx.docDir, workflow: ctx.workflow };
+    const inspection = inputs.urgencyRaw !== void 0 ? inspectMulticaChangeUrgencyBeforeUpdate(multicaCtx, store, activeRec) : { mode: "skip", warnings: [] };
+    const syncWarnings = [...inspection.warnings];
+    if (inspection.mode === "bound") {
+      if (inspection.conflict && !inputs.force) {
+        const requestedArg = formatUrgencyFlagArg(cleanedNext.urgency);
+        const acceptArg = formatUrgencyFlagArg(inspection.remoteUrgency);
+        const forceCmd = `cli change update --id ${activeRec.id} --urgency ${requestedArg} --force`;
+        const acceptCmd = `cli change update --id ${activeRec.id} --urgency ${acceptArg} --force`;
+        throw new SpecTrailError({
+          code: "GATE_FAILED",
+          nextCommand: forceCmd,
+          message: [
+            `检测到 Change \`${activeRec.id}\` 的优先级与 Multica（${inspection.remote.identifier}）不一致，已中止更新：`,
+            `- 文档库当前值：${oldState.urgency ?? "未设置"}`,
+            `- Multica 当前值：${inspection.remoteUrgency ?? "未设置"}（priority=${inspection.remote.priority}）`,
+            `- 强制以本次 CLI 参数覆盖 Multica：\`${forceCmd}\``,
+            `- 接受 Multica 当前值：\`${acceptCmd}\`（或等待下次常规 \`cli doc publish\` 自动静默回写）`
+          ].join("\n")
+        });
+      }
+      if (!cleanedNext.multica) {
+        cleanedNext = { ...cleanedNext, multica: inspection.boundRef };
+      }
+    }
     const oldTarget = resolveChangeTargetBranch(oldState, store, ctx.workflow);
     const newTarget = resolveChangeTargetBranch(cleanedNext, store, ctx.workflow);
-    if (oldTarget !== newTarget) {
-      alignOrGuardTargetBranchChange(ctx.repoRoot, activeRec, oldTarget, newTarget, inputs.force);
+    const resetPlan = oldTarget !== newTarget ? planTargetBranchChange(ctx.repoRoot, activeRec, oldTarget, newTarget, inputs.force) : null;
+    let syncedDescendants = [];
+    let syncedSpikes = [];
+    let published = false;
+    let pubBranch = ctx.workflow.documentRepo.branch;
+    let pubCommitSha = "";
+    let multicaPriority;
+    if (inspection.mode !== "bound") {
+      if (resetPlan) {
+        resetRemoteBranchCas(ctx.repoRoot, activeRec.state.branch, resetPlan.fromSha, resetPlan.toSha);
+      }
+      writeJsonClean(activeRec.absJsonPath, cleanedNext);
+      const linkRes = syncParentAndDescendantLinks(store, activeRec, oldState, cleanedNext);
+      syncedDescendants = linkRes.syncedDescendants;
+      syncedSpikes = linkRes.syncedSpikes;
+    } else {
+      const targetPriority = urgencyToMulticaPriority(cleanedNext.urgency);
+      const hadPreExistingDirtyJson = getDirtyEntries(ctx.docDir).some((e) => e.path === activeRec.relJsonPath);
+      const hasOtherMulticaFields = inputs.title !== void 0 || inputs.parentRaw !== void 0 || inputs.topicRaw !== void 0 || inputs.dependsOnRaw !== void 0;
+      const backups = /* @__PURE__ */ new Map();
+      recordFileBackup(backups, activeRec.relJsonPath, activeRec.absJsonPath);
+      const docHeadBefore = getLocalRefSha(ctx.docDir, "HEAD");
+      let branchResetDone = false;
+      writeJsonClean(activeRec.absJsonPath, cleanedNext);
+      const linkRes = syncParentAndDescendantLinks(store, activeRec, oldState, cleanedNext, backups);
+      syncedDescendants = linkRes.syncedDescendants;
+      syncedSpikes = linkRes.syncedSpikes;
+      const touchedRelPaths = [.../* @__PURE__ */ new Set([activeRec.relJsonPath, ...linkRes.modifiedPaths])];
+      const scopeByRaw = /* @__PURE__ */ new Map();
+      const selfScope = makeActiveScope("change", activeRec.id);
+      scopeByRaw.set(selfScope.raw, selfScope);
+      for (const s of linkRes.modifiedScopes) scopeByRaw.set(s.raw, s);
+      const touchedScopes = [...scopeByRaw.values()];
+      const syncTargetsMap = /* @__PURE__ */ new Map();
+      syncTargetsMap.set(`change:${activeRec.id}`, { kind: "change", target: activeRec.id });
+      for (const t of linkRes.modifiedTargets) {
+        syncTargetsMap.set(`${t.kind}:${t.target}`, t);
+      }
+      const affectedSyncTargets = [...syncTargetsMap.values()];
+      const touchedSet = new Set(touchedRelPaths);
+      const hasTouchedDiff = getDirtyEntries(ctx.docDir).some((e) => touchedSet.has(e.path));
+      try {
+        if (hasTouchedDiff) {
+          const commitMessage = `${activeRec.id}: update urgency${cleanedNext.urgency ? ` -> ${cleanedNext.urgency}` : " (clear)"}`;
+          const pubRes = await publishDocScopes({
+            docDir: ctx.docDir,
+            docBranch: ctx.workflow.documentRepo.branch,
+            docRepository: ctx.workflow.documentRepo.repository,
+            scopes: touchedScopes,
+            message: commitMessage,
+            explicitPathPrefixes: touchedRelPaths,
+            maxTrailSizeMb: ctx.workflow.maxTrailSizeMb,
+            beforeCommit: () => {
+              applyMulticaChangePriority(
+                inspection.config,
+                inspection.remote.id,
+                targetPriority,
+                inspection.remote.priority,
+                ctx.repoRoot
+              );
+              if (resetPlan) {
+                resetRemoteBranchCas(ctx.repoRoot, activeRec.state.branch, resetPlan.fromSha, resetPlan.toSha);
+                branchResetDone = true;
+              }
+              if (hasOtherMulticaFields || hadPreExistingDirtyJson) {
+                const syncRes = syncMulticaEntities(multicaCtx, affectedSyncTargets);
+                return {
+                  modifiedPaths: syncRes.modifiedPaths,
+                  warnings: syncRes.warnings
+                };
+              }
+              return void 0;
+            }
+          });
+          published = pubRes.pushed;
+          pubBranch = pubRes.branch;
+          pubCommitSha = pubRes.commitSha;
+          syncWarnings.push(...pubRes.warnings);
+        } else {
+          if (resetPlan) {
+            resetRemoteBranchCas(ctx.repoRoot, activeRec.state.branch, resetPlan.fromSha, resetPlan.toSha);
+            branchResetDone = true;
+          }
+          applyMulticaChangePriority(
+            inspection.config,
+            inspection.remote.id,
+            targetPriority,
+            inspection.remote.priority,
+            ctx.repoRoot
+          );
+        }
+        multicaPriority = targetPriority;
+      } catch (err) {
+        const committedLocally = hasTouchedDiff && getLocalRefSha(ctx.docDir, "HEAD") !== docHeadBefore;
+        if (!committedLocally) {
+          restoreFileBackups(ctx.docDir, backups);
+          if (branchResetDone && resetPlan) {
+            try {
+              resetRemoteBranchCas(ctx.repoRoot, activeRec.state.branch, resetPlan.toSha, resetPlan.fromSha);
+            } catch {
+            }
+          }
+          throw err;
+        }
+        const errCode = err instanceof SpecTrailError ? err.code : "GIT_ERROR";
+        throw new SpecTrailError({
+          code: errCode,
+          exitCode: 2,
+          retryable: true,
+          completedSteps: [`committed local update for ${DOCS_REL_DIR}/${activeRec.relJsonPath}`],
+          nextCommand: "cli doc publish",
+          message: `已在本地提交 Change \`${activeRec.id}\` 更新，但推送文档仓失败：${err.message}。请稍后执行 \`cli doc publish\` 补推。`
+        });
+      }
     }
-    writeJsonClean(activeRec.absJsonPath, cleanedNext);
-    const { syncedDescendants, syncedSpikes } = syncParentAndDescendantLinks(store, activeRec, oldState, cleanedNext);
+    const finalNext = reloadJsonIfExists(activeRec.absJsonPath, cleanedNext);
     const trailDir = `${DOCS_REL_DIR}/${activeRec.relDir}`;
-    const lines = [`已更新 Change \`${activeRec.id}\``];
-    if (inputs.title !== void 0) lines.push(`- 标题：${cleanedNext.title}`);
-    if (inputs.parentRaw !== void 0) lines.push(`- 父 Change：${cleanedNext.parent ? `\`${cleanedNext.parent}\`` : "无"}`);
-    if (inputs.topicRaw !== void 0 || oldState.topic !== cleanedNext.topic) {
-      lines.push(`- 所属 Topic：${cleanedNext.topic ? `\`${cleanedNext.topic}\`` : "无"}`);
+    const pushNote = published ? `（已同步推送至 \`${pubBranch}@${pubCommitSha}\`）` : "";
+    const lines = [`已更新 Change \`${activeRec.id}\`${pushNote}`];
+    if (inputs.title !== void 0) lines.push(`- 标题：${finalNext.title}`);
+    if (inputs.parentRaw !== void 0) lines.push(`- 父 Change：${finalNext.parent ? `\`${finalNext.parent}\`` : "无"}`);
+    if (inputs.topicRaw !== void 0 || oldState.topic !== finalNext.topic) {
+      lines.push(`- 所属 Topic：${finalNext.topic ? `\`${finalNext.topic}\`` : "无"}`);
     }
-    if (inputs.dependsOnRaw !== void 0) lines.push(`- 依赖：${cleanedNext.dependsOn?.join(", ") || "无"}`);
-    if (inputs.typesRaw !== void 0) lines.push(`- 类型：${cleanedNext.types?.join(", ") || "无"}`);
-    if (inputs.urgencyRaw !== void 0) lines.push(`- 优先级：${cleanedNext.urgency ?? "无"}`);
+    if (inputs.dependsOnRaw !== void 0) lines.push(`- 依赖：${finalNext.dependsOn?.join(", ") || "无"}`);
+    if (inputs.typesRaw !== void 0) lines.push(`- 类型：${finalNext.types?.join(", ") || "无"}`);
+    if (inputs.urgencyRaw !== void 0) {
+      const prioSuffix = multicaPriority !== void 0 ? `（Multica priority: ${multicaPriority}）` : "";
+      lines.push(`- 优先级：${finalNext.urgency ?? "无"}${prioSuffix}`);
+    }
     if (syncedDescendants.length > 0) lines.push(`- 已递归同步子 Change Topic：${syncedDescendants.join(", ")}`);
     if (syncedSpikes.length > 0) lines.push(`- 已同步关联 Spike Topic：${syncedSpikes.join(", ")}`);
     lines.push(`- Trail 目录：\`${trailDir}\``);
+    appendMulticaWarnings(lines, syncWarnings);
     return {
       text: lines.join("\n"),
-      json: { change: cleanedNext, targetBranch: newTarget, syncedDescendants, syncedSpikes, trailDir }
+      json: {
+        change: finalNext,
+        targetBranch: newTarget,
+        syncedDescendants,
+        syncedSpikes,
+        trailDir,
+        ...inputs.urgencyRaw !== void 0 ? { published } : {},
+        ...multicaPriority !== void 0 ? { multicaPriority } : {},
+        ...syncWarnings.length > 0 ? { warnings: syncWarnings } : {}
+      }
     };
   });
 }
@@ -8726,7 +9045,7 @@ async function runChange(subcommand, argv, runtime) {
 }
 
 // packages/cli/src/commands/ci.ts
-import { existsSync as existsSync18 } from "node:fs";
+import { existsSync as existsSync19 } from "node:fs";
 import { join as join22 } from "node:path";
 var SKIP_MARKER = "[skip-spectrail]";
 async function runCi(subcommand, argv, runtime) {
@@ -8754,7 +9073,7 @@ async function runCi(subcommand, argv, runtime) {
   const repoRoot = getRepoRoot(runtime.cwd);
   const workflow = requireWorkflowConfig(repoRoot);
   const docDir = join22(repoRoot, DOCS_REL_DIR);
-  if (!existsSync18(docDir)) {
+  if (!existsSync19(docDir)) {
     throw new SpecTrailError({
       code: "DOC_MISSING",
       message: `未找到文档仓目录 \`${DOCS_REL_DIR}\`，请确认 CI 已将独立文档仓检出至该路径。`
@@ -8939,7 +9258,7 @@ async function runDoc(subcommand, argv, runtime) {
 }
 
 // packages/cli/src/commands/hook.ts
-import { readFileSync as readFileSync15 } from "node:fs";
+import { readFileSync as readFileSync16 } from "node:fs";
 import { join as join23 } from "node:path";
 var SKIP_MARKER2 = "[skip-spectrail]";
 function parsePrePushStdin(raw) {
@@ -8970,7 +9289,7 @@ async function runPrePush(argv, runtime) {
   const repoRoot = getRepoRoot(runtime.cwd);
   const workflow = requireWorkflowConfig(repoRoot);
   const currentBranch = getCurrentBranch(repoRoot);
-  const rawStdin = runtime.stdin !== void 0 ? runtime.stdin : process.stdin.isTTY ? "" : readFileSync15(0, "utf8");
+  const rawStdin = runtime.stdin !== void 0 ? runtime.stdin : process.stdin.isTTY ? "" : readFileSync16(0, "utf8");
   const updates = parsePrePushStdin(rawStdin);
   const formalPushes = [];
   const directProtectedPushes = [];
@@ -9151,7 +9470,7 @@ async function runInit(argv, runtime) {
 }
 
 // packages/cli/src/commands/media.ts
-import { existsSync as existsSync19, lstatSync as lstatSync5, readFileSync as readFileSync16, unlinkSync } from "node:fs";
+import { existsSync as existsSync20, lstatSync as lstatSync5, readFileSync as readFileSync17, unlinkSync as unlinkSync2 } from "node:fs";
 import { basename as basename3, join as join24, relative as relative4, resolve as resolve6, sep as sep2 } from "node:path";
 function prepareMediaWorkspace(cwd) {
   const repoRoot = getRepoRoot(cwd);
@@ -9186,7 +9505,7 @@ function displayLocalPath(cwd, rawArg, absPath) {
   return rawArg;
 }
 function assertUploadableFile(absPath, displayPath) {
-  if (!existsSync19(absPath)) {
+  if (!existsSync20(absPath)) {
     throw new SpecTrailError({
       code: "NOT_FOUND",
       message: `文件不存在：\`${displayPath}\``
@@ -9306,7 +9625,7 @@ async function runUpload(argv, runtime) {
   const completedSteps = [];
   for (const item of planned) {
     try {
-      const bytes = readFileSync16(item.absPath);
+      const bytes = readFileSync17(item.absPath);
       const info = await ctx.adapter.upload({
         key: item.key,
         body: bytes,
@@ -9315,7 +9634,7 @@ async function runUpload(argv, runtime) {
       });
       let removed = false;
       if (removeAfter) {
-        unlinkSync(item.absPath);
+        unlinkSync2(item.absPath);
         removed = true;
       }
       uploaded.push({
@@ -9419,7 +9738,7 @@ async function runUpdate(argv, runtime) {
     const explicitScope = scopeRaw ? parseScope(scopeRaw) : null;
     item = planTrailUploadItem(ctx, runtime.cwd, rawArg, explicitScope, customPath);
   }
-  const bytes = readFileSync16(item.absPath);
+  const bytes = readFileSync17(item.absPath);
   const info = await ctx.adapter.upload({
     key: item.key,
     body: bytes,
@@ -9428,7 +9747,7 @@ async function runUpdate(argv, runtime) {
   });
   let removed = false;
   if (removeAfter) {
-    unlinkSync(item.absPath);
+    unlinkSync2(item.absPath);
     removed = true;
   }
   const lines = [
@@ -9588,7 +9907,7 @@ async function runMedia(subcommand, argv, runtime) {
 }
 
 // packages/cli/src/commands/plugin.ts
-import { existsSync as existsSync20, realpathSync } from "node:fs";
+import { existsSync as existsSync21, realpathSync } from "node:fs";
 import { dirname as dirname6, join as join25, resolve as resolve7, sep as sep3 } from "node:path";
 function canonicalPath(p) {
   try {
@@ -9603,12 +9922,12 @@ function resolveBundledPluginDir(repoRoot) {
   const entry = process.argv[1] ? canonicalPath(process.argv[1]) : null;
   if (entry && (entry === normRepo || entry.startsWith(`${normRepo}${sep3}`))) {
     const siblingPlugin = join25(dirname6(entry), "plugin");
-    if (existsSync20(join25(siblingPlugin, "meta.json"))) {
+    if (existsSync21(join25(siblingPlugin, "meta.json"))) {
       return siblingPlugin;
     }
   }
   const defaultPlugin = join25(normRepo, ".agents", "skills", "spec-trail", "plugin");
-  if (existsSync20(join25(defaultPlugin, "meta.json"))) {
+  if (existsSync21(join25(defaultPlugin, "meta.json"))) {
     return defaultPlugin;
   }
   return null;
@@ -9764,7 +10083,7 @@ async function runPlugin(sub, argv, runtime) {
 }
 
 // packages/cli/src/commands/share.ts
-import { existsSync as existsSync21 } from "node:fs";
+import { existsSync as existsSync22 } from "node:fs";
 import { join as join26 } from "node:path";
 var KIND_LABELS = {
   topic: "Topic",
@@ -9773,7 +10092,7 @@ var KIND_LABELS = {
 };
 var VALID_KINDS2 = /* @__PURE__ */ new Set(["topic", "change", "spike"]);
 function inferKindFromLocalDocs(docDir, trailRef) {
-  if (!existsSync21(docDir)) return null;
+  if (!existsSync22(docDir)) return null;
   try {
     const store = loadStore(docDir);
     const matches = /* @__PURE__ */ new Set();
@@ -9881,7 +10200,7 @@ async function runShare(subcommand, argv, runtime) {
 }
 
 // packages/cli/src/commands/spike.ts
-import { existsSync as existsSync22, mkdirSync as mkdirSync7, writeFileSync as writeFileSync9 } from "node:fs";
+import { existsSync as existsSync23, mkdirSync as mkdirSync7, writeFileSync as writeFileSync10 } from "node:fs";
 import { dirname as dirname7, join as join27 } from "node:path";
 function resolveSpikeId(parsedId, branch) {
   if (parsedId) return parsedId.trim();
@@ -9983,7 +10302,7 @@ async function spikeStart(argv, runtime) {
       });
     }
     const wt = getWorktreePath(ctx.repoRoot, "spike", id);
-    if (existsSync22(wt.absPath)) {
+    if (existsSync23(wt.absPath)) {
       throw new SpecTrailError({
         code: "ALREADY_EXISTS",
         message: `探索工作区目录已存在：\`${wt.relPath}\`，请先确认清理后再启动。`
@@ -10260,7 +10579,7 @@ async function spikeArchive(argv, runtime) {
     writeJsonClean(rec.absJsonPath, cleanedNext);
     moveDir(rec.absDir, destAbs);
     if (protoPlan.changed && protoPlan.nextContent !== void 0) {
-      writeFileSync9(join27(ctx.docDir, PROTOTYPES_FILENAME), protoPlan.nextContent, "utf8");
+      writeFileSync10(join27(ctx.docDir, PROTOTYPES_FILENAME), protoPlan.nextContent, "utf8");
     }
     const archiveTrail = `${DOCS_REL_DIR}/archive/spikes/${archiveDirName}`;
     const wt = getWorktreePath(ctx.repoRoot, "spike", id);
@@ -10289,7 +10608,7 @@ async function spikeArchive(argv, runtime) {
 }
 
 // packages/cli/src/commands/status.ts
-import { existsSync as existsSync23 } from "node:fs";
+import { existsSync as existsSync24 } from "node:fs";
 import { join as join28, relative as relative5 } from "node:path";
 
 // packages/cli/src/commands/status-render.ts
@@ -10859,7 +11178,7 @@ function collectCleanupWorktrees(repoRoot, store, pendingMerge) {
     if (!ent || ent.kind !== "change" && ent.kind !== "spike") continue;
     if (erroredEntities.has(`${ent.kind}/${ent.id}`)) continue;
     const plural = ent.kind === "change" ? "changes" : "spikes";
-    if (existsSync23(join28(store.docDir, plural, ent.id))) continue;
+    if (existsSync24(join28(store.docDir, plural, ent.id))) continue;
     const relPath = relative5(repoRoot, wt.path).split("\\").join("/") || ".";
     const current = relPath === ".";
     if (ent.kind === "change") {
@@ -11023,7 +11342,7 @@ async function runStatus(argv, runtime) {
   }
   const workflow = wfResult.config;
   const docDir = join28(repoRoot, DOCS_REL_DIR);
-  if (!existsSync23(join28(docDir, ".git"))) {
+  if (!existsSync24(join28(docDir, ".git"))) {
     actions.push("运行 `cli init` 初始化 `.spectrail/docs`。");
     appendCodeRepoTodos(actions, repoInfo);
     const pluginRes2 = await runLocalPluginCheck(repoRoot, actions, skipPluginCheck);
@@ -11689,8 +12008,8 @@ var HELP_TEXT = {
   --parent <id>        更新父 Change id（传 "" 清空）
   --depends-on <ids>   更新前置依赖 id 列表，逗号分隔（传 "" 清空）
   --types <json>       更新短标签 JSON 数组（传 '[]' 清空）
-  --urgency <值>       更新优先级：urgent | high | normal | low
-  --force              改挂改变目标分支且已有独有提交或 PR 时，手动对齐代码与 PR 后强制更新关系
+  --urgency <值>       更新优先级：urgent | high | normal | low（传 "" 清空；已绑定 Multica 时即时核对远端，冲突默认拦截，一致或带 --force 立即更新并定向推送）
+  --force              强制覆盖（改挂改变目标分支且已有提交/PR 时强制更新关系；或与 Multica 优先级不一致时强制覆盖远端）
   --json               以 JSON 格式输出
   -h, --help           显示帮助`,
   "change rename": `重命名活跃 Change 的 id 与 change/<id> 分支（可选同步改标题）：仅允许在业务分支无变更（无 PR/previousPrs、无绑定 worktree、相对目标分支无独有提交）且 ID 未被其他 Change（parent/dependsOn/children）、Spike 或 prototypes.json 引用时执行；先做全量离线与文档仓预检，再 CAS 建新远端分支、原子迁移并发布文档仓（含同步活跃父项 children），最后 CAS 清理旧空分支。
