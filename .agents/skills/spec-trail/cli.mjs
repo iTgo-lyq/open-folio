@@ -6464,8 +6464,8 @@ import { chmodSync, existsSync as existsSync15, mkdirSync as mkdirSync5, readFil
 import { basename as basename2, dirname as dirname4, join as join16, relative as relative2 } from "node:path";
 import { fileURLToPath } from "node:url";
 function getCliVersion() {
-  if ("1.9.0") {
-    return "1.9.0";
+  if ("1.10.0") {
+    return "1.10.0";
   }
   const here = dirname4(fileURLToPath(import.meta.url));
   for (const candidate of [
@@ -6920,6 +6920,81 @@ function appendMulticaWarnings(lines, warnings) {
   }
 }
 
+// packages/cli/src/commands/change/workspace-guard.ts
+import { join as joinWorkspacePath } from "node:path";
+function failWorkspaceGate(message) {
+  throw new SpecTrailError({ code: "GATE_FAILED", message });
+}
+function assertClean(dir, label) {
+  const status = runGit(dir, ["status", "--porcelain=v1", "-z", "-uall", "--ignore-submodules=none"]);
+  if (status.stdout) {
+    const path = status.stdout.split("\0", 1)[0].slice(3);
+    failWorkspaceGate(`${label}存在未提交改动（\`${path}\`），请先提交并推送。`);
+  }
+}
+function assertSubmodulePushed(dir, path) {
+  const label = `子模块 \`${path}\``;
+  const head = getLocalRefSha(dir, "HEAD");
+  if (!head) failWorkspaceGate(`${label} 无法读取当前提交。`);
+  const remote = runGit(dir, ["ls-remote", "--heads", "--tags", "origin"], { allowNonZero: true });
+  if (remote.status !== 0) failWorkspaceGate(`${label} 无法核对远端 origin，请检查远端配置和连接。`);
+  const refs = remote.stdout.split("\n").filter(Boolean).map((line) => {
+    const tab = line.indexOf("	");
+    return { sha: line.slice(0, tab), name: line.slice(tab + 1) };
+  });
+  if (refs.some(({ sha }) => sha === head)) return;
+  const input = refs.map(({ sha }) => `^${sha}
+`).join("");
+  const unpublished = (...options) => runGit(dir, ["rev-list", "-1", ...options, head, "--stdin"], { input, allowNonZero: true, offline: true });
+  const known = unpublished("--ignore-missing");
+  if (known.status === 0 && !known.stdout) return;
+  let result = unpublished();
+  if (result.status !== 0) {
+    const names = refs.map(({ name }) => name).filter((name) => !name.endsWith("^{}"));
+    const fetched = runGit(dir, [
+      "fetch",
+      "--no-recurse-submodules",
+      "--no-tags",
+      "--no-write-fetch-head",
+      "--refmap=",
+      "--stdin",
+      "origin"
+    ], { input: names.join("\n"), allowNonZero: true });
+    if (fetched.status === 0) result = unpublished();
+    if (result.status !== 0) failWorkspaceGate(`${label} 无法核对远端提交历史，请检查连接后重试。`);
+  }
+  if (result.stdout) failWorkspaceGate(`${label} 当前提交 ${head.slice(0, 8)} 未推送到远端 origin 的分支或标签。`);
+}
+function assertCodeWorkspaceReady({ repoRoot, branch }, expectedBranch, action) {
+  if (branch !== expectedBranch) {
+    failWorkspaceGate(`请在 \`${expectedBranch}\` 对应工作区${action}（当前分支为 \`${branch ?? "(detached)"}\`）。`);
+  }
+  const paths = runGit(repoRoot, [
+    "submodule",
+    "foreach",
+    "--quiet",
+    "--recursive",
+    'printf "%s\\0" "$displaypath"'
+  ]).stdout.split("\0").filter(Boolean).reverse();
+  for (const path of paths) assertClean(joinWorkspacePath(repoRoot, path), `子模块 \`${path}\``);
+  assertClean(repoRoot, "代码工作区");
+  const remoteRef = `refs/remotes/origin/${expectedBranch}`;
+  const fetch2 = runGit(repoRoot, [
+    "fetch",
+    "--no-recurse-submodules",
+    "origin",
+    `refs/heads/${expectedBranch}:${remoteRef}`
+  ], { allowNonZero: true });
+  if (fetch2.status !== 0 || !getLocalRefSha(repoRoot, remoteRef)) {
+    failWorkspaceGate(`无法核对远端分支 \`origin/${expectedBranch}\`，请检查连接并确认代码分支已推送。`);
+  }
+  const { ahead, behind } = getAheadBehind(repoRoot, "HEAD", remoteRef, true);
+  if (ahead > 0 || behind > 0) {
+    failWorkspaceGate(`代码分支 \`${expectedBranch}\` 未与远端同步（领先 ${ahead} / 落后 ${behind}），请先同步并推送代码。`);
+  }
+  for (const path of paths) assertSubmodulePushed(joinWorkspacePath(repoRoot, path), path);
+}
+
 // packages/cli/src/commands/change/shared.ts
 var VALID_URGENCY2 = /* @__PURE__ */ new Set(["urgent", "high", "normal", "low"]);
 function resolveChangeId(parsedId, branch) {
@@ -6967,36 +7042,6 @@ function parseTypesJson(raw) {
 }
 
 // packages/cli/src/commands/change/archive-cancel.ts
-function assertArchiveCodeWorkspaceClean(repoRoot, currentBranch, expectedBranch) {
-  if (currentBranch !== expectedBranch) {
-    throw new SpecTrailError({
-      code: "GATE_FAILED",
-      message: `请在 \`${expectedBranch}\` 对应工作区执行归档（当前分支为 \`${currentBranch ?? "(detached)"}\`）。`
-    });
-  }
-  const codeDirty = getDirtyEntries(repoRoot);
-  if (codeDirty.length > 0) {
-    throw new SpecTrailError({
-      code: "GATE_FAILED",
-      message: `代码工作区存在 ${codeDirty.length} 个未提交改动，请先提交并推送后再归档。`
-    });
-  }
-  const fCodeRes = fetchBranch(repoRoot, expectedBranch);
-  const hasRemoteBranch = fCodeRes.status === 0 && getLocalRefSha(repoRoot, `origin/${expectedBranch}`) !== null;
-  if (!hasRemoteBranch) {
-    throw new SpecTrailError({
-      code: "GATE_FAILED",
-      message: `代码分支 \`${expectedBranch}\` 尚未推送至远端，请先 \`git push -u origin ${expectedBranch}\` 后再归档。`
-    });
-  }
-  const { ahead, behind } = getAheadBehind(repoRoot, "HEAD", `origin/${expectedBranch}`, true);
-  if (ahead > 0 || behind > 0) {
-    throw new SpecTrailError({
-      code: "GATE_FAILED",
-      message: `代码分支 \`${expectedBranch}\` 未与远端同步（领先 ${ahead} / 落后 ${behind}），请先同步并推送代码后再归档。`
-    });
-  }
-}
 async function changeArchive(argv, runtime) {
   const parsed = parseFlags(argv, { id: { type: "string" } });
   assertNoExtraPositionals(parsed, 0);
@@ -7018,7 +7063,7 @@ async function changeArchive(argv, runtime) {
       });
     }
     assertDirectChildrenClosed(store, rec.state, "归档");
-    assertArchiveCodeWorkspaceClean(ctx.repoRoot, ctx.branch, rec.state.branch);
+    assertCodeWorkspaceReady(ctx, rec.state.branch, "归档");
     const unmergedDeps = [];
     for (const depId of rec.state.dependsOn ?? []) {
       const depStatus = resolveDependencyStatus(store, depId);
@@ -7890,6 +7935,7 @@ async function changeStage(argv, runtime) {
     }
     if (stageChanged && nextStage === "accept") {
       assertDirectChildrenClosed(store, activeRec.state, "进入 `accept` ");
+      assertCodeWorkspaceReady(ctx, activeRec.state.branch, "进入 `accept`");
     }
     const next = pruneEmptyKeys({
       ...activeRec.state,
@@ -11637,7 +11683,7 @@ var HELP_TEXT = {
   - --to 与 --substage 至少传入一个；跨阶段切换且未显式传 --substage 时自动清除 substage
   - 凡涉及 substage 设置或清除（含 --substage agent|none 或跨阶段自动清除），自动仅提交并推送该 Change 的 change.json（不影响同目录未发布草稿）
   - discuss -> execute：校验已通过 handoff 绑定独立 worktree、且 Trail 目录下存在至少一份非空过程资料或外部文档留痕（不强制固定文件名；不阻塞并行开发）
-  - execute -> accept：父 Change 要求全部直接子 Change 为 merged 或 cancelled
+  - execute -> accept：须在对应 Change 工作区，代码干净且与远端同步，递归检查已检出的子模块干净且已推送（不自动检出）；全部直接子 Change 须为 merged 或 cancelled
   - accept -> execute/discuss：验收打回或修复时自然回流
   - archive -> execute/discuss：必须显式传 --to；按末尾 -<id> 匹配唯一 status === "archived" 记录，要求无同名活跃项且平台 PR 未合入；先将 PR 转回草稿，再移回 changes/<id>/、恢复 active 并发布文档仓
 
@@ -11657,7 +11703,7 @@ var HELP_TEXT = {
   --url <url>          必填：PR 链接（http/https）
   --json               以 JSON 格式输出
   -h, --help           显示帮助`,
-  "change archive": `校验处于 active + accept、全部直接子项均已闭环、分支匹配且代码工作区干净并已推送远端、全部 dependsOn 最新状态均为 merged、无活跃关联 Spike、已登记 PR URL；按北京时间（UTC+8）日期移入 archive/changes/YYYY-MM-DD-<id>/（status: "archived"）、发布文档仓并将 PR 自动转为非草稿。
+  "change archive": `校验处于 active + accept、全部直接子项均已闭环、分支匹配且代码工作区干净并与远端同步、已检出的各级子模块干净且已推送（不自动检出）、全部 dependsOn 最新状态均为 merged、无活跃关联 Spike、已登记 PR URL；按北京时间（UTC+8）日期移入 archive/changes/YYYY-MM-DD-<id>/（status: "archived"）、发布文档仓并将 PR 自动转为非草稿。
 
 用法:
   cli change archive [--id <id>] [选项]

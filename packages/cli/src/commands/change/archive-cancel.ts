@@ -10,10 +10,8 @@ import {
   deleteAndPublishTrail,
   deleteMulticaEntityIssue,
   deleteRemoteBranchCas,
-  fetchBranch,
   findActiveChange,
   findPrototypeReferencesByRelDir,
-  getAheadBehind,
   getDirtyEntries,
   getLocalRefSha,
   loadStore,
@@ -44,38 +42,8 @@ import {
   buildMulticaTargetsBeforeCommit,
   reloadJsonIfExists,
 } from "../../multica-hook.js";
+import { assertCodeWorkspaceReady } from "./workspace-guard.js";
 import { resolveChangeId } from "./shared.js";
-
-function assertArchiveCodeWorkspaceClean(repoRoot: string, currentBranch: string | null, expectedBranch: string): void {
-  if (currentBranch !== expectedBranch) {
-    throw new SpecTrailError({
-      code: "GATE_FAILED",
-      message: `请在 \`${expectedBranch}\` 对应工作区执行归档（当前分支为 \`${currentBranch ?? "(detached)"}\`）。`,
-    });
-  }
-  const codeDirty = getDirtyEntries(repoRoot);
-  if (codeDirty.length > 0) {
-    throw new SpecTrailError({
-      code: "GATE_FAILED",
-      message: `代码工作区存在 ${codeDirty.length} 个未提交改动，请先提交并推送后再归档。`,
-    });
-  }
-  const fCodeRes = fetchBranch(repoRoot, expectedBranch);
-  const hasRemoteBranch = fCodeRes.status === 0 && getLocalRefSha(repoRoot, `origin/${expectedBranch}`) !== null;
-  if (!hasRemoteBranch) {
-    throw new SpecTrailError({
-      code: "GATE_FAILED",
-      message: `代码分支 \`${expectedBranch}\` 尚未推送至远端，请先 \`git push -u origin ${expectedBranch}\` 后再归档。`,
-    });
-  }
-  const { ahead, behind } = getAheadBehind(repoRoot, "HEAD", `origin/${expectedBranch}`, true);
-  if (ahead > 0 || behind > 0) {
-    throw new SpecTrailError({
-      code: "GATE_FAILED",
-      message: `代码分支 \`${expectedBranch}\` 未与远端同步（领先 ${ahead} / 落后 ${behind}），请先同步并推送代码后再归档。`,
-    });
-  }
-}
 
 export async function changeArchive(argv: string[], runtime: CliRuntime): Promise<CommandOutput> {
   const parsed = parseFlags(argv, { id: { type: "string" } });
@@ -106,7 +74,7 @@ export async function changeArchive(argv: string[], runtime: CliRuntime): Promis
     assertDirectChildrenClosed(store, rec.state, "归档");
 
     // Gate 3: Current code workspace branch must match change.branch, clean & pushed (P0-2).
-    assertArchiveCodeWorkspaceClean(ctx.repoRoot, ctx.branch, rec.state.branch);
+    assertCodeWorkspaceReady(ctx, rec.state.branch, "归档");
 
     // Gate 4: All dependsOn Changes must resolve to latest `merged` with no pending `archived` (P0-13).
     const unmergedDeps: string[] = [];

@@ -556,6 +556,7 @@ $ cli change stage --id token-rotate --substage none
 
 ```bash
 # 进入 accept（父项要求全部直接子项 status 均为 merged 或 cancelled）
+# 在对应 Change 工作区执行，要求代码干净且与远端同步，已检出的各级子模块干净且已推送；门禁失败保留原阶段和子状态
 $ cli change stage --id token-rotate --to accept
 
 已推进 Change `token-rotate`：`execute` -> `accept`
@@ -587,7 +588,7 @@ $ cli change register-pr \
 
 ### `cli change archive` / `cancel`
 ```bash
-# 归档：校验 status 为 active 且 stage === "accept"、全部直接子项均已闭环（merged/cancelled）、当前分支匹配且代码工作区干净并已推送远端、全部 dependsOn 最新状态均为 merged（且无同名待合入）、无活跃关联 Spike、已登记 PR URL、Trail 体积未超限且无阻塞的关联未提交文档
+# 归档：校验 status 为 active 且 stage === "accept"、全部直接子项均已闭环（merged/cancelled）、当前分支匹配且代码工作区干净并与远端同步、已检出的各级子模块干净且已推送、全部 dependsOn 最新状态均为 merged（且无同名待合入）、无活跃关联 Spike、已登记 PR URL、Trail 体积未超限且无阻塞的关联未提交文档
 # 执行顺序：按北京时间（UTC+8）日期移入 .spectrail/docs/archive/changes/YYYY-MM-DD-<id>/（写入 stage: "archive"、status: "archived"；若 prototypes.json 引用该活跃 Change 则同次事务改写为 YYYY-MM-DD-<id>）-> 发布文档仓（提交前失败自动恢复现场）-> 自动将 PR 标为非草稿（触发 ready_for_review CI；若此步失败退出码 2，--json 遵循统一错误体并列出 completedSteps，提示手动切换）
 $ cli change archive --id token-rotate
 

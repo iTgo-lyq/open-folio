@@ -54,6 +54,7 @@ import {
   buildMulticaTargetsBeforeCommit,
   reloadJsonIfExists,
 } from "../../multica-hook.js";
+import { assertCodeWorkspaceReady } from "./workspace-guard.js";
 import { resolveChangeId } from "./shared.js";
 
 function fastForwardEmptyBranchToTarget(
@@ -481,6 +482,7 @@ export async function changeStage(argv: string[], runtime: CliRuntime): Promise<
 
     if (stageChanged && nextStage === "accept") {
       assertDirectChildrenClosed(store, activeRec.state, "进入 `accept` ");
+      assertCodeWorkspaceReady(ctx, activeRec.state.branch, "进入 `accept`");
     }
 
     const next: ChangeState = pruneEmptyKeys({
