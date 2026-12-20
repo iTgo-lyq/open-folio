@@ -7146,8 +7146,8 @@ import { chmodSync, existsSync as existsSync16, mkdirSync as mkdirSync5, readFil
 import { basename as basename2, dirname as dirname4, join as join17, relative as relative2 } from "node:path";
 import { fileURLToPath } from "node:url";
 function getCliVersion() {
-  if ("1.11.1") {
-    return "1.11.1";
+  if ("1.12.0") {
+    return "1.12.0";
   }
   const here = dirname4(fileURLToPath(import.meta.url));
   for (const candidate of [
@@ -10730,11 +10730,12 @@ function runSubmodulePrePush(submoduleCwd, updates) {
       directProtected.push(upd);
       continue;
     }
-    if (isMainFormal && (upd.remoteBranch.startsWith("change/") || upd.remoteBranch.startsWith("topic/"))) {
+    if (upd.remoteBranch.startsWith("change/") || upd.remoteBranch.startsWith("topic/")) {
       if (upd.remoteBranch !== mainBranch) {
+        const hint = isMainFormal ? `请推送同名分支 \`${mainBranch}\` 或切换到对应工作区后再推送。` : "请切换到对应工作区后再推送。";
         throw new SpecTrailError({
           code: "GATE_FAILED",
-          message: `子模块 \`${subPath}\` 禁止跨工作区推送分支 \`${upd.remoteBranch}\`（主仓当前位于 \`${mainBranch}\`），请推送同名分支 \`${mainBranch}\`。`
+          message: `子模块 \`${subPath}\` 禁止跨工作区推送正式分支 \`${upd.remoteBranch}\`（主仓当前位于 \`${mainBranch ?? "(detached)"}\`），${hint}`
         });
       }
     }
@@ -10793,6 +10794,7 @@ ${errors.map((e) => `  - ${e}`).join("\n")}`
 }
 
 // packages/cli/src/commands/init.ts
+import { join as join26 } from "node:path";
 var SETUP_GUIDE_PATH = ".agents/skills/spec-trail/references/setup.md";
 var STATUS_LABEL = {
   cloned: "已克隆",
@@ -10830,12 +10832,23 @@ async function runInit(argv, runtime) {
   }
   const syncRes = cloneOrSyncDocRepo(repoRoot, config);
   const hookRes = installGitHooks(repoRoot);
+  const submodulesEnabled = isSubmoduleWorkflowEnabled(config);
+  const submoduleHooksInstalled = [];
+  if (submodulesEnabled) {
+    for (const sub of getManagedSubmodules(repoRoot, config)) {
+      const subDir = join26(repoRoot, sub.path);
+      if (!isSubmoduleInitialized(subDir)) continue;
+      const subHookRes = installSubmoduleGitHooks(subDir);
+      if (subHookRes.installed) submoduleHooksInstalled.push(sub.path);
+    }
+  }
   const statusText = STATUS_LABEL[syncRes.status] ?? syncRes.status;
   const lines = [
     "# SpecTrail 初始化",
     "",
     `- 配置文件：\`${WORKFLOW_REL_PATH}\`（有效）`,
     `- 文档仓：\`${DOCS_REL_DIR}\`（${statusText}，当前：\`${config.documentRepo.branch}@${syncRes.headSha}\`）`,
+    ...submoduleHooksInstalled.length > 0 ? [`- 已安装子模块 \`pre-push\` 护栏：${submoduleHooksInstalled.map((p) => `\`${p}\``).join("、")}`] : [],
     "- 下一步：工作区已就绪，运行 `cli status` 开始。"
   ];
   return {
@@ -10848,18 +10861,21 @@ async function runInit(argv, runtime) {
         branch: config.documentRepo.branch,
         commit: syncRes.headSha
       },
-      hooks: { installed: hookRes.installed }
+      hooks: {
+        installed: hookRes.installed,
+        ...submodulesEnabled ? { submodulesInstalled: submoduleHooksInstalled } : {}
+      }
     }
   };
 }
 
 // packages/cli/src/commands/media.ts
 import { existsSync as existsSync21, lstatSync as lstatSync5, readFileSync as readFileSync17, unlinkSync as unlinkSync2 } from "node:fs";
-import { basename as basename3, join as join26, relative as relative5, resolve as resolve6, sep as sep2 } from "node:path";
+import { basename as basename3, join as join27, relative as relative5, resolve as resolve6, sep as sep2 } from "node:path";
 function prepareMediaWorkspace(cwd) {
   const repoRoot = getRepoRoot(cwd);
   const primaryRoot = resolvePrimaryWorktreeRoot(repoRoot);
-  const docDir = join26(repoRoot, DOCS_REL_DIR);
+  const docDir = join27(repoRoot, DOCS_REL_DIR);
   const branch = getCurrentBranch(repoRoot);
   const workflow = requireWorkflowConfig(repoRoot);
   if (!workflow.mediaStorage) {
@@ -11292,7 +11308,7 @@ async function runMedia(subcommand, argv, runtime) {
 
 // packages/cli/src/commands/plugin.ts
 import { existsSync as existsSync22, realpathSync as realpathSync2 } from "node:fs";
-import { dirname as dirname6, join as join27, resolve as resolve7, sep as sep3 } from "node:path";
+import { dirname as dirname6, join as join28, resolve as resolve7, sep as sep3 } from "node:path";
 function canonicalPath(p) {
   try {
     return realpathSync2(p);
@@ -11305,13 +11321,13 @@ function resolveBundledPluginDir(repoRoot) {
   const normRepo = canonicalPath(repoRoot);
   const entry = process.argv[1] ? canonicalPath(process.argv[1]) : null;
   if (entry && (entry === normRepo || entry.startsWith(`${normRepo}${sep3}`))) {
-    const siblingPlugin = join27(dirname6(entry), "plugin");
-    if (existsSync22(join27(siblingPlugin, "meta.json"))) {
+    const siblingPlugin = join28(dirname6(entry), "plugin");
+    if (existsSync22(join28(siblingPlugin, "meta.json"))) {
       return siblingPlugin;
     }
   }
-  const defaultPlugin = join27(normRepo, ".agents", "skills", "spec-trail", "plugin");
-  if (existsSync22(join27(defaultPlugin, "meta.json"))) {
+  const defaultPlugin = join28(normRepo, ".agents", "skills", "spec-trail", "plugin");
+  if (existsSync22(join28(defaultPlugin, "meta.json"))) {
     return defaultPlugin;
   }
   return null;
@@ -11468,7 +11484,7 @@ async function runPlugin(sub, argv, runtime) {
 
 // packages/cli/src/commands/share.ts
 import { existsSync as existsSync23 } from "node:fs";
-import { join as join28 } from "node:path";
+import { join as join29 } from "node:path";
 var KIND_LABELS = {
   topic: "Topic",
   change: "Change",
@@ -11538,7 +11554,7 @@ async function runShare(subcommand, argv, runtime) {
     kind = inferred.kind;
   }
   if (!kind) {
-    const fromDocs = inferKindFromLocalDocs(join28(repoRoot, DOCS_REL_DIR), trail);
+    const fromDocs = inferKindFromLocalDocs(join29(repoRoot, DOCS_REL_DIR), trail);
     if (fromDocs) kind = fromDocs;
   }
   if (!kind) {
@@ -11585,7 +11601,7 @@ async function runShare(subcommand, argv, runtime) {
 
 // packages/cli/src/commands/spike.ts
 import { existsSync as existsSync24, mkdirSync as mkdirSync7, writeFileSync as writeFileSync10 } from "node:fs";
-import { dirname as dirname7, join as join29 } from "node:path";
+import { dirname as dirname7, join as join30 } from "node:path";
 function resolveSpikeId(parsedId, branch) {
   if (parsedId) return parsedId.trim();
   const ent = inferBranchEntity(branch);
@@ -11736,7 +11752,7 @@ async function spikeStart(argv, runtime) {
       throw err;
     }
     const spikeRelDir = `spikes/${id}`;
-    const spikeAbsJson = join29(ctx.docDir, spikeRelDir, "spike.json");
+    const spikeAbsJson = join30(ctx.docDir, spikeRelDir, "spike.json");
     const originalChange = linkedChange ? { ...linkedChange.state } : null;
     const publishScopes = [makeActiveScope("spike", id)];
     const explicitPrefixes = [spikeRelDir];
@@ -11763,7 +11779,7 @@ async function spikeStart(argv, runtime) {
       );
       pubWarnings = pubRes.warnings;
     } catch (err) {
-      removeDir(join29(ctx.docDir, spikeRelDir));
+      removeDir(join30(ctx.docDir, spikeRelDir));
       if (linkedChange && originalChange) {
         try {
           writeJsonClean(linkedChange.absJsonPath, originalChange);
@@ -11938,7 +11954,7 @@ async function spikeArchive(argv, runtime) {
       throw new SpecTrailError({ code: "NOT_FOUND", message: `未找到活跃 Change \`${changeId}\`。` });
     }
     const archiveDirName = buildArchiveDirName(ctx.docDir, "spikes", id);
-    const destAbs = join29(ctx.docDir, "archive", "spikes", archiveDirName);
+    const destAbs = join30(ctx.docDir, "archive", "spikes", archiveDirName);
     const protoPlan = planPrototypeIdRewrite(ctx.docDir, "spike", id, archiveDirName);
     const next = {
       ...rec.state,
@@ -11963,7 +11979,7 @@ async function spikeArchive(argv, runtime) {
     writeJsonClean(rec.absJsonPath, cleanedNext);
     moveDir(rec.absDir, destAbs);
     if (protoPlan.changed && protoPlan.nextContent !== void 0) {
-      writeFileSync10(join29(ctx.docDir, PROTOTYPES_FILENAME), protoPlan.nextContent, "utf8");
+      writeFileSync10(join30(ctx.docDir, PROTOTYPES_FILENAME), protoPlan.nextContent, "utf8");
     }
     const archiveTrail = `${DOCS_REL_DIR}/archive/spikes/${archiveDirName}`;
     const wt = getWorktreePath(ctx.repoRoot, "spike", id);
@@ -11993,7 +12009,7 @@ async function spikeArchive(argv, runtime) {
 
 // packages/cli/src/commands/status.ts
 import { existsSync as existsSync25 } from "node:fs";
-import { join as join30, relative as relative6 } from "node:path";
+import { join as join31, relative as relative6 } from "node:path";
 
 // packages/cli/src/commands/status-render.ts
 var RECENT_LIMIT = 20;
@@ -12441,7 +12457,7 @@ async function reconcileArchivedPrs(repoRoot, docDir, workflow, store, docSync, 
       let fetchedChangeBranch = false;
       for (const [subPath, subState] of subEntries) {
         try {
-          const subDir = join30(repoRoot, subPath);
+          const subDir = join31(repoRoot, subPath);
           const repoCwd = isSubmoduleInitialized(subDir) ? subDir : void 0;
           const subRes = await runtime.platform.getPrState(subState.pr, { cwd: repoRoot, repoCwd });
           const mismatch = Boolean(subRes.headBranch && subRes.headBranch !== rec.state.branch);
@@ -12480,7 +12496,7 @@ async function reconcileArchivedPrs(repoRoot, docDir, workflow, store, docSync, 
               if (refToCheck) {
                 const gl = getGitlinkShaAtRef(repoRoot, refToCheck, subPath, true);
                 if (gl && gl !== subRes.mergeCommit) {
-                  const subDirLocal = join30(repoRoot, subPath);
+                  const subDirLocal = join31(repoRoot, subPath);
                   const alreadyContains = isSubmoduleInitialized(subDirLocal) && isCommitReachableInSubmodule(subDirLocal, subRes.mergeCommit, gl);
                   if (!alreadyContains) {
                     needsGitlinkSync = true;
@@ -12668,7 +12684,7 @@ function collectCleanupWorktrees(repoRoot, store, pendingMerge) {
     if (!ent || ent.kind !== "change" && ent.kind !== "spike") continue;
     if (erroredEntities.has(`${ent.kind}/${ent.id}`)) continue;
     const plural = ent.kind === "change" ? "changes" : "spikes";
-    if (existsSync25(join30(store.docDir, plural, ent.id))) continue;
+    if (existsSync25(join31(store.docDir, plural, ent.id))) continue;
     const relPath = relative6(repoRoot, wt.path).split("\\").join("/") || ".";
     const current = relPath === ".";
     if (ent.kind === "change") {
@@ -12847,8 +12863,8 @@ async function runStatus(argv, runtime) {
     );
   }
   const workflow = wfResult.config;
-  const docDir = join30(repoRoot, DOCS_REL_DIR);
-  if (!existsSync25(join30(docDir, ".git"))) {
+  const docDir = join31(repoRoot, DOCS_REL_DIR);
+  if (!existsSync25(join31(docDir, ".git"))) {
     actions.push("运行 `cli init` 初始化 `.spectrail/docs`。");
     appendCodeRepoTodos(actions, repoInfo);
     const pluginRes2 = await runLocalPluginCheck(repoRoot, actions, skipPluginCheck);
@@ -12905,7 +12921,7 @@ async function runStatus(argv, runtime) {
 }
 
 // packages/cli/src/commands/topic.ts
-import { join as join31 } from "node:path";
+import { join as join32 } from "node:path";
 function resolveTopicId(parsedId, branch) {
   if (parsedId) return parsedId.trim();
   const ent = inferBranchEntity(branch);
@@ -12991,11 +13007,11 @@ async function topicCreate(argv, runtime) {
       createdRemoteSha = baseSha;
     }
     const relDir = `topics/${id}`;
-    const absJsonPath = join31(ctx.docDir, relDir, "topic.json");
+    const absJsonPath = join32(ctx.docDir, relDir, "topic.json");
     try {
       writeJsonClean(absJsonPath, state);
     } catch (writeErr) {
-      removeDir(join31(ctx.docDir, relDir));
+      removeDir(join32(ctx.docDir, relDir));
       if (branchName && createdRemoteSha) {
         const rb = deleteRemoteBranchCas(ctx.repoRoot, branchName, createdRemoteSha);
         if (rb.status !== 0) {
@@ -13257,7 +13273,7 @@ async function topicArchive(argv, runtime) {
         }
       }
       for (const [subPath, urls] of Object.entries(rec.state.submodulePrs ?? {})) {
-        const subDir = join31(ctx.repoRoot, subPath);
+        const subDir = join32(ctx.repoRoot, subPath);
         const repoCwd = isSubmoduleInitialized(subDir) ? subDir : void 0;
         for (const prUrl of urls) {
           const st = await runtime.platform.getPrState(prUrl, { cwd: ctx.repoRoot, repoCwd });
@@ -13277,7 +13293,7 @@ async function topicArchive(argv, runtime) {
       }
     }
     const archiveDirName = buildArchiveDirName(ctx.docDir, "topics", id);
-    const destAbs = join31(ctx.docDir, "archive", "topics", archiveDirName);
+    const destAbs = join32(ctx.docDir, "archive", "topics", archiveDirName);
     const next = { ...rec.state, status: "archived" };
     writeJsonClean(rec.absJsonPath, next);
     moveDir(rec.absDir, destAbs);
@@ -13357,7 +13373,7 @@ async function topicCancel(argv, runtime) {
         )
       ];
       for (const item of allTopicPrs) {
-        const subDir = item.subPath ? join31(ctx.repoRoot, item.subPath) : void 0;
+        const subDir = item.subPath ? join32(ctx.repoRoot, item.subPath) : void 0;
         const repoCwd = subDir && isSubmoduleInitialized(subDir) ? subDir : void 0;
         const st = await runtime.platform.getPrState(item.url, { cwd: ctx.repoRoot, repoCwd });
         if (st.state !== "CLOSED") {
@@ -13397,7 +13413,7 @@ async function topicCancel(argv, runtime) {
       };
     }
     const archiveDirName = buildArchiveDirName(ctx.docDir, "topics", id);
-    const destAbs = join31(ctx.docDir, "archive", "topics", archiveDirName);
+    const destAbs = join32(ctx.docDir, "archive", "topics", archiveDirName);
     const next = { ...rec.state, status: "cancelled", cancelReason: reason };
     writeJsonClean(rec.absJsonPath, next);
     moveDir(rec.absDir, destAbs);
@@ -13467,7 +13483,7 @@ var HELP_TEXT = {
   cli status
   cli status --recent
   cli status token-rotate`,
-  init: `校验 .spectrail/workflow.json，克隆或快进同步最新远端 .spectrail/docs 并安装缺失 Git hooks。
+  init: `校验 .spectrail/workflow.json，克隆或快进同步最新远端 .spectrail/docs 并安装缺失 Git hooks（启用 submodules.enabled 时一并为本地已初始化的受管子模块安装 pre-push 护栏）。
 
 用法:
   cli init [选项]
@@ -13907,7 +13923,7 @@ var HELP_TEXT = {
   - 仅删远端分支或仅推 spike/*：跳过文档仓同步直接放行
   - 正式 change/*/topic/*：须与当前工作区所在分支一致，同步文档仓（目标 Trail 远端有改则阻断）且 .spectrail/docs 干净已推
   - 直推 integrationBranch/releaseBranch：要求全部新增提交信息均包含经用户确认的 [skip-spectrail] 标记
-  - 传入 --submodule-cwd <dir> 时：校验受管子模块禁无 [skip-spectrail] 直推集成分支且禁跨 Change/Topic 推异名分支
+  - 传入 --submodule-cwd <dir> 时：校验受管子模块禁无 [skip-spectrail] 直推集成分支/发版分支，且推送任意 change/*/topic/* 必须与主仓当前分支一致
 
 用法:
   cli hook pre-push [--submodule-cwd <dir>] [选项]

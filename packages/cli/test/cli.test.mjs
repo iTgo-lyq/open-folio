@@ -257,9 +257,11 @@ test("cold-start init, status, and missing workflow onboarding", () => {
     assert.ok(existsSync(join(f.codeRepo, ".git/hooks/pre-push")));
     assert.ok(existsSync(join(f.codeRepo, ".git/hooks/pre-commit")));
 
-    const i2 = f.cli(["init"]);
+    const i2 = f.cli(["init", "--json"]);
     assert.equal(i2.status, 0);
-    assert.match(i2.stdout, /已是最新/);
+    const i2Data = JSON.parse(i2.stdout);
+    assert.equal(i2Data.doc.status, "up-to-date");
+    assert.equal("submodulesInstalled" in i2Data.hooks, false);
   } finally {
     f.cleanup();
   }
@@ -2223,7 +2225,57 @@ process.exit(1);
     g(mainRepo, ["branch", "master"]);
     g(mainRepo, ["push", "-u", "origin", "master"]);
 
-    assert.equal(cli(["init"]).status, 0);
+    // cli init installs pre-push guardrails only on initialized managed submodules (not ignored ones) and is idempotent.
+    const initRes = cli(["init", "--json"]);
+    assert.equal(initRes.status, 0, initRes.stderr || initRes.stdout);
+    const initData = JSON.parse(initRes.stdout);
+    assert.deepEqual(initData.hooks.submodulesInstalled, ["packages/sub-a", "packages/sub-b"]);
+    const mainSubAGitCommon = g(join(mainRepo, "packages/sub-a"), ["rev-parse", "--path-format=absolute", "--git-common-dir"]);
+    assert.ok(existsSync(join(mainSubAGitCommon, "hooks/pre-push")));
+    const credsGitCommon = g(join(mainRepo, "third_party/creds"), ["rev-parse", "--path-format=absolute", "--git-common-dir"]);
+    assert.ok(!existsSync(join(credsGitCommon, "hooks/pre-push")));
+
+    const initAgain = cli(["init", "--json"]);
+    assert.equal(initAgain.status, 0, initAgain.stderr || initAgain.stdout);
+    assert.deepEqual(JSON.parse(initAgain.stdout).hooks.submodulesInstalled, []);
+
+    // Primary workspace (on develop) submodule push guards: block direct develop push and cross-workspace change/* push.
+    const mainSubA = join(mainRepo, "packages/sub-a");
+    const mainSubABaseSha = g(mainSubA, ["rev-parse", "HEAD"]);
+    writeFileSync(join(mainSubA, "direct.tmp"), "blocked\n", "utf8");
+    g(mainSubA, ["add", "direct.tmp"]);
+    g(mainSubA, ["commit", "-m", "chore: direct push attempt"]);
+    const tryPushSubA = (ref) => {
+      try {
+        g(mainSubA, ["push", "origin", ref]);
+        return { status: 0, stderr: "" };
+      } catch (e) {
+        return { status: e.status ?? 1, stderr: e.stderr?.toString() ?? "" };
+      }
+    };
+    const mainDirectPush = tryPushSubA("HEAD:refs/heads/develop");
+    assert.equal(mainDirectPush.status, 1, "primary workspace submodule must block direct push to develop");
+    assert.match(mainDirectPush.stderr, /禁止直接向子模块/);
+    const mainCrossPush = tryPushSubA("HEAD:refs/heads/change/other-feat");
+    assert.equal(mainCrossPush.status, 1, "primary workspace submodule must block change/* push while superproject is on develop");
+    assert.match(mainCrossPush.stderr, /禁止跨工作区推送正式分支/);
+    assert.doesNotMatch(mainCrossPush.stderr, /请推送同名分支/);
+    g(mainRepo, ["checkout", "--detach", "HEAD"]);
+    const detachedCrossPush = tryPushSubA("HEAD:refs/heads/change/other-feat");
+    assert.equal(detachedCrossPush.status, 1, "detached superproject submodule must block change/* push");
+    assert.match(detachedCrossPush.stderr, /禁止跨工作区推送正式分支/);
+    assert.doesNotMatch(detachedCrossPush.stderr, /请推送同名分支/);
+    g(mainRepo, ["checkout", "develop"]);
+    g(mainSubA, ["reset", "--hard", mainSubABaseSha]);
+
+    // Uninitialized managed submodules are skipped and never auto-initialized by cli init.
+    const noSubClone = join(baseDir, "main-no-sub");
+    g(baseDir, ["clone", "-b", "develop", "https://github.com/org/main.git", noSubClone]);
+    const noSubInit = cli(["init", "--json"], noSubClone);
+    assert.equal(noSubInit.status, 0, noSubInit.stderr || noSubInit.stdout);
+    assert.deepEqual(JSON.parse(noSubInit.stdout).hooks.submodulesInstalled, []);
+    assert.ok(!existsSync(join(noSubClone, "packages/sub-a/.git")));
+    assert.ok(!existsSync(join(noSubClone, "packages/sub-b/.git")));
 
     // Dirty the ignored creds submodule in primary workspace; guards must skip its unstaged dirtiness.
     writeFileSync(join(mainRepo, "third_party/creds/secret.tmp"), "local-only\n", "utf8");
@@ -2264,6 +2316,18 @@ process.exit(1);
     }
     assert.equal(hookStatus, 1, "real git push must be blocked by installed shared submodule pre-push hook");
     assert.match(hookStderr, /禁止直接向子模块/);
+
+    let crossStatus = 0;
+    let crossStderr = "";
+    try {
+      g(subADir, ["push", "origin", "HEAD:refs/heads/change/other-feat"]);
+    } catch (e) {
+      crossStatus = e.status ?? 1;
+      crossStderr = e.stderr?.toString() ?? "";
+    }
+    assert.equal(crossStatus, 1, "formal worktree submodule must block mismatched change/* push");
+    assert.match(crossStderr, /禁止跨工作区推送正式分支/);
+    assert.match(crossStderr, /请推送同名分支 `change\/sub-feat`/);
 
     g(subADir, ["push", "-u", "origin", "change/sub-feat"]);
     g(wt, ["add", "packages/sub-a"]);

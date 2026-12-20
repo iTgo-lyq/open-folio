@@ -59,7 +59,7 @@ $ cli status --help
 ```text
 $ cli init --help
 
-校验 .spectrail/workflow.json，克隆或快进同步最新远端 .spectrail/docs 并安装缺失 Git hooks。
+校验 .spectrail/workflow.json，克隆或快进同步最新远端 .spectrail/docs 并安装缺失 Git hooks（启用 submodules.enabled 时一并为本地已初始化的受管子模块安装 pre-push 护栏）。
 
 用法:
   cli init [选项]
@@ -716,7 +716,7 @@ $ cli hook pre-push --help
   - 仅删远端分支或仅推 spike/*：跳过文档仓同步直接放行
   - 正式 change/*/topic/*：须与当前工作区所在分支一致，同步文档仓（目标 Trail 远端有改则阻断）且 .spectrail/docs 干净已推
   - 直推 integrationBranch/releaseBranch：要求全部新增提交信息均包含经用户确认的 [skip-spectrail] 标记
-  - 传入 --submodule-cwd <dir> 时：校验受管子模块禁无 [skip-spectrail] 直推集成分支且禁跨 Change/Topic 推异名分支
+  - 传入 --submodule-cwd <dir> 时：校验受管子模块禁无 [skip-spectrail] 直推集成分支/发版分支，且推送任意 change/*/topic/* 必须与主仓当前分支一致
 
 用法:
   cli hook pre-push [--submodule-cwd <dir>] [选项]

@@ -26,7 +26,7 @@ SpecTrail stores working Trails in an **independent document repository**. Requi
 
 ## 2. Initialize Workspaces & Local Git Hooks
 
-- Run `init` in each code clone to check out `.spectrail/docs/` and install hooks:
+- Run `init` in each code clone to check out `.spectrail/docs/` and install hooks (with `submodules.enabled: true`, it also installs `pre-push` hooks on locally initialized managed submodules without initializing uninitialized ones):
   - `pre-push`: parses all pushed refs first (`spike/*` and delete-only pushes skip doc sync); formal `change/*`/`topic/*` pushes require matching current workspace branch and a clean, pushed `.spectrail/docs/`; direct pushes to `integrationBranch`/`releaseBranch` require `[skip-spectrail]` in every new commit message.
   - `pre-commit`: validates staged `.spectrail/workflow.json` (and blocks deleting it) and blocks staging `.spectrail/docs/`.
 - With `core.hooksPath` or a hook manager, chain the CLI checks in managed hooks and propagate non-zero exit codes.

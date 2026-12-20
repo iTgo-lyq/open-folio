@@ -2711,7 +2711,7 @@ ${item.inspectPrompt}`
 }
 
 // packages/plugin/src/entry.ts
-var PLUGIN_VERSION = true ? "1.11.1" : "0.0.0";
+var PLUGIN_VERSION = true ? "1.12.0" : "0.0.0";
 function parseHostArg(argv) {
   let host2;
   for (let i = 0; i < argv.length; i++) {

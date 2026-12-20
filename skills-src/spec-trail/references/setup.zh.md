@@ -26,7 +26,7 @@ SpecTrail 使用**独立文档仓库**存放过程档案，需 Git、Node.js 20+
 
 ## 2. 初始化工作区与本地 Git Hooks
 
-- 每个代码 clone 运行 `init` 检出最新 `.spectrail/docs/` 并接入 hooks：
+- 每个代码 clone 运行 `init` 检出最新 `.spectrail/docs/` 并接入 hooks（启用 `submodules.enabled: true` 时同时为本地已初始化的受管子模块安装 `pre-push` 护栏，不主动初始化未检出子模块）：
   - `pre-push`：先解析待推引用（`spike/*` 与纯删除远端分支跳过文档仓同步直接放行）；推送正式 `change/*`/`topic/*` 前检查分支与当前工作区一致且 `.spectrail/docs/` 干净已推送；直推 `integrationBranch`/`releaseBranch` 时校验所有新增提交均含经用户确认的 `[skip-spectrail]` 标记；
   - `pre-commit`：校验暂存的 `.spectrail/workflow.json`（并禁止删除）及拦截误暂存 `.spectrail/docs/`。
 - 使用 `core.hooksPath` 或 hook 管理器时，在项目自管入口串联 CLI 校验并透传非零退出码。
