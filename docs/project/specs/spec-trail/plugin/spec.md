@@ -5,8 +5,8 @@ Antigravity 与 Codex 共用零 `zod`/`ajv`/MCP SDK 运行时依赖的统一插�
 ## 发行元信息、多 CLI 探测与自动更新
 
 - **上下游版本真源**：根 `package.json` 的 `version` 与可选 `spectrail` 配置块决定 `plugin/meta.json` 中的 `origin`（上游默认 `"upstream"`）、`version`、`upstreamBaseVersion`（上游默认等于 `version`；下游 fork 必须显式声明合法 SemVer，否则构建失败）、`cliPriority` 与 `extraCodexEnvVars`。每个宿主安装目录均在 `dist/meta.json` 放置与 `server.mjs` 同目录的元信息。
-- **用户级个人偏好**：集中存储于 `~/.config/spectrail/config.json`（支持 `SPECTRAIL_CONFIG` / `XDG_CONFIG_HOME` 覆盖，由同目录 `.plugin.lock` 串行保护写操作），不写入业务仓。损坏时显式报错拒绝覆盖。
-- **多 CLI 探测优先级**：插件刷新仓库状态时按「用户 `config.json` 的 `cliPriority` → 同目录 `dist/meta.json` 的 `cliPriority` → 兜底 `.agents/skills/spec-trail/cli.mjs`」依次查找首个安全相对路径存在的 CLI 入口，执行 `node <cli> status --json --skip-plugin-check` 避免程序化静默刷新触发全局插件写入，让插件自动更新集中由 Agent 交互调用 `cli status` 触发。
+- **用户级个人偏好**：集中存储于 `~/.config/spectrail/config.json`（支持 `SPECTRAIL_CONFIG` / `XDG_CONFIG_HOME` 覆盖，由同目录 `.plugin.lock` 串行保护写操作），不写入业务仓；同时承载可选的 `updateCheck` 偏好（`enabled` / `ignoredVersion`），所有插件写操作均保留该字段不覆盖。损坏时显式报错拒绝覆盖。
+- **多 CLI 探测优先级**：插件刷新仓库状态时按「用户 `config.json` 的 `cliPriority` → 同目录 `dist/meta.json` 的 `cliPriority` → 兜底 `.agents/skills/spec-trail/cli.mjs`」依次查找首个安全相对路径存在的 CLI 入口，执行 `node <cli> status --json --skip-plugin-check` 避免程序化静默刷新触发全局插件写入，让插件自动更新集中由 Agent 交互调用 `cli status` 触发；新版 CLI 对 `--skip-plugin-check` 亦同步跳过远端版本更新检查，保持对旧版 CLI 仓库零破坏兼容。
 - **`cli status` 检查与更新状态机**（仅读本地小文件，无额外网络开销；传入 `--skip-plugin-check` 时在全部路径直接跳过）：
   - **首次未配置**：绝不自动探测宿主目录或静默安装；输出待办提示 Agent 询问用户是否启用及明确支持的宿主（同意走 `cli plugin install --hosts <列表>`，拒绝走 `cli plugin disable` 后续静默）。
   - **偏好源自动更新**：`enabled: true` 且当前仓库插件属于 `preferredOrigin`，若存在更高 SemVer、已选宿主产物缺失，或从临时 `--force` 切回偏好源且 `upstreamBaseVersion` 不低于已装基线时，自动原子更新全部已选宿主、清空 `ignoredUpstreamVersion`，并同步在 `statusLine` 与 `actions`（待办）中要求 Agent 明确提醒用户在对应宿主重载或重启插件（宿主含 `antigravity` 时附带 `[SpecTrail](customization://spectrail-trails)` 快捷链接提示）。

@@ -78,7 +78,8 @@
 #       6) 存在已归档但 PR 已关闭未合入的 Change
 #       7) 启用独立分支的活跃 Topic 远端 topic/<id> 缺失（提醒从最新集成分支恢复），或已有已合入批次 PR 且 topic/<id> 落后于集成分支（提醒先回同步再开下一批）
 #       8) 本地仍挂着已终结项（`merged`/`cancelled` Change 或已归档 `settled`/`dropped` Spike）的非主 worktree，且不存在同名活跃项/活跃目录、同名待合入 `archived` / `pendingMerge` 项或同名损坏 JSON（`store.errors`），提醒经用户确认后清理（当前正处于该 worktree 内运行时标记 `current: true`、`worktree: "."` 并提醒先解绑/切回主工作区）
-#       9) 本机 SpecTrail 插件未配置、上游超前、配置异常、自动更新失败，或本次刚完成插件自动更新（要求 Agent 明确提醒用户在宿主重载/重启插件）；程序化后台调用可传 `--skip-plugin-check` 跳过插件检查与自动更新
+#       9) 本机 SpecTrail 插件未配置、上游超前、配置异常、自动更新失败，或本次刚完成插件自动更新（要求 Agent 明确提醒用户在宿主重载/重启插件）；程序化后台调用可传 `--skip-plugin-check` 跳过插件检查与自动更新（同时跳过远端版本更新检查）
+#   - 远端新版本检查：与文档仓同步并发执行（传入 `--skip-update-check` 或 `--skip-plugin-check` 时跳过），缓存于 `~/.config/spectrail/update-check.json`（成功 3 小时 / 失败冷却 15 分钟，单次超时 1.5s），受 `~/.config/spectrail/config.json` 的 `updateCheck.enabled`/`ignoredVersion` 控制（配置损坏时 fail-closed 不发请求）；仅在发现严格更高的稳定版时输出一行简洁提示 `- 更新：发现 SpecTrail 新版本 \`<ver>\`（当前 \`<cur>\`）`（不输出升级命令、不写入「待办」），`--json` 始终包含 `update` 字段（无检查或跳过时为 `null`）
 
 # 场景 1：正常开发态（聚焦 Change，主仓库与文档仓均已同步，已登记 PR -> 无待办行；默认不输出「近期已合入」）
 # 说明：
@@ -294,6 +295,7 @@ $ cli status token-rotate --recent --json
   "autoMerged": [],
   "cleanupWorktrees": [],
   "plugin": null,
+  "update": null,
   "recentMerged": [
     { "dir": "2026-12-12-fix-auth-2", "id": "fix-auth-2", "title": "修复 Token 刷新并发竞争", "topic": null },
     { "dir": "2026-12-10-fix-auth-1", "id": "fix-auth-1", "title": "补齐登录态失效兜底跳转", "topic": null },
