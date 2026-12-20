@@ -9,7 +9,7 @@
 - `cli change sync-submodules [--id <id>] [--push]`：启用 `submodules.enabled` 且处于 `archived`（待合入）状态时，校验主/子工作区干净、主 PR 为 `OPEN`、全部已登记子模块 PR 均为 `MERGED` 且 `mergeCommit` 在子模块 `origin/<subTargetBranch>` 可达，校验防回退（`origin/<mainTargetBranch>` gitlink 为 `mergeCommit` 祖先），仅更新并提交已登记子模块 gitlink（`--push` 推送失败抛出退出码 2 `GIT_ERROR` 结构化错误）。
 - `cli change handoff [--id <id>] [--ensure-submodule-base <路径>]`：启用 `submodules.enabled` 时按白名单（跳过 `ignore`）复用主工作区 `.git/modules/<name>` 初始化受管子模块、对齐空分支快进后的干净子模块、创建本地 `change/<id>` 分支并安装动态定位宿主仓的共享 `pre-push` 护栏；传 `--ensure-submodule-base <路径>` 时以主仓 `origin/<targetBranch>` 的 gitlink SHA 原子懒建子模块远端上游 `change/<parent>` / `topic/<id>` 分支。
 - `cli change register-pr` / `cli topic register-pr` 支持 `--submodule <路径>` 校验 PR URL 归属仓库并防止将子模块 PR 误登为主仓 PR（Change 登记子仓 PR 前须先登记主仓 PR）；`cli topic update --remove-pr` 同步支持 `--submodule <路径>`。
-- `cli hook pre-push --submodule-cwd <dir>`：动态定位宿主仓，阻断受管子模块无 `[skip-spectrail]` 直推子模块集成分支/发版分支，并拦截 Change/Topic worktree 下异名 `change/*`/`topic/*` 分支推送。
+- `cli hook pre-push --submodule-cwd <dir>`：动态定位宿主仓，阻断受管子模块无 `[skip-spectrail]` 直推子模块集成分支/发版分支，并拦截任意与主仓当前分支不匹配的 `change/*`/`topic/*` 分支推送（无论主仓处于正式分支、集成分支还是 detached HEAD）。
 - `cli ci check-pr`：启用 `submodules.enabled` 时纯离线从 `headRef` 解析 `.gitmodules`，通过三点 diff `baseRef...headRef` 判定改动受管子模块（浅克隆无 merge-base 或缺少引用时 fail-closed），校验 `change.json.submodulePrs` 登记完整性与仓库 URL 匹配。
 
 ```jsonc
@@ -338,6 +338,7 @@ cli plugin ignore-upstream <version> [--json]
 # 幂等克隆或快进同步最新远端 .spectrail/docs 并补齐缺失 Git hooks（支持 --json）
 # 约定：
 #   - 配置文件有效时直接克隆/拉取最新文档仓，不输出接入指南
+#   - 启用 submodules.enabled 时同时为本地已初始化的受管子模块幂等安装 pre-push 护栏（不主动初始化未检出子模块）；仅在新装子模块 hook 时输出提示行，JSON `hooks` 附带 `submodulesInstalled`
 #   - 仅在 .spectrail/workflow.json 缺失或校验失败时输出接入指南（退出码 1）
 
 # 场景 1：已配置 workflow.json（克隆或同步最新远端文档仓）
@@ -348,6 +349,7 @@ $ cli init
 
 - 配置文件：`.spectrail/workflow.json`（有效）
 - 文档仓：`.spectrail/docs`（已克隆，当前：`main@a1b2c3d`）
+- 已安装子模块 `pre-push` 护栏：`packages/sub-a` # 可选：仅启用 submodules.enabled 且本次新安装时输出
 - 下一步：工作区已就绪，运行 `cli status` 开始。
 
 # 场景 2：缺少 .spectrail/workflow.json（或校验失败时，输出接入指南引导首次接入，退出码 1）

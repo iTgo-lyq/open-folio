@@ -1,12 +1,22 @@
+import { join } from "node:path";
 import {
   DOCS_REL_DIR,
   SpecTrailError,
   WORKFLOW_REL_PATH,
+  getManagedSubmodules,
   getRepoRoot,
+  isSubmoduleInitialized,
+  isSubmoduleWorkflowEnabled,
   readWorkflowConfig,
 } from "@open-folio/core";
 import { assertNoExtraPositionals, parseFlags } from "../args.js";
-import { cloneOrSyncDocRepo, installGitHooks, type CliRuntime, type CommandOutput } from "../context.js";
+import {
+  cloneOrSyncDocRepo,
+  installGitHooks,
+  installSubmoduleGitHooks,
+  type CliRuntime,
+  type CommandOutput,
+} from "../context.js";
 
 const SETUP_GUIDE_PATH = ".agents/skills/spec-trail/references/setup.md";
 
@@ -51,6 +61,16 @@ export async function runInit(argv: string[], runtime: CliRuntime): Promise<Comm
 
   const syncRes = cloneOrSyncDocRepo(repoRoot, config);
   const hookRes = installGitHooks(repoRoot);
+  const submodulesEnabled = isSubmoduleWorkflowEnabled(config);
+  const submoduleHooksInstalled: string[] = [];
+  if (submodulesEnabled) {
+    for (const sub of getManagedSubmodules(repoRoot, config)) {
+      const subDir = join(repoRoot, sub.path);
+      if (!isSubmoduleInitialized(subDir)) continue;
+      const subHookRes = installSubmoduleGitHooks(subDir);
+      if (subHookRes.installed) submoduleHooksInstalled.push(sub.path);
+    }
+  }
   const statusText = STATUS_LABEL[syncRes.status] ?? syncRes.status;
 
   const lines = [
@@ -58,6 +78,9 @@ export async function runInit(argv: string[], runtime: CliRuntime): Promise<Comm
     "",
     `- 配置文件：\`${WORKFLOW_REL_PATH}\`（有效）`,
     `- 文档仓：\`${DOCS_REL_DIR}\`（${statusText}，当前：\`${config.documentRepo.branch}@${syncRes.headSha}\`）`,
+    ...(submoduleHooksInstalled.length > 0
+      ? [`- 已安装子模块 \`pre-push\` 护栏：${submoduleHooksInstalled.map((p) => `\`${p}\``).join("、")}`]
+      : []),
     "- 下一步：工作区已就绪，运行 `cli status` 开始。",
   ];
 
@@ -71,7 +94,10 @@ export async function runInit(argv: string[], runtime: CliRuntime): Promise<Comm
         branch: config.documentRepo.branch,
         commit: syncRes.headSha,
       },
-      hooks: { installed: hookRes.installed },
+      hooks: {
+        installed: hookRes.installed,
+        ...(submodulesEnabled ? { submodulesInstalled: submoduleHooksInstalled } : {}),
+      },
     },
   };
 }
