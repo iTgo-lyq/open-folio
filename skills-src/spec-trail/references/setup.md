@@ -21,7 +21,7 @@ SpecTrail stores working Trails in an **independent document repository**. Requi
 }
 ```
 
-3. Add `.spectrail/docs/` to `.gitignore` to keep process Trails separate from Git-tracked `<specsPath>/` (system Specs), and add `.agents/skills/spec-trail/cli.mjs linguist-generated=true` to `.gitattributes` so PR diffs fold CLI updates by default.
+3. Add `.spectrail/docs/` to `.gitignore` to keep process Trails separate from Git-tracked `<specsPath>/` (system Specs), and add `.agents/skills/spec-trail/cli.mjs linguist-generated=true` to `.gitattributes` so PR diffs fold CLI updates by default. Also recommended: add a root `.ignore` (`!/.spectrail/docs/`, `/.spectrail/docs/.git/`, `/.spectrail/docs/archive/`) in the code repo and a root `.ignore` (`archive/`) in the doc repo so IDEs, `rg`/`fd`, and AI search tools index active Trails while skipping archived history and the nested `.git/` from both workspace-root and `.spectrail/docs/` searches.
 4. Record in project agent instructions (e.g., `AGENTS.md`) that engineering follows the `spec-trail` skill and process Trails live in `.spectrail/docs/`.
 
 ## 2. Initialize Workspaces & Local Git Hooks
