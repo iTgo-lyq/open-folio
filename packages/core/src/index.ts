@@ -15,6 +15,7 @@ export * from "./media.ts";
 export * from "./multica/index.ts";
 export * from "./storage/index.ts";
 export * from "./user-config.ts";
+export * from "./update-check.ts";
 export * from "./plugin-install.ts";
 export * from "./platform/types.ts";
 export * from "./platform/github.ts";

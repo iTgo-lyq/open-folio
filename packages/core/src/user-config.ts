@@ -27,9 +27,15 @@ export interface UserPluginConfig {
   installed?: InstalledPluginState;
 }
 
+export interface UserUpdateCheckConfig {
+  enabled?: boolean;
+  ignoredVersion?: string;
+}
+
 export interface UserConfig {
   schemaVersion: 1;
   plugin?: UserPluginConfig;
+  updateCheck?: UserUpdateCheckConfig;
 }
 
 export interface ReadUserConfigResult {
@@ -161,6 +167,10 @@ export function getUserPluginLockDir(configPath?: string): string {
   return join(dirname(getUserConfigPath(configPath)), ".plugin.lock");
 }
 
+export function getUpdateCheckCachePath(configPath?: string): string {
+  return join(dirname(getUserConfigPath(configPath)), "update-check.json");
+}
+
 function validateInstalledState(raw: unknown): { value?: InstalledPluginState; error?: string } {
   if (raw === undefined) return {};
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
@@ -193,6 +203,26 @@ function validateInstalledState(raw: unknown): { value?: InstalledPluginState; e
   };
 }
 
+function validateUpdateCheckConfig(raw: unknown): { value?: UserUpdateCheckConfig; error?: string } {
+  if (raw === undefined) return {};
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    return { error: "updateCheck 字段必须是对象。" };
+  }
+  const obj = raw as Record<string, unknown>;
+  if (obj.enabled !== undefined && typeof obj.enabled !== "boolean") {
+    return { error: "updateCheck.enabled 必须是布尔值。" };
+  }
+  if (obj.ignoredVersion !== undefined && !isValidSemver(obj.ignoredVersion)) {
+    return {
+      error: `updateCheck.ignoredVersion 必须是合法 SemVer：${String(obj.ignoredVersion)}`,
+    };
+  }
+  const out: UserUpdateCheckConfig = {};
+  if (typeof obj.enabled === "boolean") out.enabled = obj.enabled;
+  if (typeof obj.ignoredVersion === "string") out.ignoredVersion = obj.ignoredVersion;
+  return { value: out };
+}
+
 export function validateUserConfig(raw: unknown): { config: UserConfig | null; error: string | null } {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
     return { config: null, error: "配置文件根节点必须是 JSON 对象。" };
@@ -202,8 +232,19 @@ export function validateUserConfig(raw: unknown): { config: UserConfig | null; e
     return { config: null, error: `不支持的 schemaVersion：${String(obj.schemaVersion)}（期望 1）。` };
   }
 
+  const updateCheckRes = validateUpdateCheckConfig(obj.updateCheck);
+  if (updateCheckRes.error) {
+    return { config: null, error: updateCheckRes.error };
+  }
+
   if (obj.plugin === undefined) {
-    return { config: { schemaVersion: 1 }, error: null };
+    return {
+      config: {
+        schemaVersion: 1,
+        ...(updateCheckRes.value !== undefined ? { updateCheck: updateCheckRes.value } : {}),
+      },
+      error: null,
+    };
   }
 
   if (!obj.plugin || typeof obj.plugin !== "object" || Array.isArray(obj.plugin)) {
@@ -280,6 +321,7 @@ export function validateUserConfig(raw: unknown): { config: UserConfig | null; e
     config: {
       schemaVersion: 1,
       plugin: pluginCfg,
+      ...(updateCheckRes.value !== undefined ? { updateCheck: updateCheckRes.value } : {}),
     },
     error: null,
   };

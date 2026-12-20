@@ -3,6 +3,7 @@ import { join, relative } from "node:path";
 import {
   DOCS_REL_DIR,
   WORKFLOW_REL_PATH,
+  checkForUpdates,
   commitAndPushSingleArchiveMerge,
   detectModifiedManagedSubmodules,
   docPathToScope,
@@ -39,11 +40,12 @@ import {
   type PluginStatusSummary,
   type StoredRecord,
   type SyncDocResult,
+  type UpdateCheckSummary,
   type WorkflowConfig,
 } from "@open-folio/core";
 import { assertNoExtraPositionals, getBoolFlag, parseFlags } from "../args.js";
 import { inferBranchEntity, inferBranchScope, type CliRuntime, type CommandOutput } from "../context.js";
-import { resolveBundledPluginDir } from "./plugin.js";
+import { resolveBundledPluginDir, resolveRepoSkillAsset } from "./plugin.js";
 import {
   RECENT_LIMIT,
   renderMissingDocOutput,
@@ -616,14 +618,20 @@ export async function runStatus(argv: string[], runtime: CliRuntime): Promise<Co
   const parsed = parseFlags(argv, {
     recent: { type: "boolean" },
     "skip-plugin-check": { type: "boolean" },
+    "skip-update-check": { type: "boolean" },
   });
   assertNoExtraPositionals(parsed, 1);
 
   const explicitId = parsed.positionals[0];
   const showRecent = getBoolFlag(parsed, "recent");
   const skipPluginCheck = getBoolFlag(parsed, "skip-plugin-check");
+  const skipUpdateCheck = getBoolFlag(parsed, "skip-update-check") || skipPluginCheck;
 
   const repoRoot = getRepoRoot(runtime.cwd);
+  // Start throttled update check concurrently with doc sync and PR state checks.
+  const updateCheckPromise: Promise<UpdateCheckSummary | null> = skipUpdateCheck
+    ? Promise.resolve(null)
+    : checkForUpdates({ versionFilePath: resolveRepoSkillAsset(repoRoot, "version.json") });
   const repoInfo = inspectCodeRepo(repoRoot, true);
   const wfResult = readWorkflowConfig(repoRoot);
   const actions: string[] = [];
@@ -635,6 +643,7 @@ export async function runStatus(argv: string[], runtime: CliRuntime): Promise<Co
         : `创建 \`${WORKFLOW_REL_PATH}\`（参考 \`${SETUP_GUIDE_PATH}\`）。`,
     );
     const pluginRes = await runLocalPluginCheck(repoRoot, actions, skipPluginCheck);
+    const update = await updateCheckPromise;
     return renderMissingWorkflowOutput(
       repoInfo,
       wfResult.exists,
@@ -642,6 +651,7 @@ export async function runStatus(argv: string[], runtime: CliRuntime): Promise<Co
       actions,
       pluginRes.summary,
       pluginRes.statusLine,
+      update,
     );
   }
 
@@ -651,7 +661,8 @@ export async function runStatus(argv: string[], runtime: CliRuntime): Promise<Co
     actions.push("运行 `cli init` 初始化 `.spectrail/docs`。");
     appendCodeRepoTodos(actions, repoInfo);
     const pluginRes = await runLocalPluginCheck(repoRoot, actions, skipPluginCheck);
-    return renderMissingDocOutput(repoInfo, workflow, actions, pluginRes.summary, pluginRes.statusLine);
+    const update = await updateCheckPromise;
+    return renderMissingDocOutput(repoInfo, workflow, actions, pluginRes.summary, pluginRes.statusLine, update);
   }
 
   const targetScopes = collectTargetScopes(docDir, repoInfo.branch, explicitId);
@@ -691,6 +702,7 @@ export async function runStatus(argv: string[], runtime: CliRuntime): Promise<Co
   const cleanupWorktrees = collectCleanupWorktrees(repoRoot, store, pendingMerge);
   appendCleanupWorktreeTodos(actions, cleanupWorktrees);
   const pluginRes = await runLocalPluginCheck(repoRoot, actions, skipPluginCheck);
+  const update = await updateCheckPromise;
   const recentMerged = showRecent ? collectRecentMerged(store, focusRecord) : undefined;
 
   return renderStatusOutput({
@@ -703,6 +715,7 @@ export async function runStatus(argv: string[], runtime: CliRuntime): Promise<Co
     cleanupWorktrees,
     plugin: pluginRes.summary,
     pluginStatusLine: pluginRes.statusLine,
+    update,
     showRecent,
     recentMerged,
     focusRecord,

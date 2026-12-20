@@ -21,7 +21,7 @@ SpecTrail 使用**独立文档仓库**存放过程档案，需 Git、Node.js 20+
 }
 ```
 
-3. 在代码仓 `.gitignore` 加入 `.spectrail/docs/`，将过程 Trail 仓与代码追踪的 `<specsPath>/`（系统 Specs）彻底分离；同时在 `.gitattributes` 加入 `.agents/skills/spec-trail/cli.mjs linguist-generated=true`，使 PR 默认折叠 CLI 更新 diff。
+3. 在代码仓 `.gitignore` 加入 `.spectrail/docs/`，将过程 Trail 仓与代码追踪的 `<specsPath>/`（系统 Specs）彻底分离；在 `.gitattributes` 加入 `.agents/skills/spec-trail/cli.mjs linguist-generated=true`，使 PR 默认折叠 CLI 更新 diff；另推荐在代码仓根目录添加 `.ignore`（`!/.spectrail/docs/`、`/.spectrail/docs/.git/`、`/.spectrail/docs/archive/`），并在文档仓根目录添加仅含 `archive/` 的 `.ignore`，使 IDE、`rg`/`fd` 与 AI 搜索工具无论从代码仓根目录还是定向检索 `.spectrail/docs/` 都可覆盖活跃 Trail 并屏蔽历史归档与嵌套 `.git/`。
 4. 在项目 Agent 入口（如 `AGENTS.md`）登记：项目研发遵循 `spec-trail` skill，过程 Trail 目录位于 `.spectrail/docs/`。
 
 ## 2. 初始化工作区与本地 Git Hooks
