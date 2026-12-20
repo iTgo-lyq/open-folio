@@ -227,11 +227,14 @@ function runSubmodulePrePush(submoduleCwd: string, updates: PushRefUpdate[]): Co
       directProtected.push(upd);
       continue;
     }
-    if (isMainFormal && (upd.remoteBranch.startsWith("change/") || upd.remoteBranch.startsWith("topic/"))) {
+    if (upd.remoteBranch.startsWith("change/") || upd.remoteBranch.startsWith("topic/")) {
       if (upd.remoteBranch !== mainBranch) {
+        const hint = isMainFormal
+          ? `请推送同名分支 \`${mainBranch}\` 或切换到对应工作区后再推送。`
+          : "请切换到对应工作区后再推送。";
         throw new SpecTrailError({
           code: "GATE_FAILED",
-          message: `子模块 \`${subPath}\` 禁止跨工作区推送分支 \`${upd.remoteBranch}\`（主仓当前位于 \`${mainBranch}\`），请推送同名分支 \`${mainBranch}\`。`,
+          message: `子模块 \`${subPath}\` 禁止跨工作区推送正式分支 \`${upd.remoteBranch}\`（主仓当前位于 \`${mainBranch ?? "(detached)"}\`），${hint}`,
         });
       }
     }
