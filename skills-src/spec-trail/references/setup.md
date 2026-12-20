@@ -46,7 +46,7 @@ SpecTrail stores working Trails in an **independent document repository**. Requi
 
 ## 4. Optional: Multica Issue Sync (`.spectrail/docs/multica.json`)
 
-When `.spectrail/docs/multica.json` is present and the local `multica` CLI is authenticated, SpecTrail automatically syncs `Topic`, `Change`, and `Spike` lifecycles, cross-project parent/child and `dependsOn` links, managed summary descriptions (`## SpecTrail` … `*Managed by SpecTrail*`), PR links, and `acceptance.html` attachments during publish and terminal checkpoints—with zero extra CLI commands. Sync failures warn without blocking delivery; omit `multica.json` to skip silently.
+When `.spectrail/docs/multica.json` is present and the local `multica` CLI is authenticated, SpecTrail automatically syncs `Topic`, `Change`, and `Spike` lifecycles, `Change.urgency` ↔ native `priority` (`urgent`/`high`/`medium`/`low`/`none`; silent write-back from Multica on normal write/publish checkpoints, real-time conflict check with `--force` override on `cli change update --urgency`), cross-project parent/child and `dependsOn` links, managed summary descriptions (`## SpecTrail` … `*Managed by SpecTrail*`), PR links, and `acceptance.html` attachments during publish and terminal checkpoints—with zero extra CLI commands. Sync failures warn without blocking delivery; omit `multica.json` to skip silently.
 
 1. **Create the binding property** (workspace admin):
 
@@ -114,7 +114,7 @@ multica label create --name "Possibly Blocked" --color "#ef4444" --description "
 
 Publish and validate via `node .agents/skills/spec-trail/cli.mjs doc publish --scope multica -m "docs: configure multica sync"`. Optional fields: `webUrl` (if UI origin differs from `serverUrl`), `profile` (local `multica --profile`), and per-project `statusMap` overrides.
 
-4. **Enable board card properties (recommended)**: In each project's Multica board **Display** menu, toggle on the `SpecTrail` custom property (plus **Labels** and **Pull Requests**) so Trail IDs, agent/blocked chips, and linked PRs appear directly on cards.
+4. **Enable board card properties (recommended)**: In each project's Multica board **Display** menu, toggle on the `SpecTrail` custom property plus **Priority**, **Labels**, and **Pull Requests** so Trail IDs, priorities, agent/blocked chips, and linked PRs appear directly on cards.
 
 ## 5. Optional: Multica Pure-Agent Relay (`acpx`)
 
