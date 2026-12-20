@@ -4,6 +4,8 @@ import { Badge } from "@open-folio/ui/components/ui/badge";
 import { Button } from "@open-folio/ui/components/ui/button";
 import { cn } from "@open-folio/ui/lib/utils";
 import {
+  SKILL_ENTRY_TOKENS,
+  formatCompactTokens,
   skillInstallCommand,
   type AgentTarget,
   type Lang,
@@ -22,6 +24,7 @@ export function SkillsDeckSection({ lang }: { lang: Lang }) {
 
   const selected =
     copy.items.find((item) => item.id === selectedId) ?? copy.items[0];
+  const selectedTokens = SKILL_ENTRY_TOKENS[selected.id];
 
   const installAllCmd = skillInstallCommand("*", agentTarget);
   const installOneCmd = skillInstallCommand(selected.id, agentTarget);
@@ -40,6 +43,9 @@ export function SkillsDeckSection({ lang }: { lang: Lang }) {
             <h2 className="site-h2 text-foreground">{copy.heading}</h2>
             <p className="mt-2.5 text-[15px] leading-relaxed text-foreground-secondary">
               {copy.subheading}
+            </p>
+            <p className="mt-2 font-mono text-xs text-primary-text">
+              {copy.tokensSummary}
             </p>
           </div>
 
@@ -75,6 +81,7 @@ export function SkillsDeckSection({ lang }: { lang: Lang }) {
           <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:col-span-5 lg:grid-cols-1">
             {copy.items.map((item) => {
               const active = item.id === selected.id;
+              const entryTokens = SKILL_ENTRY_TOKENS[item.id];
               return (
                 <button
                   key={item.id}
@@ -108,9 +115,19 @@ export function SkillsDeckSection({ lang }: { lang: Lang }) {
                       {item.stage}
                     </div>
                   </div>
-                  <Badge variant={item.standalone ? "secondary" : "accent"}>
-                    {item.standalone ? copy.standaloneBadge : copy.coreBadge}
-                  </Badge>
+                  <div className="flex shrink-0 items-center gap-2">
+                    {entryTokens !== undefined && (
+                      <span
+                        className="font-mono text-[11px] tabular-nums text-muted-foreground"
+                        title={`${copy.entryTokenHint}: ${entryTokens.toLocaleString()} tokens`}
+                      >
+                        {formatCompactTokens(entryTokens)}
+                      </span>
+                    )}
+                    <Badge variant={item.standalone ? "secondary" : "accent"}>
+                      {item.standalone ? copy.standaloneBadge : copy.coreBadge}
+                    </Badge>
+                  </div>
                 </button>
               );
             })}
@@ -125,6 +142,11 @@ export function SkillsDeckSection({ lang }: { lang: Lang }) {
                 <Badge variant={selected.standalone ? "success" : "accent"}>
                   {selected.standalone ? copy.standaloneBadge : copy.coreBadge}
                 </Badge>
+                {selectedTokens !== undefined && (
+                  <Badge variant="outline" className="font-mono tabular-nums">
+                    SKILL.md · {formatCompactTokens(selectedTokens)} tokens
+                  </Badge>
+                )}
               </div>
 
               <h3 className="mt-4 text-[20px] font-semibold leading-snug text-foreground">

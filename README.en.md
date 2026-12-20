@@ -82,16 +82,16 @@ flowchart LR
 
 ### 1. 6 First-Party Engineering Skills
 
-All **6 first-party engineering skills** publish automatically on `master`. Run them together with `spec-trail`, or **install any of the 5 specialist skills standalone** in any repository.
+All **6 first-party engineering skills** publish automatically on `master` (**10.1K tokens total** across all 6 English entry `SKILL.md` files under `o200k_base`; deeper references load on demand). Run them together with `spec-trail`, or **install any of the 5 specialist skills standalone** in any repository.
 
-| Skill | Stage | What It Solves | Standalone |
-| :--- | :--- | :--- | :---: |
-| **`spec-trail`** | Workflow backbone | Manages Topic / Change / Spike / Specs / Trail lifecycles, isolated worktrees, one-screen summaries, single-file CLI, submodule delivery, and host plugins | Core workflow |
-| **`requirement-clarify`** | Requirement alignment | Checks codebase facts before asking, resolves frontier trade-offs, challenges rising complexity upstream, and writes testable `requirement.md` | ✅ |
-| **`tech-design`** | Design & planning | Produces `technical.md` and vertical-slice `plan.md`, enforcing clean-context design review plus hot-path cost and growth-bound audits before coding | ✅ |
-| **`frontend-development`** | Frontend craft & review | Enforces React + TypeScript discipline, `DESIGN.md` design-system truth, shared UI boundaries (defaulting to shadcn), and independent frontend review | ✅ |
-| **`code-review`** | White-box review | Forbids self-review; dispatches clean-context architectural and domain reviewers in parallel, resuming original reviewers for targeted re-verification | ✅ |
-| **`blackbox-acceptance`** | Black-box acceptance | Dispatches a fresh agent to test real flows and zoomed UI close-ups in a live environment, generating an interactive `acceptance.html` report | ✅ |
+| Skill | Stage | Entry `SKILL.md` | What It Solves | Standalone |
+| :--- | :--- | :---: | :--- | :---: |
+| **`spec-trail`** | Workflow backbone | `2.9K` | Manages Topic / Change / Spike / Specs / Trail lifecycles, isolated worktrees, one-screen summaries, single-file CLI, submodule delivery, and host plugins | Core workflow |
+| **`requirement-clarify`** | Requirement alignment | `2.2K` | Checks codebase facts before asking, resolves frontier trade-offs, challenges rising complexity upstream, and writes testable `requirement.md` | ✅ |
+| **`tech-design`** | Design & planning | `2.0K` | Produces `technical.md` and vertical-slice `plan.md`, enforcing clean-context design review plus hot-path cost and growth-bound audits before coding | ✅ |
+| **`frontend-development`** | Frontend craft & review | `1.3K` | Enforces React + TypeScript discipline, `DESIGN.md` design-system truth, shared UI boundaries (defaulting to shadcn), and independent frontend review | ✅ |
+| **`code-review`** | White-box review | `1.1K` | Forbids self-review; dispatches clean-context architectural and domain reviewers in parallel, resuming original reviewers for targeted re-verification | ✅ |
+| **`blackbox-acceptance`** | Black-box acceptance | `604` | Dispatches a fresh agent to test real flows and zoomed UI close-ups in a live environment, generating an interactive `acceptance.html` report | ✅ |
 
 ---
 

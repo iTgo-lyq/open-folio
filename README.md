@@ -82,16 +82,16 @@ flowchart LR
 
 ### 一、6 个自建基础工程 Skill
 
-本仓库统一随 `master` 发布 **6 个工程 Skill**。它们可与 `spec-trail` 整套联动，其中 5 个专项 Skill **支持脱离工作流单独按需安装使用**。
+本仓库统一随 `master` 发布 **6 个工程 Skill**（英文入口 `SKILL.md` 合计仅 **10.1K tokens**，`o200k_base`，参考文档按需加载）。它们可与 `spec-trail` 整套联动，其中 5 个专项 Skill **支持脱离工作流单独按需安装使用**。
 
-| Skill | 介入阶段 | 解决的核心问题 | 独立使用 |
-| :--- | :--- | :--- | :---: |
-| **`spec-trail`** | 全流程骨架 | 管理 Topic / Change / Spike / Specs / Trail 生命周期、隔离 Worktree、一屏决策摘要、单文件 CLI、Submodule 协同与宿主插件 | 核心工作流 |
-| **`requirement-clarify`** | 需求澄清 | 先查代码事实再问取舍，按依赖前沿收敛；内置复杂性停步质疑原则，产出可测试的 `requirement.md` | ✅ |
-| **`tech-design`** | 方案与拆解 | 产出 `technical.md` 与垂直切片 `plan.md`，编码前强制独立评审并做热路径与增长界审计 | ✅ |
-| **`frontend-development`** | 前端实现与评审 | 锚定 React + TypeScript、`DESIGN.md` 设计系统真源、组件库消费边界（默认贴合 shadcn）与独立前端评审 | ✅ |
-| **`code-review`** | 开发后白盒评审 | 禁止主 Agent 自审；并行派发空白上下文架构与领域专项 Reviewer，支持续用原 Reviewer 增量复审 | ✅ |
-| **`blackbox-acceptance`** | 开发后黑盒验收 | 派发独立空白上下文 Agent 在真实运行环境实测关键链路并执行局部特写核查，产出 `acceptance.html` | ✅ |
+| Skill | 介入阶段 | 入口 `SKILL.md` | 解决的核心问题 | 独立使用 |
+| :--- | :--- | :---: | :--- | :---: |
+| **`spec-trail`** | 全流程骨架 | `2.9K` | 管理 Topic / Change / Spike / Specs / Trail 生命周期、隔离 Worktree、一屏决策摘要、单文件 CLI、Submodule 协同与宿主插件 | 核心工作流 |
+| **`requirement-clarify`** | 需求澄清 | `2.2K` | 先查代码事实再问取舍，按依赖前沿收敛；内置复杂性停步质疑原则，产出可测试的 `requirement.md` | ✅ |
+| **`tech-design`** | 方案与拆解 | `2.0K` | 产出 `technical.md` 与垂直切片 `plan.md`，编码前强制独立评审并做热路径与增长界审计 | ✅ |
+| **`frontend-development`** | 前端实现与评审 | `1.3K` | 锚定 React + TypeScript、`DESIGN.md` 设计系统真源、组件库消费边界（默认贴合 shadcn）与独立前端评审 | ✅ |
+| **`code-review`** | 开发后白盒评审 | `1.1K` | 禁止主 Agent 自审；并行派发空白上下文架构与领域专项 Reviewer，支持续用原 Reviewer 增量复审 | ✅ |
+| **`blackbox-acceptance`** | 开发后黑盒验收 | `604` | 派发独立空白上下文 Agent 在真实运行环境实测关键链路并执行局部特写核查，产出 `acceptance.html` | ✅ |
 
 ---
 

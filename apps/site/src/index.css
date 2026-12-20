@@ -93,6 +93,8 @@ body {
   --secondary-foreground: #ececea;
   --control-bg: rgba(255, 255, 255, 0.1);
   --control-hover: rgba(255, 255, 255, 0.15);
+  --fill-selected: rgba(255, 255, 255, 0.1);
+  --fill-press: rgba(255, 255, 255, 0.14);
   --accent: rgba(255, 255, 255, 0.06);
   --accent-foreground: #ececea;
   --foreground: #ececea;

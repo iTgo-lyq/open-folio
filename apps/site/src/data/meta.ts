@@ -5,6 +5,18 @@ export type AgentTarget = "universal" | "codex";
 
 export const REPO_URL = "https://github.com/iTgo-lyq/open-folio";
 export const APP_VERSION = __APP_VERSION__;
+export const SKILL_ENTRY_TOKENS: Readonly<Record<string, number>> =
+  __SKILL_ENTRY_TOKENS__;
+export const TOTAL_SKILL_ENTRY_TOKENS = Object.values(
+  SKILL_ENTRY_TOKENS,
+).reduce((sum, n) => sum + n, 0);
+
+export function formatCompactTokens(tokens: number): string {
+  if (tokens >= 1000) {
+    return `${(tokens / 1000).toFixed(1)}K`;
+  }
+  return `${tokens}`;
+}
 
 export const SHOWCASE_ORDER: readonly ShowcaseTab[] = [
   "trails",

@@ -1,4 +1,11 @@
-import { REPO_URL, APP_VERSION, type Lang, type ShowcaseTab } from "./meta";
+import {
+  REPO_URL,
+  APP_VERSION,
+  TOTAL_SKILL_ENTRY_TOKENS,
+  formatCompactTokens,
+  type Lang,
+  type ShowcaseTab,
+} from "./meta";
 
 export interface TreePanel {
   title: string;
@@ -107,6 +114,8 @@ export interface SiteCopy {
     manifesto: string;
     heading: string;
     subheading: string;
+    tokensSummary: string;
+    entryTokenHint: string;
     coreBadge: string;
     standaloneBadge: string;
     installAllLabel: string;
@@ -367,6 +376,8 @@ export const SITE_COPY: Record<Lang, SiteCopy> = {
       heading: "6 个工程 Skill，整套联动或按需拆装",
       subheading:
         "随 master 同步发布。你可以一次性引入全套体系，也可以跳过工作流，只装其中任意一个专项 Skill 放进现有项目。",
+      tokensSummary: `6 个英文入口 SKILL.md 合计仅 ${formatCompactTokens(TOTAL_SKILL_ENTRY_TOKENS)} tokens（o200k_base），参考文档按需加载。`,
+      entryTokenHint: "SKILL.md 入口",
       coreBadge: "核心骨架",
       standaloneBadge: "可独立安装",
       installAllLabel: "安装全套 6 个 Skill",
@@ -779,6 +790,8 @@ node .agents/skills/spec-trail/cli.mjs status`,
       heading: "6 engineering skills — run together or pick standalone",
       subheading:
         "Published on master via the skills CLI. Adopt the complete SpecTrail backbone, or drop any of the 5 specialist skills directly into your existing repo.",
+      tokensSummary: `All 6 English entry SKILL.md files total just ${formatCompactTokens(TOTAL_SKILL_ENTRY_TOKENS)} tokens (o200k_base); deeper references load on demand.`,
+      entryTokenHint: "Entry SKILL.md",
       coreBadge: "Backbone",
       standaloneBadge: "Standalone",
       installAllLabel: "Install all 6 skills",
