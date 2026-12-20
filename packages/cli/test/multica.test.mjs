@@ -264,7 +264,18 @@ if (sub === "update") {
     console.error("issue not found (404): " + id);
     process.exit(1);
   }
-  if (!flags["--no-start"]) {
+  const hasDescription = first(flags, "--description-file") !== undefined;
+  const hasFieldChange = [
+    "--title", "--status", "--priority", "--project", "--parent", "--blocked-by", "--remove-blocked-by",
+  ].some((flag) => flags[flag] !== undefined);
+  if (hasDescription && !hasFieldChange) {
+    // Description-only updates must omit --no-start so Multica keeps them on live-collab merge.
+    if (flags["--no-start"]) {
+      save();
+      console.error("unexpected --no-start on description-only issue update");
+      process.exit(1);
+    }
+  } else if (!flags["--no-start"]) {
     save();
     console.error("expected --no-start on issue update");
     process.exit(1);
