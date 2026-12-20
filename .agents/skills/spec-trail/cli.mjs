@@ -4775,11 +4775,10 @@ function updateMulticaIssueDescription(config, issueId, description, options = {
       "--description-file",
       descFile,
       "--allow-external-file",
-      "--no-start",
       "--output",
       "json"
     ];
-    if (!options.attachmentPath && typeof options.baseRevision === "number" && options.baseRevision > 0) {
+    if (!options.attachmentPath && typeof options.baseRevision === "number" && Number.isInteger(options.baseRevision) && options.baseRevision >= 0) {
       args.push("--description-base-revision", String(options.baseRevision));
     }
     if (options.attachmentPath) {
@@ -7147,8 +7146,8 @@ import { chmodSync, existsSync as existsSync16, mkdirSync as mkdirSync5, readFil
 import { basename as basename2, dirname as dirname4, join as join17, relative as relative2 } from "node:path";
 import { fileURLToPath } from "node:url";
 function getCliVersion() {
-  if ("1.11.0") {
-    return "1.11.0";
+  if ("1.11.1") {
+    return "1.11.1";
   }
   const here = dirname4(fileURLToPath(import.meta.url));
   for (const candidate of [

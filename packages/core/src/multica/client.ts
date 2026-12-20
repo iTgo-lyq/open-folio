@@ -425,12 +425,18 @@ export function updateMulticaIssueDescription(
       "--description-file",
       descFile,
       "--allow-external-file",
-      "--no-start",
       "--output",
       "json",
     ];
+    // Omit --no-start so description-only updates stay on Multica's live-collab merge path
+    // (Multica's issueUpdateOnlyDescription rejects suppress_run, and description edits never start runs).
     // Per multica CLI docs, --description-base-revision only performs live merge when no --attachment is combined.
-    if (!options.attachmentPath && typeof options.baseRevision === "number" && options.baseRevision > 0) {
+    if (
+      !options.attachmentPath &&
+      typeof options.baseRevision === "number" &&
+      Number.isInteger(options.baseRevision) &&
+      options.baseRevision >= 0
+    ) {
       args.push("--description-base-revision", String(options.baseRevision));
     }
     if (options.attachmentPath) {
