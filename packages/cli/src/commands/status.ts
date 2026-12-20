@@ -4,16 +4,22 @@ import {
   DOCS_REL_DIR,
   WORKFLOW_REL_PATH,
   commitAndPushSingleArchiveMerge,
+  detectModifiedManagedSubmodules,
   docPathToScope,
+  extractSubmodulePrUrlMap,
   fetchBranch,
   findAnyChange,
   findAnyEntity,
   getAheadBehind,
   getDirtyEntries,
+  getGitlinkShaAtRef,
+  getLocalRefSha,
   getRemoteBranchSha,
   getRepoRoot,
   inspectCodeRepo,
   isArchivedRecordRelevantToFocus,
+  isSubmoduleInitialized,
+  isSubmoduleWorkflowEnabled,
   listWorktrees,
   loadStore,
   readWorkflowConfig,
@@ -104,21 +110,124 @@ async function reconcileArchivedPrs(
       pendingMerge.push({ id: rec.id, dirName: rec.dirName, pr: "", prState: "UNKNOWN" });
       continue;
     }
+    const subEntries = Object.entries(rec.state.submodulePrs ?? {}).sort(([a], [b]) => a.localeCompare(b));
+    const subStatuses: Array<{
+      path: string;
+      pr: string;
+      prState: string;
+      mergeCommit?: string;
+      headBranch?: string;
+    }> = [];
+    let allSubsMerged = true;
+    let hasSubMismatch = false;
+    let needsGitlinkSync = false;
+
     try {
       const prRes = await runtime.platform.getPrState(prUrl, { cwd: repoRoot });
+      let fetchedChangeBranch = false;
+
+      // Query all registered submodule PRs so status stays accurate for both intermediate and terminal states.
+      for (const [subPath, subState] of subEntries) {
+        try {
+          const subDir = join(repoRoot, subPath);
+          const repoCwd = isSubmoduleInitialized(subDir) ? subDir : undefined;
+          const subRes = await runtime.platform.getPrState(subState.pr, { cwd: repoRoot, repoCwd });
+          const mismatch = Boolean(subRes.headBranch && subRes.headBranch !== rec.state.branch);
+          if (mismatch) {
+            hasSubMismatch = true;
+            allSubsMerged = false;
+            subStatuses.push({
+              path: subPath,
+              pr: subState.pr,
+              prState: "MISMATCH",
+              mergeCommit: subRes.mergeCommit,
+              headBranch: subRes.headBranch,
+            });
+            actions.push(
+              `归档 Change \`${rec.id}\` 子模块 \`${subPath}\` 的 PR（${subState.pr}）源分支为 \`${subRes.headBranch}\`，与 \`${rec.state.branch}\` 不一致，请核对 PR 链接。`,
+            );
+          } else {
+            if (subRes.state !== "MERGED") allSubsMerged = false;
+            subStatuses.push({
+              path: subPath,
+              pr: subState.pr,
+              prState: subRes.state,
+              mergeCommit: subRes.mergeCommit,
+              headBranch: subRes.headBranch,
+            });
+            if (subRes.state === "CLOSED") {
+              actions.push(
+                `归档 Change \`${rec.id}\` 子模块 \`${subPath}\` 的 PR（${subState.pr}）已关闭未合入，请重新登记 PR 或处理。`,
+              );
+            } else if (subRes.state === "MERGED" && prRes.state === "OPEN" && subRes.mergeCommit) {
+              if (!fetchedChangeBranch) {
+                fetchBranch(repoRoot, rec.state.branch);
+                fetchedChangeBranch = true;
+              }
+              const refToCheck = getLocalRefSha(repoRoot, `refs/remotes/origin/${rec.state.branch}`, true)
+                ? `refs/remotes/origin/${rec.state.branch}`
+                : getLocalRefSha(repoRoot, `refs/heads/${rec.state.branch}`, true)
+                  ? `refs/heads/${rec.state.branch}`
+                  : null;
+              if (refToCheck) {
+                const gl = getGitlinkShaAtRef(repoRoot, refToCheck, subPath, true);
+                if (gl && gl !== subRes.mergeCommit) {
+                  needsGitlinkSync = true;
+                }
+              }
+            }
+          }
+        } catch (subErr: unknown) {
+          allSubsMerged = false;
+          subStatuses.push({ path: subPath, pr: subState.pr, prState: "UNKNOWN" });
+          actions.push(
+            `无法查询归档 Change \`${rec.id}\` 子模块 \`${subPath}\` 的 PR 状态（${(subErr as Error).message}）。`,
+          );
+        }
+      }
+
+      const subField = subStatuses.length > 0 ? { submodulePrs: subStatuses } : {};
+
       if (prRes.state === "OPEN") {
-        pendingMerge.push({ id: rec.id, dirName: rec.dirName, pr: prUrl, prState: "OPEN" });
+        if (needsGitlinkSync) {
+          actions.push(
+            `归档 Change \`${rec.id}\` 的子模块 PR 已合入但主仓 gitlink 尚未对齐，请在 \`${rec.state.branch}\` 工作区运行 \`cli change sync-submodules --id ${rec.id} --push\` 后再合入主仓 PR。`,
+          );
+        }
+        pendingMerge.push({ id: rec.id, dirName: rec.dirName, pr: prUrl, prState: "OPEN", ...subField });
       } else if (prRes.state === "MERGED") {
         // P1-15: Verify PR headBranch matches change.branch when platform provides it.
         if (prRes.headBranch && prRes.headBranch !== rec.state.branch) {
-          pendingMerge.push({ id: rec.id, dirName: rec.dirName, pr: prUrl, prState: "MISMATCH" });
+          pendingMerge.push({ id: rec.id, dirName: rec.dirName, pr: prUrl, prState: "MISMATCH", ...subField });
           actions.push(
             `归档 Change \`${rec.id}\` 登记的 PR（${prUrl}）源分支为 \`${prRes.headBranch}\`，与 \`${rec.state.branch}\` 不一致，已跳过自动标记 \`merged\`，请核对 PR 链接。`,
           );
           continue;
         }
+        if (!allSubsMerged || hasSubMismatch) {
+          const unmergedSubs = subStatuses
+            .filter((s) => s.prState !== "MERGED")
+            .map((s) => `\`${s.path}\`(${s.prState})`);
+          pendingMerge.push({
+            id: rec.id,
+            dirName: rec.dirName,
+            pr: prUrl,
+            prState: "MERGED_WAITING_SUBMODULES",
+            ...subField,
+          });
+          actions.push(
+            `异常：归档 Change \`${rec.id}\` 的主仓 PR 已合入，但子模块 PR 尚未全部合入（${unmergedSubs.join("、")}），已阻止自动标记 \`merged\`，请立即核查。`,
+          );
+          continue;
+        }
         if (!canAutoWriteMerge) {
-          pendingMerge.push({ id: rec.id, dirName: rec.dirName, pr: prUrl, prState: "MERGED_PENDING_SYNC" });
+          pendingMerge.push({
+            id: rec.id,
+            dirName: rec.dirName,
+            pr: prUrl,
+            prState: "MERGED_PENDING_SYNC",
+            ...subField,
+          });
           continue;
         }
         const pushOutcome = await commitAndPushSingleArchiveMerge(
@@ -128,6 +237,7 @@ async function reconcileArchivedPrs(
           rec.id,
           prUrl,
           `${rec.id}: mark merged after PR merge`,
+          extractSubmodulePrUrlMap(rec.state.submodulePrs),
         );
         if (pushOutcome.outcome === "merged") {
           autoMerged.push(rec.id);
@@ -141,10 +251,10 @@ async function reconcileArchivedPrs(
         } else if (pushOutcome.outcome === "local_only") {
           docMutated = true;
           if (pushOutcome.warning) actions.push(pushOutcome.warning);
-          pendingMerge.push({ id: rec.id, dirName: rec.dirName, pr: prUrl, prState: "MERGED_LOCAL" });
+          pendingMerge.push({ id: rec.id, dirName: rec.dirName, pr: prUrl, prState: "MERGED_LOCAL", ...subField });
         } else if (pushOutcome.outcome !== "skipped_changed") {
           if (pushOutcome.warning) actions.push(pushOutcome.warning);
-          pendingMerge.push({ id: rec.id, dirName: rec.dirName, pr: prUrl, prState: "MERGED_UNSYNCED" });
+          pendingMerge.push({ id: rec.id, dirName: rec.dirName, pr: prUrl, prState: "MERGED_UNSYNCED", ...subField });
         }
       } else if (prRes.state === "CLOSED") {
         actions.push(
@@ -309,6 +419,10 @@ function collectCleanupWorktrees(
         .sort((a, b) => b.dirName.localeCompare(a.dirName))[0];
       if (!latest) continue;
 
+      const subBranches =
+        latest.state.submodulePrs && Object.keys(latest.state.submodulePrs).length > 0
+          ? Object.keys(latest.state.submodulePrs).sort((a, b) => a.localeCompare(b))
+          : undefined;
       items.push({
         kind: "change",
         id: ent.id,
@@ -316,6 +430,7 @@ function collectCleanupWorktrees(
         branch: wt.branch,
         worktree: relPath,
         current,
+        ...(subBranches ? { submoduleBranches: subBranches } : {}),
       });
     } else {
       if (store.activeSpikes.some((s) => s.id === ent.id)) continue;
@@ -347,13 +462,17 @@ function appendCleanupWorktreeTodos(actions: string[], cleanupWorktrees: Cleanup
   for (const item of cleanupWorktrees) {
     const kindLabel = item.kind === "change" ? "Change" : "Spike";
     const statusLabel = item.status === "merged" ? "已合入" : item.status === "cancelled" ? "已取消" : "已归档";
+    const subHint =
+      item.submoduleBranches && item.submoduleBranches.length > 0
+        ? `；并检查清理子模块分支（${item.submoduleBranches.map((p) => `\`${p}\``).join("、")} 的 \`${item.branch}\`）`
+        : "";
     if (item.current) {
       actions.push(
-        `${kindLabel} \`${item.id}\` ${statusLabel}，当前工作区与分支 \`${item.branch}\` 待清理（请经用户确认后，先解绑/切回主工作区再清理）。`,
+        `${kindLabel} \`${item.id}\` ${statusLabel}，当前工作区与分支 \`${item.branch}\` 待清理（请经用户确认后，先解绑/切回主工作区再清理${subHint}）。`,
       );
     } else {
       actions.push(
-        `${kindLabel} \`${item.id}\` ${statusLabel}，待清理本地 worktree \`${item.worktree}\` 与分支 \`${item.branch}\`（请经用户确认后清理）。`,
+        `${kindLabel} \`${item.id}\` ${statusLabel}，待清理本地 worktree \`${item.worktree}\` 与分支 \`${item.branch}\`（请经用户确认后清理${subHint}）。`,
       );
     }
   }
@@ -439,7 +558,7 @@ function appendSyncAndWorkflowTodos(
   // P2-2: Refresh target branch before counting comparable commits for Draft PR reminder.
   if (focusRecord?.kind === "change") {
     const ch = focusRecord.state as ChangeState;
-    if (ch.status === "active" && ch.stage === "execute" && !ch.pr && repoInfo.branch === ch.branch) {
+    if (ch.status === "active" && ch.stage === "execute" && repoInfo.branch === ch.branch) {
       const targetBranch = resolveChangeTargetBranch(ch, store, workflow);
       fetchBranch(repoRoot, targetBranch);
       const targetRef =
@@ -448,9 +567,21 @@ function appendSyncAndWorkflowTodos(
         }).status === 0
           ? `origin/${targetBranch}`
           : targetBranch;
-      const comparableCommits = revCount(repoRoot, `${targetRef}..HEAD`);
-      if (comparableCommits > 0) {
-        actions.push("创建 Draft PR 后登记链接（`cli change register-pr --url <url>`）。");
+      if (!ch.pr) {
+        const comparableCommits = revCount(repoRoot, `${targetRef}..HEAD`);
+        if (comparableCommits > 0) {
+          actions.push("创建 Draft PR 后登记链接（`cli change register-pr --url <url>`）。");
+        }
+      }
+      if (isSubmoduleWorkflowEnabled(workflow)) {
+        const modifiedSubs = detectModifiedManagedSubmodules(repoRoot, targetRef, "HEAD", workflow, { offline: true });
+        for (const mod of modifiedSubs) {
+          if (!ch.submodulePrs?.[mod.entry.path]?.pr) {
+            actions.push(
+              `改动了受管子模块 \`${mod.entry.path}\`，请开 Draft PR 并登记（\`cli change register-pr --submodule ${mod.entry.path} --url <url>\`）。`,
+            );
+          }
+        }
       }
     }
   }

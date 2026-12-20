@@ -277,9 +277,19 @@ export async function renderAgentShare({
       `PR 信息：\n\n\`\`\`json\n${JSON.stringify(trail.pr, null, 2)}\n\`\`\`\n`,
     );
   }
+  if (trail.kind === "change" && trail.submodulePrs && Object.keys(trail.submodulePrs).length > 0) {
+    lines.push(
+      `子模块 PR 信息：\n\n\`\`\`json\n${JSON.stringify(trail.submodulePrs, null, 2)}\n\`\`\`\n`,
+    );
+  }
   if (trail.kind === "topic" && trail.prs.length > 0) {
     lines.push(
       `批次 PR 信息：\n\n\`\`\`json\n${JSON.stringify(trail.prs, null, 2)}\n\`\`\`\n`,
+    );
+  }
+  if (trail.kind === "topic" && trail.submodulePrs && Object.keys(trail.submodulePrs).length > 0) {
+    lines.push(
+      `子模块批次 PR 信息：\n\n\`\`\`json\n${JSON.stringify(trail.submodulePrs, null, 2)}\n\`\`\`\n`,
     );
   }
 

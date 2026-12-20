@@ -1,6 +1,7 @@
 import { existsSync, lstatSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { tryBuildRepoShareLinks } from "../share.ts";
+import { isSubmoduleWorkflowEnabled } from "../submodules.ts";
 import {
   findAnyChange,
   findAnyTopic,
@@ -282,11 +283,21 @@ function resolveDesiredBlockers(
 
 function getEntityPrUrls(rec: AnyRecord): string[] {
   if (rec.kind === "change") {
-    const pr = (rec.state as ChangeState).pr;
-    return pr ? [pr] : [];
+    const st = rec.state as ChangeState;
+    const urls: string[] = [];
+    if (st.pr) urls.push(st.pr);
+    for (const [, sub] of Object.entries(st.submodulePrs ?? {}).sort(([a], [b]) => a.localeCompare(b))) {
+      if (sub.pr) urls.push(sub.pr);
+    }
+    return [...new Set(urls)];
   }
   if (rec.kind === "topic") {
-    return [...((rec.state as TopicState).prs ?? [])];
+    const st = rec.state as TopicState;
+    const urls: string[] = [...(st.prs ?? [])];
+    for (const [, list] of Object.entries(st.submodulePrs ?? {}).sort(([a], [b]) => a.localeCompare(b))) {
+      urls.push(...list);
+    }
+    return [...new Set(urls)];
   }
   return [];
 }
@@ -495,6 +506,11 @@ function syncSingleEntity(
       acceptanceAttachmentLine: acceptance ? `!file[${ACCEPTANCE_HTML_FILENAME}](${acceptance.absPath})` : null,
     });
 
+    const disableAutoComplete =
+      rec.kind === "topic" ||
+      (rec.kind === "change" &&
+        (isSubmoduleWorkflowEnabled(ctx.workflow) ||
+          Object.keys((rec.state as ChangeState).submodulePrs ?? {}).length > 0));
     const createdIssue = createMulticaIssue(config, {
       projectId: entityCfg.projectId,
       title: rec.state.title,
@@ -503,7 +519,7 @@ function syncSingleEntity(
       description: managedBlock,
       parentIssueId: parentRes.parentIssueId ?? undefined,
       blockedBy: blockerRes.blockerIds,
-      prAutoComplete: rec.kind === "topic" ? "off" : undefined,
+      prAutoComplete: disableAutoComplete ? "off" : undefined,
       attachmentPath: acceptance?.absPath,
       cwd: ctx.repoRoot,
     });

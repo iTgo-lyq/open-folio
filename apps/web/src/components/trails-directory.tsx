@@ -311,6 +311,9 @@ function ChangeRow({
         </div>
         <div className="flex max-w-full shrink-0 flex-wrap items-center gap-x-3 gap-y-1.5">
           {change.pr && <PrPill pr={change.pr} />}
+          {change.submodulePrs && Object.keys(change.submodulePrs).length > 0 && (
+            <Badge variant="secondary">+{Object.keys(change.submodulePrs).length} 子仓</Badge>
+          )}
           <StageDots change={change} />
           <TrailCollaborators trail={change} />
         </div>
@@ -524,6 +527,9 @@ function TopicGroupSection({
                   </div>
                   <div className="flex max-w-full shrink-0 flex-wrap items-center gap-x-3 gap-y-1.5">
                     {change.pr && <PrPill pr={change.pr} />}
+                    {change.submodulePrs && Object.keys(change.submodulePrs).length > 0 && (
+                      <Badge variant="secondary">+{Object.keys(change.submodulePrs).length} 子仓</Badge>
+                    )}
                     {change.archiveDate && (
                       <span className="font-mono text-[11.5px] text-muted-foreground">
                         {change.archiveDate}
@@ -1102,13 +1108,18 @@ export function TrailsDirectory() {
                           ))}
                         </div>
                         <div className="flex flex-wrap items-center justify-between gap-1.5 border-t-[0.5px] border-border pt-2">
-                          {change.pr ? (
-                            <PrPill pr={change.pr} />
-                          ) : (
-                            <span className="min-w-0 flex-1 truncate font-mono text-[11px] text-muted-foreground">
-                              {change.id}
-                            </span>
-                          )}
+                          <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+                            {change.pr ? (
+                              <PrPill pr={change.pr} />
+                            ) : (
+                              <span className="min-w-0 flex-1 truncate font-mono text-[11px] text-muted-foreground">
+                                {change.id}
+                              </span>
+                            )}
+                            {change.submodulePrs && Object.keys(change.submodulePrs).length > 0 && (
+                              <Badge variant="secondary">+{Object.keys(change.submodulePrs).length} 子仓</Badge>
+                            )}
+                          </div>
                           <TrailCollaborators trail={change} />
                         </div>
                       </article>
@@ -1268,6 +1279,11 @@ export function TrailsDirectory() {
                   {trail.kind === "change" && trail.pr && (
                     <PrPill pr={trail.pr} />
                   )}
+                  {trail.kind === "change" &&
+                    trail.submodulePrs &&
+                    Object.keys(trail.submodulePrs).length > 0 && (
+                      <Badge variant="secondary">+{Object.keys(trail.submodulePrs).length} 子仓</Badge>
+                    )}
                   {trail.archiveDate && (
                     <span className="font-mono text-[11.5px] text-muted-foreground">
                       {trail.archiveDate}

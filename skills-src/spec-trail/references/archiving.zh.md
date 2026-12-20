@@ -16,4 +16,4 @@ Change 归档前必须在代码仓完成 Specs 同步：
 
 - **归档前置核对**：确认验收通过、Specs 已同步（如适用）、代码分支干净且已推送、PR 链接已登记、全部直接子 Change 已为 `merged`/`cancelled`、全部 `dependsOn` 前置均已 `merged` 且无活跃关联 Spike。
 - **先归档再合入 PR 与合入后清理**：执行 `cli change archive` 将 Trail 移入 `archive/changes/YYYY-MM-DD-<id>/`（`status: "archived"`）、发布文档仓并将 PR 自动转为非草稿（触发代码仓 `ready_for_review` 门禁 CI）；PR 合入后由 `cli status` 自动更新为 `merged` 并提示残留 worktree/分支，核对无未推改动与进程占用并经用户确认后，若已绑定先解绑工作区再清理并按需快进主工作区。
-- **归档后 PR Review 修改**：不改行为的小修重跑验证并推送即可；实质改行为必须先执行 `cli change stage --to execute|discuss` 解归档回流（自动将 PR 转回草稿并移回 `changes/<id>/`），修复并重新验收、同步 Specs 后再归档。
+- **归档后 PR Review 修改**：不改行为的小修（以及启用 `submodules.enabled` 时通过 `cli change sync-submodules --push` 执行的机械子模块 gitlink 刷新，详见 [submodules.zh.md](submodules.zh.md)）重跑验证并推送即可；实质改行为必须先执行 `cli change stage --to execute|discuss` 解归档回流（自动将主仓与全部 `OPEN` 子模块 PR 转回草稿——若任一子模块 PR 已合入则硬阻断——并移回 `changes/<id>/`），修复并重新验收、同步 Specs 后再归档。

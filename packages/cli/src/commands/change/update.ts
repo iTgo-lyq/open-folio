@@ -219,7 +219,8 @@ function alignOrGuardTargetBranchChange(
     });
   }
 
-  const hasPr = Boolean(rec.state.pr);
+  const hasSubPr = Object.keys(rec.state.submodulePrs ?? {}).length > 0;
+  const hasPr = Boolean(rec.state.pr) || hasSubPr;
   let hasUniqueCommits = false;
   let checkedRemoteBranchSha: string | null = null;
 
@@ -260,7 +261,7 @@ function alignOrGuardTargetBranchChange(
 
   if ((hasPr || hasUniqueCommits) && !force) {
     const reasons: string[] = [];
-    if (hasPr) reasons.push(`已登记 PR（${rec.state.pr}）`);
+    if (hasPr) reasons.push(`已登记 PR（${rec.state.pr ?? "子仓 PR"}）`);
     if (hasUniqueCommits) reasons.push(`分支 \`${rec.state.branch}\` 存在相对旧目标 \`${oldTarget}\` 的独有提交`);
     throw new SpecTrailError({
       code: "GATE_FAILED",

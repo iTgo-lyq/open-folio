@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { chmodSync, copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import test from "node:test";
@@ -63,6 +63,7 @@ if (args[0] === "pr" && args[1] === "view") {
     isDraft: Boolean(pr.isDraft),
     headRefName: pr.headBranch,
     baseRefName: pr.baseBranch,
+    ...(pr.mergeCommit ? { mergeCommit: { oid: pr.mergeCommit } } : { mergeCommit: null }),
   }));
   process.exit(0);
 }
@@ -216,10 +217,10 @@ test("help hides hook/ci and version matches root package.json", () => {
     assert.equal(ver.status, 0);
     assert.equal(ver.stdout.trim(), rootPkg.version);
 
-    // Verify ALL 42 `--help` blocks in docs/project/specs/spec-trail/cli-help.zh.md match bundled cli.mjs byte-for-byte!
+    // Verify ALL 43 `--help` blocks in docs/project/specs/spec-trail/cli-help.zh.md match bundled cli.mjs byte-for-byte!
     const helpDoc = readFileSync(join(ROOT, "docs/project/specs/spec-trail/cli-help.zh.md"), "utf8");
     const blocks = [...helpDoc.matchAll(/```text\n\$ cli ([^\n]+)\n\n([\s\S]*?)\n```/g)];
-    assert.equal(blocks.length, 42);
+    assert.equal(blocks.length, 43);
     for (const [, cmd, expected] of blocks) {
       const res = f.cli(cmd.split(/\s+/));
       assert.equal(res.status, 0, `cli ${cmd} failed`);
@@ -2049,5 +2050,345 @@ test("change rename and untouched cancel --mode delete handle parent children, b
     assert.ok(git(f.codeRepo, ["ls-remote", "--heads", "origin", "refs/heads/change/unpub-c2"]).length > 0);
   } finally {
     f.cleanup();
+  }
+});
+
+test("submodule collaboration E2E covers handoff, pre-push guard, archive, already-merged passthrough, unarchive, squash sync-submodules, offline ci, and status", () => {
+  const baseDir = mkdtempSync(join(tmpdir(), "spectrail-sub-e2e-"));
+  const homeDir = join(baseDir, "home");
+  const binDir = join(baseDir, "bin");
+  const prStateFile = join(baseDir, "gh-prs.json");
+  const docRemote = join(baseDir, "doc-remote.git");
+  const mainRemote = join(baseDir, "org-main.git");
+  const subARemote = join(baseDir, "org-sub-a.git");
+  const subBRemote = join(baseDir, "org-sub-b.git");
+  const credsRemote = join(baseDir, "org-creds.git");
+  const mainRepo = join(baseDir, "my-app");
+
+  mkdirSync(homeDir, { recursive: true });
+  mkdirSync(binDir, { recursive: true });
+  writeFileSync(prStateFile, JSON.stringify({}), "utf8");
+
+  // Configure global gitconfig with url.<bare>.insteadOf https://github.com/org/<repo>.git and allow local file protocol.
+  const gitconfig = [
+    "[user]",
+    "  name = SpecTrail Test",
+    "  email = test@example.com",
+    "[protocol \"file\"]",
+    "  allow = always",
+    `[url "${mainRemote}"]`,
+    "  insteadOf = https://github.com/org/main.git",
+    `[url "${subARemote}"]`,
+    "  insteadOf = https://github.com/org/sub-a.git",
+    `[url "${subBRemote}"]`,
+    "  insteadOf = https://github.com/org/sub-b.git",
+    `[url "${credsRemote}"]`,
+    "  insteadOf = https://github.com/org/creds.git",
+    "",
+  ].join("\n");
+  writeFileSync(join(homeDir, ".gitconfig"), gitconfig, "utf8");
+
+  const ghShim = `#!/usr/bin/env node
+const fs = require("node:fs");
+const stateFile = process.env.FAKE_GH_STATE;
+const args = process.argv.slice(2);
+const store = JSON.parse(fs.readFileSync(stateFile, "utf8"));
+if (args[0] === "pr" && args[1] === "view") {
+  const pr = store[args[2]];
+  if (!pr) { console.error("HTTP 404: not found"); process.exit(1); }
+  console.log(JSON.stringify({
+    state: pr.state,
+    isDraft: Boolean(pr.isDraft),
+    headRefName: pr.headBranch,
+    baseRefName: pr.baseBranch,
+    mergeCommit: pr.mergeCommit ? { oid: pr.mergeCommit } : null,
+  }));
+  process.exit(0);
+}
+if (args[0] === "pr" && args[1] === "ready") {
+  const undo = args.includes("--undo");
+  const pr = store[args[args.length - 1]];
+  if (!pr) { console.error("HTTP 404: not found"); process.exit(1); }
+  pr.isDraft = undo;
+  fs.writeFileSync(stateFile, JSON.stringify(store, null, 2));
+  process.exit(0);
+}
+console.error("Unsupported gh args: " + args.join(" "));
+process.exit(1);
+`;
+  writeFileSync(join(binDir, "gh"), ghShim, "utf8");
+  chmodSync(join(binDir, "gh"), 0o755);
+
+  const env = {
+    HOME: homeDir,
+    XDG_CONFIG_HOME: join(homeDir, ".config"),
+    PATH: `${binDir}:${process.env.PATH}`,
+    FAKE_GH_STATE: prStateFile,
+    GIT_ALLOW_PROTOCOL: "file",
+  };
+
+  const g = (cwd, args) => git(cwd, args, env);
+  const setPr = (url, state, isDraft = true, extra = {}) => {
+    const store = JSON.parse(readFileSync(prStateFile, "utf8"));
+    store[url] = { state, isDraft, ...extra };
+    writeFileSync(prStateFile, JSON.stringify(store, null, 2), "utf8");
+  };
+  const getPr = (url) => JSON.parse(readFileSync(prStateFile, "utf8"))[url];
+  const cli = (args, cwd = mainRepo) => {
+    try {
+      const stdout = execFileSync(process.execPath, [CLI_BIN, ...args], {
+        cwd,
+        env: { ...process.env, ...env },
+        encoding: "utf8",
+        stdio: ["ignore", "pipe", "pipe"],
+      });
+      return { status: 0, stdout, stderr: "" };
+    } catch (err) {
+      return { status: err.status ?? 1, stdout: err.stdout?.toString() ?? "", stderr: err.stderr?.toString() ?? "" };
+    }
+  };
+
+  try {
+    // Init bare remotes.
+    for (const [r, branch] of [
+      [docRemote, "main"],
+      [mainRemote, "develop"],
+      [subARemote, "develop"],
+      [subBRemote, "develop"],
+      [credsRemote, "develop"],
+    ]) {
+      mkdirSync(r, { recursive: true });
+      g(r, ["init", "--bare", `--initial-branch=${branch}`]);
+    }
+
+    // Seed doc remote.
+    const docSeed = join(baseDir, "doc-seed");
+    g(baseDir, ["clone", docRemote, docSeed]);
+    g(docSeed, ["checkout", "-b", "main"]);
+    writeFileSync(join(docSeed, ".gitkeep"), "", "utf8");
+    g(docSeed, ["add", ".gitkeep"]);
+    g(docSeed, ["commit", "-m", "init doc"]);
+    g(docSeed, ["push", "-u", "origin", "main"]);
+    rmSync(docSeed, { recursive: true, force: true });
+
+    // Seed each submodule bare remote.
+    const seedSub = (remoteUrl, name) => {
+      const dir = join(baseDir, `seed-${name}`);
+      g(baseDir, ["clone", remoteUrl, dir]);
+      g(dir, ["checkout", "-b", "develop"]);
+      writeFileSync(join(dir, `${name}.txt`), "v0\n", "utf8");
+      g(dir, ["add", "."]);
+      g(dir, ["commit", "-m", `init ${name}`]);
+      g(dir, ["push", "-u", "origin", "develop"]);
+      const sha = g(dir, ["rev-parse", "HEAD"]);
+      rmSync(dir, { recursive: true, force: true });
+      return sha;
+    };
+    seedSub(subARemote, "sub-a");
+    seedSub(subBRemote, "sub-b");
+    seedSub(credsRemote, "creds");
+
+    // Seed main repo with 2 managed submodules + 1 ignored creds submodule.
+    g(baseDir, ["clone", "https://github.com/org/main.git", mainRepo]);
+    g(mainRepo, ["checkout", "-b", "develop"]);
+    writeFileSync(join(mainRepo, ".gitignore"), ".spectrail/docs/\n", "utf8");
+    mkdirSync(join(mainRepo, "docs/project/specs"), { recursive: true });
+    writeFileSync(join(mainRepo, "docs/project/specs/README.md"), "# Specs\n", "utf8");
+    mkdirSync(join(mainRepo, ".agents/skills/spec-trail"), { recursive: true });
+    copyFileSync(CLI_BIN, join(mainRepo, ".agents/skills/spec-trail/cli.mjs"));
+    mkdirSync(join(mainRepo, ".spectrail"), { recursive: true });
+    writeFileSync(
+      join(mainRepo, ".spectrail/workflow.json"),
+      JSON.stringify(
+        {
+          schemaVersion: 2,
+          integrationBranch: "develop",
+          releaseBranch: "master",
+          openfolioUrl: "https://folio.example.com",
+          specsPath: "docs/project/specs",
+          submodules: { enabled: true, ignore: ["third_party/creds"] },
+          documentRepo: { repository: docRemote, branch: "main" },
+        },
+        null,
+        2,
+      ) + "\n",
+      "utf8",
+    );
+    g(mainRepo, ["submodule", "add", "https://github.com/org/sub-a.git", "packages/sub-a"]);
+    g(mainRepo, ["submodule", "add", "https://github.com/org/sub-b.git", "packages/sub-b"]);
+    g(mainRepo, ["submodule", "add", "https://github.com/org/creds.git", "third_party/creds"]);
+    g(mainRepo, ["add", "-A"]);
+    g(mainRepo, ["commit", "-m", "init main with submodules"]);
+    g(mainRepo, ["push", "-u", "origin", "develop"]);
+    g(mainRepo, ["branch", "master"]);
+    g(mainRepo, ["push", "-u", "origin", "master"]);
+
+    assert.equal(cli(["init"]).status, 0);
+
+    // Dirty the ignored creds submodule in primary workspace; guards must skip its unstaged dirtiness.
+    writeFileSync(join(mainRepo, "third_party/creds/secret.tmp"), "local-only\n", "utf8");
+
+    // 1. Create Change and handoff -> initializes only managed submodules, creates local change/<id>, installs hook.
+    const cr = cli(["change", "create", "--id", "sub-feat", "--title", "Sub Feature"]);
+    assert.equal(cr.status, 0, cr.stderr || cr.stdout);
+    writeFileSync(join(mainRepo, ".spectrail/docs/changes/sub-feat/requirement.md"), "# Req\n", "utf8");
+    const pub = cli(["doc", "publish", "--scope", "change/sub-feat", "-m", "req"]);
+    assert.equal(pub.status, 0, pub.stderr || pub.stdout);
+
+    const ho = cli(["change", "handoff", "--id", "sub-feat", "--json"]);
+    assert.equal(ho.status, 0, ho.stderr || ho.stdout);
+    const hoData = JSON.parse(ho.stdout);
+    const wt = join(mainRepo, hoData.worktree);
+    assert.ok(existsSync(join(wt, "packages/sub-a/.git")));
+    assert.ok(existsSync(join(wt, "packages/sub-b/.git")));
+    assert.ok(!existsSync(join(wt, "third_party/creds/.git")));
+    assert.equal(g(join(wt, "packages/sub-a"), ["symbolic-ref", "--short", "HEAD"]), "change/sub-feat");
+    assert.equal(g(join(wt, "packages/sub-b"), ["symbolic-ref", "--short", "HEAD"]), "change/sub-feat");
+    assert.equal(g(wt, ["ls-remote", "--heads", subARemote, "refs/heads/change/sub-feat"]), "");
+
+    assert.equal(cli(["change", "stage", "--to", "execute"], wt).status, 0);
+    assert.equal(cli(["doc", "publish", "-m", "enter execute"], wt).status, 0);
+
+    // 2. Edit only sub-a; hook blocks direct push to develop without [skip-spectrail].
+    const subADir = join(wt, "packages/sub-a");
+    writeFileSync(join(subADir, "sub-a.txt"), "v1\n", "utf8");
+    g(subADir, ["add", "sub-a.txt"]);
+    g(subADir, ["commit", "-m", "feat: sub-a v1"]);
+    const blockedPush = cli(
+      ["hook", "pre-push", "--submodule-cwd", subADir],
+      subADir,
+    );
+    // Test direct hook call with stdin
+    let hookStatus = 0;
+    try {
+      execFileSync(process.execPath, [CLI_BIN, "hook", "pre-push", "--submodule-cwd", subADir], {
+        cwd: subADir,
+        env: { ...process.env, ...env },
+        input: `${g(subADir, ["rev-parse", "HEAD"])} ${g(subADir, ["rev-parse", "HEAD"])} refs/heads/develop ${"0".repeat(40)}\n`,
+        encoding: "utf8",
+        stdio: ["pipe", "pipe", "pipe"],
+      });
+    } catch (e) {
+      hookStatus = e.status ?? 1;
+    }
+    assert.equal(hookStatus, 1, "submodule pre-push hook must block direct push to develop");
+    void blockedPush;
+
+    g(subADir, ["push", "-u", "origin", "change/sub-feat"]);
+    g(wt, ["add", "packages/sub-a"]);
+    g(wt, ["commit", "-m", "chore: bump sub-a"]);
+    g(wt, ["push", "-u", "origin", "change/sub-feat"]);
+
+    // 3. register-pr anti-misregistration + submodule registration.
+    const mainPrUrl = "https://github.com/org/main/pull/10";
+    const subAPrUrl = "https://github.com/org/sub-a/pull/42";
+    const subBPrUrl = "https://github.com/org/sub-b/pull/99";
+    assert.notEqual(cli(["change", "register-pr", "--url", subAPrUrl], wt).status, 0);
+    assert.equal(cli(["change", "register-pr", "--url", mainPrUrl], wt).status, 0);
+    assert.notEqual(cli(["change", "register-pr", "--submodule", "packages/sub-a", "--url", subBPrUrl], wt).status, 0);
+    assert.equal(cli(["change", "register-pr", "--submodule", "packages/sub-a", "--url", subAPrUrl], wt).status, 0);
+    assert.equal(cli(["doc", "publish", "-m", "register prs"], wt).status, 0);
+
+    // 4. accept & archive marks both sub-a PR and main PR Ready.
+    setPr(mainPrUrl, "OPEN", true, { headBranch: "change/sub-feat", baseBranch: "develop" });
+    setPr(subAPrUrl, "OPEN", true, { headBranch: "change/sub-feat", baseBranch: "develop" });
+    const toAccept = cli(["change", "stage", "--to", "accept"], wt);
+    assert.equal(toAccept.status, 0, toAccept.stderr || toAccept.stdout);
+
+    const arch = cli(["change", "archive", "--json"], wt);
+    assert.equal(arch.status, 0, arch.stderr || arch.stdout);
+    assert.equal(getPr(mainPrUrl).isDraft, false);
+    assert.equal(getPr(subAPrUrl).isDraft, false);
+
+    // 5. Offline ci check-pr passes with valid submodulePrs.
+    const ciPass = cli(["ci", "check-pr", "--pr-url", mainPrUrl, "--head-branch", "change/sub-feat", "--base-branch", "develop", "--json"], wt);
+    assert.equal(ciPass.status, 0, ciPass.stderr || ciPass.stdout);
+    assert.deepEqual(JSON.parse(ciPass.stdout).checkedSubmodules, ["packages/sub-a"]);
+
+    // 5b. Offline ci check-pr fails when submodulePrs entry is missing or mismatched.
+    const archivedChangeJsonPath = readdirSync(join(wt, ".spectrail/docs/archive/changes")).find((d) =>
+      d.endsWith("-sub-feat"),
+    );
+    const fullArchivedJsonPath = join(wt, ".spectrail/docs/archive/changes", archivedChangeJsonPath, "change.json");
+    const savedArchived = readFileSync(fullArchivedJsonPath, "utf8");
+    const noSub = JSON.parse(savedArchived);
+    delete noSub.submodulePrs;
+    writeFileSync(fullArchivedJsonPath, JSON.stringify(noSub, null, 2) + "\n", "utf8");
+    assert.notEqual(
+      cli(["ci", "check-pr", "--pr-url", mainPrUrl, "--head-branch", "change/sub-feat", "--base-branch", "develop"], wt).status,
+      0,
+    );
+    const badSub = JSON.parse(savedArchived);
+    badSub.submodulePrs["packages/sub-a"].pr = subBPrUrl;
+    writeFileSync(fullArchivedJsonPath, JSON.stringify(badSub, null, 2) + "\n", "utf8");
+    assert.notEqual(
+      cli(["ci", "check-pr", "--pr-url", mainPrUrl, "--head-branch", "change/sub-feat", "--base-branch", "develop"], wt).status,
+      0,
+    );
+    writeFileSync(fullArchivedJsonPath, savedArchived, "utf8");
+
+    // 6. Unarchive when sub-a PR is still OPEN reverts both PRs back to Draft.
+    const unarch = cli(["change", "stage", "--to", "execute", "--json"], wt);
+    assert.equal(unarch.status, 0, unarch.stderr || unarch.stdout);
+    assert.equal(getPr(mainPrUrl).isDraft, true);
+    assert.equal(getPr(subAPrUrl).isDraft, true);
+
+    // Re-accept & re-archive.
+    assert.equal(cli(["change", "stage", "--to", "accept"], wt).status, 0);
+    assert.equal(cli(["change", "archive"], wt).status, 0);
+    assert.equal(getPr(mainPrUrl).isDraft, false);
+    assert.equal(getPr(subAPrUrl).isDraft, false);
+
+    // 7. Simulate SQUASH merge on sub-a remote (mergeCommit !== change/sub-feat HEAD).
+    const squashClone = join(baseDir, "squash-sub-a");
+    g(baseDir, ["clone", "https://github.com/org/sub-a.git", squashClone]);
+    g(squashClone, ["checkout", "develop"]);
+    writeFileSync(join(squashClone, "sub-a.txt"), "v1-squashed\n", "utf8");
+    g(squashClone, ["add", "."]);
+    g(squashClone, ["commit", "-m", "feat: sub-a v1 (#42)"]);
+    g(squashClone, ["push", "origin", "develop"]);
+    const squashSha = g(squashClone, ["rev-parse", "HEAD"]);
+    rmSync(squashClone, { recursive: true, force: true });
+    setPr(subAPrUrl, "MERGED", false, { headBranch: "change/sub-feat", baseBranch: "develop", mergeCommit: squashSha });
+
+    // Unarchive must now be hard-blocked because sub-a PR is MERGED.
+    const blockedUnarch = cli(["change", "stage", "--to", "execute"], wt);
+    assert.notEqual(blockedUnarch.status, 0);
+    assert.match(blockedUnarch.stderr, /禁止无感解归档/);
+
+    // status reports intermediate sync-submodules reminder and does NOT flip merged.
+    const stMid = cli(["status", "--skip-plugin-check", "--json"], wt);
+    assert.equal(stMid.status, 0, stMid.stderr || stMid.stdout);
+    const stMidJson = JSON.parse(stMid.stdout);
+    assert.ok(stMidJson.actions.some((a) => a.includes("sync-submodules")));
+
+    // sync-submodules updates gitlink to squashSha and commits cleanly.
+    const syncRes = cli(["change", "sync-submodules", "--push", "--json"], wt);
+    assert.equal(syncRes.status, 0, syncRes.stderr || syncRes.stdout);
+    assert.equal(JSON.parse(syncRes.stdout).pushed, true);
+    assert.equal(g(wt, ["rev-parse", "HEAD:packages/sub-a"]), squashSha);
+
+    // Idempotent second run.
+    const syncAgain = cli(["change", "sync-submodules", "--json"], wt);
+    assert.equal(syncAgain.status, 0);
+    assert.equal(JSON.parse(syncAgain.stdout).committed, false);
+
+    // 8. Simulate main merged BEFORE sub-a checked? Reset sub-a OPEN temporarily to verify anomaly warning.
+    setPr(mainPrUrl, "MERGED", false, { headBranch: "change/sub-feat", baseBranch: "develop" });
+    setPr(subAPrUrl, "OPEN", false, { headBranch: "change/sub-feat", baseBranch: "develop" });
+    const stAnomaly = cli(["status", "--skip-plugin-check", "--json"], wt);
+    assert.equal(stAnomaly.status, 0);
+    assert.equal(JSON.parse(stAnomaly.stdout).autoMerged.length, 0);
+    assert.ok(JSON.parse(stAnomaly.stdout).actions.some((a) => a.includes("异常")));
+
+    // 9. Both MERGED -> status flips Change to merged & cleanup mentions sub-a branch.
+    setPr(subAPrUrl, "MERGED", false, { headBranch: "change/sub-feat", baseBranch: "develop", mergeCommit: squashSha });
+    const stDone = cli(["status", "--skip-plugin-check", "--json"], wt);
+    assert.equal(stDone.status, 0);
+    const stDoneJson = JSON.parse(stDone.stdout);
+    assert.deepEqual(stDoneJson.autoMerged, ["sub-feat"]);
+    assert.ok(stDoneJson.cleanupWorktrees.some((c) => c.id === "sub-feat" && c.submoduleBranches?.includes("packages/sub-a")));
+  } finally {
+    rmSync(baseDir, { recursive: true, force: true });
   }
 });

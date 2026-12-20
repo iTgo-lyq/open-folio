@@ -29,7 +29,7 @@ description: Engineering workflow governing Topics (long-lived initiatives), Cha
 
 - **No-Change path**: Pure Q&A, read-only research, reviews, localized mechanical fixes altering no behavior, contracts, persisted data, permissions, or external state, and direct corrections to inaccurate Spec descriptions. Direct pushes to `integrationBranch` (or exempt PRs) require explicit user approval and `[skip-spectrail]` in every new commit message (**never add autonomously**).
 - **Proactively offer a Spike**: Ask to branch a Spike worktree first when sketching UI prototypes / visual previews, doing broad experimental edits to validate a path, or exploring an unsettled design.
-- **Recursive PR target**: Change PR targets resolve as `parent Change branch -> (dedicated Topic branch, if enabled) -> integrationBranch (e.g., develop)`. Open a release PR from `integrationBranch` to `releaseBranch` (e.g., `master`) only when explicitly requested.
+- **Recursive PR target**: Change PR targets resolve as `parent Change branch -> (dedicated Topic branch, if enabled) -> integrationBranch (e.g., develop)`. Open a release PR from `integrationBranch` to `releaseBranch` (e.g., `master`) only when explicitly requested. When `.spectrail/workflow.json` sets `submodules.enabled: true`, follow [references/submodules.md](references/submodules.md) for submodule PRs, branching, and post-archive gitlink sync.
 
 ### Change 4-Stage Loop
 
@@ -87,7 +87,7 @@ Guidance & Inspection:
 
 State & Git/PR:
   topic    create | update | register-pr | archive | cancel
-  change   create | update | rename | handoff | stage | register-pr | archive | cancel
+  change   create | update | rename | handoff | stage | register-pr | archive | sync-submodules | cancel
   spike    start | update | archive
   doc      publish
   media    upload | update | list | info

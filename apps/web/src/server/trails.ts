@@ -314,7 +314,23 @@ export function indexTrails(input: {
         registeredPrUrls.add(url);
         return pullRequests.get(url) ?? defaultPullInfo(url);
       });
-      topics.push({ ...base, kind: "topic", state, prs });
+      let topicSubmodulePrs: TopicRecord["submodulePrs"];
+      if (state?.submodulePrs && Object.keys(state.submodulePrs).length > 0) {
+        topicSubmodulePrs = {};
+        for (const [subPath, urls] of Object.entries(state.submodulePrs).sort(([a], [b]) => a.localeCompare(b))) {
+          topicSubmodulePrs[subPath] = urls.map((url) => {
+            registeredPrUrls.add(url);
+            return pullRequests.get(url) ?? defaultPullInfo(url);
+          });
+        }
+      }
+      topics.push({
+        ...base,
+        kind: "topic",
+        state,
+        prs,
+        ...(topicSubmodulePrs ? { submodulePrs: topicSubmodulePrs } : {}),
+      });
     } else if (bucket.kind === "change") {
       let state: ChangeRecord["state"];
       if (rawState !== undefined) {
@@ -344,12 +360,28 @@ export function indexTrails(input: {
         registeredPrUrls.add(url);
         return pullRequests.get(url) ?? defaultPullInfo(url);
       });
+      let changeSubmodulePrs: ChangeRecord["submodulePrs"];
+      if (state?.submodulePrs && Object.keys(state.submodulePrs).length > 0) {
+        changeSubmodulePrs = {};
+        for (const [subPath, entry] of Object.entries(state.submodulePrs).sort(([a], [b]) => a.localeCompare(b))) {
+          registeredPrUrls.add(entry.pr);
+          const subPrev = (entry.previousPrs ?? []).map((url) => {
+            registeredPrUrls.add(url);
+            return pullRequests.get(url) ?? defaultPullInfo(url);
+          });
+          changeSubmodulePrs[subPath] = {
+            pr: pullRequests.get(entry.pr) ?? defaultPullInfo(entry.pr),
+            previousPrs: subPrev,
+          };
+        }
+      }
       changes.push({
         ...base,
         kind: "change",
         state,
         pr: state?.pr ? (pullRequests.get(state.pr) ?? defaultPullInfo(state.pr)) : undefined,
         previousPrs,
+        ...(changeSubmodulePrs ? { submodulePrs: changeSubmodulePrs } : {}),
       });
     } else {
       let state: SpikeRecord["state"];
@@ -426,6 +458,19 @@ export function collectRegisteredPrUrls(
       }
       if (Array.isArray(raw.prs)) {
         for (const u of raw.prs) if (typeof u === "string") urls.add(u);
+      }
+      if (raw.submodulePrs && typeof raw.submodulePrs === "object" && !Array.isArray(raw.submodulePrs)) {
+        for (const entry of Object.values(raw.submodulePrs as Record<string, unknown>)) {
+          if (Array.isArray(entry)) {
+            for (const u of entry) if (typeof u === "string") urls.add(u);
+          } else if (entry && typeof entry === "object") {
+            const sub = entry as Record<string, unknown>;
+            if (typeof sub.pr === "string") urls.add(sub.pr);
+            if (Array.isArray(sub.previousPrs)) {
+              for (const u of sub.previousPrs) if (typeof u === "string") urls.add(u);
+            }
+          }
+        }
       }
     } catch {
       // Ignore malformed JSON here; indexTrails records full diagnostics.

@@ -151,6 +151,17 @@ function pullRequestsFromSnapshot(snapshot: Snapshot): Map<string, PullRequestIn
       const rawUrl = statePrs[i];
       if (rawUrl) map.set(rawUrl, pr);
     }
+    if (t.submodulePrs) {
+      for (const [subPath, list] of Object.entries(t.submodulePrs)) {
+        const rawList = t.state?.submodulePrs?.[subPath] ?? [];
+        for (let i = 0; i < list.length; i++) {
+          const pr = list[i]!;
+          map.set(pr.url, pr);
+          const rawUrl = rawList[i];
+          if (rawUrl) map.set(rawUrl, pr);
+        }
+      }
+    }
   }
   for (const c of snapshot.changes) {
     if (c.pr) {
@@ -163,6 +174,20 @@ function pullRequestsFromSnapshot(snapshot: Snapshot): Map<string, PullRequestIn
       map.set(pr.url, pr);
       const rawUrl = statePrev[i];
       if (rawUrl) map.set(rawUrl, pr);
+    }
+    if (c.submodulePrs) {
+      for (const [subPath, subRec] of Object.entries(c.submodulePrs)) {
+        const rawSub = c.state?.submodulePrs?.[subPath];
+        map.set(subRec.pr.url, subRec.pr);
+        if (rawSub?.pr) map.set(rawSub.pr, subRec.pr);
+        const rawPrev = rawSub?.previousPrs ?? [];
+        for (let i = 0; i < subRec.previousPrs.length; i++) {
+          const pr = subRec.previousPrs[i]!;
+          map.set(pr.url, pr);
+          const rawUrl = rawPrev[i];
+          if (rawUrl) map.set(rawUrl, pr);
+        }
+      }
     }
   }
   return map;
@@ -789,9 +814,16 @@ export class SnapshotStore {
       for (const c of previous.changes) {
         if (c.state?.pr) prUrls.add(c.state.pr);
         for (const u of c.state?.previousPrs ?? []) prUrls.add(u);
+        for (const sub of Object.values(c.state?.submodulePrs ?? {})) {
+          prUrls.add(sub.pr);
+          for (const u of sub.previousPrs ?? []) prUrls.add(u);
+        }
       }
       for (const t of previous.topics) {
         for (const u of t.state?.prs ?? []) prUrls.add(u);
+        for (const list of Object.values(t.state?.submodulePrs ?? {})) {
+          for (const u of list) prUrls.add(u);
+        }
       }
 
       if (prUrls.size > 0 && context.resolvePullRequests) {
@@ -800,38 +832,91 @@ export class SnapshotStore {
           previous,
           context.resolvePullRequests,
         );
-        const updatedTopics = previous.topics.map((t) => ({
-          ...t,
-          prs: (t.state?.prs ?? []).map(
-            (url) =>
-              prMap.get(url) ??
-              t.prs.find((p) => p.url === url) ?? {
-                url,
-                diffUrl: `${url}/files`,
-                state: "unknown" as const,
-              },
-          ),
-        }));
-        const updatedChanges = previous.changes.map((c) => ({
-          ...c,
-          pr: c.state?.pr
-            ? (prMap.get(c.state.pr) ??
-              c.pr ?? {
-                url: c.state.pr,
-                diffUrl: `${c.state.pr}/files`,
-                state: "unknown" as const,
-              })
-            : undefined,
-          previousPrs: (c.state?.previousPrs ?? []).map(
-            (url) =>
-              prMap.get(url) ??
-              c.previousPrs.find((p) => p.url === url) ?? {
-                url,
-                diffUrl: `${url}/files`,
-                state: "unknown" as const,
-              },
-          ),
-        }));
+        const updatedTopics = previous.topics.map((t) => {
+          const nextSubPrs =
+            t.state?.submodulePrs && Object.keys(t.state.submodulePrs).length > 0
+              ? Object.fromEntries(
+                  Object.entries(t.state.submodulePrs)
+                    .sort(([a], [b]) => a.localeCompare(b))
+                    .map(([subPath, urls]) => [
+                      subPath,
+                      urls.map(
+                        (url) =>
+                          prMap.get(url) ??
+                          t.submodulePrs?.[subPath]?.find((p) => p.url === url) ?? {
+                            url,
+                            diffUrl: `${url}/files`,
+                            state: "unknown" as const,
+                          },
+                      ),
+                    ]),
+                )
+              : undefined;
+          return {
+            ...t,
+            prs: (t.state?.prs ?? []).map(
+              (url) =>
+                prMap.get(url) ??
+                t.prs.find((p) => p.url === url) ?? {
+                  url,
+                  diffUrl: `${url}/files`,
+                  state: "unknown" as const,
+                },
+            ),
+            ...(nextSubPrs ? { submodulePrs: nextSubPrs } : {}),
+          };
+        });
+        const updatedChanges = previous.changes.map((c) => {
+          const nextSubPrs =
+            c.state?.submodulePrs && Object.keys(c.state.submodulePrs).length > 0
+              ? Object.fromEntries(
+                  Object.entries(c.state.submodulePrs)
+                    .sort(([a], [b]) => a.localeCompare(b))
+                    .map(([subPath, entry]) => [
+                      subPath,
+                      {
+                        pr:
+                          prMap.get(entry.pr) ??
+                          c.submodulePrs?.[subPath]?.pr ?? {
+                            url: entry.pr,
+                            diffUrl: `${entry.pr}/files`,
+                            state: "unknown" as const,
+                          },
+                        previousPrs: (entry.previousPrs ?? []).map(
+                          (url) =>
+                            prMap.get(url) ??
+                            c.submodulePrs?.[subPath]?.previousPrs.find((p) => p.url === url) ?? {
+                              url,
+                              diffUrl: `${url}/files`,
+                              state: "unknown" as const,
+                            },
+                        ),
+                      },
+                    ]),
+                )
+              : undefined;
+          return {
+            ...c,
+            pr: c.state?.pr
+              ? (prMap.get(c.state.pr) ??
+                c.pr ?? {
+                  url: c.state.pr,
+                  diffUrl: `${c.state.pr}/files`,
+                  state: "unknown" as const,
+                })
+              : undefined,
+            previousPrs: (c.state?.previousPrs ?? []).map(
+              (url) =>
+                prMap.get(url) ??
+                c.previousPrs.find((p) => p.url === url) ?? {
+                  url,
+                  diffUrl: `${url}/files`,
+                  state: "unknown" as const,
+                },
+            ),
+            ...(nextSubPrs ? { submodulePrs: nextSubPrs } : {}),
+          };
+        });
         const prChanged =
           hash(JSON.stringify([updatedTopics, updatedChanges])) !==
           hash(JSON.stringify([previous.topics, previous.changes]));

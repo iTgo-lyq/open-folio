@@ -922,3 +922,60 @@ test("Multica end-to-end lifecycle: cross-project hierarchy, atomic writeback, T
     fx.cleanup();
   }
 });
+
+test("Multica sync includes submodulePrs and disables prAutoComplete for submodule-enabled changes", () => {
+  const fx = setupFixture();
+  try {
+    writeFileSync(
+      join(fx.docDir, "multica.json"),
+      JSON.stringify(
+        {
+          schemaVersion: 2,
+          serverUrl: "https://multica.example.com",
+          workspaceId: "ws-1",
+          workspaceSlug: "demo",
+          bindingProperty: "SpecTrail",
+          projects: {
+            change: { projectId: "proj-change", summaryDocs: ["requirement.md"] },
+          },
+        },
+        null,
+        2,
+      ) + "\n",
+      "utf8",
+    );
+    fx.runCli(["doc", "publish", "--scope", "multica", "-m", "add multica config"]);
+
+    // Enable submodules in workflow.json and record submodulePrs on a new Change.
+    const wfPath = join(fx.workDir, ".spectrail/workflow.json");
+    const wf = JSON.parse(readFileSync(wfPath, "utf8"));
+    wf.submodules = { enabled: true };
+    writeFileSync(wfPath, JSON.stringify(wf, null, 2) + "\n", "utf8");
+    git(fx.workDir, ["add", ".spectrail/workflow.json"]);
+    git(fx.workDir, ["commit", "-m", "enable submodules"]);
+    git(fx.workDir, ["push", "origin", "develop"]);
+
+    fx.runCli(["change", "create", "--id", "sub-mul", "--title", "Submodule Multica Test"]);
+    const chJsonPath = join(fx.docDir, "changes/sub-mul/change.json");
+    const ch = JSON.parse(readFileSync(chJsonPath, "utf8"));
+    ch.pr = "https://github.com/org/main/pull/50";
+    ch.submodulePrs = {
+      "packages/sub-a": { pr: "https://github.com/org/sub-a/pull/12" },
+    };
+    writeFileSync(chJsonPath, JSON.stringify(ch, null, 2) + "\n", "utf8");
+    writeFileSync(join(fx.docDir, "changes/sub-mul/requirement.md"), "# Sub req\n", "utf8");
+    fx.runCli(["doc", "publish", "--scope", "change/sub-mul", "-m", "publish sub-mul"]);
+
+    const updated = JSON.parse(readFileSync(chJsonPath, "utf8"));
+    assert.ok(updated.multica?.id);
+    const issue = fx.fake.readState().issues[updated.multica.id];
+    assert.equal(issue.pr_auto_complete, "off");
+    assert.match(issue.description, /packages\/sub-a/);
+    assert.match(issue.description, /https:\/\/github\.com\/org\/sub-a\/pull\/12/);
+    const linked = fx.fake.readState().prs[updated.multica.id] ?? [];
+    assert.ok(linked.includes("https://github.com/org/main/pull/50"));
+    assert.ok(linked.includes("https://github.com/org/sub-a/pull/12"));
+  } finally {
+    fx.cleanup();
+  }
+});

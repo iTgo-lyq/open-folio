@@ -435,3 +435,40 @@ export function installGitHooks(repoRoot: string): { installed: string[]; hooksD
   }
   return { installed, hooksDir };
 }
+
+/**
+ * Installs a worktree-safe SpecTrail `pre-push` hook inside a submodule's shared hooks directory.
+ * Never hardcodes a Change worktree path or static subpath: dynamically resolves superproject at runtime.
+ */
+export function installSubmoduleGitHooks(subDir: string): { installed: boolean; hooksDir: string } {
+  const customHooksPath = runGit(subDir, ["config", "--get", "core.hooksPath"], { allowNonZero: true }).stdout.trim();
+  const hooksDir = customHooksPath
+    ? customHooksPath.startsWith("/")
+      ? customHooksPath
+      : join(subDir, customHooksPath)
+    : join(getGitCommonDir(subDir), "hooks");
+
+  mkdirSync(hooksDir, { recursive: true });
+  const hookFile = join(hooksDir, "pre-push");
+  const snippet = [
+    HOOK_MARKER,
+    `SPECTRAIL_SUPER="$(git rev-parse --show-superproject-working-tree 2>/dev/null || true)"`,
+    `if [ -n "$SPECTRAIL_SUPER" ] && [ -f "$SPECTRAIL_SUPER/.agents/skills/spec-trail/cli.mjs" ]; then`,
+    `  node "$SPECTRAIL_SUPER/.agents/skills/spec-trail/cli.mjs" hook pre-push --submodule-cwd "$(pwd)" || exit $?`,
+    `fi`,
+  ].join("\n");
+
+  if (!existsSync(hookFile)) {
+    writeFileSync(hookFile, `#!/usr/bin/env sh\n${snippet}\n`, "utf8");
+    chmodSync(hookFile, 0o755);
+    return { installed: true, hooksDir };
+  }
+  const existing = readFileSync(hookFile, "utf8");
+  if (!existing.includes("--submodule-cwd")) {
+    const separator = existing.endsWith("\n") ? "\n" : "\n\n";
+    writeFileSync(hookFile, `${existing}${separator}${snippet}\n`, "utf8");
+    chmodSync(hookFile, 0o755);
+    return { installed: true, hooksDir };
+  }
+  return { installed: false, hooksDir };
+}

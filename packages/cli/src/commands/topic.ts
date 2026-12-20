@@ -9,16 +9,23 @@ import {
   createRemoteBranchAtomic,
   deleteMulticaEntityIssue,
   deleteRemoteBranchCas,
+  doesPrUrlMatchRepo,
   fetchBranch,
   findActiveTopic,
   getLocalRefSha,
+  getManagedSubmodules,
+  isSubmoduleInitialized,
+  isSubmoduleWorkflowEnabled,
   isValidHttpUrl,
   isValidId,
   loadStore,
   moveDir,
+  normalizeSubmodulePath,
   pruneEmptyKeys,
+  readOriginUrl,
   removeDir,
   runGit,
+  sortRecordByKey,
   tryBuildRepoShareLinks,
   validateTopic,
   writeJsonClean,
@@ -186,13 +193,21 @@ async function topicUpdate(argv: string[], runtime: CliRuntime): Promise<Command
     title: { type: "string" },
     milestone: { type: "string" },
     "remove-pr": { type: "string" },
+    submodule: { type: "string" },
   });
   assertNoExtraPositionals(parsed, 0);
 
   const title = getStringFlag(parsed, "title");
   const milestone = getStringFlag(parsed, "milestone");
   const removePr = getStringFlag(parsed, "remove-pr");
+  const submoduleRaw = getStringFlag(parsed, "submodule");
 
+  if (submoduleRaw !== undefined && removePr === undefined) {
+    throw new SpecTrailError({
+      code: "INVALID_ARGS",
+      message: "`--submodule` 仅与 `--remove-pr` 配合使用。",
+    });
+  }
   if (title === undefined && milestone === undefined && removePr === undefined) {
     throw new SpecTrailError({
       code: "INVALID_ARGS",
@@ -222,11 +237,27 @@ async function topicUpdate(argv: string[], runtime: CliRuntime): Promise<Command
       next.milestone = milestone.trim();
     }
     if (removePr !== undefined) {
-      const existing = next.prs ?? [];
-      if (!existing.includes(removePr)) {
-        throw new SpecTrailError({ code: "NOT_FOUND", message: `Topic \`${id}\` 中未登记 PR：${removePr}` });
+      if (submoduleRaw !== undefined) {
+        const subPath = normalizeSubmodulePath(submoduleRaw);
+        const subMap = { ...(next.submodulePrs ?? {}) };
+        const existing = subMap[subPath] ?? [];
+        if (!existing.includes(removePr)) {
+          throw new SpecTrailError({
+            code: "NOT_FOUND",
+            message: `Topic \`${id}\` 子模块 \`${subPath}\` 中未登记 PR：${removePr}`,
+          });
+        }
+        const filtered = existing.filter((u) => u !== removePr);
+        if (filtered.length > 0) subMap[subPath] = filtered;
+        else delete subMap[subPath];
+        next.submodulePrs = Object.keys(subMap).length > 0 ? sortRecordByKey(subMap) : undefined;
+      } else {
+        const existing = next.prs ?? [];
+        if (!existing.includes(removePr)) {
+          throw new SpecTrailError({ code: "NOT_FOUND", message: `Topic \`${id}\` 中未登记 PR：${removePr}` });
+        }
+        next.prs = existing.filter((u) => u !== removePr);
       }
-      next.prs = existing.filter((u) => u !== removePr);
     }
 
     const issues = validateTopic(next);
@@ -249,6 +280,7 @@ async function topicRegisterPr(argv: string[], runtime: CliRuntime): Promise<Com
   const parsed = parseFlags(argv, {
     id: { type: "string" },
     url: { type: "string" },
+    submodule: { type: "string" },
   });
   assertNoExtraPositionals(parsed, 0);
 
@@ -256,6 +288,7 @@ async function topicRegisterPr(argv: string[], runtime: CliRuntime): Promise<Com
   if (!isValidHttpUrl(url)) {
     throw new SpecTrailError({ code: "INVALID_ARGS", message: `无效的 PR URL：${url}` });
   }
+  const submoduleRaw = getStringFlag(parsed, "submodule");
 
   const explicitId = getStringFlag(parsed, "id");
   const targetScopes: DocScope[] = explicitId ? [makeActiveScope("topic", explicitId)] : [];
@@ -273,6 +306,63 @@ async function topicRegisterPr(argv: string[], runtime: CliRuntime): Promise<Com
         code: "GATE_FAILED",
         message: `Topic \`${id}\` 未启用独立集成分支（沿用 \`${ctx.workflow.integrationBranch}\`），子 Change 直接合入集成分支，无需登记 Topic 批次 PR。`,
       });
+    }
+
+    const mainOriginUrl = readOriginUrl(ctx.repoRoot, true);
+    if (submoduleRaw !== undefined) {
+      if (!isSubmoduleWorkflowEnabled(ctx.workflow)) {
+        throw new SpecTrailError({
+          code: "GATE_FAILED",
+          message: "当前仓库未启用子模块协同（`.spectrail/workflow.json` 中 `submodules.enabled` 不为 `true`）。",
+        });
+      }
+      const subPath = normalizeSubmodulePath(submoduleRaw);
+      const subEntry = getManagedSubmodules(ctx.repoRoot, ctx.workflow).find((s) => s.path === subPath);
+      if (!subEntry) {
+        throw new SpecTrailError({
+          code: "NOT_FOUND",
+          message: `未找到受管子模块 \`${subPath}\`（请检查 \`.gitmodules\` 与 \`submodules.ignore\`）。`,
+        });
+      }
+      if (!doesPrUrlMatchRepo(url, subEntry.url, mainOriginUrl)) {
+        throw new SpecTrailError({
+          code: "GATE_FAILED",
+          message: `PR URL（${url}）与子模块 \`${subPath}\` 的仓库地址（${subEntry.url}）不匹配。`,
+        });
+      }
+      const subMap = { ...(rec.state.submodulePrs ?? {}) };
+      const list = [...(subMap[subPath] ?? [])];
+      if (!list.includes(url)) list.push(url);
+      subMap[subPath] = list;
+      const next: TopicState = pruneEmptyKeys({
+        ...rec.state,
+        submodulePrs: sortRecordByKey(subMap),
+      });
+      writeJsonClean(rec.absJsonPath, next);
+      return {
+        text: [
+          `已登记 Topic \`${id}\` 子模块 \`${subPath}\` 的批次 PR`,
+          `- PR：${url}`,
+          `- 累计子模块批次 PR：${list.length}`,
+        ].join("\n"),
+        json: { topic: next, submodule: subPath, pr: url, totalSubmodulePrs: list.length },
+      };
+    }
+
+    if (isSubmoduleWorkflowEnabled(ctx.workflow)) {
+      const matchesMain = mainOriginUrl ? doesPrUrlMatchRepo(url, mainOriginUrl) : false;
+      if (!matchesMain) {
+        const matchedSub = getManagedSubmodules(ctx.repoRoot, ctx.workflow).find((s) =>
+          doesPrUrlMatchRepo(url, s.url, mainOriginUrl),
+        );
+        if (matchedSub) {
+          throw new SpecTrailError({
+            code: "GATE_FAILED",
+            message: `该 PR URL 属于受管子模块 \`${matchedSub.path}\`，请使用 \`--submodule ${matchedSub.path}\` 登记。`,
+            nextCommand: `cli topic register-pr --id ${id} --submodule ${matchedSub.path} --url ${url}`,
+          });
+        }
+      }
     }
 
     const prs = [...(rec.state.prs ?? [])];
@@ -328,8 +418,8 @@ async function topicArchive(argv: string[], runtime: CliRuntime): Promise<Comman
       });
     }
 
-    if (rec.state.branch && rec.state.prs && rec.state.prs.length > 0) {
-      for (const prUrl of rec.state.prs) {
+    if (rec.state.branch) {
+      for (const prUrl of rec.state.prs ?? []) {
         const st = await runtime.platform.getPrState(prUrl, { cwd: ctx.repoRoot });
         if (st.state !== "MERGED") {
           throw new SpecTrailError({
@@ -342,6 +432,25 @@ async function topicArchive(argv: string[], runtime: CliRuntime): Promise<Comman
             code: "GATE_FAILED",
             message: `Topic \`${id}\` 登记的批次 PR（${prUrl}）源分支为 \`${st.headBranch}\`，与 \`${rec.state.branch}\` 不一致，请先核对或移除误登记 PR。`,
           });
+        }
+      }
+      for (const [subPath, urls] of Object.entries(rec.state.submodulePrs ?? {})) {
+        const subDir = join(ctx.repoRoot, subPath);
+        const repoCwd = isSubmoduleInitialized(subDir) ? subDir : undefined;
+        for (const prUrl of urls) {
+          const st = await runtime.platform.getPrState(prUrl, { cwd: ctx.repoRoot, repoCwd });
+          if (st.state !== "MERGED") {
+            throw new SpecTrailError({
+              code: "GATE_FAILED",
+              message: `Topic \`${id}\` 子模块 \`${subPath}\` 的批次 PR 尚未合入（当前 ${st.state}）：${prUrl}`,
+            });
+          }
+          if (st.headBranch && st.headBranch !== rec.state.branch) {
+            throw new SpecTrailError({
+              code: "GATE_FAILED",
+              message: `Topic \`${id}\` 子模块 \`${subPath}\` 的批次 PR（${prUrl}）源分支为 \`${st.headBranch}\`，与 \`${rec.state.branch}\` 不一致，请先核对或移除误登记 PR。`,
+            });
+          }
         }
       }
     }
@@ -429,12 +538,20 @@ async function topicCancel(argv: string[], runtime: CliRuntime): Promise<Command
           message: `Topic \`${id}\` 下已有合入业务仓的 Change（${mergedChildren.map((c) => `\`${c.id}\``).join("、")}），不可使用 --mode delete，请改用 --mode keep --reason。`,
         });
       }
-      for (const prUrl of rec.state.prs ?? []) {
-        const st = await runtime.platform.getPrState(prUrl, { cwd: ctx.repoRoot });
+      const allTopicPrs: Array<{ url: string; subPath?: string }> = [
+        ...(rec.state.prs ?? []).map((url) => ({ url })),
+        ...Object.entries(rec.state.submodulePrs ?? {}).flatMap(([subPath, urls]) =>
+          urls.map((url) => ({ url, subPath })),
+        ),
+      ];
+      for (const item of allTopicPrs) {
+        const subDir = item.subPath ? join(ctx.repoRoot, item.subPath) : undefined;
+        const repoCwd = subDir && isSubmoduleInitialized(subDir) ? subDir : undefined;
+        const st = await runtime.platform.getPrState(item.url, { cwd: ctx.repoRoot, repoCwd });
         if (st.state !== "CLOSED") {
           throw new SpecTrailError({
             code: "GATE_FAILED",
-            message: `Topic \`${id}\` 的批次 PR 状态为 ${st.state}（${prUrl}），--mode delete 要求已登记 PR 均已关闭且未合入代码。`,
+            message: `Topic \`${id}\` ${item.subPath ? `子模块 \`${item.subPath}\` ` : ""}批次 PR 状态为 ${st.state}（${item.url}），--mode delete 要求已登记 PR 均已关闭且未合入代码。`,
           });
         }
       }

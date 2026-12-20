@@ -4,13 +4,17 @@ import {
   DOCS_REL_DIR,
   SpecTrailError,
   assertStoreHealthy,
+  detectModifiedManagedSubmodules,
+  doesPrUrlMatchRepo,
   getCommitsInRange,
   getDiffNameOnly,
   getLocalRefSha,
   getRepoRoot,
+  isSubmoduleWorkflowEnabled,
   isValidBranchName,
   isValidHttpUrl,
   loadStore,
+  readOriginUrl,
   requireWorkflowConfig,
   resolveChangeTargetBranch,
 } from "@open-folio/core";
@@ -160,9 +164,52 @@ export async function runCi(
     });
   }
 
+  // Offline submodule PR completeness & repo URL verification (reads `.gitmodules` from headRef; shallow clones fail closed).
+  const checkedSubmodules: string[] = [];
+  if (isSubmoduleWorkflowEnabled(workflow)) {
+    const baseRef = resolveOfflineRef(repoRoot, baseBranch);
+    const headRef = resolveOfflineRef(repoRoot, headBranch);
+    if (!baseRef || !headRef) {
+      throw new SpecTrailError({
+        code: "GATE_FAILED",
+        message: `启用子模块协同后，离线门禁需要同时解析 \`${baseBranch}\` 与 \`${headBranch}\` 的本地/远端跟踪引用（当前 base=${baseRef ?? "缺失"}、head=${headRef ?? "缺失"}）。`,
+      });
+    }
+    const modifiedSubs = detectModifiedManagedSubmodules(repoRoot, baseRef, headRef, workflow, {
+      offline: true,
+      strict: true,
+    });
+    const mainOriginUrl = readOriginUrl(repoRoot, true);
+    const registeredMap = change.submodulePrs ?? {};
+    for (const mod of modifiedSubs) {
+      const reg = registeredMap[mod.entry.path];
+      if (!reg?.pr) {
+        throw new SpecTrailError({
+          code: "GATE_FAILED",
+          message: `归档 Change \`${change.id}\` 改动了受管子模块 \`${mod.entry.path}\`，但 \`change.json.submodulePrs\` 未登记对应 PR。`,
+        });
+      }
+      if (!doesPrUrlMatchRepo(reg.pr, mod.entry.url, mainOriginUrl)) {
+        throw new SpecTrailError({
+          code: "GATE_FAILED",
+          message: `归档 Change \`${change.id}\` 子模块 \`${mod.entry.path}\` 登记的 PR（${reg.pr}）与 \`.gitmodules\` 仓库地址（${mod.entry.url}）不匹配。`,
+        });
+      }
+      checkedSubmodules.push(mod.entry.path);
+    }
+  }
+
   return {
-    text: `归档校验通过：Change \`${change.id}\`（\`${headBranch}\` -> \`${baseBranch}\`，PR ${prUrl}）`,
-    json: { passed: true, kind: "change", changeId: change.id, prUrl, headBranch, baseBranch },
+    text: `归档校验通过：Change \`${change.id}\`（\`${headBranch}\` -> \`${baseBranch}\`，PR ${prUrl}${checkedSubmodules.length > 0 ? `，已校验子模块：${checkedSubmodules.join("、")}` : ""}）`,
+    json: {
+      passed: true,
+      kind: "change",
+      changeId: change.id,
+      prUrl,
+      headBranch,
+      baseBranch,
+      ...(checkedSubmodules.length > 0 ? { checkedSubmodules } : {}),
+    },
   };
 }
 
