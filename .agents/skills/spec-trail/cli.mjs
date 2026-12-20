@@ -2562,6 +2562,16 @@ function resolveSpikeStatusKey(config, state) {
   const custom = config.projects.spike?.statusMap?.[state.status];
   return custom ?? DEFAULT_MULTICA_STATUS_MAP.spike[state.status] ?? "in_progress";
 }
+function urgencyToMulticaPriority(urgency) {
+  if (urgency === "urgent" || urgency === "high" || urgency === "low") return urgency;
+  if (urgency === "normal") return "medium";
+  return "none";
+}
+function multicaPriorityToUrgency(priority) {
+  if (priority === "urgent" || priority === "high" || priority === "low") return priority;
+  if (priority === "medium") return "normal";
+  return void 0;
+}
 
 // packages/core/src/scope.ts
 function scopeCanonicalKey(scope) {
@@ -4004,6 +4014,10 @@ import { tmpdir } from "node:os";
 import { join as join11 } from "node:path";
 var DEFAULT_TIMEOUT_MS = 15e3;
 var MAX_BUFFER_BYTES = 8 * 1024 * 1024;
+var VALID_MULTICA_PRIORITIES = /* @__PURE__ */ new Set(["urgent", "high", "medium", "low", "none"]);
+function isMulticaPriority(value) {
+  return typeof value === "string" && VALID_MULTICA_PRIORITIES.has(value);
+}
 var MulticaCliError = class extends Error {
   notInstalled;
   notFound;
@@ -4140,6 +4154,7 @@ function normalizeIssueDto(raw) {
     description_revision: typeof obj.description_revision === "number" ? obj.description_revision : null,
     status: typeof obj.status === "string" ? obj.status : "",
     status_category: typeof obj.status_category === "string" ? obj.status_category : void 0,
+    ...isMulticaPriority(obj.priority) ? { priority: obj.priority } : {},
     parent_issue_id: typeof obj.parent_issue_id === "string" && obj.parent_issue_id ? obj.parent_issue_id : null,
     project_id: typeof obj.project_id === "string" && obj.project_id ? obj.project_id : null,
     blocked_by: blockedBy,
@@ -4201,6 +4216,9 @@ function createMulticaIssue(config, params) {
       "--output",
       "json"
     ];
+    if (params.priority && params.priority !== "none") {
+      args.push("--priority", params.priority);
+    }
     if (params.parentIssueId) {
       args.push("--parent", params.parentIssueId);
     }
@@ -4221,6 +4239,7 @@ function updateMulticaIssueFields(config, issueId, params) {
   const args = ["issue", "update", issueId, "--no-start", "--output", "json"];
   if (params.title !== void 0) args.push("--title", params.title);
   if (params.status !== void 0) args.push("--status", params.status);
+  if (params.priority !== void 0) args.push("--priority", params.priority);
   if (params.projectId !== void 0) args.push("--project", params.projectId);
   if (params.parentIssueId !== void 0) args.push("--parent", params.parentIssueId);
   for (const id of params.addBlockedBy ?? []) args.push("--blocked-by", id);
@@ -4764,6 +4783,20 @@ function syncChangeLabelsBestEffort(config, issueId, currentLabelIds, state, rep
     }
   }
 }
+function reconcileChangeUrgencyFromRemote(rec, remote, modifiedPaths) {
+  if (rec.state.status === "merged" || rec.state.status === "cancelled") return false;
+  if (remote.priority === void 0) return false;
+  const remoteUrgency = multicaPriorityToUrgency(remote.priority);
+  if (remoteUrgency === rec.state.urgency) return false;
+  if (remoteUrgency === void 0) {
+    delete rec.state.urgency;
+  } else {
+    rec.state.urgency = remoteUrgency;
+  }
+  writeJsonClean(rec.absJsonPath, rec.state);
+  modifiedPaths.add(rec.relJsonPath);
+  return true;
+}
 function syncSingleEntity(ctx, config, store, rec, syncBindingProperty, modifiedPaths, warnings) {
   const entityCfg = getMulticaEntityConfig(config, rec.kind);
   if (!entityCfg) return null;
@@ -4821,6 +4854,7 @@ function syncSingleEntity(ctx, config, store, rec, syncBindingProperty, modified
       projectId: entityCfg.projectId,
       title: rec.state.title,
       status: targetStatus,
+      priority: rec.kind === "change" ? urgencyToMulticaPriority(rec.state.urgency) : void 0,
       bindingValue,
       description: managedBlock,
       parentIssueId: parentRes.parentIssueId ?? void 0,
@@ -4859,6 +4893,9 @@ function syncSingleEntity(ctx, config, store, rec, syncBindingProperty, modified
     return { issue: ref2, created: true };
   }
   const ref = persistIssueRef(rec, config, remote, modifiedPaths);
+  if (rec.kind === "change") {
+    reconcileChangeUrgencyFromRemote(rec, remote, modifiedPaths);
+  }
   if (syncBindingProperty) {
     try {
       setMulticaIssueProperty(config, remote.id, config.bindingProperty, bindingValue, ctx.repoRoot);
@@ -5081,6 +5118,8 @@ function syncMulticaChangeStatusFastPath(ctx, changeId) {
     try {
       const remote = getMulticaIssue(config, rec.state.multica.id, ctx.repoRoot);
       if (remote) {
+        const modifiedPaths = /* @__PURE__ */ new Set();
+        reconcileChangeUrgencyFromRemote(rec, remote, modifiedPaths);
         if (remote.status !== targetStatus) {
           setMulticaIssueStatus(config, rec.state.multica.id, targetStatus, ctx.repoRoot);
         }
@@ -5095,7 +5134,7 @@ function syncMulticaChangeStatusFastPath(ctx, changeId) {
         );
         return {
           skipped: false,
-          modifiedPaths: [],
+          modifiedPaths: [...modifiedPaths],
           synced: [{ kind: "change", id: rec.id, issue: rec.state.multica, created: false }],
           warnings
         };
