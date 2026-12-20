@@ -4775,11 +4775,10 @@ function updateMulticaIssueDescription(config, issueId, description, options = {
       "--description-file",
       descFile,
       "--allow-external-file",
-      "--no-start",
       "--output",
       "json"
     ];
-    if (!options.attachmentPath && typeof options.baseRevision === "number" && options.baseRevision > 0) {
+    if (!options.attachmentPath && typeof options.baseRevision === "number" && Number.isInteger(options.baseRevision) && options.baseRevision >= 0) {
       args.push("--description-base-revision", String(options.baseRevision));
     }
     if (options.attachmentPath) {

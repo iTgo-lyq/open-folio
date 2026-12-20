@@ -399,8 +399,8 @@ if (rest[0] === "issue" && rest[1] === "update") {
   }
   const descIdx = rest.indexOf("--description-file");
   const baseIdx = rest.indexOf("--description-base-revision");
-  if (!rest.includes("--no-start")) {
-    console.error("missing --no-start");
+  if (rest.includes("--no-start")) {
+    console.error("unexpected --no-start on description-only issue update");
     process.exit(1);
   }
   if (db.failUpdateConflict) {
@@ -1169,7 +1169,7 @@ process.exitCode = ${code};`);
           workspace_id: wsId,
           project_id: "proj-general",
           description: "Issue conversation body",
-          description_revision: 1,
+          description_revision: 0,
           resolved_properties: [],
         },
       },
@@ -1211,6 +1211,15 @@ process.exitCode = ${code};`);
     assert.ok(
       dbAfter.issues[issueId].description.includes("- [DEMO-91](mention://issue/uuid-trail-auto) · `change/auto-link-demo`"),
     );
+    assert.equal(dbAfter.issues[issueId].description_revision, 1);
+    const updateCall = dbAfter.calls.find(
+      (c) => c.rest[0] === "issue" && c.rest[1] === "update" && c.rest[2] === issueId,
+    );
+    assert.ok(updateCall, "expected multica issue update call");
+    assert.ok(!updateCall.rest.includes("--no-start"), "description-only update must omit --no-start");
+    const baseRevIdx = updateCall.rest.indexOf("--description-base-revision");
+    assert.notEqual(baseRevIdx, -1, "description-only update must pass --description-base-revision even for 0");
+    assert.equal(updateCall.rest[baseRevIdx + 1], "0");
 
     // 3. Fallback to ../.managed_env.json when .multica/daemon_task_context.json is absent
     const fallbackRoot = join(fx.root, "task-fallback");
