@@ -8,8 +8,10 @@ import type {
   MulticaEntityConfig,
   SpikeState,
   TopicState,
+  Urgency,
 } from "../types.ts";
 import { checkAllowedKeys, isNonEmptyString, isPlainObject, isValidHttpUrlNoCredentials } from "../validation.ts";
+import type { MulticaPriority } from "./client.ts";
 
 export const MULTICA_CONFIG_FILENAME = "multica.json";
 
@@ -271,4 +273,16 @@ export function resolveChangeStatusKey(config: MulticaConfig, state: ChangeState
 export function resolveSpikeStatusKey(config: MulticaConfig, state: SpikeState): string {
   const custom = config.projects.spike?.statusMap?.[state.status];
   return custom ?? DEFAULT_MULTICA_STATUS_MAP.spike[state.status] ?? "in_progress";
+}
+
+export function urgencyToMulticaPriority(urgency?: Urgency): MulticaPriority {
+  if (urgency === "urgent" || urgency === "high" || urgency === "low") return urgency;
+  if (urgency === "normal") return "medium";
+  return "none";
+}
+
+export function multicaPriorityToUrgency(priority: MulticaPriority): Urgency | undefined {
+  if (priority === "urgent" || priority === "high" || priority === "low") return priority;
+  if (priority === "medium") return "normal";
+  return undefined;
 }

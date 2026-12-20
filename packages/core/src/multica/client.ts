@@ -7,6 +7,14 @@ import type { MulticaConfig } from "../types.ts";
 const DEFAULT_TIMEOUT_MS = 15_000;
 const MAX_BUFFER_BYTES = 8 * 1024 * 1024;
 
+export type MulticaPriority = "urgent" | "high" | "medium" | "low" | "none";
+
+const VALID_MULTICA_PRIORITIES = new Set<MulticaPriority>(["urgent", "high", "medium", "low", "none"]);
+
+export function isMulticaPriority(value: unknown): value is MulticaPriority {
+  return typeof value === "string" && VALID_MULTICA_PRIORITIES.has(value as MulticaPriority);
+}
+
 export interface MulticaBlockerDto {
   id: string;
   identifier?: string;
@@ -28,6 +36,7 @@ export interface MulticaIssueDto {
   description_revision?: number | null;
   status: string;
   status_category?: string;
+  priority?: MulticaPriority;
   parent_issue_id: string | null;
   project_id: string | null;
   blocked_by?: MulticaBlockerDto[];
@@ -194,6 +203,7 @@ function normalizeIssueDto(raw: unknown): MulticaIssueDto {
     description_revision: typeof obj.description_revision === "number" ? obj.description_revision : null,
     status: typeof obj.status === "string" ? obj.status : "",
     status_category: typeof obj.status_category === "string" ? obj.status_category : undefined,
+    ...(isMulticaPriority(obj.priority) ? { priority: obj.priority } : {}),
     parent_issue_id: typeof obj.parent_issue_id === "string" && obj.parent_issue_id ? obj.parent_issue_id : null,
     project_id: typeof obj.project_id === "string" && obj.project_id ? obj.project_id : null,
     blocked_by: blockedBy,
@@ -255,6 +265,7 @@ export interface CreateMulticaIssueParams {
   projectId: string;
   title: string;
   status: string;
+  priority?: MulticaPriority;
   bindingValue: string;
   description: string;
   parentIssueId?: string;
@@ -285,6 +296,9 @@ export function createMulticaIssue(config: MulticaConfig, params: CreateMulticaI
       "--output",
       "json",
     ];
+    if (params.priority && params.priority !== "none") {
+      args.push("--priority", params.priority);
+    }
     if (params.parentIssueId) {
       args.push("--parent", params.parentIssueId);
     }
@@ -305,6 +319,7 @@ export function createMulticaIssue(config: MulticaConfig, params: CreateMulticaI
 export interface UpdateMulticaIssueFieldsParams {
   title?: string;
   status?: string;
+  priority?: MulticaPriority;
   /** Always pass `projectId` alongside `parentIssueId` to preserve cross-project placement. */
   projectId?: string;
   /** Pass `""` to clear parent, string UUID to set parent, undefined to leave untouched. */
@@ -322,6 +337,7 @@ export function updateMulticaIssueFields(
   const args = ["issue", "update", issueId, "--no-start", "--output", "json"];
   if (params.title !== undefined) args.push("--title", params.title);
   if (params.status !== undefined) args.push("--status", params.status);
+  if (params.priority !== undefined) args.push("--priority", params.priority);
   if (params.projectId !== undefined) args.push("--project", params.projectId);
   if (params.parentIssueId !== undefined) args.push("--parent", params.parentIssueId);
   for (const id of params.addBlockedBy ?? []) args.push("--blocked-by", id);

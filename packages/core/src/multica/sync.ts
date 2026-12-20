@@ -44,7 +44,12 @@ import {
   resolveMulticaSummaryDocs,
   resolveSpikeStatusKey,
   resolveTopicStatusKey,
+  urgencyToMulticaPriority,
 } from "./config.ts";
+import {
+  collectClaimedIssueIds,
+  reconcileChangeUrgencyFromRemote,
+} from "./urgency.ts";
 import {
   ACCEPTANCE_HTML_FILENAME,
   METADATA_KEY_ACCEPTANCE_CARD,
@@ -105,23 +110,6 @@ function resolveTargetRecord(store: LoadedStore, kind: EntityKind, target: strin
     store.activeSpikes.find((r) => r.id === target || r.dirName === target) ??
     findNewestArchiveMatch(store.archivedSpikes, target)
   );
-}
-
-function collectClaimedIssueIds(store: LoadedStore, excludeRelJsonPath?: string): Set<string> {
-  const ids = new Set<string>();
-  const all: AnyRecord[] = [
-    ...store.activeTopics,
-    ...store.archivedTopics,
-    ...store.activeChanges,
-    ...store.archivedChanges,
-    ...store.activeSpikes,
-    ...store.archivedSpikes,
-  ];
-  for (const r of all) {
-    if (excludeRelJsonPath && r.relJsonPath === excludeRelJsonPath) continue;
-    if (r.state.multica?.id) ids.add(r.state.multica.id);
-  }
-  return ids;
 }
 
 function resolveStatusKey(config: MulticaConfig, rec: AnyRecord): string {
@@ -525,6 +513,7 @@ function syncSingleEntity(
       projectId: entityCfg.projectId,
       title: rec.state.title,
       status: targetStatus,
+      priority: rec.kind === "change" ? urgencyToMulticaPriority((rec.state as ChangeState).urgency) : undefined,
       bindingValue,
       description: managedBlock,
       parentIssueId: parentRes.parentIssueId ?? undefined,
@@ -569,8 +558,11 @@ function syncSingleEntity(
     return { issue: ref, created: true };
   }
 
-  // Step 3: Existing Issue — ensure ref is persisted, then apply minimal incremental updates.
+  // Step 3: Existing Issue — ensure ref is persisted, reconcile priority from remote, then apply minimal incremental updates.
   const ref = persistIssueRef(rec, config, remote, modifiedPaths);
+  if (rec.kind === "change") {
+    reconcileChangeUrgencyFromRemote(rec as StoredRecord<ChangeState>, remote, modifiedPaths);
+  }
 
   if (syncBindingProperty) {
     try {
@@ -857,6 +849,8 @@ export function syncMulticaChangeStatusFastPath(
     try {
       const remote = getMulticaIssue(config, rec.state.multica.id, ctx.repoRoot);
       if (remote) {
+        const modifiedPaths = new Set<string>();
+        reconcileChangeUrgencyFromRemote(rec, remote, modifiedPaths);
         if (remote.status !== targetStatus) {
           setMulticaIssueStatus(config, rec.state.multica.id, targetStatus, ctx.repoRoot);
         }
@@ -871,7 +865,7 @@ export function syncMulticaChangeStatusFastPath(
         );
         return {
           skipped: false,
-          modifiedPaths: [],
+          modifiedPaths: [...modifiedPaths],
           synced: [{ kind: "change", id: rec.id, issue: rec.state.multica, created: false }],
           warnings,
         };

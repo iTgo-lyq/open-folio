@@ -46,7 +46,7 @@ SpecTrail 使用**独立文档仓库**存放过程档案，需 Git、Node.js 20+
 
 ## 4. 可选：接入 Multica 任务自动同步（`.spectrail/docs/multica.json`）
 
-当文档仓存在 `.spectrail/docs/multica.json` 且本机 `multica` CLI 已登录时，SpecTrail 会在发布与终态检查点自动同步 `Topic`、`Change`、`Spike` 的状态、跨项目父子与 `dependsOn` 关系、受管摘要区块（`## SpecTrail` … `*Managed by SpecTrail*`）、PR 关联与 `acceptance.html` 附件（零新增 CLI 子命令）。未配置时静默跳过，调用异常仅告警不阻断交付。
+当文档仓存在 `.spectrail/docs/multica.json` 且本机 `multica` CLI 已登录时，SpecTrail 会在发布与终态检查点自动同步 `Topic`、`Change`、`Spike` 的状态、`Change.urgency` ↔ 原生 `priority`（`urgent`/`high`/`medium`/`low`/`none`；常规写/发布点以 Multica 为准静默回写，`cli change update --urgency` 实时核对冲突并支持 `--force` 覆盖推送）、跨项目父子与 `dependsOn` 关系、受管摘要区块（`## SpecTrail` … `*Managed by SpecTrail*`）、PR 关联与 `acceptance.html` 附件（零新增 CLI 子命令）。未配置时静默跳过，调用异常仅告警不阻断交付。
 
 1. **创建唯一绑定自定义属性**（工作区管理员）：
 
@@ -114,7 +114,7 @@ multica label create --name "疑似阻塞"       --color "#ef4444" --description
 
 通过 `node .agents/skills/spec-trail/cli.mjs doc publish --scope multica -m "docs: configure multica sync"` 校验并发布。可选字段：`webUrl`（前端域名与 `serverUrl` 不同时指定）、`profile`（本机 `multica --profile`）及各项目 `statusMap` 覆写。
 
-4. **开启看板卡片属性显示（推荐）**：进入各项目 Multica 看板右上角 **Display（显示）** 菜单，勾选自定义属性 `SpecTrail`（并确认已开启 **Labels** 与 **Pull Requests**），以便卡片直接露出 Trail 标识、标签与关联 PR。
+4. **开启看板卡片属性显示（推荐）**：进入各项目 Multica 看板右上角 **Display（显示）** 菜单，勾选自定义属性 `SpecTrail`，并确认已开启 **Priority**、**Labels** 与 **Pull Requests**，以便卡片直接露出 Trail 标识、优先级、标签与关联 PR。
 
 ## 5. 可选：接入 Multica 传话筒（纯血 Agent 转发）
 

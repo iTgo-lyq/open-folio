@@ -489,20 +489,21 @@ $ cli change create \
 #       * 存在 parent 时 topic 由 parent 推导，禁止单独传冲突的 --topic
 #       * 变更 parent 或顶层 topic 时自动递归同步子树 Change 与活跃关联 Spike 的 topic，并维护新旧父项 children
 #       * 改挂导致目标分支变化时，仅在无已登记 pr 且无相对旧基线的独有代码提交时直接放行（自动对齐空远端分支基线）；否则默认拒绝，须先手动处理分支与 PR 后带 --force 执行（挂入无独立分支的 Topic 不改目标分支，直接放行）
+#       * 已绑定 Multica 且显式传 --urgency（含 "" 清空）时，实时核对远端 priority 与修改前本地旧值：不一致且无 --force 时返回 GATE_FAILED 警告中止（不改本地与远端，空值命令显式带引号 --urgency ""）；一致或带 --force 时即时带 --no-start 更新 Multica（混合参数或既有脏 change.json 复用 syncMulticaEntities）并定向提交推送（本地无 diff 强刷远端不造空提交）；已知绑定遇 Multica 不可达 fail-closed 中止（CONFIG_ERROR/PLATFORM_ERROR），未配置或未绑定时仅更新本地
 #   - 已归档 Change（--id 支持传 <id> 或归档目录名 YYYY-MM-DD-<id> 消歧）：
 #       * 仅允许补关联/解除 --topic（禁止修改其余历史字段）
 #       * status === "merged" / "cancelled" 始终允许；status === "archived"（待合入）仅在不改变其递归目标分支时允许（如目标 Topic 无独立分支）
-# 可选：--title <文本>、--topic <id>、--parent <id>、--depends-on <id,id>、--types '<json数组>'、--urgency urgent|high|normal|low、--force
+# 可选：--title <文本>、--topic <id>、--parent <id>、--depends-on <id,id>、--types '<json数组>'、--urgency urgent|high|normal|low|""、--force
 $ cli change update \
   --id token-rotate \
   --title '实现 Refresh Token 轮换与吊销' \
   --depends-on key-store \
   --urgency urgent
 
-已更新 Change `token-rotate`
+已更新 Change `token-rotate`（已同步推送至 `main@<sha>`）
 - 标题：实现 Refresh Token 轮换与吊销
 - 依赖：key-store
-- 优先级：urgent
+- 优先级：urgent（Multica priority: urgent）
 - Trail 目录：`.spectrail/docs/changes/token-rotate`
 
 # 给已归档历史 Change 补关联 Topic（传归档目录名可直接消歧）

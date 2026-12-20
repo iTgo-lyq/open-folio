@@ -890,6 +890,10 @@ import { tmpdir } from "node:os";
 import { join as join4 } from "node:path";
 var DEFAULT_TIMEOUT_MS = 15e3;
 var MAX_BUFFER_BYTES = 8 * 1024 * 1024;
+var VALID_MULTICA_PRIORITIES = /* @__PURE__ */ new Set(["urgent", "high", "medium", "low", "none"]);
+function isMulticaPriority(value) {
+  return typeof value === "string" && VALID_MULTICA_PRIORITIES.has(value);
+}
 var MulticaCliError = class extends Error {
   notInstalled;
   notFound;
@@ -1026,6 +1030,7 @@ function normalizeIssueDto(raw) {
     description_revision: typeof obj.description_revision === "number" ? obj.description_revision : null,
     status: typeof obj.status === "string" ? obj.status : "",
     status_category: typeof obj.status_category === "string" ? obj.status_category : void 0,
+    ...isMulticaPriority(obj.priority) ? { priority: obj.priority } : {},
     parent_issue_id: typeof obj.parent_issue_id === "string" && obj.parent_issue_id ? obj.parent_issue_id : null,
     project_id: typeof obj.project_id === "string" && obj.project_id ? obj.project_id : null,
     blocked_by: blockedBy,
