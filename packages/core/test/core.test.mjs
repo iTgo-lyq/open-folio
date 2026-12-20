@@ -8,10 +8,19 @@ import {
   buildShareLinks,
   checkTrailSizeLimit,
   collectPrototypeEntitySignatures,
+  detectModifiedManagedSubmodules,
   detectWaitGraphCycle,
+  doesPrUrlMatchRepo,
+  extractPrRepoIdentity,
+  findBlockingDirtyEntry,
   formatBeijingDate,
+  getManagedSubmodules,
   isSafeFirstLevelDocName,
   normalizeCodeRepoWebUrl,
+  normalizeRepoIdentity,
+  parseGitmodules,
+  resolveSubmoduleTargetBranch,
+  runGit,
   stripGitEnv,
   validateChange,
   validatePrototypesConfig,
@@ -556,4 +565,213 @@ test("validateChange accepts substage='agent' on active changes and rejects inva
     substage: "agent",
   });
   assert.ok(cancelledWithSubstage.some((e) => e.includes("active")));
+});
+
+test("submodule schema validates workflow.submodules, change.submodulePrs, and topic.submodulePrs strictly", () => {
+  const wfBase = {
+    schemaVersion: 2,
+    integrationBranch: "develop",
+    releaseBranch: "master",
+    openfolioUrl: "https://folio.example.com",
+    specsPath: "docs/project/specs",
+    documentRepo: { repository: "git@github.com:org/docs.git", branch: "main" },
+  };
+  assert.deepEqual(
+    validateWorkflow({
+      ...wfBase,
+      submodules: {
+        enabled: true,
+        ignore: ["third_party/creds"],
+        branches: { "packages/special": "main" },
+      },
+    }),
+    [],
+  );
+  assert.ok(
+    validateWorkflow({
+      ...wfBase,
+      submodules: {
+        enabled: "yes",
+        ignore: ["../escape", "./leading"],
+        branches: { "pkg/a/": "bad..branch" },
+      },
+    }).length >= 4,
+  );
+
+  const chBase = {
+    schemaVersion: 2,
+    id: "sub-change",
+    title: "Sub Change",
+    branch: "change/sub-change",
+    stage: "execute",
+    status: "active",
+  };
+  assert.deepEqual(
+    validateChange({
+      ...chBase,
+      submodulePrs: {
+        "packages/core": {
+          pr: "https://github.com/org/core/pull/12",
+          previousPrs: ["https://github.com/org/core/pull/9"],
+        },
+      },
+    }),
+    [],
+  );
+  assert.ok(
+    validateChange({
+      ...chBase,
+      submodulePrs: {
+        "packages/core/": { pr: "not-url", extra: true },
+      },
+    }).length >= 3,
+  );
+
+  const tpBase = {
+    schemaVersion: 2,
+    id: "sub-topic",
+    title: "Sub Topic",
+    branch: "topic/sub-topic",
+    milestone: "v1",
+    status: "active",
+  };
+  assert.deepEqual(
+    validateTopic({
+      ...tpBase,
+      submodulePrs: {
+        "packages/core": ["https://github.com/org/core/pull/20"],
+      },
+    }),
+    [],
+  );
+  assert.ok(
+    validateTopic({
+      ...tpBase,
+      submodulePrs: {
+        "../bad": ["https://github.com/org/core/pull/20", "https://github.com/org/core/pull/20"],
+      },
+    }).length >= 2,
+  );
+});
+
+test("submodule URL normalization and PR matching cover HTTPS, SSH, SCP, relative URLs, and GitLab MRs", () => {
+  assert.equal(normalizeRepoIdentity("https://github.com/Org/Sub-Repo.git"), "github.com/org/sub-repo");
+  assert.equal(normalizeRepoIdentity("git@github.com:Org/Sub-Repo.git"), "github.com/org/sub-repo");
+  assert.equal(normalizeRepoIdentity("ssh://git@gitlab.example.com:2222/team/sub.git"), "gitlab.example.com/team/sub");
+  assert.equal(
+    normalizeRepoIdentity("../sub-repo.git", "git@github.com:Org/main-repo.git"),
+    "github.com/org/sub-repo",
+  );
+  assert.equal(
+    normalizeRepoIdentity("./nested-sub.git", "https://gitlab.example.com/group/main.git"),
+    "gitlab.example.com/group/main/nested-sub",
+  );
+  assert.equal(normalizeRepoIdentity("../../../escape.git", "git@github.com:org/main.git"), null);
+
+  assert.equal(extractPrRepoIdentity("https://github.com/Org/Sub-Repo/pull/42"), "github.com/org/sub-repo");
+  assert.equal(
+    extractPrRepoIdentity("https://gitlab.example.com/group/sub/-/merge_requests/99"),
+    "gitlab.example.com/group/sub",
+  );
+  assert.equal(
+    doesPrUrlMatchRepo("https://github.com/org/sub/pull/7", "../sub.git", "git@github.com:org/main.git"),
+    true,
+  );
+  assert.equal(
+    doesPrUrlMatchRepo("https://github.com/org/other/pull/7", "../sub.git", "git@github.com:org/main.git"),
+    false,
+  );
+});
+
+test("resolveSubmoduleTargetBranch mirrors change/topic branches 1:1 and uses override chain on integrationBranch", () => {
+  const wf = {
+    integrationBranch: "develop",
+    submodules: {
+      enabled: true,
+      branches: { "packages/override": "release-next" },
+    },
+  };
+  assert.equal(resolveSubmoduleTargetBranch({ path: "packages/a", branch: "main" }, "develop", wf), "main");
+  assert.equal(resolveSubmoduleTargetBranch({ path: "packages/b" }, "develop", wf), "develop");
+  assert.equal(
+    resolveSubmoduleTargetBranch({ path: "packages/override", branch: "main" }, "develop", wf),
+    "release-next",
+  );
+  assert.equal(resolveSubmoduleTargetBranch({ path: "packages/a", branch: "main" }, "change/parent", wf), "change/parent");
+  assert.equal(resolveSubmoduleTargetBranch({ path: "packages/b" }, "topic/batch", wf), "topic/batch");
+});
+
+test("parseGitmodules, detectModifiedManagedSubmodules (3-dot diff), and findBlockingDirtyEntry handle real git state", () => {
+  const root = mkdtempSync(join(tmpdir(), "spectrail-sub-core-"));
+  const repo = join(root, "repo");
+  mkdirSync(repo, { recursive: true });
+  const git = (args) => runGit(repo, args);
+  try {
+    git(["init", "-b", "develop"]);
+    git(["config", "user.email", "t@example.com"]);
+    git(["config", "user.name", "Test"]);
+
+    const sha1 = "1111111111111111111111111111111111111111";
+    const sha2 = "2222222222222222222222222222222222222222";
+    const sha3 = "3333333333333333333333333333333333333333";
+
+    writeFileSync(
+      join(repo, ".gitmodules"),
+      [
+        '[submodule "packages/a"]',
+        "  path = packages/a",
+        "  url = https://github.com/org/a.git",
+        "  branch = main",
+        '[submodule "packages/b"]',
+        "  path = packages/b",
+        "  url = https://github.com/org/b.git",
+        '[submodule "third_party/creds"]',
+        "  path = third_party/creds",
+        "  url = https://github.com/org/creds.git",
+        "",
+      ].join("\n"),
+      "utf8",
+    );
+    git(["add", ".gitmodules"]);
+    git(["update-index", "--add", "--cacheinfo", `160000,${sha1},packages/a`]);
+    git(["update-index", "--add", "--cacheinfo", `160000,${sha1},packages/b`]);
+    git(["update-index", "--add", "--cacheinfo", `160000,${sha1},third_party/creds`]);
+    git(["commit", "-m", "init"]);
+
+    const wf = { submodules: { enabled: true, ignore: ["third_party/creds"] } };
+    assert.equal(parseGitmodules(repo).length, 3);
+    assert.deepEqual(
+      getManagedSubmodules(repo, wf).map((s) => s.path),
+      ["packages/a", "packages/b"],
+    );
+
+    // Branch change/feat modifies only packages/a and ignored third_party/creds.
+    git(["checkout", "-b", "change/feat"]);
+    git(["update-index", "--cacheinfo", `160000,${sha2},packages/a`]);
+    git(["update-index", "--cacheinfo", `160000,${sha2},third_party/creds`]);
+    git(["commit", "-m", "feat: bump a"]);
+
+    // Meanwhile develop advances packages/b (someone else's change) and merges into change/feat.
+    git(["checkout", "develop"]);
+    git(["update-index", "--cacheinfo", `160000,${sha3},packages/b`]);
+    git(["commit", "-m", "other: bump b"]);
+    git(["checkout", "change/feat"]);
+    git(["merge", "--no-ff", "develop", "-m", "sync develop"]);
+
+    // 3-dot diff must report ONLY packages/a (exclude packages/b from develop & ignored creds).
+    const modified = detectModifiedManagedSubmodules(repo, "develop", "change/feat", wf, {
+      offline: true,
+      strict: true,
+    });
+    assert.deepEqual(
+      modified.map((m) => m.entry.path),
+      ["packages/a"],
+    );
+
+    // Staged gitlink change on ignored submodule MUST still be blocked by findBlockingDirtyEntry.
+    git(["update-index", "--cacheinfo", `160000,${sha3},third_party/creds`]);
+    assert.equal(findBlockingDirtyEntry(repo, new Set(["third_party/creds"])), "third_party/creds");
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });

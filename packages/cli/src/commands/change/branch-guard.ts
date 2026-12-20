@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import {
   SpecTrailError,
+  collectChangeAllPrUrls,
   fetchBranch,
   findWorktreeForBranch,
   getLocalRefSha,
@@ -42,8 +43,8 @@ export function inspectUntouchedChangeBranch(
 ): UntouchedBranchCheck {
   const { throwOnFetchError = true } = options;
   const reasons: string[] = [];
-  if (rec.state.pr || (rec.state.previousPrs && rec.state.previousPrs.length > 0)) {
-    reasons.push("已登记 PR（含历史 previousPrs）");
+  if (collectChangeAllPrUrls(rec.state).length > 0) {
+    reasons.push("已登记 PR（含子仓 PR 与历史 previousPrs）");
   }
   const boundWt = findWorktreeForBranch(repoRoot, rec.state.branch);
   if (boundWt) {

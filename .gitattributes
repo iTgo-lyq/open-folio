@@ -1,2 +1,6 @@
-.agents/skills/spec-trail/cli.mjs linguist-generated=true
-.agents/skills/spec-trail/scripts/relay.mjs linguist-generated=true
+.agents/skills/blackbox-acceptance/** linguist-generated=true
+.agents/skills/code-review/** linguist-generated=true
+.agents/skills/frontend-development/** linguist-generated=true
+.agents/skills/requirement-clarify/** linguist-generated=true
+.agents/skills/spec-trail/** linguist-generated=true
+.agents/skills/tech-design/** linguist-generated=true

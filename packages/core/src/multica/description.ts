@@ -115,6 +115,11 @@ export function buildManagedDescriptionBlock(input: ManagedDescriptionInput): st
     if (topic.prs && topic.prs.length > 0) {
       metaLines.push(`- **批次 PR**：${topic.prs.join("、")}`);
     }
+    if (topic.submodulePrs && Object.keys(topic.submodulePrs).length > 0) {
+      for (const [subPath, urls] of Object.entries(topic.submodulePrs).sort(([a], [b]) => a.localeCompare(b))) {
+        if (urls.length > 0) metaLines.push(`- **子模块 \`${subPath}\` 批次 PR**：${urls.join("、")}`);
+      }
+    }
     if (topic.cancelReason) metaLines.push(`- **取消原因**：${topic.cancelReason}`);
   } else if (input.kind === "change") {
     const ch = input.state as ChangeState;
@@ -122,6 +127,11 @@ export function buildManagedDescriptionBlock(input: ManagedDescriptionInput): st
     if (ch.topic) metaLines.push(`- **Topic**：\`${ch.topic}\``);
     if (ch.parent) metaLines.push(`- **父 Change**：\`${ch.parent}\``);
     if (ch.pr) metaLines.push(`- **PR**：${ch.pr}`);
+    if (ch.submodulePrs && Object.keys(ch.submodulePrs).length > 0) {
+      for (const [subPath, sub] of Object.entries(ch.submodulePrs).sort(([a], [b]) => a.localeCompare(b))) {
+        metaLines.push(`- **子模块 \`${subPath}\` PR**：${sub.pr}`);
+      }
+    }
     if (ch.cancelReason) metaLines.push(`- **取消原因**：${ch.cancelReason}`);
   } else {
     const sp = input.state as SpikeState;

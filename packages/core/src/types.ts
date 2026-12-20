@@ -15,6 +15,19 @@ export interface MediaStorageConfig {
   [key: string]: unknown;
 }
 
+export interface WorkflowSubmodulesConfig {
+  enabled: boolean;
+  /** Normalized relative submodule paths excluded from managed checks and workspace guards. */
+  ignore?: string[];
+  /** Optional per-submodule default integration branch override (takes precedence over .gitmodules `branch`). */
+  branches?: Record<string, string>;
+}
+
+export interface SubmodulePrState {
+  pr: string;
+  previousPrs?: string[];
+}
+
 export interface WorkflowConfig {
   schemaVersion: 2;
   integrationBranch: string;
@@ -23,6 +36,7 @@ export interface WorkflowConfig {
   specsPath: string;
   maxTrailSizeMb?: number;
   mediaStorage?: MediaStorageConfig;
+  submodules?: WorkflowSubmodulesConfig;
   documentRepo: WorkflowDocumentRepo;
 }
 
@@ -102,6 +116,7 @@ export interface TopicState {
   milestone: string;
   status: TopicStatus;
   prs?: string[];
+  submodulePrs?: Record<string, string[]>;
   cancelReason?: string;
   multica?: MulticaIssueRef;
 }
@@ -121,6 +136,7 @@ export interface ChangeState {
   status: ChangeStatus;
   pr?: string;
   previousPrs?: string[];
+  submodulePrs?: Record<string, SubmodulePrState>;
   types?: string[];
   urgency?: Urgency;
   cancelReason?: string;

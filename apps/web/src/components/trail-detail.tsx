@@ -329,12 +329,20 @@ export function TrailDetail({ trailRef }: { trailRef: string }) {
   const embeddablePrs = useMemo(() => {
     if (!trail) return [];
     const list: PullRequestInfo[] = [];
-    if (trail.kind === "change" && safeEmbedUrl(trail.pr?.embedUrl)) {
-      list.push(trail.pr!);
+    if (trail.kind === "change") {
+      if (safeEmbedUrl(trail.pr?.embedUrl)) list.push(trail.pr!);
+      for (const [, sub] of Object.entries(trail.submodulePrs ?? {}).sort(([a], [b]) => a.localeCompare(b))) {
+        if (safeEmbedUrl(sub.pr.embedUrl)) list.push(sub.pr);
+      }
     }
     if (trail.kind === "topic") {
       for (const pr of trail.prs) {
         if (safeEmbedUrl(pr.embedUrl)) list.push(pr);
+      }
+      for (const [, subList] of Object.entries(trail.submodulePrs ?? {}).sort(([a], [b]) => a.localeCompare(b))) {
+        for (const pr of subList) {
+          if (safeEmbedUrl(pr.embedUrl)) list.push(pr);
+        }
       }
     }
     return list;
@@ -1180,6 +1188,54 @@ function ChangeOverviewBody({
         />
       )}
 
+      {change.submodulePrs && Object.keys(change.submodulePrs).length > 0 && (
+        <section className="flex flex-col gap-2.5">
+          <h2 className="type-card-title m-0 text-foreground">
+            子模块 PR ({Object.keys(change.submodulePrs).length})
+          </h2>
+          {Object.entries(change.submodulePrs)
+            .sort(([a], [b]) => a.localeCompare(b))
+            .map(([subPath, sub]) => (
+              <div key={subPath} className="flex flex-col gap-1.5">
+                <PullRequestCard
+                  pr={sub.pr}
+                  label={subPath}
+                  onOpenEmbed={
+                    safeEmbedUrl(sub.pr.embedUrl)
+                      ? () => onOpenEmbed(sub.pr.url)
+                      : undefined
+                  }
+                />
+                {sub.previousPrs.length > 0 && (
+                  <ul className="m-0 flex list-none flex-col pl-4">
+                    {sub.previousPrs.map((prev) => (
+                      <li key={prev.url}>
+                        <a
+                          href={prev.url}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="-mx-2 flex items-center justify-between gap-2 rounded-md px-2 py-1.5 text-[12.5px] text-foreground-secondary no-underline transition-colors hover:bg-accent hover:text-foreground"
+                        >
+                          <span className="truncate">
+                            历史：{prev.number ? `#${prev.number} ` : ""}
+                            {prev.title || prev.url}
+                          </span>
+                          <span className="inline-flex shrink-0 items-center gap-2">
+                            <PrDiffStats pr={prev} />
+                            <Badge variant={prVariant(prev.state)}>
+                              {prStateLabel(prev.state)}
+                            </Badge>
+                          </span>
+                        </a>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+            ))}
+        </section>
+      )}
+
       {change.previousPrs.length > 0 && (
         <section className="flex flex-col gap-2 border-t-[0.5px] border-border pt-5">
           <h2 className="type-card-title m-0 text-foreground">
@@ -1455,6 +1511,32 @@ function TopicOverviewBody({
           ))}
         </div>
       )}
+
+      {(() => {
+        const subTopicPrEntries = Object.entries(topic.submodulePrs ?? {})
+          .sort(([a], [b]) => a.localeCompare(b))
+          .flatMap(([subPath, prs]) => prs.map((pr, i) => ({ subPath, pr, index: i })));
+        if (subTopicPrEntries.length === 0) return null;
+        return (
+          <section className="flex flex-col gap-2.5">
+            <h2 className="type-card-title m-0 text-foreground">
+              子模块批次 PR
+            </h2>
+            {subTopicPrEntries.map(({ subPath, pr, index }) => (
+              <PullRequestCard
+                key={`${subPath}:${pr.url}`}
+                pr={pr}
+                label={`${subPath} #${index + 1}`}
+                onOpenEmbed={
+                  safeEmbedUrl(pr.embedUrl)
+                    ? () => onOpenEmbed(pr.url)
+                    : undefined
+                }
+              />
+            ))}
+          </section>
+        );
+      })()}
 
       <div className="flex flex-col gap-6 border-t-[0.5px] border-border pt-5">
         <section className="flex flex-col gap-1.5">

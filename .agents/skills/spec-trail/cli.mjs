@@ -583,6 +583,78 @@ function checkStringArray(value, field, itemCheck, itemDesc, errors) {
     }
   }
 }
+function isCanonicalSubmodulePath(value) {
+  if (!isSafeRelativePath(value)) return false;
+  if (value.startsWith("./") || value.endsWith("/") || value.includes("\\")) return false;
+  return true;
+}
+var WORKFLOW_SUBMODULES_KEYS = /* @__PURE__ */ new Set(["enabled", "ignore", "branches"]);
+var SUBMODULE_PR_KEYS = /* @__PURE__ */ new Set(["pr", "previousPrs"]);
+function validateWorkflowSubmodules(value, errors) {
+  if (!isPlainObject(value)) {
+    errors.push("submodules 必须为对象");
+    return;
+  }
+  const subErrors = [];
+  checkAllowedKeys(value, WORKFLOW_SUBMODULES_KEYS, subErrors);
+  if (typeof value.enabled !== "boolean") {
+    subErrors.push("enabled 必须为布尔值");
+  }
+  if (value.ignore !== void 0) {
+    checkStringArray(value.ignore, "ignore", isCanonicalSubmodulePath, "规范化子模块相对路径", subErrors);
+  }
+  if (value.branches !== void 0) {
+    if (!isPlainObject(value.branches)) {
+      subErrors.push("branches 必须为对象");
+    } else {
+      for (const [k, v] of Object.entries(value.branches)) {
+        if (!isCanonicalSubmodulePath(k)) {
+          subErrors.push(`branches 键 "${k}" 必须为规范化子模块相对路径`);
+        }
+        if (!isValidBranchName(v)) {
+          subErrors.push(`branches["${k}"] 必须为合法分支名`);
+        }
+      }
+    }
+  }
+  for (const e of subErrors) errors.push(`submodules.${e}`);
+}
+function validateChangeSubmodulePrs(value, errors) {
+  if (!isPlainObject(value)) {
+    errors.push("submodulePrs 必须为对象");
+    return;
+  }
+  for (const [subPath, entry] of Object.entries(value)) {
+    if (!isCanonicalSubmodulePath(subPath)) {
+      errors.push(`submodulePrs 键 "${subPath}" 必须为规范化子模块相对路径`);
+    }
+    if (!isPlainObject(entry)) {
+      errors.push(`submodulePrs["${subPath}"] 必须为对象`);
+      continue;
+    }
+    const subErrors = [];
+    checkAllowedKeys(entry, SUBMODULE_PR_KEYS, subErrors);
+    if (!isValidHttpUrl(entry.pr)) {
+      subErrors.push("pr 必须为合法的 http/https URL");
+    }
+    if (entry.previousPrs !== void 0) {
+      checkStringArray(entry.previousPrs, "previousPrs", isValidHttpUrl, " http/https URL", subErrors);
+    }
+    for (const e of subErrors) errors.push(`submodulePrs["${subPath}"].${e}`);
+  }
+}
+function validateTopicSubmodulePrs(value, errors) {
+  if (!isPlainObject(value)) {
+    errors.push("submodulePrs 必须为对象");
+    return;
+  }
+  for (const [subPath, urls] of Object.entries(value)) {
+    if (!isCanonicalSubmodulePath(subPath)) {
+      errors.push(`submodulePrs 键 "${subPath}" 必须为规范化子模块相对路径`);
+    }
+    checkStringArray(urls, `submodulePrs["${subPath}"]`, isValidHttpUrl, " http/https URL", errors);
+  }
+}
 var WORKFLOW_KEYS = /* @__PURE__ */ new Set([
   "schemaVersion",
   "integrationBranch",
@@ -591,6 +663,7 @@ var WORKFLOW_KEYS = /* @__PURE__ */ new Set([
   "specsPath",
   "maxTrailSizeMb",
   "mediaStorage",
+  "submodules",
   "documentRepo"
 ]);
 var DOC_REPO_KEYS = /* @__PURE__ */ new Set(["repository", "branch"]);
@@ -613,6 +686,9 @@ function validateWorkflow(value) {
   }
   if (value.mediaStorage !== void 0) {
     errors.push(...validateMediaStorageConfig(value.mediaStorage));
+  }
+  if (value.submodules !== void 0) {
+    validateWorkflowSubmodules(value.submodules, errors);
   }
   if (!isPlainObject(value.documentRepo)) {
     errors.push("documentRepo 必须为对象");
@@ -654,6 +730,7 @@ var TOPIC_KEYS = /* @__PURE__ */ new Set([
   "milestone",
   "status",
   "prs",
+  "submodulePrs",
   "cancelReason",
   "multica"
 ]);
@@ -675,6 +752,9 @@ function validateTopic(value) {
   }
   if (value.prs !== void 0) {
     checkStringArray(value.prs, "prs", isValidHttpUrl, " http/https URL", errors);
+  }
+  if (value.submodulePrs !== void 0) {
+    validateTopicSubmodulePrs(value.submodulePrs, errors);
   }
   if (value.status === "cancelled" && !isNonEmptyString(value.cancelReason)) {
     errors.push("status 为 cancelled 时 cancelReason 不能为空");
@@ -702,6 +782,7 @@ var CHANGE_KEYS = /* @__PURE__ */ new Set([
   "status",
   "pr",
   "previousPrs",
+  "submodulePrs",
   "types",
   "urgency",
   "cancelReason",
@@ -752,6 +833,9 @@ function validateChange(value) {
   }
   if (value.previousPrs !== void 0) {
     checkStringArray(value.previousPrs, "previousPrs", isValidHttpUrl, " http/https URL", errors);
+  }
+  if (value.submodulePrs !== void 0) {
+    validateChangeSubmodulePrs(value.submodulePrs, errors);
   }
   if (value.types !== void 0) {
     checkStringArray(value.types, "types", isNonEmptyString, "非空字符串", errors);
@@ -1409,9 +1493,11 @@ function getLocalRefSha(repoRoot, ref, offline = false) {
   return sha || null;
 }
 function fetchBranch(repoRoot, branch, remote = "origin") {
-  return runGit(repoRoot, ["fetch", "--prune", remote, `refs/heads/${branch}:refs/remotes/${remote}/${branch}`], {
-    allowNonZero: true
-  });
+  return runGit(
+    repoRoot,
+    ["fetch", "--no-recurse-submodules", "--prune", remote, `refs/heads/${branch}:refs/remotes/${remote}/${branch}`],
+    { allowNonZero: true }
+  );
 }
 function createRemoteBranchAtomic(repoRoot, baseSha, branch, remote = "origin") {
   const res = runGit(repoRoot, [
@@ -1638,10 +1724,394 @@ function getDiffNameOnly(repoRoot, range, options = {}) {
   return res.stdout.split("\0").filter(Boolean);
 }
 
+// packages/core/src/submodules.ts
+import { existsSync as existsSync4 } from "node:fs";
+import { join as join5, posix } from "node:path";
+function normalizeSubmodulePath(raw) {
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.includes("\\") || trimmed.startsWith("/") || /^[a-zA-Z]:/.test(trimmed)) {
+    throw new SpecTrailError({
+      code: "INVALID_ARGS",
+      message: `无效的子模块路径 "${raw}"（必须为仓库相对路径）。`
+    });
+  }
+  let stripped = trimmed;
+  while (stripped.startsWith("./")) stripped = stripped.slice(2);
+  while (stripped.endsWith("/")) stripped = stripped.slice(0, -1);
+  if (!stripped || stripped.includes("//")) {
+    throw new SpecTrailError({
+      code: "INVALID_ARGS",
+      message: `无效的子模块路径 "${raw}"。`
+    });
+  }
+  const parts = stripped.split("/");
+  if (parts.some((p) => !p || p === "." || p === "..")) {
+    throw new SpecTrailError({
+      code: "INVALID_ARGS",
+      message: `无效的子模块路径 "${raw}"（禁止包含 "." 或 ".."）。`
+    });
+  }
+  return parts.join("/");
+}
+function isSubmoduleWorkflowEnabled(workflow) {
+  return workflow.submodules?.enabled === true;
+}
+function getIgnoredSubmodulePaths(workflow) {
+  const out = /* @__PURE__ */ new Set();
+  for (const raw of workflow.submodules?.ignore ?? []) {
+    try {
+      out.add(normalizeSubmodulePath(raw));
+    } catch {
+    }
+  }
+  return out;
+}
+function isPathIgnoredSubmodule(subPath, ignored) {
+  if (ignored.size === 0) return false;
+  let norm;
+  try {
+    norm = normalizeSubmodulePath(subPath);
+  } catch {
+    return false;
+  }
+  if (ignored.has(norm)) return true;
+  for (const ig of ignored) {
+    if (norm.startsWith(`${ig}/`)) return true;
+  }
+  return false;
+}
+function sortRecordByKey(record) {
+  const out = {};
+  for (const key of Object.keys(record).sort((a, b) => a.localeCompare(b))) {
+    out[key] = record[key];
+  }
+  return out;
+}
+function parseGitmodules(repoRoot, options = {}) {
+  let stdout = "";
+  if (options.ref) {
+    const check = runGit(repoRoot, ["cat-file", "-e", `${options.ref}:.gitmodules`], {
+      allowNonZero: true,
+      offline: options.offline
+    });
+    if (check.status !== 0) return [];
+    const res = runGit(repoRoot, ["config", "-z", "--blob", `${options.ref}:.gitmodules`, "--list"], {
+      allowNonZero: true,
+      offline: options.offline
+    });
+    if (res.status !== 0) return [];
+    stdout = res.stdout;
+  } else {
+    const abs = join5(repoRoot, ".gitmodules");
+    if (!existsSync4(abs)) return [];
+    const res = runGit(repoRoot, ["config", "-z", "--file", abs, "--list"], {
+      allowNonZero: true,
+      offline: options.offline
+    });
+    if (res.status !== 0) return [];
+    stdout = res.stdout;
+  }
+  const byName = /* @__PURE__ */ new Map();
+  for (const entry of stdout.split("\0")) {
+    if (!entry) continue;
+    const nl = entry.indexOf("\n");
+    if (nl < 0) continue;
+    const fullKey = entry.slice(0, nl);
+    const val = entry.slice(nl + 1);
+    if (!fullKey.startsWith("submodule.")) continue;
+    const rest = fullKey.slice("submodule.".length);
+    const lastDot = rest.lastIndexOf(".");
+    if (lastDot <= 0) continue;
+    const name = rest.slice(0, lastDot);
+    const field = rest.slice(lastDot + 1);
+    if (field !== "path" && field !== "url" && field !== "branch") continue;
+    let bucket = byName.get(name);
+    if (!bucket) {
+      bucket = { name };
+      byName.set(name, bucket);
+    }
+    if (field === "path") bucket.path = val.trim();
+    else if (field === "url") bucket.url = val.trim();
+    else if (field === "branch") bucket.branch = val.trim() || void 0;
+  }
+  const entries = [];
+  for (const bucket of byName.values()) {
+    if (!bucket.name || !bucket.path || !bucket.url) continue;
+    try {
+      const path = normalizeSubmodulePath(bucket.path);
+      entries.push({
+        name: bucket.name,
+        path,
+        url: bucket.url,
+        ...bucket.branch ? { branch: bucket.branch } : {}
+      });
+    } catch {
+      continue;
+    }
+  }
+  entries.sort((a, b) => a.path.localeCompare(b.path));
+  return entries;
+}
+function getManagedSubmodules(repoRoot, workflow, options = {}) {
+  const ignored = getIgnoredSubmodulePaths(workflow);
+  return parseGitmodules(repoRoot, options).filter((sub) => !isPathIgnoredSubmodule(sub.path, ignored));
+}
+function readOriginUrl(repoRoot, offline = true) {
+  const res = runGit(repoRoot, ["config", "--get", "remote.origin.url"], {
+    allowNonZero: true,
+    offline
+  });
+  const url = res.status === 0 ? res.stdout.trim() : "";
+  return url || null;
+}
+function stripGitSuffix(pathPart) {
+  return pathPart.replace(/^\/+/, "").replace(/\/+$/, "").replace(/\.git$/i, "");
+}
+function parseScpOrUrl(raw) {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  const scp = /^[^@/\s:]+@([^:/\s]+):(.+)$/.exec(trimmed);
+  if (scp && !trimmed.includes("://")) {
+    const host = scp[1].toLowerCase();
+    const path = stripGitSuffix(scp[2]);
+    return path ? { host, path } : null;
+  }
+  try {
+    const u = new URL(trimmed);
+    if (u.protocol !== "https:" && u.protocol !== "http:" && u.protocol !== "ssh:" && u.protocol !== "git:") {
+      return null;
+    }
+    const host = u.hostname.toLowerCase();
+    if (!host) return null;
+    const path = stripGitSuffix(u.pathname);
+    return path ? { host, path } : null;
+  } catch {
+    return null;
+  }
+}
+function normalizeRepoIdentity(rawUrl, baseOriginUrl) {
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return null;
+  if (trimmed.startsWith("./") || trimmed.startsWith("../")) {
+    if (!baseOriginUrl) return null;
+    const base = parseScpOrUrl(baseOriginUrl);
+    if (!base) return null;
+    const resolved = posix.normalize(posix.join(base.path, trimmed));
+    const clean = stripGitSuffix(resolved);
+    if (!clean || clean === "." || clean === ".." || clean.startsWith("../")) return null;
+    return `${base.host}/${clean.toLowerCase()}`;
+  }
+  const parsed = parseScpOrUrl(trimmed);
+  if (!parsed) return null;
+  return `${parsed.host}/${parsed.path.toLowerCase()}`;
+}
+function extractPrRepoIdentity(prUrl) {
+  let u;
+  try {
+    u = new URL(prUrl.trim());
+  } catch {
+    return null;
+  }
+  if (u.protocol !== "https:" && u.protocol !== "http:") return null;
+  const host = u.hostname.toLowerCase();
+  const pathname = u.pathname;
+  const match = /^\/(.+?)\/-\/merge_requests\/\d+(?:\/|$)/.exec(pathname) ?? /^\/(.+?)\/(?:pull|pulls|pull-requests|merge_requests)\/\d+(?:\/|$)/.exec(pathname);
+  if (!match || !match[1]) return null;
+  const repoPath = stripGitSuffix(match[1]).toLowerCase();
+  return repoPath ? `${host}/${repoPath}` : null;
+}
+function doesPrUrlMatchRepo(prUrl, repoUrl, baseOriginUrl) {
+  const prRepo = extractPrRepoIdentity(prUrl);
+  const targetRepo = normalizeRepoIdentity(repoUrl, baseOriginUrl);
+  if (!prRepo || !targetRepo) return false;
+  return prRepo === targetRepo;
+}
+function resolveSubmoduleTargetBranch(sub, mainTargetBranch, workflow) {
+  if (mainTargetBranch === workflow.integrationBranch) {
+    return workflow.submodules?.branches?.[sub.path] ?? sub.branch ?? workflow.integrationBranch;
+  }
+  return mainTargetBranch;
+}
+function detectModifiedManagedSubmodules(repoRoot, baseRef, headRef, workflow, options = {}) {
+  const managed = getManagedSubmodules(repoRoot, workflow, { ref: headRef, offline: options.offline });
+  const byPath = new Map(managed.map((m) => [m.path, m]));
+  if (byPath.size === 0) return [];
+  const res = runGit(repoRoot, ["diff", "--raw", "--no-renames", "-z", `${baseRef}...${headRef}`], {
+    allowNonZero: !options.strict,
+    offline: options.offline
+  });
+  if (res.status !== 0) {
+    if (options.strict) {
+      throw new SpecTrailError({
+        code: "GATE_FAILED",
+        message: `无法计算分支 \`${baseRef}...${headRef}\` 的子模块差异（可能是浅克隆缺少 merge-base）：${res.stderr.trim() || "git diff 失败"}`
+      });
+    }
+    return [];
+  }
+  const tokens = res.stdout.split("\0").filter(Boolean);
+  const modified = [];
+  for (let i = 0; i + 1 < tokens.length; i += 2) {
+    const meta = tokens[i];
+    const filePath = tokens[i + 1];
+    if (!meta.startsWith(":")) continue;
+    const parts = meta.slice(1).split(" ");
+    if (parts.length < 5) continue;
+    const [oldMode, newMode, oldSha, newSha] = parts;
+    const isModifiedGitlink = oldMode === "160000" && newMode === "160000" && oldSha !== newSha;
+    const isAddedGitlink = oldMode === "000000" && newMode === "160000";
+    if (!isModifiedGitlink && !isAddedGitlink) continue;
+    const entry = byPath.get(filePath);
+    if (!entry) continue;
+    modified.push({ entry, oldSha, newSha, added: isAddedGitlink });
+  }
+  modified.sort((a, b) => a.entry.path.localeCompare(b.entry.path));
+  return modified;
+}
+function getGitlinkShaAtRef(repoRoot, ref, subPath, offline = false) {
+  const res = runGit(repoRoot, ["ls-tree", ref, "--", subPath], {
+    allowNonZero: true,
+    offline
+  });
+  if (res.status !== 0 || !res.stdout.trim()) return null;
+  const line = res.stdout.trim().split("\n")[0];
+  const tab = line.indexOf("	");
+  const left = tab >= 0 ? line.slice(0, tab) : line;
+  const [mode, type, sha] = left.trim().split(/\s+/);
+  if (mode === "160000" && type === "commit" && sha && /^[0-9a-f]{40}$/.test(sha)) {
+    return sha;
+  }
+  return null;
+}
+function isSubmoduleInitialized(subDir) {
+  return existsSync4(join5(subDir, ".git"));
+}
+function isCommitReachableInSubmodule(subDir, ancestorSha, descendantRef = "HEAD", fetchTargetBranch) {
+  if (fetchTargetBranch) {
+    fetchBranch(subDir, fetchTargetBranch);
+  }
+  const hasAncestor = runGit(subDir, ["cat-file", "-e", `${ancestorSha}^{commit}`], {
+    allowNonZero: true,
+    offline: true
+  });
+  if (hasAncestor.status !== 0) return false;
+  const res = runGit(subDir, ["merge-base", "--is-ancestor", ancestorSha, descendantRef], {
+    allowNonZero: true,
+    offline: true
+  });
+  return res.status === 0;
+}
+function ensureSubmoduleRemoteTargetBranch(repoRoot, subDir, subPath, targetBranch) {
+  if (!targetBranch.startsWith("change/") && !targetBranch.startsWith("topic/")) {
+    throw new SpecTrailError({
+      code: "GATE_FAILED",
+      message: `仅允许为 \`change/*\` 或 \`topic/*\` 上游分支懒建子仓远端分支（收到 \`${targetBranch}\`）。`
+    });
+  }
+  if (!isSubmoduleInitialized(subDir)) {
+    throw new SpecTrailError({
+      code: "GATE_FAILED",
+      message: `子模块 \`${subPath}\` 尚未在当前工作区初始化，请先运行 \`cli change handoff\`。`
+    });
+  }
+  const existing = getRemoteBranchSha(subDir, targetBranch);
+  if (existing) {
+    fetchBranch(subDir, targetBranch);
+    return { created: false, baseSha: existing };
+  }
+  const mainFetch = fetchBranch(repoRoot, targetBranch);
+  if (mainFetch.status !== 0) {
+    throw new SpecTrailError({
+      code: "NOT_FOUND",
+      message: `无法拉取主仓目标分支 \`origin/${targetBranch}\`：${mainFetch.stderr.trim()}`
+    });
+  }
+  const baseSha = getGitlinkShaAtRef(repoRoot, `origin/${targetBranch}`, subPath, true);
+  if (!baseSha) {
+    throw new SpecTrailError({
+      code: "NOT_FOUND",
+      message: `主仓 \`origin/${targetBranch}\` 中未找到子模块 \`${subPath}\` 的 gitlink 记录。`
+    });
+  }
+  const localCommit = runGit(subDir, ["cat-file", "-e", `${baseSha}^{commit}`], {
+    allowNonZero: true,
+    offline: true
+  });
+  if (localCommit.status !== 0) {
+    runGit(subDir, ["fetch", "--no-recurse-submodules", "origin"], { allowNonZero: true });
+    const recheck = runGit(subDir, ["cat-file", "-e", `${baseSha}^{commit}`], {
+      allowNonZero: true,
+      offline: true
+    });
+    if (recheck.status !== 0) {
+      throw new SpecTrailError({
+        code: "NOT_FOUND",
+        message: `子模块 \`${subPath}\` 本地缺少基线提交 ${baseSha.slice(0, 8)}，无法创建 \`origin/${targetBranch}\`。`
+      });
+    }
+  }
+  createRemoteBranchAtomic(subDir, baseSha, targetBranch);
+  return { created: true, baseSha };
+}
+function resolvePrimarySubmoduleGitDir(primaryRoot, sub) {
+  const direct = join5(primaryRoot, ".git", "modules", sub.name);
+  if (existsSync4(direct)) return direct;
+  const subDir = join5(primaryRoot, sub.path);
+  if (!isSubmoduleInitialized(subDir)) return null;
+  const res = runGit(subDir, ["rev-parse", "--path-format=absolute", "--git-common-dir"], {
+    allowNonZero: true,
+    offline: true
+  });
+  if (res.status !== 0) return null;
+  const candidate = res.stdout.trim();
+  return candidate && existsSync4(candidate) ? candidate : null;
+}
+function findBlockingDirtyEntry(dir, ignoredSubmodules) {
+  const res = runGit(dir, ["status", "--porcelain=v1", "-z", "-uall", "--ignore-submodules=none"]);
+  if (!res.stdout) return null;
+  const tokens = res.stdout.split("\0");
+  for (let i = 0; i < tokens.length; i++) {
+    const token = tokens[i];
+    if (!token) continue;
+    const status = token.slice(0, 2);
+    const filePath = token.slice(3);
+    const isRenameOrCopy = status[0] === "R" || status[0] === "C" || status[1] === "R" || status[1] === "C";
+    const sourcePath = isRenameOrCopy ? tokens[++i] : void 0;
+    const indexStatus = status[0] ?? " ";
+    if (ignoredSubmodules && ignoredSubmodules.size > 0 && indexStatus === " " && !isRenameOrCopy && isPathIgnoredSubmodule(filePath, ignoredSubmodules)) {
+      continue;
+    }
+    return filePath || sourcePath || token;
+  }
+  return null;
+}
+function collectChangeAllPrUrls(change) {
+  const urls = [];
+  if (change.pr) urls.push(change.pr);
+  if (change.previousPrs) urls.push(...change.previousPrs);
+  if (change.submodulePrs) {
+    for (const sub of Object.values(change.submodulePrs)) {
+      if (sub.pr) urls.push(sub.pr);
+      if (sub.previousPrs) urls.push(...sub.previousPrs);
+    }
+  }
+  return [...new Set(urls.filter(Boolean))];
+}
+function extractSubmodulePrUrlMap(submodulePrs) {
+  if (!submodulePrs) return void 0;
+  const keys = Object.keys(submodulePrs);
+  if (keys.length === 0) return void 0;
+  const out = {};
+  for (const k of keys.sort((a, b) => a.localeCompare(b))) {
+    out[k] = submodulePrs[k].pr;
+  }
+  return out;
+}
+
 // packages/core/src/lock.ts
 import { randomBytes } from "node:crypto";
-import { existsSync as existsSync4, mkdirSync, readFileSync as readFileSync3, rmSync, statSync, writeFileSync } from "node:fs";
-import { join as join5, resolve as resolve2 } from "node:path";
+import { existsSync as existsSync5, mkdirSync, readFileSync as readFileSync3, rmSync, statSync, writeFileSync } from "node:fs";
+import { join as join6, resolve as resolve2 } from "node:path";
 var CORRUPT_LOCK_GRACE_MS = 5e3;
 var DEFAULT_WAIT_MS = 5e3;
 var RETRY_INTERVAL_MS = 50;
@@ -1657,8 +2127,8 @@ function isPidAlive(pid) {
 }
 function readLockOwner(lockDir) {
   try {
-    const ownerFile = join5(lockDir, "owner.json");
-    if (!existsSync4(ownerFile)) return null;
+    const ownerFile = join6(lockDir, "owner.json");
+    if (!existsSync5(ownerFile)) return null;
     return JSON.parse(readFileSync3(ownerFile, "utf8"));
   } catch {
     return null;
@@ -1700,7 +2170,7 @@ async function withDirLock(lockDirInput, fn, waitMs = DEFAULT_WAIT_MS, busyMessa
     try {
       mkdirSync(lockDir);
       writeFileSync(
-        join5(lockDir, "owner.json"),
+        join6(lockDir, "owner.json"),
         JSON.stringify({ pid: process.pid, token, createdAt: Date.now() }),
         "utf8"
       );
@@ -1738,9 +2208,9 @@ async function withDirLock(lockDirInput, fn, waitMs = DEFAULT_WAIT_MS, busyMessa
   }
 }
 async function withDocLock(docDir, fn, waitMs = DEFAULT_WAIT_MS) {
-  const gitDir = join5(docDir, ".git");
-  const lockBase = existsSync4(gitDir) ? gitDir : docDir;
-  const lockDir = resolve2(join5(lockBase, "spectrail.lock"));
+  const gitDir = join6(docDir, ".git");
+  const lockBase = existsSync5(gitDir) ? gitDir : docDir;
+  const lockDir = resolve2(join6(lockBase, "spectrail.lock"));
   return withDirLock(
     lockDir,
     fn,
@@ -1751,7 +2221,7 @@ async function withDocLock(docDir, fn, waitMs = DEFAULT_WAIT_MS) {
 
 // packages/core/src/store.ts
 import {
-  existsSync as existsSync5,
+  existsSync as existsSync6,
   mkdirSync as mkdirSync2,
   readdirSync as readdirSync2,
   readFileSync as readFileSync4,
@@ -1760,12 +2230,12 @@ import {
   statSync as statSync2,
   writeFileSync as writeFileSync2
 } from "node:fs";
-import { dirname, join as join6 } from "node:path";
+import { dirname, join as join7 } from "node:path";
 var WORKFLOW_REL_PATH = ".spectrail/workflow.json";
 var DOCS_REL_DIR = ".spectrail/docs";
 function readWorkflowConfig(repoRoot) {
-  const absPath = join6(repoRoot, WORKFLOW_REL_PATH);
-  if (!existsSync5(absPath)) {
+  const absPath = join7(repoRoot, WORKFLOW_REL_PATH);
+  if (!existsSync6(absPath)) {
     return { exists: false, config: null, errors: ["缺少 .spectrail/workflow.json"] };
   }
   let parsed;
@@ -1796,17 +2266,17 @@ function requireWorkflowConfig(repoRoot) {
   return config;
 }
 function readJsonDir(docDir, baseRel, kind, jsonFileName, archived, validator, outErrors) {
-  const absBase = join6(docDir, baseRel);
-  if (!existsSync5(absBase)) return [];
+  const absBase = join7(docDir, baseRel);
+  if (!existsSync6(absBase)) return [];
   const entries = readdirSync2(absBase, { withFileTypes: true }).filter((e) => e.isDirectory()).sort((a, b) => a.name.localeCompare(b.name));
   const records = [];
   for (const entry of entries) {
     const dirName = entry.name;
     const relDir = `${baseRel}/${dirName}`;
     const relJsonPath = `${relDir}/${jsonFileName}`;
-    const absDir = join6(docDir, relDir);
-    const absJsonPath = join6(docDir, relJsonPath);
-    if (!existsSync5(absJsonPath)) continue;
+    const absDir = join7(docDir, relDir);
+    const absJsonPath = join7(docDir, relJsonPath);
+    if (!existsSync6(absJsonPath)) continue;
     let archiveDate = null;
     let expectedId = dirName;
     if (archived) {
@@ -1903,7 +2373,7 @@ function assertActiveIdAvailable(store, id) {
     });
   }
   for (const dir of ["topics", "changes", "spikes"]) {
-    if (existsSync5(join6(store.docDir, dir, id))) {
+    if (existsSync6(join7(store.docDir, dir, id))) {
       throw new SpecTrailError({
         code: "ALREADY_EXISTS",
         message: `目录 \`${DOCS_REL_DIR}/${dir}/${id}\` 已存在，请先核实处理。`
@@ -2120,13 +2590,13 @@ function isArchivedRecordRelevantToFocus(candidate, focus, store) {
   return false;
 }
 function hasNonJsonTrailTrace(trailAbsDir) {
-  if (!existsSync5(trailAbsDir)) return false;
+  if (!existsSync6(trailAbsDir)) return false;
   const walk = (dir) => {
     for (const entry of readdirSync2(dir, { withFileTypes: true })) {
       if (entry.name === ".DS_Store" || entry.name === ".gitkeep" || entry.name.startsWith(".") || entry.name.endsWith("~") || entry.name.includes(".tmp.")) {
         continue;
       }
-      const full = join6(dir, entry.name);
+      const full = join7(dir, entry.name);
       if (entry.isDirectory()) {
         if (walk(full)) return true;
       } else if (entry.isFile()) {
@@ -2157,8 +2627,8 @@ function writeJsonAtomic(absPath, data) {
 function buildArchiveDirName(docDir, pluralKind, id, now) {
   const date = formatBeijingDate(now);
   const candidate = `${date}-${id}`;
-  const full = join6(docDir, "archive", pluralKind, candidate);
-  if (existsSync5(full)) {
+  const full = join7(docDir, "archive", pluralKind, candidate);
+  if (existsSync6(full)) {
     throw new SpecTrailError({
       code: "ALREADY_EXISTS",
       message: `归档目录已存在：${DOCS_REL_DIR}/archive/${pluralKind}/${candidate}`
@@ -2202,12 +2672,12 @@ function updateChangeArrayField(changeRec, field, op, itemId) {
 }
 
 // packages/core/src/scope.ts
-import { existsSync as existsSync7, readFileSync as readFileSync6 } from "node:fs";
-import { join as join8 } from "node:path";
+import { existsSync as existsSync8, readFileSync as readFileSync6 } from "node:fs";
+import { join as join9 } from "node:path";
 
 // packages/core/src/multica/config.ts
-import { existsSync as existsSync6, readFileSync as readFileSync5 } from "node:fs";
-import { join as join7 } from "node:path";
+import { existsSync as existsSync7, readFileSync as readFileSync5 } from "node:fs";
+import { join as join8 } from "node:path";
 
 // packages/core/src/share.ts
 var OPENFOLIO_URL_ENV_KEY = "OPENFOLIO_URL";
@@ -2515,8 +2985,8 @@ function validateMulticaConfig(value) {
   return errors;
 }
 function readMulticaConfig(docDir) {
-  const absPath = join7(docDir, MULTICA_CONFIG_FILENAME);
-  if (!existsSync6(absPath)) return { exists: false };
+  const absPath = join8(docDir, MULTICA_CONFIG_FILENAME);
+  if (!existsSync7(absPath)) return { exists: false };
   let parsed;
   try {
     parsed = JSON.parse(readFileSync5(absPath, "utf8"));
@@ -2685,7 +3155,7 @@ function scopeMatchesPath(scope, relPath, docDir) {
   if (pathScope.target === scope.target) return true;
   if (!scope.explicitArchive && pathScope.explicitArchive && pathScope.id === scope.id) {
     if (!docDir) return true;
-    return !existsSync7(join8(docDir, KIND_TO_PLURAL[scope.kind], scope.target));
+    return !existsSync8(join9(docDir, KIND_TO_PLURAL[scope.kind], scope.target));
   }
   return false;
 }
@@ -2750,8 +3220,8 @@ function parsePrototypesConfigSafe(raw) {
   return raw;
 }
 function readWorkingTreeJson(docDir, relPath) {
-  const abs = join8(docDir, relPath);
-  if (!existsSync7(abs)) return null;
+  const abs = join9(docDir, relPath);
+  if (!existsSync8(abs)) return null;
   try {
     return JSON.parse(readFileSync6(abs, "utf8"));
   } catch {
@@ -2863,8 +3333,8 @@ function assertNoRelatedDirtyScopes(docDir, scopes, message, explicitPathPrefixe
 }
 
 // packages/core/src/sync.ts
-import { existsSync as existsSync8 } from "node:fs";
-import { join as join9 } from "node:path";
+import { existsSync as existsSync9 } from "node:fs";
+import { join as join10 } from "node:path";
 function assertDocCheckoutHealthy(docDir, expectedBranch, expectedRepository) {
   const activeOp = hasGitOperationInProgress(docDir);
   if (activeOp) {
@@ -2915,7 +3385,7 @@ function formatDivergedMessage(ahead, behind, remoteChangedFiles, localDirtyFile
 }
 async function syncDocRepo(options) {
   const { docDir, docBranch, docRepository, readOnly, allowDivergedForRebase = false } = options;
-  if (!existsSync8(docDir) || !existsSync8(join9(docDir, ".git"))) {
+  if (!existsSync9(docDir) || !existsSync9(join10(docDir, ".git"))) {
     if (readOnly) {
       return {
         state: "missing",
@@ -3078,11 +3548,11 @@ async function syncDocRepo(options) {
 
 // packages/core/src/publish.ts
 import { createHash as createHash2 } from "node:crypto";
-import { existsSync as existsSync10, lstatSync as lstatSync2, mkdtempSync, readFileSync as readFileSync7, writeFileSync as writeFileSync3 } from "node:fs";
-import { join as join10 } from "node:path";
+import { existsSync as existsSync11, lstatSync as lstatSync2, mkdtempSync, readFileSync as readFileSync7, writeFileSync as writeFileSync3 } from "node:fs";
+import { join as join11 } from "node:path";
 
 // packages/core/src/media.ts
-import { existsSync as existsSync9 } from "node:fs";
+import { existsSync as existsSync10 } from "node:fs";
 import { basename, extname, relative, resolve as resolve3, sep } from "node:path";
 var MANAGED_MEDIA_EXTENSIONS = /* @__PURE__ */ new Set([
   ".png",
@@ -3189,7 +3659,7 @@ function resolveTrailMediaTarget(docDir, repoPrefix, scope, now = /* @__PURE__ *
       message: `不支持 \`--scope ${scope.kind}\` 作为媒体上传目标，请指定具体的 \`change/<id>\`、\`topic/<id>\` 或 \`spike/<id>\`。`
     });
   }
-  if (!existsSync9(docDir)) {
+  if (!existsSync10(docDir)) {
     throw new SpecTrailError({
       code: "DOC_MISSING",
       message: `文档仓 \`${DOCS_REL_DIR}\` 尚未初始化，请先运行 \`cli init\`。`,
@@ -3330,8 +3800,8 @@ function readHeadPrototypesConfig(docDir) {
   return { config: parsed };
 }
 function validateDocJsonFile(docDir, relPath) {
-  const absPath = join10(docDir, relPath);
-  if (!existsSync10(absPath)) return [];
+  const absPath = join11(docDir, relPath);
+  if (!existsSync11(absPath)) return [];
   if (relPath === MULTICA_CONFIG_FILENAME) {
     let parsed2;
     try {
@@ -3490,7 +3960,7 @@ function computeGitBlobSha1(bytes) {
   return createHash2("sha1").update(`blob ${bytes.length}\0`).update(bytes).digest("hex");
 }
 function collectDeletedHeadBlobShas(docDir, matchedPaths) {
-  const deletedPaths = matchedPaths.filter((relPath) => !existsSync10(join10(docDir, relPath)));
+  const deletedPaths = matchedPaths.filter((relPath) => !existsSync11(join11(docDir, relPath)));
   const shas = /* @__PURE__ */ new Set();
   if (deletedPaths.length === 0) return shas;
   const hasHead = runGit(docDir, ["rev-parse", "--verify", "--quiet", "HEAD^{commit}"], { allowNonZero: true }).status === 0;
@@ -3512,8 +3982,8 @@ function findBlockedDirtyMedia(docDir, matchedPaths) {
   const candidates = [];
   for (const relPath of matchedPaths) {
     if (!isManagedMediaPath(relPath)) continue;
-    const absPath = join10(docDir, relPath);
-    if (!existsSync10(absPath)) continue;
+    const absPath = join11(docDir, relPath);
+    if (!existsSync11(absPath)) continue;
     try {
       if (!lstatSync2(absPath).isFile()) continue;
     } catch {
@@ -3794,10 +4264,10 @@ async function moveAndPublishTrail(options) {
   ]);
   const explicitPrefixes = [fromRelDir, toRelDir, ...extraPaths];
   assertNoRelatedDirtyScopes(docDir, scopes, commitMessage, explicitPrefixes);
-  const fromAbs = join10(docDir, fromRelDir);
-  const toAbs = join10(docDir, toRelDir);
-  const fromJsonAbs = join10(fromAbs, jsonFileName);
-  const toJsonAbs = join10(toAbs, jsonFileName);
+  const fromAbs = join11(docDir, fromRelDir);
+  const toAbs = join11(docDir, toRelDir);
+  const fromJsonAbs = join11(fromAbs, jsonFileName);
+  const toJsonAbs = join11(toAbs, jsonFileName);
   const headBefore = getLocalRefSha(docDir, "HEAD");
   let wroteJson = false;
   let moved = false;
@@ -3808,7 +4278,7 @@ async function moveAndPublishTrail(options) {
     moveDir(fromAbs, toAbs);
     moved = true;
     for (const rw of extraFileRewrites) {
-      writeFileSync3(join10(docDir, rw.relPath), rw.nextContent, "utf8");
+      writeFileSync3(join11(docDir, rw.relPath), rw.nextContent, "utf8");
       writtenExtras.push(rw);
     }
     return await publishDocScopes({
@@ -3825,13 +4295,13 @@ async function moveAndPublishTrail(options) {
   } catch (err) {
     const committedLocally = getLocalRefSha(docDir, "HEAD") !== headBefore;
     if (!committedLocally) {
-      if (moved && existsSync10(toAbs) && !existsSync10(fromAbs)) {
+      if (moved && existsSync11(toAbs) && !existsSync11(fromAbs)) {
         try {
           writeJsonClean(toJsonAbs, originalState);
           moveDir(toAbs, fromAbs);
         } catch {
         }
-      } else if (!moved && wroteJson && existsSync10(fromAbs)) {
+      } else if (!moved && wroteJson && existsSync11(fromAbs)) {
         try {
           writeJsonClean(fromJsonAbs, originalState);
         } catch {
@@ -3839,7 +4309,7 @@ async function moveAndPublishTrail(options) {
       }
       for (const rw of writtenExtras) {
         try {
-          writeFileSync3(join10(docDir, rw.relPath), rw.originalContent, "utf8");
+          writeFileSync3(join11(docDir, rw.relPath), rw.originalContent, "utf8");
         } catch {
         }
       }
@@ -3873,19 +4343,19 @@ async function deleteAndPublishTrail(options) {
   const scopes = dedupeDocScopes(inputScopes);
   const explicitPrefixes = [targetRelDir, ...extraPaths];
   assertNoRelatedDirtyScopes(docDir, scopes, commitMessage, explicitPrefixes);
-  const targetAbs = join10(docDir, targetRelDir);
+  const targetAbs = join11(docDir, targetRelDir);
   const headBefore = getLocalRefSha(docDir, "HEAD");
-  const backupRoot = mkdtempSync(join10(getGitDir(docDir), "spectrail-del-"));
-  const backupAbs = join10(backupRoot, "trail");
+  const backupRoot = mkdtempSync(join11(getGitDir(docDir), "spectrail-del-"));
+  const backupAbs = join11(backupRoot, "trail");
   let movedToBackup = false;
   const writtenExtras = [];
   try {
-    if (existsSync10(targetAbs)) {
+    if (existsSync11(targetAbs)) {
       moveDir(targetAbs, backupAbs);
       movedToBackup = true;
     }
     for (const rw of extraFileRewrites) {
-      writeFileSync3(join10(docDir, rw.relPath), rw.nextContent, "utf8");
+      writeFileSync3(join11(docDir, rw.relPath), rw.nextContent, "utf8");
       writtenExtras.push(rw);
     }
     const matchingDirty = getDirtyEntries(docDir).map((e) => e.path).filter((p) => explicitPrefixes.some((prefix) => p === prefix || p.startsWith(`${prefix}/`)));
@@ -3914,7 +4384,7 @@ async function deleteAndPublishTrail(options) {
   } catch (err) {
     const committedLocally = getLocalRefSha(docDir, "HEAD") !== headBefore;
     if (!committedLocally) {
-      if (movedToBackup && existsSync10(backupAbs) && !existsSync10(targetAbs)) {
+      if (movedToBackup && existsSync11(backupAbs) && !existsSync11(targetAbs)) {
         try {
           moveDir(backupAbs, targetAbs);
         } catch {
@@ -3922,7 +4392,7 @@ async function deleteAndPublishTrail(options) {
       }
       for (const rw of writtenExtras) {
         try {
-          writeFileSync3(join10(docDir, rw.relPath), rw.originalContent, "utf8");
+          writeFileSync3(join11(docDir, rw.relPath), rw.originalContent, "utf8");
         } catch {
         }
       }
@@ -3933,7 +4403,18 @@ async function deleteAndPublishTrail(options) {
     removeDir(backupRoot);
   }
 }
-async function commitAndPushSingleArchiveMerge(docDir, docBranch, relJsonPath, expectedId, expectedPr, commitMessage) {
+function submodulePrMapEqual(current, expected) {
+  const curEntries = Object.entries(current ?? {}).map(([k, v]) => [k, v.pr]).sort(([a], [b]) => a.localeCompare(b));
+  const expEntries = Object.entries(expected ?? {}).sort(([a], [b]) => a.localeCompare(b));
+  if (curEntries.length !== expEntries.length) return false;
+  for (let i = 0; i < curEntries.length; i++) {
+    if (curEntries[i][0] !== expEntries[i][0] || curEntries[i][1] !== expEntries[i][1]) {
+      return false;
+    }
+  }
+  return true;
+}
+async function commitAndPushSingleArchiveMerge(docDir, docBranch, relJsonPath, expectedId, expectedPr, commitMessage, expectedSubmodulePrs) {
   try {
     return await withDocLock(docDir, () => {
       if (hasGitOperationInProgress(docDir) || getCurrentBranch(docDir) !== docBranch) {
@@ -3950,15 +4431,15 @@ async function commitAndPushSingleArchiveMerge(docDir, docBranch, relJsonPath, e
       if (ahead > 0 || behind > 0) {
         return { outcome: "skipped_diverged", warning: `文档仓尚未同步，暂不自动推送 ${expectedId} 的 merged 状态。` };
       }
-      const absJsonPath = join10(docDir, relJsonPath);
-      if (!existsSync10(absJsonPath)) return { outcome: "skipped_changed" };
+      const absJsonPath = join11(docDir, relJsonPath);
+      if (!existsSync11(absJsonPath)) return { outcome: "skipped_changed" };
       let freshState;
       try {
         freshState = JSON.parse(readFileSync7(absJsonPath, "utf8"));
       } catch {
         return { outcome: "failed", warning: `归档文件 ${relJsonPath} JSON 损坏，无法自动标记 merged。` };
       }
-      if (freshState.id !== expectedId || freshState.status !== "archived" || freshState.pr !== expectedPr) {
+      if (freshState.id !== expectedId || freshState.status !== "archived" || freshState.pr !== expectedPr || !submodulePrMapEqual(freshState.submodulePrs, expectedSubmodulePrs)) {
         return { outcome: "skipped_changed" };
       }
       writeJsonClean(absJsonPath, { ...freshState, status: "merged" });
@@ -4011,7 +4492,7 @@ async function commitAndPushSingleArchiveMerge(docDir, docBranch, relJsonPath, e
 import { execFileSync as execFileSync2 } from "node:child_process";
 import { mkdtempSync as mkdtempSync2, rmSync as rmSync3, writeFileSync as writeFileSync4 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join as join11 } from "node:path";
+import { join as join12 } from "node:path";
 var DEFAULT_TIMEOUT_MS = 15e3;
 var MAX_BUFFER_BYTES = 8 * 1024 * 1024;
 var VALID_MULTICA_PRIORITIES = /* @__PURE__ */ new Set(["urgent", "high", "medium", "low", "none"]);
@@ -4029,7 +4510,7 @@ var MulticaCliError = class extends Error {
   }
 };
 function withTempDir(fn) {
-  const dir = mkdtempSync2(join11(tmpdir(), "spectrail-multica-"));
+  const dir = mkdtempSync2(join12(tmpdir(), "spectrail-multica-"));
   try {
     return fn(dir);
   } finally {
@@ -4197,7 +4678,7 @@ function getMulticaIssue(config, issueId, cwd) {
 }
 function createMulticaIssue(config, params) {
   return withTempDir((dir) => {
-    const descFile = join11(dir, "description.md");
+    const descFile = join12(dir, "description.md");
     writeFileSync4(descFile, params.description, "utf8");
     const args = [
       "issue",
@@ -4271,8 +4752,8 @@ function setMulticaIssueMetadata(config, issueId, key, value, cwd) {
 }
 function editMulticaIssueDescription(config, issueId, oldText, newText, cwd) {
   return withTempDir((dir) => {
-    const oldFile = join11(dir, "old.md");
-    const newFile = join11(dir, "new.md");
+    const oldFile = join12(dir, "old.md");
+    const newFile = join12(dir, "new.md");
     writeFileSync4(oldFile, oldText, "utf8");
     writeFileSync4(newFile, newText, "utf8");
     const res = runMulticaJson(
@@ -4285,7 +4766,7 @@ function editMulticaIssueDescription(config, issueId, oldText, newText, cwd) {
 }
 function updateMulticaIssueDescription(config, issueId, description, options = {}) {
   return withTempDir((dir) => {
-    const descFile = join11(dir, "description.md");
+    const descFile = join12(dir, "description.md");
     writeFileSync4(descFile, description, "utf8");
     const args = [
       "issue",
@@ -4353,8 +4834,8 @@ function removeMulticaIssueLabel(config, issueId, labelId, cwd) {
 
 // packages/core/src/multica/description.ts
 import { createHash as createHash3 } from "node:crypto";
-import { existsSync as existsSync11, lstatSync as lstatSync3, readFileSync as readFileSync8 } from "node:fs";
-import { join as join12 } from "node:path";
+import { existsSync as existsSync12, lstatSync as lstatSync3, readFileSync as readFileSync8 } from "node:fs";
+import { join as join13 } from "node:path";
 var MANAGED_SECTION_HEADING = "## SpecTrail";
 var MANAGED_SECTION_FOOTER = "*Managed by SpecTrail*";
 var ACCEPTANCE_HTML_FILENAME = "acceptance.html";
@@ -4387,8 +4868,8 @@ function readSummaryBody(input) {
     }
   }
   for (const filename of input.summaryDocs) {
-    const abs = join12(input.trailAbsDir, filename);
-    if (!existsSync11(abs)) continue;
+    const abs = join13(input.trailAbsDir, filename);
+    if (!existsSync12(abs)) continue;
     try {
       if (!lstatSync3(abs).isFile()) continue;
       const content = readFileSync8(abs, "utf8").trim();
@@ -4424,6 +4905,11 @@ function buildManagedDescriptionBlock(input) {
     if (topic.prs && topic.prs.length > 0) {
       metaLines.push(`- **批次 PR**：${topic.prs.join("、")}`);
     }
+    if (topic.submodulePrs && Object.keys(topic.submodulePrs).length > 0) {
+      for (const [subPath, urls] of Object.entries(topic.submodulePrs).sort(([a], [b]) => a.localeCompare(b))) {
+        if (urls.length > 0) metaLines.push(`- **子模块 \`${subPath}\` 批次 PR**：${urls.join("、")}`);
+      }
+    }
     if (topic.cancelReason) metaLines.push(`- **取消原因**：${topic.cancelReason}`);
   } else if (input.kind === "change") {
     const ch = input.state;
@@ -4431,6 +4917,11 @@ function buildManagedDescriptionBlock(input) {
     if (ch.topic) metaLines.push(`- **Topic**：\`${ch.topic}\``);
     if (ch.parent) metaLines.push(`- **父 Change**：\`${ch.parent}\``);
     if (ch.pr) metaLines.push(`- **PR**：${ch.pr}`);
+    if (ch.submodulePrs && Object.keys(ch.submodulePrs).length > 0) {
+      for (const [subPath, sub] of Object.entries(ch.submodulePrs).sort(([a], [b]) => a.localeCompare(b))) {
+        metaLines.push(`- **子模块 \`${subPath}\` PR**：${sub.pr}`);
+      }
+    }
     if (ch.cancelReason) metaLines.push(`- **取消原因**：${ch.cancelReason}`);
   } else {
     const sp = input.state;
@@ -4683,8 +5174,8 @@ function applyMulticaChangePriority(config, issueId, priority, currentRemotePrio
 }
 
 // packages/core/src/multica/sync.ts
-import { existsSync as existsSync12, lstatSync as lstatSync4, readFileSync as readFileSync9 } from "node:fs";
-import { join as join13 } from "node:path";
+import { existsSync as existsSync13, lstatSync as lstatSync4, readFileSync as readFileSync9 } from "node:fs";
+import { join as join14 } from "node:path";
 function findNewestArchiveMatch(records, target) {
   const exact = records.find((r) => r.dirName === target);
   if (exact) return exact;
@@ -4817,18 +5308,28 @@ function resolveDesiredBlockers(config, store, rec, repoRoot) {
 }
 function getEntityPrUrls(rec) {
   if (rec.kind === "change") {
-    const pr = rec.state.pr;
-    return pr ? [pr] : [];
+    const st = rec.state;
+    const urls = [];
+    if (st.pr) urls.push(st.pr);
+    for (const [, sub] of Object.entries(st.submodulePrs ?? {}).sort(([a], [b]) => a.localeCompare(b))) {
+      if (sub.pr) urls.push(sub.pr);
+    }
+    return [...new Set(urls)];
   }
   if (rec.kind === "topic") {
-    return [...rec.state.prs ?? []];
+    const st = rec.state;
+    const urls = [...st.prs ?? []];
+    for (const [, list] of Object.entries(st.submodulePrs ?? {}).sort(([a], [b]) => a.localeCompare(b))) {
+      urls.push(...list);
+    }
+    return [...new Set(urls)];
   }
   return [];
 }
 function inspectAcceptanceHtml(rec) {
   if (rec.kind !== "change") return null;
-  const absPath = join13(rec.absDir, ACCEPTANCE_HTML_FILENAME);
-  if (!existsSync12(absPath)) return null;
+  const absPath = join14(rec.absDir, ACCEPTANCE_HTML_FILENAME);
+  if (!existsSync13(absPath)) return null;
   try {
     if (!lstatSync4(absPath).isFile()) return null;
     const sha = computeFileSha256Short(absPath);
@@ -4853,14 +5354,29 @@ function persistIssueRef(rec, config, issue, modifiedPaths) {
   }
   return ref;
 }
-function syncPrLinksBestEffort(config, issueId, prUrls, repoRoot, label, warnings) {
+function syncPrLinksBestEffort(config, issueId, prUrls, repoRoot, label, warnings, options = {}) {
   if (prUrls.length === 0) return;
+  if (options.requirePrimaryPr && !options.primaryPrUrl) {
+    warnings.push(`Multica 同步提示：${label} 主仓 PR 尚未登记，暂不同步子仓 PR 关联。`);
+    return;
+  }
   let existing;
   try {
     existing = new Set(listMulticaIssuePullRequests(config, issueId, repoRoot));
   } catch (err) {
     warnings.push(`Multica 同步警告：查询 ${label} 已关联 PR 失败（${err.message}），已跳过 PR 关联。`);
     return;
+  }
+  if (options.requirePrimaryPr && options.primaryPrUrl && !existing.has(options.primaryPrUrl)) {
+    try {
+      linkMulticaIssuePullRequest(config, issueId, options.primaryPrUrl, repoRoot);
+      existing.add(options.primaryPrUrl);
+    } catch (err) {
+      warnings.push(
+        `Multica 同步警告：关联 ${label} 的主仓 PR（${options.primaryPrUrl}）失败（${err.message}），已跳过本次子仓 PR 关联。`
+      );
+      return;
+    }
   }
   for (const prUrl of prUrls) {
     if (existing.has(prUrl)) continue;
@@ -5004,7 +5520,11 @@ function syncSingleEntity(ctx, config, store, rec, syncBindingProperty, modified
         warnings
       );
     }
-    syncPrLinksBestEffort(config, createdIssue.id, getEntityPrUrls(rec), ctx.repoRoot, label, warnings);
+    const hasSubmodulePrs2 = rec.kind === "change" && Object.keys(rec.state.submodulePrs ?? {}).length > 0;
+    syncPrLinksBestEffort(config, createdIssue.id, getEntityPrUrls(rec), ctx.repoRoot, label, warnings, {
+      requirePrimaryPr: hasSubmodulePrs2,
+      primaryPrUrl: hasSubmodulePrs2 ? rec.state.pr ?? null : null
+    });
     return { issue: ref2, created: true };
   }
   const ref = persistIssueRef(rec, config, remote, modifiedPaths);
@@ -5134,7 +5654,11 @@ function syncSingleEntity(ctx, config, store, rec, syncBindingProperty, modified
       });
     }
   }
-  syncPrLinksBestEffort(config, remote.id, getEntityPrUrls(rec), ctx.repoRoot, label, warnings);
+  const hasSubmodulePrs = rec.kind === "change" && Object.keys(rec.state.submodulePrs ?? {}).length > 0;
+  syncPrLinksBestEffort(config, remote.id, getEntityPrUrls(rec), ctx.repoRoot, label, warnings, {
+    requirePrimaryPr: hasSubmodulePrs,
+    primaryPrUrl: hasSubmodulePrs ? rec.state.pr ?? null : null
+  });
   return { issue: ref, created: false };
 }
 function syncMulticaEntities(ctx, targets) {
@@ -5381,9 +5905,9 @@ function deleteMulticaEntityIssue(ctx, entity) {
 }
 
 // packages/core/src/user-config.ts
-import { existsSync as existsSync13, mkdirSync as mkdirSync3, readFileSync as readFileSync10, renameSync as renameSync2, rmSync as rmSync4, writeFileSync as writeFileSync5 } from "node:fs";
+import { existsSync as existsSync14, mkdirSync as mkdirSync3, readFileSync as readFileSync10, renameSync as renameSync2, rmSync as rmSync4, writeFileSync as writeFileSync5 } from "node:fs";
 import { homedir } from "node:os";
-import { dirname as dirname2, join as join14, posix, resolve as resolve4 } from "node:path";
+import { dirname as dirname2, join as join15, posix as posix2, resolve as resolve4 } from "node:path";
 var PLUGIN_HOSTS = ["antigravity", "codex"];
 var DEFAULT_CLI_REL_PATH = ".agents/skills/spec-trail/cli.mjs";
 var UPSTREAM_ORIGIN = "upstream";
@@ -5447,7 +5971,7 @@ function compareSemver(a, b) {
   return 0;
 }
 function normalizeSafeRelativePath(value) {
-  return posix.normalize(value.trim().replaceAll("\\", "/"));
+  return posix2.normalize(value.trim().replaceAll("\\", "/"));
 }
 function parsePluginHostList(values, label = "hosts") {
   if (!Array.isArray(values)) {
@@ -5482,11 +6006,11 @@ function getUserConfigPath(overridePath) {
     return resolve4(envPath);
   }
   const xdg = process.env.XDG_CONFIG_HOME?.trim();
-  const base = xdg ? resolve4(xdg) : join14(homedir(), ".config");
-  return join14(base, "spectrail", "config.json");
+  const base = xdg ? resolve4(xdg) : join15(homedir(), ".config");
+  return join15(base, "spectrail", "config.json");
 }
 function getUserPluginLockDir(configPath) {
-  return join14(dirname2(getUserConfigPath(configPath)), ".plugin.lock");
+  return join15(dirname2(getUserConfigPath(configPath)), ".plugin.lock");
 }
 function validateInstalledState(raw) {
   if (raw === void 0) return {};
@@ -5605,7 +6129,7 @@ function validateUserConfig(raw) {
 }
 function readUserConfig(overridePath) {
   const path = getUserConfigPath(overridePath);
-  if (!existsSync13(path)) {
+  if (!existsSync14(path)) {
     return { exists: false, path, config: null, error: null };
   }
   let parsed;
@@ -5647,9 +6171,9 @@ function writeUserConfig(config, overridePath) {
 
 // packages/core/src/plugin-install.ts
 import { execFileSync as execFileSync3 } from "node:child_process";
-import { existsSync as existsSync14, mkdirSync as mkdirSync4, readFileSync as readFileSync11, renameSync as renameSync3, rmSync as rmSync5, writeFileSync as writeFileSync6 } from "node:fs";
+import { existsSync as existsSync15, mkdirSync as mkdirSync4, readFileSync as readFileSync11, renameSync as renameSync3, rmSync as rmSync5, writeFileSync as writeFileSync6 } from "node:fs";
 import { homedir as homedir2 } from "node:os";
-import { dirname as dirname3, join as join15, resolve as resolve5 } from "node:path";
+import { dirname as dirname3, join as join16, resolve as resolve5 } from "node:path";
 var PLUGIN_NAME = "spectrail-trails";
 var CODEX_MARKETPLACE_NAME = "spectrail-local";
 var DEFAULT_CODEX_ENV_VARS = [
@@ -5746,7 +6270,7 @@ function validatePluginMeta(raw) {
   };
 }
 function readPluginMeta(filePath) {
-  if (!existsSync14(filePath)) {
+  if (!existsSync15(filePath)) {
     return { exists: false, meta: null, error: null };
   }
   try {
@@ -5760,16 +6284,16 @@ function readPluginMeta(filePath) {
 function getHostInstallDir(host, homeDir = homedir2()) {
   const home = resolve5(homeDir);
   if (host === "antigravity") {
-    return join15(home, ".gemini", "config", "plugins", PLUGIN_NAME);
+    return join16(home, ".gemini", "config", "plugins", PLUGIN_NAME);
   }
-  return join15(home, ".local", "share", PLUGIN_NAME, "codex");
+  return join16(home, ".local", "share", PLUGIN_NAME, "codex");
 }
 function getHostMetaPath(host, homeDir = homedir2()) {
   const dir = getHostInstallDir(host, homeDir);
   if (host === "codex") {
-    return join15(dir, "plugins", PLUGIN_NAME, "dist", "meta.json");
+    return join16(dir, "plugins", PLUGIN_NAME, "dist", "meta.json");
   }
-  return join15(dir, "dist", "meta.json");
+  return join16(dir, "dist", "meta.json");
 }
 function writeJsonFile(filePath, value) {
   mkdirSync4(dirname3(filePath), { recursive: true });
@@ -5783,21 +6307,21 @@ function copyFileContent(src, dst) {
 function swapIntoPlace(stagedDir, targetDir) {
   mkdirSync4(dirname3(targetDir), { recursive: true });
   const backupDir = `${targetDir}.old-${process.pid}-${Date.now()}`;
-  const hadOld = existsSync14(targetDir);
+  const hadOld = existsSync15(targetDir);
   if (hadOld) renameSync3(targetDir, backupDir);
   try {
     renameSync3(stagedDir, targetDir);
     if (hadOld) rmSync5(backupDir, { recursive: true, force: true });
   } catch (err) {
-    if (hadOld && existsSync14(backupDir) && !existsSync14(targetDir)) {
+    if (hadOld && existsSync15(backupDir) && !existsSync15(targetDir)) {
       renameSync3(backupDir, targetDir);
     }
     throw err;
   }
 }
 function requireBundleFile(bundleDir, rel) {
-  const abs = join15(bundleDir, rel);
-  if (!existsSync14(abs)) {
+  const abs = join16(bundleDir, rel);
+  if (!existsSync15(abs)) {
     throw new SpecTrailError({
       code: "NOT_FOUND",
       message: `内置插件包缺少必要文件：${rel}`
@@ -5828,22 +6352,22 @@ function defaultRunCodexRegister(installDir) {
 function installSingleHost(bundleDir, meta, host, options) {
   const homeDir = options.homeDir ?? homedir2();
   const targetDir = getHostInstallDir(host, homeDir);
-  const stageDir = join15(dirname3(targetDir), `.${PLUGIN_NAME}.${host}.tmp-${process.pid}-${Date.now()}`);
+  const stageDir = join16(dirname3(targetDir), `.${PLUGIN_NAME}.${host}.tmp-${process.pid}-${Date.now()}`);
   const warnings = [];
   mkdirSync4(stageDir, { recursive: true });
   try {
     if (host === "antigravity") {
-      mkdirSync4(join15(stageDir, "dist"), { recursive: true });
-      mkdirSync4(join15(stageDir, "assets"), { recursive: true });
-      mkdirSync4(join15(stageDir, "rules"), { recursive: true });
-      copyFileContent(requireBundleFile(bundleDir, "server.mjs"), join15(stageDir, "dist", "server.mjs"));
-      copyFileContent(requireBundleFile(bundleDir, "hook.mjs"), join15(stageDir, "dist", "hook.mjs"));
-      copyFileContent(requireBundleFile(bundleDir, "ui.html"), join15(stageDir, "dist", "ui.html"));
-      copyFileContent(requireBundleFile(bundleDir, "logo.svg"), join15(stageDir, "assets", "logo.svg"));
-      copyFileContent(requireBundleFile(bundleDir, "AGENTS.md"), join15(stageDir, "rules", "AGENTS.md"));
-      copyFileContent(requireBundleFile(bundleDir, "README.md"), join15(stageDir, "README.md"));
-      writeJsonFile(join15(stageDir, "dist", "meta.json"), meta);
-      writeJsonFile(join15(stageDir, "plugin.json"), {
+      mkdirSync4(join16(stageDir, "dist"), { recursive: true });
+      mkdirSync4(join16(stageDir, "assets"), { recursive: true });
+      mkdirSync4(join16(stageDir, "rules"), { recursive: true });
+      copyFileContent(requireBundleFile(bundleDir, "server.mjs"), join16(stageDir, "dist", "server.mjs"));
+      copyFileContent(requireBundleFile(bundleDir, "hook.mjs"), join16(stageDir, "dist", "hook.mjs"));
+      copyFileContent(requireBundleFile(bundleDir, "ui.html"), join16(stageDir, "dist", "ui.html"));
+      copyFileContent(requireBundleFile(bundleDir, "logo.svg"), join16(stageDir, "assets", "logo.svg"));
+      copyFileContent(requireBundleFile(bundleDir, "AGENTS.md"), join16(stageDir, "rules", "AGENTS.md"));
+      copyFileContent(requireBundleFile(bundleDir, "README.md"), join16(stageDir, "README.md"));
+      writeJsonFile(join16(stageDir, "dist", "meta.json"), meta);
+      writeJsonFile(join16(stageDir, "plugin.json"), {
         name: meta.name,
         displayName: "SpecTrail",
         version: meta.version,
@@ -5855,7 +6379,7 @@ function installSingleHost(bundleDir, meta, host, options) {
           "@SpecTrail 检查当前活跃 Change 与待合入项"
         ]
       });
-      writeJsonFile(join15(stageDir, "mcp_config.json"), {
+      writeJsonFile(join16(stageDir, "mcp_config.json"), {
         mcpServers: {
           trails: {
             command: "node",
@@ -5866,7 +6390,7 @@ function installSingleHost(bundleDir, meta, host, options) {
           }
         }
       });
-      writeJsonFile(join15(stageDir, "hooks.json"), {
+      writeJsonFile(join16(stageDir, "hooks.json"), {
         "spectrail-fast-trigger": {
           SessionStart: [{ type: "command", command: "node ./dist/hook.mjs", timeout: 5 }],
           PreInvocation: [{ type: "command", command: "node ./dist/hook.mjs", timeout: 5 }],
@@ -5877,17 +6401,17 @@ function installSingleHost(bundleDir, meta, host, options) {
       return { host, installDir: targetDir, warnings };
     }
     if (host === "codex") {
-      const pluginDir = join15(stageDir, "plugins", PLUGIN_NAME);
-      mkdirSync4(join15(pluginDir, "dist"), { recursive: true });
-      mkdirSync4(join15(pluginDir, "assets"), { recursive: true });
-      mkdirSync4(join15(pluginDir, ".codex-plugin"), { recursive: true });
-      mkdirSync4(join15(stageDir, ".agents", "plugins"), { recursive: true });
-      copyFileContent(requireBundleFile(bundleDir, "server.mjs"), join15(pluginDir, "dist", "server.mjs"));
-      copyFileContent(requireBundleFile(bundleDir, "ui.html"), join15(pluginDir, "dist", "ui.html"));
-      copyFileContent(requireBundleFile(bundleDir, "logo.svg"), join15(pluginDir, "assets", "logo.svg"));
-      copyFileContent(requireBundleFile(bundleDir, "CODEX.md"), join15(pluginDir, "README.md"));
-      writeJsonFile(join15(pluginDir, "dist", "meta.json"), meta);
-      writeJsonFile(join15(stageDir, ".agents", "plugins", "marketplace.json"), {
+      const pluginDir = join16(stageDir, "plugins", PLUGIN_NAME);
+      mkdirSync4(join16(pluginDir, "dist"), { recursive: true });
+      mkdirSync4(join16(pluginDir, "assets"), { recursive: true });
+      mkdirSync4(join16(pluginDir, ".codex-plugin"), { recursive: true });
+      mkdirSync4(join16(stageDir, ".agents", "plugins"), { recursive: true });
+      copyFileContent(requireBundleFile(bundleDir, "server.mjs"), join16(pluginDir, "dist", "server.mjs"));
+      copyFileContent(requireBundleFile(bundleDir, "ui.html"), join16(pluginDir, "dist", "ui.html"));
+      copyFileContent(requireBundleFile(bundleDir, "logo.svg"), join16(pluginDir, "assets", "logo.svg"));
+      copyFileContent(requireBundleFile(bundleDir, "CODEX.md"), join16(pluginDir, "README.md"));
+      writeJsonFile(join16(pluginDir, "dist", "meta.json"), meta);
+      writeJsonFile(join16(stageDir, ".agents", "plugins", "marketplace.json"), {
         name: CODEX_MARKETPLACE_NAME,
         plugins: [
           {
@@ -5897,7 +6421,7 @@ function installSingleHost(bundleDir, meta, host, options) {
           }
         ]
       });
-      writeJsonFile(join15(pluginDir, ".codex-plugin", "plugin.json"), {
+      writeJsonFile(join16(pluginDir, ".codex-plugin", "plugin.json"), {
         name: PLUGIN_NAME,
         version: meta.version,
         description: "在输入框选择并引用当前工作区的 SpecTrail 任务，在对话面板中同步和检查任务。",
@@ -5905,8 +6429,8 @@ function installSingleHost(bundleDir, meta, host, options) {
         mcpServers: "./.mcp.json"
       });
       const envVars = [.../* @__PURE__ */ new Set([...DEFAULT_CODEX_ENV_VARS, ...meta.extraCodexEnvVars])];
-      const finalServerPath = join15(targetDir, "plugins", PLUGIN_NAME, "dist", "server.mjs");
-      writeJsonFile(join15(pluginDir, ".mcp.json"), {
+      const finalServerPath = join16(targetDir, "plugins", PLUGIN_NAME, "dist", "server.mjs");
+      writeJsonFile(join16(pluginDir, ".mcp.json"), {
         mcpServers: {
           spectrail: {
             command: "node",
@@ -5965,7 +6489,7 @@ async function reconcilePluginStatus(options) {
   if (!options.bundleDir) {
     return { summary: null, actions };
   }
-  const metaRes = readPluginMeta(join15(options.bundleDir, "meta.json"));
+  const metaRes = readPluginMeta(join16(options.bundleDir, "meta.json"));
   if (!metaRes.exists || !metaRes.meta) {
     if (metaRes.error) {
       actions.push(`当前仓库内置插件元信息异常（${metaRes.error}），已跳过插件检查。`);
@@ -6196,7 +6720,7 @@ async function installPluginCommandAction(input) {
       message: "当前仓库未包含内置插件包（缺少 `.agents/skills/spec-trail/plugin/meta.json`），无法安装。"
     });
   }
-  const metaRes = readPluginMeta(join15(input.bundleDir, "meta.json"));
+  const metaRes = readPluginMeta(join16(input.bundleDir, "meta.json"));
   if (!metaRes.exists || !metaRes.meta) {
     throw new SpecTrailError({
       code: metaRes.exists ? "CONFIG_ERROR" : "NOT_FOUND",
@@ -6359,7 +6883,7 @@ function inspectPluginCommandAction(options) {
   const configPath = getUserConfigPath(options.configPath);
   const homeDir = options.homeDir ?? homedir2();
   const cfgRes = readUserConfig(configPath);
-  const metaRes = options.bundleDir ? readPluginMeta(join15(options.bundleDir, "meta.json")) : { exists: false, meta: null, error: null };
+  const metaRes = options.bundleDir ? readPluginMeta(join16(options.bundleDir, "meta.json")) : { exists: false, meta: null, error: null };
   const hostStatus = PLUGIN_HOSTS.map((host) => {
     const installDir = getHostInstallDir(host, homeDir);
     const hostMeta = readPluginMeta(getHostMetaPath(host, homeDir));
@@ -6436,7 +6960,10 @@ var githubAdapter = {
     return isGitHubPrUrl(prUrl);
   },
   async getPrState(prUrl, ctx) {
-    const raw = runGh(["pr", "view", prUrl, "--json", "state,isDraft,headRefName,baseRefName"], ctx.cwd);
+    const raw = runGh(
+      ["pr", "view", prUrl, "--json", "state,isDraft,headRefName,baseRefName,mergeCommit"],
+      ctx.repoCwd ?? ctx.cwd
+    );
     let parsed;
     try {
       parsed = JSON.parse(raw);
@@ -6453,16 +6980,18 @@ var githubAdapter = {
         message: `无法识别的 PR 状态 "${parsed.state ?? ""}"（${prUrl}）`
       });
     }
+    const mergeCommit = typeof parsed.mergeCommit?.oid === "string" && parsed.mergeCommit.oid ? parsed.mergeCommit.oid : void 0;
     return {
       state,
       isDraft: typeof parsed.isDraft === "boolean" ? parsed.isDraft : void 0,
       headBranch: typeof parsed.headRefName === "string" && parsed.headRefName ? parsed.headRefName : void 0,
-      baseBranch: typeof parsed.baseRefName === "string" && parsed.baseRefName ? parsed.baseRefName : void 0
+      baseBranch: typeof parsed.baseRefName === "string" && parsed.baseRefName ? parsed.baseRefName : void 0,
+      mergeCommit
     };
   },
   async setPrDraft(prUrl, draft, ctx) {
     const args = draft ? ["pr", "ready", "--undo", prUrl] : ["pr", "ready", prUrl];
-    runGh(args, ctx.cwd);
+    runGh(args, ctx.repoCwd ?? ctx.cwd);
   }
 };
 
@@ -6499,7 +7028,7 @@ function createDefaultPlatformRegistry() {
 
 // packages/cli/src/commands/change/archive-cancel.ts
 import { writeFileSync as writeFileSync8 } from "node:fs";
-import { join as join18 } from "node:path";
+import { join as join19 } from "node:path";
 
 // packages/cli/src/args.ts
 function parseFlags(argv, spec) {
@@ -6614,8 +7143,8 @@ function assertNoExtraPositionals(parsed, maxAllowed = 0) {
 }
 
 // packages/cli/src/context.ts
-import { chmodSync, existsSync as existsSync15, mkdirSync as mkdirSync5, readFileSync as readFileSync12, writeFileSync as writeFileSync7 } from "node:fs";
-import { basename as basename2, dirname as dirname4, join as join16, relative as relative2 } from "node:path";
+import { chmodSync, existsSync as existsSync16, mkdirSync as mkdirSync5, readFileSync as readFileSync12, writeFileSync as writeFileSync7 } from "node:fs";
+import { basename as basename2, dirname as dirname4, join as join17, relative as relative2 } from "node:path";
 import { fileURLToPath } from "node:url";
 function getCliVersion() {
   if ("1.10.0") {
@@ -6623,10 +7152,10 @@ function getCliVersion() {
   }
   const here = dirname4(fileURLToPath(import.meta.url));
   for (const candidate of [
-    join16(here, "version.json"),
-    join16(here, "..", "..", "..", "package.json")
+    join17(here, "version.json"),
+    join17(here, "..", "..", "..", "package.json")
   ]) {
-    if (existsSync15(candidate)) {
+    if (existsSync16(candidate)) {
       try {
         const parsed = JSON.parse(readFileSync12(candidate, "utf8"));
         if (parsed.version) return parsed.version;
@@ -6654,8 +7183,8 @@ function makeActiveScope(kind, id) {
 function getWorktreePath(repoRoot, dirPrefix, id) {
   const primaryRoot = resolvePrimaryWorktreeRoot(repoRoot);
   const projectName = basename2(primaryRoot);
-  const worktreesDir = join16(dirname4(primaryRoot), `${projectName}-worktrees`);
-  const absPath = join16(worktreesDir, `${dirPrefix}-${id}`);
+  const worktreesDir = join17(dirname4(primaryRoot), `${projectName}-worktrees`);
+  const absPath = join17(worktreesDir, `${dirPrefix}-${id}`);
   const relPath = relative2(repoRoot, absPath).split("\\").join("/");
   return { absPath, relPath };
 }
@@ -6663,7 +7192,7 @@ async function prepareSyncedWorkspace(cwd, options) {
   const repoRoot = getRepoRoot(cwd);
   const workflow = requireWorkflowConfig(repoRoot);
   const branch = getCurrentBranch(repoRoot);
-  const docDir = join16(repoRoot, DOCS_REL_DIR);
+  const docDir = join17(repoRoot, DOCS_REL_DIR);
   const scopes = [...options.targetScopes ?? []];
   const branchScope = inferBranchScope(branch);
   if (branchScope && !scopes.some((s) => s.raw === branchScope.raw)) {
@@ -6682,8 +7211,8 @@ async function prepareSyncedWorkspace(cwd, options) {
 async function withSyncedWorkspace(cwd, options, fn) {
   const repoRoot = getRepoRoot(cwd);
   const workflow = requireWorkflowConfig(repoRoot);
-  const docDir = join16(repoRoot, DOCS_REL_DIR);
-  if (!existsSync15(join16(docDir, ".git"))) {
+  const docDir = join17(repoRoot, DOCS_REL_DIR);
+  if (!existsSync16(join17(docDir, ".git"))) {
     throw new SpecTrailError({
       code: "DOC_MISSING",
       message: "文档仓 `.spectrail/docs` 尚未初始化，请先运行 `cli init`。",
@@ -6830,9 +7359,9 @@ function assertDocScopesCleanAndPushed(options) {
   });
 }
 function cloneOrSyncDocRepo(targetWorkspaceRoot, workflow) {
-  const docDir = join16(targetWorkspaceRoot, DOCS_REL_DIR);
+  const docDir = join17(targetWorkspaceRoot, DOCS_REL_DIR);
   const { repository, branch } = workflow.documentRepo;
-  if (!existsSync15(join16(docDir, ".git"))) {
+  if (!existsSync16(join17(docDir, ".git"))) {
     mkdirSync5(dirname4(docDir), { recursive: true });
     runGit(targetWorkspaceRoot, ["clone", "--branch", branch, "--single-branch", repository, docDir]);
     const sha = runGit(docDir, ["rev-parse", "--short", "HEAD"], { allowNonZero: true }).stdout.trim() || "empty";
@@ -6871,13 +7400,13 @@ function buildHookSnippet(hookName) {
 }
 function installGitHooks(repoRoot) {
   const customHooksPath = runGit(repoRoot, ["config", "--get", "core.hooksPath"], { allowNonZero: true }).stdout.trim();
-  const hooksDir = customHooksPath ? customHooksPath.startsWith("/") ? customHooksPath : join16(repoRoot, customHooksPath) : join16(getGitCommonDir(repoRoot), "hooks");
+  const hooksDir = customHooksPath ? customHooksPath.startsWith("/") ? customHooksPath : join17(repoRoot, customHooksPath) : join17(getGitCommonDir(repoRoot), "hooks");
   mkdirSync5(hooksDir, { recursive: true });
   const installed = [];
   for (const hookName of ["pre-push", "pre-commit"]) {
-    const hookFile = join16(hooksDir, hookName);
+    const hookFile = join17(hooksDir, hookName);
     const snippet = buildHookSnippet(hookName);
-    if (!existsSync15(hookFile)) {
+    if (!existsSync16(hookFile)) {
       writeFileSync7(hookFile, `#!/usr/bin/env sh
 ${snippet}
 `, "utf8");
@@ -6896,14 +7425,43 @@ ${snippet}
   }
   return { installed, hooksDir };
 }
+function installSubmoduleGitHooks(subDir) {
+  const customHooksPath = runGit(subDir, ["config", "--get", "core.hooksPath"], { allowNonZero: true }).stdout.trim();
+  const hooksDir = customHooksPath ? customHooksPath.startsWith("/") ? customHooksPath : join17(subDir, customHooksPath) : join17(getGitCommonDir(subDir), "hooks");
+  mkdirSync5(hooksDir, { recursive: true });
+  const hookFile = join17(hooksDir, "pre-push");
+  const snippet = [
+    HOOK_MARKER,
+    `SPECTRAIL_SUPER="$(git rev-parse --show-superproject-working-tree 2>/dev/null || true)"`,
+    `if [ -n "$SPECTRAIL_SUPER" ] && [ -f "$SPECTRAIL_SUPER/.agents/skills/spec-trail/cli.mjs" ]; then`,
+    `  node "$SPECTRAIL_SUPER/.agents/skills/spec-trail/cli.mjs" hook pre-push --submodule-cwd "$(pwd)" || exit $?`,
+    `fi`
+  ].join("\n");
+  if (!existsSync16(hookFile)) {
+    writeFileSync7(hookFile, `#!/usr/bin/env sh
+${snippet}
+`, "utf8");
+    chmodSync(hookFile, 493);
+    return { installed: true, hooksDir };
+  }
+  const existing = readFileSync12(hookFile, "utf8");
+  if (!existing.includes("--submodule-cwd")) {
+    const separator = existing.endsWith("\n") ? "\n" : "\n\n";
+    writeFileSync7(hookFile, `${existing}${separator}${snippet}
+`, "utf8");
+    chmodSync(hookFile, 493);
+    return { installed: true, hooksDir };
+  }
+  return { installed: false, hooksDir };
+}
 
 // packages/cli/src/commands/change/branch-guard.ts
 import { readFileSync as readFileSync13 } from "node:fs";
 function inspectUntouchedChangeBranch(repoRoot, rec, targetBranch, options = {}) {
   const { throwOnFetchError = true } = options;
   const reasons = [];
-  if (rec.state.pr || rec.state.previousPrs && rec.state.previousPrs.length > 0) {
-    reasons.push("已登记 PR（含历史 previousPrs）");
+  if (collectChangeAllPrUrls(rec.state).length > 0) {
+    reasons.push("已登记 PR（含子仓 PR 与历史 previousPrs）");
   }
   const boundWt = findWorktreeForBranch(repoRoot, rec.state.branch);
   if (boundWt) {
@@ -7007,8 +7565,8 @@ function buildParentChildrenRewrite(docDir, parentRec, oldChildId, newChildId, p
 }
 
 // packages/cli/src/multica-hook.ts
-import { existsSync as existsSync16, readFileSync as readFileSync14 } from "node:fs";
-import { join as join17 } from "node:path";
+import { existsSync as existsSync17, readFileSync as readFileSync14 } from "node:fs";
+import { join as join18 } from "node:path";
 var KIND_PLURAL = {
   topic: "topics",
   change: "changes",
@@ -7021,8 +7579,8 @@ function deriveTargetsFromMatchedPaths(docDir, matchedPaths) {
     const sc = docPathToScope(relPath);
     if (!sc || sc.kind === "prototypes" || sc.kind === "multica") continue;
     const plural = KIND_PLURAL[sc.kind];
-    const trailJsonPath = sc.explicitArchive ? join17(docDir, "archive", plural, sc.target, `${sc.kind}.json`) : join17(docDir, plural, sc.target, `${sc.kind}.json`);
-    if (!existsSync16(trailJsonPath)) continue;
+    const trailJsonPath = sc.explicitArchive ? join18(docDir, "archive", plural, sc.target, `${sc.kind}.json`) : join18(docDir, plural, sc.target, `${sc.kind}.json`);
+    if (!existsSync17(trailJsonPath)) continue;
     const key = `${sc.kind}:${sc.explicitArchive ? "archive" : "active"}:${sc.target}`;
     if (seen.has(key)) continue;
     seen.add(key);
@@ -7061,7 +7619,7 @@ function buildMulticaStageFastBeforeCommit(ctx, changeId) {
 }
 function reloadJsonIfExists(absJsonPath, fallback) {
   try {
-    if (!existsSync16(absJsonPath)) return fallback;
+    if (!existsSync17(absJsonPath)) return fallback;
     return JSON.parse(readFileSync14(absJsonPath, "utf8"));
   } catch {
     return fallback;
@@ -7079,11 +7637,10 @@ import { join as joinWorkspacePath } from "node:path";
 function failWorkspaceGate(message) {
   throw new SpecTrailError({ code: "GATE_FAILED", message });
 }
-function assertClean(dir, label) {
-  const status = runGit(dir, ["status", "--porcelain=v1", "-z", "-uall", "--ignore-submodules=none"]);
-  if (status.stdout) {
-    const path = status.stdout.split("\0", 1)[0].slice(3);
-    failWorkspaceGate(`${label}存在未提交改动（\`${path}\`），请先提交并推送。`);
+function assertClean(dir, label, ignoredSubmodules) {
+  const dirtyPath = findBlockingDirtyEntry(dir, ignoredSubmodules);
+  if (dirtyPath) {
+    failWorkspaceGate(`${label}存在未提交改动（\`${dirtyPath}\`），请先提交并推送。`);
   }
 }
 function assertSubmodulePushed(dir, path) {
@@ -7119,19 +7676,20 @@ function assertSubmodulePushed(dir, path) {
   }
   if (result.stdout) failWorkspaceGate(`${label} 当前提交 ${head.slice(0, 8)} 未推送到远端 origin 的分支或标签。`);
 }
-function assertCodeWorkspaceReady({ repoRoot, branch }, expectedBranch, action) {
+function assertCodeWorkspaceReady({ repoRoot, branch, workflow }, expectedBranch, action) {
   if (branch !== expectedBranch) {
     failWorkspaceGate(`请在 \`${expectedBranch}\` 对应工作区${action}（当前分支为 \`${branch ?? "(detached)"}\`）。`);
   }
+  const ignored = getIgnoredSubmodulePaths(workflow);
   const paths = runGit(repoRoot, [
     "submodule",
     "foreach",
     "--quiet",
     "--recursive",
     'printf "%s\\0" "$displaypath"'
-  ]).stdout.split("\0").filter(Boolean).reverse();
+  ]).stdout.split("\0").filter(Boolean).filter((p) => !isPathIgnoredSubmodule(p, ignored)).reverse();
   for (const path of paths) assertClean(joinWorkspacePath(repoRoot, path), `子模块 \`${path}\``);
-  assertClean(repoRoot, "代码工作区");
+  assertClean(repoRoot, "代码工作区", ignored);
   const remoteRef = `refs/remotes/origin/${expectedBranch}`;
   const fetch2 = runGit(repoRoot, [
     "fetch",
@@ -7147,6 +7705,89 @@ function assertCodeWorkspaceReady({ repoRoot, branch }, expectedBranch, action) 
     failWorkspaceGate(`代码分支 \`${expectedBranch}\` 未与远端同步（领先 ${ahead} / 落后 ${behind}），请先同步并推送代码。`);
   }
   for (const path of paths) assertSubmodulePushed(joinWorkspacePath(repoRoot, path), path);
+}
+function assertSubmoduleOnBranchAndSynced(repoRoot, subPath, changeBranch, actionLabel) {
+  const subDir = joinWorkspacePath(repoRoot, subPath);
+  if (!isSubmoduleInitialized(subDir)) {
+    failWorkspaceGate(
+      `改动子模块 \`${subPath}\` 尚未在当前工作区初始化，${actionLabel}前请先运行 \`cli change handoff\`。`
+    );
+  }
+  assertClean(subDir, `子模块 \`${subPath}\``);
+  const subBranch = getCurrentBranch(subDir);
+  if (subBranch !== changeBranch) {
+    failWorkspaceGate(
+      `改动子模块 \`${subPath}\` 当前位于分支 \`${subBranch ?? "(detached)"}\`，${actionLabel}要求位于同名分支 \`${changeBranch}\`。`
+    );
+  }
+  const subHead = getLocalRefSha(subDir, "HEAD", true);
+  const gitlink = getGitlinkShaAtRef(repoRoot, "HEAD", subPath, true);
+  if (!subHead || !gitlink || subHead !== gitlink) {
+    failWorkspaceGate(
+      `子模块 \`${subPath}\` 当前 HEAD（${subHead?.slice(0, 8) ?? "未知"}）与主仓 gitlink（${gitlink?.slice(0, 8) ?? "未知"}）不一致，请提交主仓 gitlink 更新并推送。`
+    );
+  }
+  const remoteRef = `refs/remotes/origin/${changeBranch}`;
+  const fRes = runGit(subDir, ["fetch", "--no-recurse-submodules", "origin", `refs/heads/${changeBranch}:${remoteRef}`], {
+    allowNonZero: true
+  });
+  if (fRes.status !== 0 || !getLocalRefSha(subDir, remoteRef, true)) {
+    failWorkspaceGate(
+      `子模块 \`${subPath}\` 远端分支 \`origin/${changeBranch}\` 不存在或无法拉取，请先执行 \`git -C ${subPath} push -u origin ${changeBranch}\`。`
+    );
+  }
+  const { ahead, behind } = getAheadBehind(subDir, "HEAD", remoteRef, true);
+  if (ahead > 0 || behind > 0) {
+    failWorkspaceGate(
+      `子模块 \`${subPath}\` 分支 \`${changeBranch}\` 未与远端同步（领先 ${ahead} / 落后 ${behind}），请先同步并推送。`
+    );
+  }
+}
+function assertModifiedSubmodulesReady(ctx, change, store, actionLabel, options = {}) {
+  if (!isSubmoduleWorkflowEnabled(ctx.workflow)) return [];
+  const mainTargetBranch = resolveChangeTargetBranch(change, store, ctx.workflow);
+  const fTarget = fetchBranch(ctx.repoRoot, mainTargetBranch);
+  if (fTarget.status !== 0) {
+    failWorkspaceGate(
+      `无法拉取目标分支 \`origin/${mainTargetBranch}\` 以核对改动子模块：${fTarget.stderr.trim() || "远端分支不存在"}`
+    );
+  }
+  const modified = detectModifiedManagedSubmodules(
+    ctx.repoRoot,
+    `origin/${mainTargetBranch}`,
+    "HEAD",
+    ctx.workflow,
+    { offline: true, strict: true }
+  );
+  const paths = [];
+  for (const mod of modified) {
+    paths.push(mod.entry.path);
+    if (options.skipPaths?.has(mod.entry.path)) continue;
+    assertSubmoduleOnBranchAndSynced(ctx.repoRoot, mod.entry.path, change.branch, actionLabel);
+  }
+  return paths;
+}
+function isGitlinkAlignedWithMergedCommit(repoRoot, subPath, mergeCommit, subTargetBranch) {
+  const gitlink = getGitlinkShaAtRef(repoRoot, "HEAD", subPath, true);
+  if (!gitlink) {
+    return { aligned: false, gitlink: null, reason: `主仓 HEAD 中未找到子模块 \`${subPath}\` 的 gitlink 记录` };
+  }
+  if (!mergeCommit) {
+    return { aligned: false, gitlink, reason: `子仓 PR 平台未返回 mergeCommit，无法核验 gitlink 对齐状态` };
+  }
+  if (gitlink === mergeCommit) {
+    return { aligned: true, gitlink };
+  }
+  const subDir = joinWorkspacePath(repoRoot, subPath);
+  if (isSubmoduleInitialized(subDir)) {
+    const ok = isCommitReachableInSubmodule(subDir, mergeCommit, gitlink, subTargetBranch);
+    if (ok) return { aligned: true, gitlink };
+  }
+  return {
+    aligned: false,
+    gitlink,
+    reason: `主仓 gitlink（${gitlink.slice(0, 8)}）尚未对齐子仓 PR 合入提交（${mergeCommit.slice(0, 8)}）`
+  };
 }
 
 // packages/cli/src/commands/change/shared.ts
@@ -7246,6 +7887,109 @@ async function changeArchive(argv, runtime) {
         nextCommand: `cli change register-pr --id ${id} --url <url>`
       });
     }
+    const toReadySubPrs = [];
+    const alreadyMergedSubPrs = [];
+    if (isSubmoduleWorkflowEnabled(ctx.workflow)) {
+      const mainTargetBranch = resolveChangeTargetBranch(rec.state, store, ctx.workflow);
+      const fTarget = fetchBranch(ctx.repoRoot, mainTargetBranch);
+      if (fTarget.status !== 0) {
+        throw new SpecTrailError({
+          code: "GATE_FAILED",
+          message: `无法拉取目标分支 \`origin/${mainTargetBranch}\` 以核对改动子模块：${fTarget.stderr.trim() || "远端分支不存在"}`
+        });
+      }
+      const modifiedSubs = detectModifiedManagedSubmodules(
+        ctx.repoRoot,
+        `origin/${mainTargetBranch}`,
+        "HEAD",
+        ctx.workflow,
+        { offline: true, strict: true }
+      );
+      const managedByPath = new Map(getManagedSubmodules(ctx.repoRoot, ctx.workflow).map((s) => [s.path, s]));
+      const mainOriginUrl = readOriginUrl(ctx.repoRoot, true);
+      const registeredMap = rec.state.submodulePrs ?? {};
+      const missingSubPrs = modifiedSubs.filter((m) => !registeredMap[m.entry.path]?.pr);
+      if (missingSubPrs.length > 0) {
+        const list = missingSubPrs.map((m) => `\`${m.entry.path}\``).join("、");
+        throw new SpecTrailError({
+          code: "GATE_FAILED",
+          message: `本 Change 改动了受管子模块但尚未登记 PR：${list}。`,
+          nextCommand: `cli change register-pr --id ${id} --submodule ${missingSubPrs[0].entry.path} --url <url>`
+        });
+      }
+      const pathsToCheck = [
+        .../* @__PURE__ */ new Set([...modifiedSubs.map((m) => m.entry.path), ...Object.keys(registeredMap)])
+      ].sort((a, b) => a.localeCompare(b));
+      const mainPrState = await runtime.platform.getPrState(prUrl, { cwd: ctx.repoRoot });
+      if (mainPrState.state === "CLOSED") {
+        throw new SpecTrailError({
+          code: "GATE_FAILED",
+          message: `Change \`${id}\` 的主仓 PR（${prUrl}）已关闭，禁止归档。`
+        });
+      }
+      if (mainPrState.state === "MERGED") {
+        throw new SpecTrailError({
+          code: "GATE_FAILED",
+          message: `Change \`${id}\` 的主仓 PR（${prUrl}）已合入，禁止再执行归档。`
+        });
+      }
+      for (const subPath of pathsToCheck) {
+        const subPrUrl = registeredMap[subPath].pr;
+        const subEntry = managedByPath.get(subPath);
+        if (!subEntry) {
+          throw new SpecTrailError({
+            code: "GATE_FAILED",
+            message: `已登记的子模块 \`${subPath}\` 不在当前受管子模块列表中，请检查 \`.gitmodules\` 与 \`submodules.ignore\`。`
+          });
+        }
+        if (!doesPrUrlMatchRepo(subPrUrl, subEntry.url, mainOriginUrl)) {
+          throw new SpecTrailError({
+            code: "GATE_FAILED",
+            message: `子模块 \`${subPath}\` 登记的 PR（${subPrUrl}）与仓库地址（${subEntry.url}）不匹配。`
+          });
+        }
+        const subDir = join19(ctx.repoRoot, subPath);
+        const repoCwd = isSubmoduleInitialized(subDir) ? subDir : void 0;
+        const subTargetBranch = resolveSubmoduleTargetBranch(subEntry, mainTargetBranch, ctx.workflow);
+        const subPrState = await runtime.platform.getPrState(subPrUrl, { cwd: ctx.repoRoot, repoCwd });
+        if (subPrState.state === "CLOSED") {
+          throw new SpecTrailError({
+            code: "GATE_FAILED",
+            message: `子模块 \`${subPath}\` 的 PR（${subPrUrl}）已关闭未合入，请重新提 PR 并登记后归档。`
+          });
+        }
+        if (subPrState.headBranch && subPrState.headBranch !== rec.state.branch) {
+          throw new SpecTrailError({
+            code: "GATE_FAILED",
+            message: `子模块 \`${subPath}\` PR 源分支为 \`${subPrState.headBranch}\`，与 \`${rec.state.branch}\` 不一致。`
+          });
+        }
+        if (subPrState.baseBranch && subPrState.baseBranch !== subTargetBranch) {
+          throw new SpecTrailError({
+            code: "GATE_FAILED",
+            message: `子模块 \`${subPath}\` PR 目标分支为 \`${subPrState.baseBranch}\`，应为 \`${subTargetBranch}\`。`
+          });
+        }
+        if (subPrState.state === "OPEN") {
+          assertSubmoduleOnBranchAndSynced(ctx.repoRoot, subPath, rec.state.branch, "归档");
+          toReadySubPrs.push({ path: subPath, url: subPrUrl, repoCwd: repoCwd ?? ctx.repoRoot });
+        } else if (subPrState.state === "MERGED") {
+          const align = isGitlinkAlignedWithMergedCommit(
+            ctx.repoRoot,
+            subPath,
+            subPrState.mergeCommit,
+            subTargetBranch
+          );
+          if (!align.aligned) {
+            throw new SpecTrailError({
+              code: "GATE_FAILED",
+              message: `子模块 \`${subPath}\` 的 PR（${subPrUrl}）已提前合入，但${align.reason}。请先手动将主仓该子模块 gitlink 更新到 \`${subPrState.mergeCommit ?? "<mergeCommit>"}\` 并提交推送后再重试归档。`
+            });
+          }
+          alreadyMergedSubPrs.push({ path: subPath, url: subPrUrl, mergeCommit: subPrState.mergeCommit });
+        }
+      }
+    }
     const archiveDirName = buildArchiveDirName(ctx.docDir, "changes", id);
     const archiveRelDir = `archive/changes/${archiveDirName}`;
     const archivedState = pruneEmptyKeys({
@@ -7274,17 +8018,26 @@ async function changeArchive(argv, runtime) {
         [{ kind: "change", target: archiveDirName }]
       )
     });
-    const finalArchivedState = reloadJsonIfExists(join18(ctx.docDir, archiveRelDir, "change.json"), archivedState);
+    const finalArchivedState = reloadJsonIfExists(join19(ctx.docDir, archiveRelDir, "change.json"), archivedState);
     const archiveTrail = `${DOCS_REL_DIR}/${archiveRelDir}`;
+    const completedSteps = [`archived Change to ${archiveTrail}`, "published doc repo"];
+    const markedReadyUrls = [];
     try {
+      for (const sub of toReadySubPrs) {
+        await runtime.platform.setPrDraft(sub.url, false, { cwd: ctx.repoRoot, repoCwd: sub.repoCwd });
+        completedSteps.push(`marked submodule ${sub.path} PR ready: ${sub.url}`);
+        markedReadyUrls.push(sub.url);
+      }
       await runtime.platform.setPrDraft(prUrl, false, { cwd: ctx.repoRoot });
+      completedSteps.push(`marked main PR ready: ${prUrl}`);
+      markedReadyUrls.push(prUrl);
     } catch (err) {
       throw new SpecTrailError({
         code: "PLATFORM_ERROR",
         exitCode: 2,
         retryable: true,
-        completedSteps: [`archived Change to ${archiveTrail}`, "published doc repo"],
-        message: `已归档并发布 Change \`${id}\`（${archiveTrail}），但自动将 PR 转为非草稿失败：${err.message}。请手动在 PR 平台将 ${prUrl} 切换为 Ready for review。`
+        completedSteps,
+        message: `已归档并发布 Change \`${id}\`（${archiveTrail}），但自动将 PR 转为非草稿失败：${err.message}。请手动在 PR 平台将未切换的 PR 切换为 Ready for review。`
       });
     }
     const lines = [
@@ -7292,6 +8045,14 @@ async function changeArchive(argv, runtime) {
       `- 归档 Trail：\`${archiveTrail}\``,
       `- PR：${prUrl}（已转为非草稿，等待评审合入）`
     ];
+    for (const sub of toReadySubPrs) {
+      lines.push(`- 子模块 \`${sub.path}\` PR：${sub.url}（已转为非草稿）`);
+    }
+    for (const sub of alreadyMergedSubPrs) {
+      lines.push(
+        `- 子模块 \`${sub.path}\` PR：${sub.url}（已提前合入且主仓 gitlink 已对齐${sub.mergeCommit ? ` \`${sub.mergeCommit.slice(0, 8)}\`` : ""}，跳过 Ready 切换）`
+      );
+    }
     if (protoPlan.changed) {
       lines.push(`- 已同步更新 \`${PROTOTYPES_FILENAME}\` 中 ${protoPlan.count} 处引用为 \`${archiveDirName}\``);
     }
@@ -7303,6 +8064,8 @@ async function changeArchive(argv, runtime) {
         archiveTrail,
         pr: prUrl,
         prReadyMarked: true,
+        markedReadyUrls,
+        ...alreadyMergedSubPrs.length > 0 ? { alreadyMergedSubmodulePrs: alreadyMergedSubPrs } : {},
         prototypesRewritten: protoPlan.count,
         ...pubRes.warnings.length > 0 ? { warnings: pubRes.warnings } : {}
       }
@@ -7371,13 +8134,27 @@ async function changeCancel(argv, runtime) {
           message: `Change \`${id}\` 仍被 \`${DOCS_REL_DIR}/${PROTOTYPES_FILENAME}\` 中的原型引用（${protoRefs.map((p) => `\`${p.id}\``).join("、")}），请先摘除对应引用，或改用 \`--mode keep\` 保留归档。`
         });
       }
-      const allPrs = [...new Set([rec.state.pr, ...rec.state.previousPrs ?? []].filter((u) => Boolean(u)))];
-      for (const prUrl of allPrs) {
-        const prState = await runtime.platform.getPrState(prUrl, { cwd: ctx.repoRoot });
+      const prItems = [];
+      const seenUrls = /* @__PURE__ */ new Set();
+      const pushPr = (url, subPath) => {
+        if (!url || seenUrls.has(url)) return;
+        seenUrls.add(url);
+        prItems.push({ url, subPath });
+      };
+      pushPr(rec.state.pr);
+      for (const u of rec.state.previousPrs ?? []) pushPr(u);
+      for (const [subPath, subState] of Object.entries(rec.state.submodulePrs ?? {})) {
+        pushPr(subState.pr, subPath);
+        for (const u of subState.previousPrs ?? []) pushPr(u, subPath);
+      }
+      for (const item of prItems) {
+        const subDir = item.subPath ? join19(ctx.repoRoot, item.subPath) : void 0;
+        const repoCwd = subDir && isSubmoduleInitialized(subDir) ? subDir : void 0;
+        const prState = await runtime.platform.getPrState(item.url, { cwd: ctx.repoRoot, repoCwd });
         if (prState.state !== "CLOSED") {
           throw new SpecTrailError({
             code: "GATE_FAILED",
-            message: `Change \`${id}\` 关联的 PR 状态为 ${prState.state}（${prUrl}），--mode delete 要求全部已登记 PR（含历史 previousPrs）均已关闭且未向业务仓合入代码。`
+            message: `Change \`${id}\` 关联的${item.subPath ? `子模块 \`${item.subPath}\` ` : ""}PR 状态为 ${prState.state}（${item.url}），--mode delete 要求全部已登记 PR（含子仓 PR 与历史 previousPrs）均已关闭且未向业务仓合入代码。`
           });
         }
       }
@@ -7532,12 +8309,12 @@ async function changeCancel(argv, runtime) {
     if (rec.archived) {
       writeJsonClean(rec.absJsonPath, next);
     } else {
-      const destAbs = join18(ctx.docDir, "archive", "changes", archiveDirName);
+      const destAbs = join19(ctx.docDir, "archive", "changes", archiveDirName);
       writeJsonClean(rec.absJsonPath, next);
       moveDir(rec.absDir, destAbs);
     }
     if (protoPlan.changed && protoPlan.nextContent !== void 0) {
-      writeFileSync8(join18(ctx.docDir, PROTOTYPES_FILENAME), protoPlan.nextContent, "utf8");
+      writeFileSync8(join19(ctx.docDir, PROTOTYPES_FILENAME), protoPlan.nextContent, "utf8");
     }
     detachFromParent();
     const archiveTrail = `${DOCS_REL_DIR}/archive/changes/${archiveDirName}`;
@@ -7563,7 +8340,7 @@ async function changeCancel(argv, runtime) {
 }
 
 // packages/cli/src/commands/change/create.ts
-import { join as join19 } from "node:path";
+import { join as join20 } from "node:path";
 function resolveParentAndTopic(store, parentId, requestedTopicId) {
   const parentRec = parentId ? findActiveChange(store, parentId) : void 0;
   if (parentId && !parentRec) {
@@ -7676,8 +8453,8 @@ async function changeCreate(argv, runtime) {
     const baseSha = getLocalRefSha(ctx.repoRoot, `origin/${targetBranch}`) ?? targetRemoteSha;
     createRemoteBranchAtomic(ctx.repoRoot, baseSha, branchName);
     const relDir = `changes/${id}`;
-    const absDir = join19(ctx.docDir, relDir);
-    const absJsonPath = join19(absDir, "change.json");
+    const absDir = join20(ctx.docDir, relDir);
+    const absJsonPath = join20(absDir, "change.json");
     const originalParent = parentRec ? { ...parentRec.state } : null;
     try {
       writeJsonClean(absJsonPath, state);
@@ -7728,8 +8505,8 @@ async function changeCreate(argv, runtime) {
 }
 
 // packages/cli/src/commands/change/handoff-stage.ts
-import { existsSync as existsSync17, mkdirSync as mkdirSync6 } from "node:fs";
-import { dirname as dirname5, join as join20, relative as relative3 } from "node:path";
+import { existsSync as existsSync18, mkdirSync as mkdirSync6 } from "node:fs";
+import { dirname as dirname5, join as join21, relative as relative3 } from "node:path";
 function fastForwardEmptyBranchToTarget(worktreeAbsPath, branchName, targetBranch, remoteTargetSha) {
   if (!remoteTargetSha || getDirtyEntries(worktreeAbsPath).length > 0) return false;
   const headSha = getLocalRefSha(worktreeAbsPath, "HEAD");
@@ -7749,10 +8526,83 @@ function fastForwardEmptyBranchToTarget(worktreeAbsPath, branchName, targetBranc
   }
   return true;
 }
+function handoffManagedSubmodules(ctx, worktreeAbsPath, changeBranch, fastForwardedFromSha) {
+  const initialized = [];
+  const branchesCreated = [];
+  const hooksInstalled = [];
+  const notes = [];
+  if (!isSubmoduleWorkflowEnabled(ctx.workflow)) {
+    return { initialized, branchesCreated, hooksInstalled, notes };
+  }
+  const primaryRoot = resolvePrimaryWorktreeRoot(ctx.repoRoot);
+  const managed = getManagedSubmodules(worktreeAbsPath, ctx.workflow);
+  for (const sub of managed) {
+    const subDir = join21(worktreeAbsPath, sub.path);
+    const wasInitialized = isSubmoduleInitialized(subDir);
+    if (!wasInitialized) {
+      const refDir = resolvePrimarySubmoduleGitDir(primaryRoot, sub);
+      if (refDir) {
+        runGit(worktreeAbsPath, ["submodule", "update", "--init", "--reference", refDir, "--", sub.path]);
+      } else {
+        runGit(worktreeAbsPath, ["submodule", "update", "--init", "--", sub.path]);
+        notes.push(`子模块 \`${sub.path}\` 在主工作区尚未初始化，本次执行了首次克隆。`);
+      }
+      initialized.push(sub.path);
+    }
+    if (!isSubmoduleInitialized(subDir)) continue;
+    if (fastForwardedFromSha && !findBlockingDirtyEntry(subDir)) {
+      const oldGitlink = getGitlinkShaAtRef(worktreeAbsPath, fastForwardedFromSha, sub.path, true);
+      const newGitlink = getGitlinkShaAtRef(worktreeAbsPath, "HEAD", sub.path, true);
+      const subHead = getLocalRefSha(subDir, "HEAD", true);
+      if (oldGitlink && newGitlink && oldGitlink !== newGitlink && subHead === oldGitlink) {
+        const updateRes = runGit(worktreeAbsPath, ["submodule", "update", "--", sub.path], { allowNonZero: true });
+        if (updateRes.status !== 0) {
+          notes.push(`子模块 \`${sub.path}\` 快进对齐新 gitlink（${newGitlink.slice(0, 8)}）失败，请手动核对。`);
+        }
+      }
+    }
+    const currentSubBranch = getCurrentBranch(subDir);
+    if (!findBlockingDirtyEntry(subDir)) {
+      const expectedGitlink = getGitlinkShaAtRef(worktreeAbsPath, "HEAD", sub.path, true);
+      const subHead = getLocalRefSha(subDir, "HEAD", true);
+      if (currentSubBranch === null && expectedGitlink && subHead === expectedGitlink) {
+        if (localBranchExists(subDir, changeBranch)) {
+          const localSha = getLocalRefSha(subDir, changeBranch, true);
+          if (localSha === expectedGitlink) {
+            const coRes = runGit(subDir, ["checkout", changeBranch], { allowNonZero: true });
+            if (coRes.status === 0) branchesCreated.push(sub.path);
+            else notes.push(`子模块 \`${sub.path}\` 切换本地分支 \`${changeBranch}\` 失败：${coRes.stderr.trim() || "未知错误"}`);
+          } else {
+            notes.push(`子模块 \`${sub.path}\` 原本地分支 \`${changeBranch}\` 指向旧基线（${localSha?.slice(0, 8) ?? "未知"}），未自动切换以免覆写，请核对。`);
+          }
+        } else {
+          const cbRes = runGit(subDir, ["checkout", "-b", changeBranch], { allowNonZero: true });
+          if (cbRes.status === 0) branchesCreated.push(sub.path);
+          else notes.push(`子模块 \`${sub.path}\` 创建本地分支 \`${changeBranch}\` 失败：${cbRes.stderr.trim() || "未知错误"}`);
+        }
+      } else if (currentSubBranch === changeBranch && expectedGitlink && subHead && subHead !== expectedGitlink && fastForwardedFromSha) {
+        const oldGitlink = getGitlinkShaAtRef(worktreeAbsPath, fastForwardedFromSha, sub.path, true);
+        if (oldGitlink && subHead === oldGitlink) {
+          const rsRes = runGit(subDir, ["reset", "--hard", expectedGitlink], { allowNonZero: true });
+          if (rsRes.status !== 0) {
+            notes.push(`子模块 \`${sub.path}\` 对齐新 gitlink（${expectedGitlink.slice(0, 8)}）失败：${rsRes.stderr.trim() || "未知错误"}`);
+          }
+        }
+      }
+    }
+    const hookRes = installSubmoduleGitHooks(subDir);
+    if (hookRes.installed) hooksInstalled.push(sub.path);
+  }
+  return { initialized, branchesCreated, hooksInstalled, notes };
+}
 async function changeHandoff(argv, runtime) {
-  const parsed = parseFlags(argv, { id: { type: "string" } });
+  const parsed = parseFlags(argv, {
+    id: { type: "string" },
+    "ensure-submodule-base": { type: "string" }
+  });
   assertNoExtraPositionals(parsed, 0);
   const explicitId = getStringFlag(parsed, "id");
+  const ensureSubmoduleBaseRaw = getStringFlag(parsed, "ensure-submodule-base");
   const targetScopes = explicitId ? [makeActiveScope("change", explicitId)] : [];
   return withSyncedWorkspace(runtime.cwd, { targetScopes }, async (ctx) => {
     const id = resolveChangeId(explicitId, ctx.branch);
@@ -7761,6 +8611,29 @@ async function changeHandoff(argv, runtime) {
     const rec = findActiveChange(store, id);
     if (!rec) {
       throw new SpecTrailError({ code: "NOT_FOUND", message: `未找到活跃 Change \`${id}\`。` });
+    }
+    if (ensureSubmoduleBaseRaw !== void 0) {
+      if (!isSubmoduleWorkflowEnabled(ctx.workflow)) {
+        throw new SpecTrailError({
+          code: "GATE_FAILED",
+          message: "当前仓库未启用子模块协同（`.spectrail/workflow.json` 中 `submodules.enabled` 不为 `true`）。"
+        });
+      }
+      const subPath = normalizeSubmodulePath(ensureSubmoduleBaseRaw);
+      const managed = getManagedSubmodules(ctx.repoRoot, ctx.workflow);
+      if (!managed.some((s) => s.path === subPath)) {
+        throw new SpecTrailError({
+          code: "NOT_FOUND",
+          message: `未找到受管子模块 \`${subPath}\`（检查 \`.gitmodules\` 与 \`submodules.ignore\`）。`
+        });
+      }
+      const targetBranch2 = resolveChangeTargetBranch(rec.state, store, ctx.workflow);
+      const subDir = join21(ctx.repoRoot, subPath);
+      const res = ensureSubmoduleRemoteTargetBranch(ctx.repoRoot, subDir, subPath, targetBranch2);
+      return {
+        text: res.created ? `已在子模块 \`${subPath}\` 远端创建基线分支 \`origin/${targetBranch2}\`（${res.baseSha.slice(0, 8)}）` : `子模块 \`${subPath}\` 远端已存在基线分支 \`origin/${targetBranch2}\`（${res.baseSha.slice(0, 8)}）`,
+        json: { id, submodule: subPath, targetBranch: targetBranch2, created: res.created, baseSha: res.baseSha }
+      };
     }
     assertDocScopesCleanAndPushed({
       docDir: ctx.docDir,
@@ -7793,7 +8666,7 @@ async function changeHandoff(argv, runtime) {
       actualAbsPath = existingWt;
       actualRelPath = relative3(ctx.repoRoot, existingWt).split("\\").join("/") || ".";
     } else {
-      if (existsSync17(wt.absPath)) {
+      if (existsSync18(wt.absPath)) {
         throw new SpecTrailError({
           code: "ALREADY_EXISTS",
           message: `工作区目录 \`${wt.relPath}\` 已存在但未绑定分支 \`${branchName}\`，请先核实处理。`
@@ -7813,11 +8686,18 @@ async function changeHandoff(argv, runtime) {
       created = true;
     }
     cloneOrSyncDocRepo(actualAbsPath, ctx.workflow);
+    const headBeforeFf = getLocalRefSha(actualAbsPath, "HEAD");
     const fastForwardedToTarget = fastForwardEmptyBranchToTarget(
       actualAbsPath,
       branchName,
       targetBranch,
       remoteTargetSha
+    );
+    const subRes = handoffManagedSubmodules(
+      ctx,
+      actualAbsPath,
+      branchName,
+      fastForwardedToTarget ? headBeforeFf : null
     );
     const wtDocRel = actualRelPath === "." ? DOCS_REL_DIR : `${actualRelPath}/${DOCS_REL_DIR}`;
     const lines = [
@@ -7826,6 +8706,16 @@ async function changeHandoff(argv, runtime) {
       `- 工作区：\`${actualRelPath}\`（${created ? "新建" : "复用"}）`,
       `- 文档仓：\`${wtDocRel}\``
     ];
+    if (subRes.initialized.length > 0) {
+      lines.push(`- 已初始化受管子模块：${subRes.initialized.map((p) => `\`${p}\``).join("、")}`);
+    }
+    if (subRes.branchesCreated.length > 0) {
+      lines.push(`- 已建子模块本地分支 \`${branchName}\`：${subRes.branchesCreated.map((p) => `\`${p}\``).join("、")}`);
+    }
+    if (subRes.hooksInstalled.length > 0) {
+      lines.push(`- 已安装子模块 \`pre-push\` 护栏：${subRes.hooksInstalled.map((p) => `\`${p}\``).join("、")}`);
+    }
+    for (const note of subRes.notes) lines.push(`- 提示：${note}`);
     return {
       text: lines.join("\n"),
       json: {
@@ -7835,7 +8725,8 @@ async function changeHandoff(argv, runtime) {
         worktree: actualRelPath,
         docDir: wtDocRel,
         created,
-        fastForwardedToTarget
+        fastForwardedToTarget,
+        ...isSubmoduleWorkflowEnabled(ctx.workflow) ? { submodules: subRes } : {}
       }
     };
   });
@@ -7926,8 +8817,50 @@ ${fileIssues.map((e) => `  - ${e}`).join("\n")}`
       nextCommand: "cli status"
     });
   }
-  if (prState.state === "OPEN") {
-    await runtime.platform.setPrDraft(prUrl, true, { cwd: ctx.repoRoot });
+  const subEntries = Object.entries(rec.state.submodulePrs ?? {}).sort(([a], [b]) => a.localeCompare(b));
+  const openSubPrsToDraft = [];
+  const mergedSubPrs = [];
+  for (const [subPath, subState] of subEntries) {
+    const subDir = join21(ctx.repoRoot, subPath);
+    const repoCwd = isSubmoduleInitialized(subDir) ? subDir : void 0;
+    const subPrState = await runtime.platform.getPrState(subState.pr, { cwd: ctx.repoRoot, repoCwd });
+    if (subPrState.state === "MERGED") {
+      mergedSubPrs.push({ path: subPath, url: subState.pr, mergeCommit: subPrState.mergeCommit });
+    } else if (subPrState.state === "OPEN") {
+      openSubPrsToDraft.push({ path: subPath, url: subState.pr, repoCwd: repoCwd ?? ctx.repoRoot });
+    }
+  }
+  if (mergedSubPrs.length > 0) {
+    const details = mergedSubPrs.map((s) => `  - \`${s.path}\`：${s.url}${s.mergeCommit ? `（mergeCommit: ${s.mergeCommit.slice(0, 8)}）` : ""}`).join("\n");
+    throw new SpecTrailError({
+      code: "GATE_FAILED",
+      message: [
+        `Change \`${id}\` 已有子模块 PR 合入目标分支，禁止无感解归档：`,
+        details,
+        "恢复方式（二选一）：",
+        "  1. 若已合入内容可接受：运行 `cli change sync-submodules --push` 刷新主仓 gitlink 并合入当前 Change，随后另开新 Change 延续改动；",
+        "  2. 若需撤回：在对应子仓 revert 已合入提交并重新提子仓 PR。"
+      ].join("\n")
+    });
+  }
+  const revertedDrafts = [];
+  try {
+    if (prState.state === "OPEN") {
+      await runtime.platform.setPrDraft(prUrl, true, { cwd: ctx.repoRoot });
+      revertedDrafts.push(`main PR ${prUrl}`);
+    }
+    for (const sub of openSubPrsToDraft) {
+      await runtime.platform.setPrDraft(sub.url, true, { cwd: ctx.repoRoot, repoCwd: sub.repoCwd });
+      revertedDrafts.push(`submodule ${sub.path} PR ${sub.url}`);
+    }
+  } catch (err) {
+    throw new SpecTrailError({
+      code: "PLATFORM_ERROR",
+      exitCode: revertedDrafts.length > 0 ? 2 : 1,
+      retryable: true,
+      ...revertedDrafts.length > 0 ? { completedSteps: revertedDrafts.map((d) => `reverted to Draft: ${d}`) } : {},
+      message: `解归档将 PR 退回草稿失败（尚未移动 Trail 目录）：${err.message}。`
+    });
   }
   const restored = pruneEmptyKeys({
     ...rec.state,
@@ -7953,12 +8886,13 @@ ${fileIssues.map((e) => `  - ${e}`).join("\n")}`
       [{ kind: "change", target: id }]
     )
   });
-  const finalRestored = reloadJsonIfExists(join20(ctx.docDir, toRelDir, "change.json"), restored);
+  const finalRestored = reloadJsonIfExists(join21(ctx.docDir, toRelDir, "change.json"), restored);
   const trailDir = `${DOCS_REL_DIR}/${toRelDir}`;
   const substageSuffix = finalRestored.substage === "agent" ? "（Agent 主理中）" : "";
   const lines = [
     `已解归档并回流 Change \`${id}\`：\`archive\` -> \`${toStage}\`${substageSuffix}`,
     `- PR：${prState.state === "OPEN" ? `已转回草稿（${prUrl}）` : `${prUrl}（当前 ${prState.state}）`}`,
+    ...openSubPrsToDraft.map((s) => `- 子模块 \`${s.path}\` PR：已转回草稿（${s.url}）`),
     `- Trail 目录：\`${trailDir}\``
   ];
   if (protoPlan.changed) {
@@ -8090,6 +9024,30 @@ async function changeStage(argv, runtime) {
     if (stageChanged && nextStage === "accept") {
       assertDirectChildrenClosed(store, activeRec.state, "进入 `accept` ");
       assertCodeWorkspaceReady(ctx, activeRec.state.branch, "进入 `accept`");
+      const skipPaths = /* @__PURE__ */ new Set();
+      if (isSubmoduleWorkflowEnabled(ctx.workflow) && activeRec.state.submodulePrs) {
+        const mainTargetBranch = resolveChangeTargetBranch(activeRec.state, store, ctx.workflow);
+        const managedByPath = new Map(getManagedSubmodules(ctx.repoRoot, ctx.workflow).map((s) => [s.path, s]));
+        for (const [subPath, subState] of Object.entries(activeRec.state.submodulePrs)) {
+          const subEntry = managedByPath.get(subPath);
+          if (!subEntry) continue;
+          const subDir = join21(ctx.repoRoot, subPath);
+          const repoCwd = isSubmoduleInitialized(subDir) ? subDir : void 0;
+          const subPrState = await runtime.platform.getPrState(subState.pr, { cwd: ctx.repoRoot, repoCwd });
+          if (subPrState.state === "MERGED") {
+            const subTarget = resolveSubmoduleTargetBranch(subEntry, mainTargetBranch, ctx.workflow);
+            const align = isGitlinkAlignedWithMergedCommit(ctx.repoRoot, subPath, subPrState.mergeCommit, subTarget);
+            if (!align.aligned) {
+              throw new SpecTrailError({
+                code: "GATE_FAILED",
+                message: `子模块 \`${subPath}\` 的 PR（${subState.pr}）已提前合入，但${align.reason}。请先手动将主仓该子模块 gitlink 更新到 \`${subPrState.mergeCommit ?? "<mergeCommit>"}\` 并提交推送后再进入 \`accept\`。`
+              });
+            }
+            skipPaths.add(subPath);
+          }
+        }
+      }
+      assertModifiedSubmodulesReady(ctx, activeRec.state, store, "进入 `accept`", { skipPaths });
     }
     const next = pruneEmptyKeys({
       ...activeRec.state,
@@ -8180,13 +9138,15 @@ async function changeStage(argv, runtime) {
 async function changeRegisterPr(argv, runtime) {
   const parsed = parseFlags(argv, {
     id: { type: "string" },
-    url: { type: "string" }
+    url: { type: "string" },
+    submodule: { type: "string" }
   });
   assertNoExtraPositionals(parsed, 0);
   const url = requireStringFlag(parsed, "url", "PR 链接");
   if (!isValidHttpUrl(url)) {
     throw new SpecTrailError({ code: "INVALID_ARGS", message: `无效的 PR URL：${url}` });
   }
+  const submoduleRaw = getStringFlag(parsed, "submodule");
   const explicitId = getStringFlag(parsed, "id");
   const targetScopes = explicitId ? [makeActiveScope("change", explicitId)] : [];
   return withSyncedWorkspace(runtime.cwd, { targetScopes }, async (ctx) => {
@@ -8196,6 +9156,78 @@ async function changeRegisterPr(argv, runtime) {
     const rec = findActiveChange(store, id) ?? store.archivedChanges.find((c) => c.id === id && c.state.status === "archived");
     if (!rec) {
       throw new SpecTrailError({ code: "NOT_FOUND", message: `未找到活跃或待合入 Change \`${id}\`。` });
+    }
+    const mainOriginUrl = readOriginUrl(ctx.repoRoot, true);
+    if (submoduleRaw !== void 0) {
+      if (!isSubmoduleWorkflowEnabled(ctx.workflow)) {
+        throw new SpecTrailError({
+          code: "GATE_FAILED",
+          message: "当前仓库未启用子模块协同（`.spectrail/workflow.json` 中 `submodules.enabled` 不为 `true`）。"
+        });
+      }
+      if (!rec.state.pr) {
+        throw new SpecTrailError({
+          code: "GATE_FAILED",
+          message: "登记子模块 PR 前须先登记主仓 PR（保证主仓 PR 最先开启、最后合入）。",
+          nextCommand: `cli change register-pr --id ${id} --url <主仓-PR-URL>`
+        });
+      }
+      const subPath = normalizeSubmodulePath(submoduleRaw);
+      const managed = getManagedSubmodules(ctx.repoRoot, ctx.workflow);
+      const subEntry = managed.find((s) => s.path === subPath);
+      if (!subEntry) {
+        throw new SpecTrailError({
+          code: "NOT_FOUND",
+          message: `未找到受管子模块 \`${subPath}\`（请检查 \`.gitmodules\` 与 \`submodules.ignore\`）。`
+        });
+      }
+      if (!doesPrUrlMatchRepo(url, subEntry.url, mainOriginUrl)) {
+        throw new SpecTrailError({
+          code: "GATE_FAILED",
+          message: `PR URL（${url}）与子模块 \`${subPath}\` 的仓库地址（${subEntry.url}）不匹配。`
+        });
+      }
+      const currentMap = { ...rec.state.submodulePrs ?? {} };
+      const existing = currentMap[subPath];
+      if (existing?.pr === url) {
+        return {
+          text: [`已登记子模块 \`${subPath}\` 的 PR（无变更）`, `- PR：${url}`].join("\n"),
+          json: { change: rec.state, submodule: subPath, pr: url, replaced: null }
+        };
+      }
+      const replaced2 = existing?.pr ?? null;
+      const previousPrs2 = [...existing?.previousPrs ?? []];
+      if (replaced2 && !previousPrs2.includes(replaced2)) previousPrs2.push(replaced2);
+      currentMap[subPath] = pruneEmptyKeys({
+        pr: url,
+        previousPrs: previousPrs2.length > 0 ? previousPrs2 : void 0
+      });
+      const next2 = pruneEmptyKeys({
+        ...rec.state,
+        submodulePrs: sortRecordByKey(currentMap)
+      });
+      writeJsonClean(rec.absJsonPath, next2);
+      const lines2 = [`已登记 Change \`${id}\` 子模块 \`${subPath}\` 的 PR`, `- PR：${url}`];
+      if (replaced2) lines2.push(`- 已留存旧 PR（previousPrs）：${replaced2}`);
+      return {
+        text: lines2.join("\n"),
+        json: { change: next2, submodule: subPath, pr: url, replaced: replaced2 }
+      };
+    }
+    if (isSubmoduleWorkflowEnabled(ctx.workflow)) {
+      const matchesMain = mainOriginUrl ? doesPrUrlMatchRepo(url, mainOriginUrl) : false;
+      if (!matchesMain) {
+        const matchedSub = getManagedSubmodules(ctx.repoRoot, ctx.workflow).find(
+          (s) => doesPrUrlMatchRepo(url, s.url, mainOriginUrl)
+        );
+        if (matchedSub) {
+          throw new SpecTrailError({
+            code: "GATE_FAILED",
+            message: `该 PR URL 属于受管子模块 \`${matchedSub.path}\`，请使用 \`--submodule ${matchedSub.path}\` 登记，避免误登记为主仓 PR。`,
+            nextCommand: `cli change register-pr --id ${id} --submodule ${matchedSub.path} --url ${url}`
+          });
+        }
+      }
     }
     if (rec.state.pr === url) {
       return {
@@ -8224,7 +9256,7 @@ async function changeRegisterPr(argv, runtime) {
 }
 
 // packages/cli/src/commands/change/rename.ts
-import { join as join21 } from "node:path";
+import { join as join22 } from "node:path";
 function assertNoInboundReferences(docDir, store, rec) {
   const oldId = rec.id;
   if (rec.state.children && rec.state.children.length > 0) {
@@ -8481,7 +9513,7 @@ async function changeRename(argv, runtime) {
         });
       }
     }
-    const finalNextState = reloadJsonIfExists(join21(ctx.docDir, toRelDir, "change.json"), nextState);
+    const finalNextState = reloadJsonIfExists(join22(ctx.docDir, toRelDir, "change.json"), nextState);
     const trailDir = `${DOCS_REL_DIR}/${toRelDir}`;
     const share = tryBuildRepoShareLinks(ctx.repoRoot, ctx.workflow, {
       kind: "change",
@@ -8516,8 +9548,240 @@ async function changeRename(argv, runtime) {
   });
 }
 
+// packages/cli/src/commands/change/sync-submodules.ts
+import { join as join23 } from "node:path";
+async function changeSyncSubmodules(argv, runtime) {
+  const parsed = parseFlags(argv, {
+    id: { type: "string" },
+    push: { type: "boolean" }
+  });
+  assertNoExtraPositionals(parsed, 0);
+  const shouldPush = getBoolFlag(parsed, "push");
+  const explicitId = getStringFlag(parsed, "id");
+  const targetScopes = explicitId ? [makeActiveScope("change", explicitId)] : [];
+  const syncResult = await withSyncedWorkspace(runtime.cwd, { targetScopes }, async (ctx) => {
+    const id = resolveChangeId(explicitId, ctx.branch);
+    if (!isSubmoduleWorkflowEnabled(ctx.workflow)) {
+      throw new SpecTrailError({
+        code: "GATE_FAILED",
+        message: "当前仓库未启用子模块协同（`.spectrail/workflow.json` 中 `submodules.enabled` 不为 `true`）。"
+      });
+    }
+    const store = loadStore(ctx.docDir);
+    assertStoreHealthy(store);
+    const matches = store.archivedChanges.filter((c) => c.id === id && c.state.status === "archived");
+    if (matches.length === 0) {
+      throw new SpecTrailError({
+        code: "GATE_FAILED",
+        message: `未找到处于 \`archived\`（待合入）状态的 Change \`${id}\`（\`sync-submodules\` 仅用于归档后同步已合入子仓 PR 的 gitlink）。`
+      });
+    }
+    if (matches.length > 1) {
+      throw new SpecTrailError({
+        code: "GATE_FAILED",
+        message: `存在多条待合入归档记录（${matches.map((m) => m.dirName).join("、")}），无法自动同步。`
+      });
+    }
+    const rec = matches[0];
+    if (ctx.branch !== rec.state.branch) {
+      throw new SpecTrailError({
+        code: "GATE_FAILED",
+        message: `请在 \`${rec.state.branch}\` 工作区运行 \`cli change sync-submodules\`（当前分支为 \`${ctx.branch ?? "(detached)"}\`）。`
+      });
+    }
+    const subEntries = Object.entries(rec.state.submodulePrs ?? {}).sort(([a], [b]) => a.localeCompare(b));
+    if (subEntries.length === 0) {
+      throw new SpecTrailError({
+        code: "GATE_FAILED",
+        message: `Change \`${id}\` 未登记任何子模块 PR（\`submodulePrs\` 为空）。`
+      });
+    }
+    const prUrl = rec.state.pr;
+    if (!prUrl) {
+      throw new SpecTrailError({
+        code: "GATE_FAILED",
+        message: `Change \`${id}\` 缺少主仓 PR 链接。`
+      });
+    }
+    const ignored = getIgnoredSubmodulePaths(ctx.workflow);
+    const dirtyPath = findBlockingDirtyEntry(ctx.repoRoot, ignored);
+    if (dirtyPath) {
+      throw new SpecTrailError({
+        code: "GATE_FAILED",
+        message: `主仓工作区存在未提交改动（\`${dirtyPath}\`），请先清理后再运行 \`cli change sync-submodules\`。`
+      });
+    }
+    const mainPrState = await runtime.platform.getPrState(prUrl, { cwd: ctx.repoRoot });
+    if (mainPrState.state !== "OPEN") {
+      throw new SpecTrailError({
+        code: "GATE_FAILED",
+        message: `主仓 PR（${prUrl}）当前状态为 ${mainPrState.state}，仅 \`OPEN\` 状态允许同步子模块 gitlink。`
+      });
+    }
+    const managedByPath = new Map(getManagedSubmodules(ctx.repoRoot, ctx.workflow).map((s) => [s.path, s]));
+    const mainTargetBranch = resolveChangeTargetBranch(rec.state, store, ctx.workflow);
+    const mainFetch = fetchBranch(ctx.repoRoot, mainTargetBranch);
+    if (mainFetch.status !== 0) {
+      throw new SpecTrailError({
+        code: "GIT_ERROR",
+        message: `无法拉取主仓目标分支 \`origin/${mainTargetBranch}\`：${mainFetch.stderr.trim()}`
+      });
+    }
+    const updates = [];
+    for (const [subPath, subState] of subEntries) {
+      const subEntry = managedByPath.get(subPath);
+      if (!subEntry) {
+        throw new SpecTrailError({
+          code: "GATE_FAILED",
+          message: `已登记的子模块 \`${subPath}\` 不在当前受管子模块列表中。`
+        });
+      }
+      const subDir = join23(ctx.repoRoot, subPath);
+      if (!isSubmoduleInitialized(subDir)) {
+        throw new SpecTrailError({
+          code: "GATE_FAILED",
+          message: `子模块 \`${subPath}\` 尚未在当前工作区初始化，请先运行 \`cli change handoff --id ${id}\`。`,
+          nextCommand: `cli change handoff --id ${id}`
+        });
+      }
+      const subDirty = findBlockingDirtyEntry(subDir);
+      if (subDirty) {
+        throw new SpecTrailError({
+          code: "GATE_FAILED",
+          message: `子模块 \`${subPath}\` 存在未提交改动（\`${subDirty}\`），请先清理后再同步。`
+        });
+      }
+      const subPrState = await runtime.platform.getPrState(subState.pr, { cwd: ctx.repoRoot, repoCwd: subDir });
+      if (subPrState.state !== "MERGED") {
+        throw new SpecTrailError({
+          code: "GATE_FAILED",
+          message: `子模块 \`${subPath}\` 的 PR（${subState.pr}）尚未合入（当前 ${subPrState.state}），请全部合入后再同步。`
+        });
+      }
+      if (!subPrState.mergeCommit) {
+        throw new SpecTrailError({
+          code: "PLATFORM_ERROR",
+          message: `子模块 \`${subPath}\` 的 PR（${subState.pr}）已合入，但平台未返回 \`mergeCommit\`。`
+        });
+      }
+      const subTargetBranch = resolveSubmoduleTargetBranch(subEntry, mainTargetBranch, ctx.workflow);
+      const subFetch = fetchBranch(subDir, subTargetBranch);
+      if (subFetch.status !== 0) {
+        throw new SpecTrailError({
+          code: "GIT_ERROR",
+          message: `无法拉取子模块 \`${subPath}\` 的目标分支 \`origin/${subTargetBranch}\`：${subFetch.stderr.trim()}`
+        });
+      }
+      if (!isCommitReachableInSubmodule(subDir, subPrState.mergeCommit, `origin/${subTargetBranch}`)) {
+        throw new SpecTrailError({
+          code: "GATE_FAILED",
+          message: `子模块 \`${subPath}\` PR 的 mergeCommit（${subPrState.mergeCommit.slice(0, 8)}）在远端 \`origin/${subTargetBranch}\` 上不可达，请确认子仓已合入目标分支。`
+        });
+      }
+      const headGitlink = getGitlinkShaAtRef(ctx.repoRoot, "HEAD", subPath, true);
+      if (headGitlink && (headGitlink === subPrState.mergeCommit || isCommitReachableInSubmodule(subDir, subPrState.mergeCommit, headGitlink))) {
+        continue;
+      }
+      const baseGitlink = getGitlinkShaAtRef(ctx.repoRoot, `origin/${mainTargetBranch}`, subPath, true);
+      if (baseGitlink && baseGitlink !== subPrState.mergeCommit) {
+        const isDescendant = isCommitReachableInSubmodule(subDir, baseGitlink, subPrState.mergeCommit);
+        if (!isDescendant) {
+          throw new SpecTrailError({
+            code: "GATE_FAILED",
+            message: `防回退拦截：子模块 \`${subPath}\` 在 \`origin/${mainTargetBranch}\` 的 gitlink（${baseGitlink.slice(0, 8)}）不是 PR mergeCommit（${subPrState.mergeCommit.slice(0, 8)}）的祖先，请先在主仓回合 \`origin/${mainTargetBranch}\`。`
+          });
+        }
+      }
+      updates.push({
+        path: subPath,
+        subDir,
+        mergeCommit: subPrState.mergeCommit,
+        prevGitlink: headGitlink
+      });
+    }
+    if (updates.length === 0) {
+      return {
+        committed: false,
+        id,
+        prUrl,
+        branch: rec.state.branch,
+        repoRoot: ctx.repoRoot,
+        updates,
+        commitMessage: ""
+      };
+    }
+    for (const u of updates) {
+      runGit(u.subDir, ["checkout", "--detach", u.mergeCommit]);
+      runGit(ctx.repoRoot, ["update-index", "--cacheinfo", `160000,${u.mergeCommit},${u.path}`]);
+    }
+    const changedPaths = updates.map((u) => u.path);
+    const commitMessage = `chore(submodules): sync merged gitlinks for ${id}`;
+    runGit(ctx.repoRoot, ["commit", "--only", "-m", commitMessage, "--", ...changedPaths]);
+    return {
+      committed: true,
+      id,
+      prUrl,
+      branch: rec.state.branch,
+      repoRoot: ctx.repoRoot,
+      updates,
+      commitMessage
+    };
+  });
+  if (!syncResult.committed) {
+    return {
+      text: `Change \`${syncResult.id}\` 的全部子模块 gitlink 已与对应 PR mergeCommit 对齐（无需提交）`,
+      json: { id: syncResult.id, updated: [], committed: false, pushed: false }
+    };
+  }
+  let pushed = false;
+  if (shouldPush) {
+    const pushRes = runGit(syncResult.repoRoot, ["push", "origin", `HEAD:refs/heads/${syncResult.branch}`], {
+      allowNonZero: true
+    });
+    if (pushRes.status === 0) {
+      pushed = true;
+    } else {
+      const pushError = pushRes.stderr.trim() || pushRes.stdout.trim();
+      const changedPaths = syncResult.updates.map((u) => u.path);
+      throw new SpecTrailError({
+        code: "GIT_ERROR",
+        exitCode: 2,
+        retryable: true,
+        completedSteps: [`committed ${syncResult.commitMessage} (${changedPaths.join(", ")})`],
+        nextCommand: "git push",
+        message: `已在本地提交子模块 gitlink 同步（${syncResult.commitMessage}），但推送 \`origin/${syncResult.branch}\` 失败：${pushError}。请手动执行 \`git push\`。`
+      });
+    }
+  }
+  const lines = [
+    `已同步 Change \`${syncResult.id}\` 的子模块 gitlink（提交：\`${syncResult.commitMessage}\`）`,
+    ...syncResult.updates.map(
+      (u) => `- \`${u.path}\`：${u.prevGitlink?.slice(0, 8) ?? "(new)"} -> ${u.mergeCommit.slice(0, 8)}`
+    )
+  ];
+  if (shouldPush) {
+    lines.push(`- 推送：已推送至 \`origin/${syncResult.branch}\``);
+  } else {
+    lines.push(`- 下一步：确认后执行 \`git push\`，然后合入主仓 PR（${syncResult.prUrl}）`);
+  }
+  return {
+    text: lines.join("\n"),
+    json: {
+      id: syncResult.id,
+      updated: syncResult.updates.map((u) => ({
+        path: u.path,
+        from: u.prevGitlink,
+        to: u.mergeCommit
+      })),
+      committed: true,
+      commitMessage: syncResult.commitMessage,
+      pushed
+    }
+  };
+}
+
 // packages/cli/src/commands/change/update.ts
-import { existsSync as existsSync18, readFileSync as readFileSync15, unlinkSync, writeFileSync as writeFileSync9 } from "node:fs";
+import { existsSync as existsSync19, readFileSync as readFileSync15, unlinkSync, writeFileSync as writeFileSync9 } from "node:fs";
 function updateArchivedChange(store, workflow, idOrDir, inputs) {
   const archivedMatches = findArchivedChanges(store, idOrDir);
   if (archivedMatches.length === 0) {
@@ -8657,7 +9921,8 @@ function planTargetBranchChange(repoRoot, rec, oldTarget, newTarget, force) {
       message: `新目标分支 \`origin/${newTarget}\` 在远端不存在，无法改挂。`
     });
   }
-  const hasPr = Boolean(rec.state.pr);
+  const hasSubPr = Object.keys(rec.state.submodulePrs ?? {}).length > 0;
+  const hasPr = Boolean(rec.state.pr) || hasSubPr;
   let hasUniqueCommits = false;
   let checkedRemoteBranchSha = null;
   if (!force) {
@@ -8690,7 +9955,7 @@ function planTargetBranchChange(repoRoot, rec, oldTarget, newTarget, force) {
   }
   if ((hasPr || hasUniqueCommits) && !force) {
     const reasons = [];
-    if (hasPr) reasons.push(`已登记 PR（${rec.state.pr}）`);
+    if (hasPr) reasons.push(`已登记 PR（${rec.state.pr ?? "子仓 PR"}）`);
     if (hasUniqueCommits) reasons.push(`分支 \`${rec.state.branch}\` 存在相对旧目标 \`${oldTarget}\` 的独有提交`);
     throw new SpecTrailError({
       code: "GATE_FAILED",
@@ -8706,7 +9971,7 @@ function recordFileBackup(backups, relPath, absPath) {
   if (backups.has(relPath)) return;
   backups.set(relPath, {
     absPath,
-    content: existsSync18(absPath) ? readFileSync15(absPath, "utf8") : null
+    content: existsSync19(absPath) ? readFileSync15(absPath, "utf8") : null
   });
 }
 function restoreFileBackups(docDir, backups) {
@@ -8714,7 +9979,7 @@ function restoreFileBackups(docDir, backups) {
   for (const { absPath, content } of backups.values()) {
     try {
       if (content === null) {
-        if (existsSync18(absPath)) unlinkSync(absPath);
+        if (existsSync19(absPath)) unlinkSync(absPath);
       } else {
         writeFileSync9(absPath, content, "utf8");
       }
@@ -9037,19 +10302,21 @@ async function runChange(subcommand, argv, runtime) {
       return changeRegisterPr(argv, runtime);
     case "archive":
       return changeArchive(argv, runtime);
+    case "sync-submodules":
+      return changeSyncSubmodules(argv, runtime);
     case "cancel":
       return changeCancel(argv, runtime);
     default:
       throw new SpecTrailError({
         code: "INVALID_ARGS",
-        message: subcommand ? `未知 change 子命令：${subcommand}` : "缺少 change 子命令（支持：create | update | rename | handoff | stage | register-pr | archive | cancel）。"
+        message: subcommand ? `未知 change 子命令：${subcommand}` : "缺少 change 子命令（支持：create | update | rename | handoff | stage | register-pr | archive | sync-submodules | cancel）。"
       });
   }
 }
 
 // packages/cli/src/commands/ci.ts
-import { existsSync as existsSync19 } from "node:fs";
-import { join as join22 } from "node:path";
+import { existsSync as existsSync20 } from "node:fs";
+import { join as join24 } from "node:path";
 var SKIP_MARKER = "[skip-spectrail]";
 async function runCi(subcommand, argv, runtime) {
   if (subcommand !== "check-pr") {
@@ -9075,8 +10342,8 @@ async function runCi(subcommand, argv, runtime) {
   }
   const repoRoot = getRepoRoot(runtime.cwd);
   const workflow = requireWorkflowConfig(repoRoot);
-  const docDir = join22(repoRoot, DOCS_REL_DIR);
-  if (!existsSync19(docDir)) {
+  const docDir = join24(repoRoot, DOCS_REL_DIR);
+  if (!existsSync20(docDir)) {
     throw new SpecTrailError({
       code: "DOC_MISSING",
       message: `未找到文档仓目录 \`${DOCS_REL_DIR}\`，请确认 CI 已将独立文档仓检出至该路径。`
@@ -9165,9 +10432,50 @@ async function runCi(subcommand, argv, runtime) {
       message: `归档 Change \`${change.id}\` 仍关联活跃 Spike：${activeSpikes.map((s) => `\`${s.id}\``).join("、")}。`
     });
   }
+  const checkedSubmodules = [];
+  if (isSubmoduleWorkflowEnabled(workflow)) {
+    const baseRef = resolveOfflineRef(repoRoot, baseBranch);
+    const headRef = resolveOfflineRef(repoRoot, headBranch);
+    if (!baseRef || !headRef) {
+      throw new SpecTrailError({
+        code: "GATE_FAILED",
+        message: `启用子模块协同后，离线门禁需要同时解析 \`${baseBranch}\` 与 \`${headBranch}\` 的本地/远端跟踪引用（当前 base=${baseRef ?? "缺失"}、head=${headRef ?? "缺失"}）。`
+      });
+    }
+    const modifiedSubs = detectModifiedManagedSubmodules(repoRoot, baseRef, headRef, workflow, {
+      offline: true,
+      strict: true
+    });
+    const mainOriginUrl = readOriginUrl(repoRoot, true);
+    const registeredMap = change.submodulePrs ?? {};
+    for (const mod of modifiedSubs) {
+      const reg = registeredMap[mod.entry.path];
+      if (!reg?.pr) {
+        throw new SpecTrailError({
+          code: "GATE_FAILED",
+          message: `归档 Change \`${change.id}\` 改动了受管子模块 \`${mod.entry.path}\`，但 \`change.json.submodulePrs\` 未登记对应 PR。`
+        });
+      }
+      if (!doesPrUrlMatchRepo(reg.pr, mod.entry.url, mainOriginUrl)) {
+        throw new SpecTrailError({
+          code: "GATE_FAILED",
+          message: `归档 Change \`${change.id}\` 子模块 \`${mod.entry.path}\` 登记的 PR（${reg.pr}）与 \`.gitmodules\` 仓库地址（${mod.entry.url}）不匹配。`
+        });
+      }
+      checkedSubmodules.push(mod.entry.path);
+    }
+  }
   return {
-    text: `归档校验通过：Change \`${change.id}\`（\`${headBranch}\` -> \`${baseBranch}\`，PR ${prUrl}）`,
-    json: { passed: true, kind: "change", changeId: change.id, prUrl, headBranch, baseBranch }
+    text: `归档校验通过：Change \`${change.id}\`（\`${headBranch}\` -> \`${baseBranch}\`，PR ${prUrl}${checkedSubmodules.length > 0 ? `，已校验子模块：${checkedSubmodules.join("、")}` : ""}）`,
+    json: {
+      passed: true,
+      kind: "change",
+      changeId: change.id,
+      prUrl,
+      headBranch,
+      baseBranch,
+      ...checkedSubmodules.length > 0 ? { checkedSubmodules } : {}
+    }
   };
 }
 function resolveOfflineRef(repoRoot, branch) {
@@ -9261,8 +10569,8 @@ async function runDoc(subcommand, argv, runtime) {
 }
 
 // packages/cli/src/commands/hook.ts
-import { readFileSync as readFileSync16 } from "node:fs";
-import { join as join23 } from "node:path";
+import { readFileSync as readFileSync16, realpathSync } from "node:fs";
+import { join as join25, relative as relative4 } from "node:path";
 var SKIP_MARKER2 = "[skip-spectrail]";
 function parsePrePushStdin(raw) {
   const updates = [];
@@ -9287,13 +10595,19 @@ async function runHook(subcommand, argv, runtime) {
   });
 }
 async function runPrePush(argv, runtime) {
-  const parsed = parseFlags(argv, {});
+  const parsed = parseFlags(argv, {
+    "submodule-cwd": { type: "string" }
+  });
   assertNoExtraPositionals(parsed, 0);
+  const rawStdin = runtime.stdin !== void 0 ? runtime.stdin : process.stdin.isTTY ? "" : readFileSync16(0, "utf8");
+  const updates = parsePrePushStdin(rawStdin);
+  const submoduleCwd = getStringFlag(parsed, "submodule-cwd");
+  if (submoduleCwd) {
+    return runSubmodulePrePush(submoduleCwd, updates);
+  }
   const repoRoot = getRepoRoot(runtime.cwd);
   const workflow = requireWorkflowConfig(repoRoot);
   const currentBranch = getCurrentBranch(repoRoot);
-  const rawStdin = runtime.stdin !== void 0 ? runtime.stdin : process.stdin.isTTY ? "" : readFileSync16(0, "utf8");
-  const updates = parsePrePushStdin(rawStdin);
   const formalPushes = [];
   const directProtectedPushes = [];
   for (const upd of updates) {
@@ -9307,26 +10621,7 @@ async function runPrePush(argv, runtime) {
       formalPushes.push(upd);
     }
   }
-  for (const upd of directProtectedPushes) {
-    const range = upd.remoteSha === ZERO_SHA ? upd.localSha : `${upd.remoteSha}..${upd.localSha}`;
-    let commits;
-    try {
-      commits = getCommitsInRange(repoRoot, range, { strict: true });
-    } catch {
-      throw new SpecTrailError({
-        code: "GATE_FAILED",
-        message: `无法枚举向受保护分支 \`${upd.remoteBranch}\` 推送的新增提交范围（${range}），请先 \`git fetch origin ${upd.remoteBranch}\` 获取远端基线后再重试。`
-      });
-    }
-    const missing = commits.filter((c) => !c.message.includes(SKIP_MARKER2));
-    if (missing.length > 0) {
-      const shas = missing.map((c) => c.sha.slice(0, 7)).join(", ");
-      throw new SpecTrailError({
-        code: "GATE_FAILED",
-        message: `禁止直接向受保护分支 \`${upd.remoteBranch}\` 推送未经确认的提交（缺失 \`${SKIP_MARKER2}\`：${shas}）。常规改动请走 Change/Topic 与 PR；经用户确认的免建轻量修正须在每个新增提交信息中添加 \`${SKIP_MARKER2}\`。`
-      });
-    }
-  }
+  assertDirectProtectedPushHasSkipMarker(repoRoot, directProtectedPushes, "");
   if (formalPushes.length === 0) {
     return {
       text: "推送检查通过（无需校验文档仓）",
@@ -9348,7 +10643,7 @@ async function runPrePush(argv, runtime) {
     const sc = inferBranchScope(upd.remoteBranch);
     if (sc) targetScopes.push(sc);
   }
-  const docDir = join23(repoRoot, DOCS_REL_DIR);
+  const docDir = join25(repoRoot, DOCS_REL_DIR);
   await syncDocRepo({
     docDir,
     docBranch: workflow.documentRepo.branch,
@@ -9366,6 +10661,93 @@ async function runPrePush(argv, runtime) {
   return {
     text: `文档仓检查通过（\`${DOCS_REL_DIR}\`）`,
     json: { passed: true, docDir: DOCS_REL_DIR, checkedFormalBranches: formalPushes.map((u) => u.remoteBranch) }
+  };
+}
+function assertDirectProtectedPushHasSkipMarker(gitDir, updates, label) {
+  for (const upd of updates) {
+    const range = upd.remoteSha === ZERO_SHA ? upd.localSha : `${upd.remoteSha}..${upd.localSha}`;
+    let commits;
+    try {
+      commits = getCommitsInRange(gitDir, range, { strict: true });
+    } catch {
+      throw new SpecTrailError({
+        code: "GATE_FAILED",
+        message: `无法枚举向${label}受保护分支 \`${upd.remoteBranch}\` 推送的新增提交范围（${range}），请先 \`git fetch origin ${upd.remoteBranch}\` 获取远端基线后再重试。`
+      });
+    }
+    const missing = commits.filter((c) => !c.message.includes(SKIP_MARKER2));
+    if (missing.length > 0) {
+      const shas = missing.map((c) => c.sha.slice(0, 7)).join(", ");
+      throw new SpecTrailError({
+        code: "GATE_FAILED",
+        message: `禁止直接向${label}受保护分支 \`${upd.remoteBranch}\` 推送未经确认的提交（缺失 \`${SKIP_MARKER2}\`：${shas}）。常规改动请走 Change/Topic 与 PR；经用户确认的免建轻量修正须在每个新增提交信息中添加 \`${SKIP_MARKER2}\`。`
+      });
+    }
+  }
+}
+function runSubmodulePrePush(submoduleCwd, updates) {
+  const subRoot = getRepoRoot(submoduleCwd);
+  const superRes = runGit(subRoot, ["rev-parse", "--show-superproject-working-tree"], { allowNonZero: true });
+  const superRoot = superRes.status === 0 ? superRes.stdout.trim() : "";
+  if (!superRoot) {
+    return {
+      text: "子模块推送检查跳过（未定位宿主仓库）",
+      json: { passed: true, skipped: true }
+    };
+  }
+  const workflow = requireWorkflowConfig(superRoot);
+  if (!isSubmoduleWorkflowEnabled(workflow)) {
+    return {
+      text: "子模块推送检查跳过（未开启 submodules.enabled）",
+      json: { passed: true, skipped: true }
+    };
+  }
+  let subPath;
+  try {
+    const rel = relative4(realpathSync(superRoot), realpathSync(subRoot)).split("\\").join("/");
+    subPath = normalizeSubmodulePath(rel);
+  } catch {
+    return {
+      text: "子模块推送检查跳过（无法解析相对路径）",
+      json: { passed: true, skipped: true }
+    };
+  }
+  const managed = getManagedSubmodules(superRoot, workflow);
+  const subEntry = managed.find((s) => s.path === subPath);
+  if (!subEntry) {
+    return {
+      text: `子模块推送检查跳过（\`${subPath}\` 非受管子模块）`,
+      json: { passed: true, skipped: true, submodule: subPath }
+    };
+  }
+  const subIntegration = resolveSubmoduleTargetBranch(subEntry, workflow.integrationBranch, workflow);
+  const protectedBranches = /* @__PURE__ */ new Set([subIntegration, workflow.releaseBranch]);
+  const mainBranch = getCurrentBranch(superRoot);
+  const isMainFormal = Boolean(mainBranch && (mainBranch.startsWith("change/") || mainBranch.startsWith("topic/")));
+  const directProtected = [];
+  for (const upd of updates) {
+    if (upd.isDelete || !upd.remoteBranch) continue;
+    if (protectedBranches.has(upd.remoteBranch)) {
+      directProtected.push(upd);
+      continue;
+    }
+    if (isMainFormal && (upd.remoteBranch.startsWith("change/") || upd.remoteBranch.startsWith("topic/"))) {
+      if (upd.remoteBranch !== mainBranch) {
+        throw new SpecTrailError({
+          code: "GATE_FAILED",
+          message: `子模块 \`${subPath}\` 禁止跨工作区推送分支 \`${upd.remoteBranch}\`（主仓当前位于 \`${mainBranch}\`），请推送同名分支 \`${mainBranch}\`。`
+        });
+      }
+    }
+  }
+  assertDirectProtectedPushHasSkipMarker(subRoot, directProtected, `子模块 \`${subPath}\` `);
+  return {
+    text: `子模块 \`${subPath}\` 推送检查通过`,
+    json: {
+      passed: true,
+      submodule: subPath,
+      checkedProtectedBranches: directProtected.map((u) => u.remoteBranch)
+    }
   };
 }
 async function runPreCommit(argv, runtime) {
@@ -9473,12 +10855,12 @@ async function runInit(argv, runtime) {
 }
 
 // packages/cli/src/commands/media.ts
-import { existsSync as existsSync20, lstatSync as lstatSync5, readFileSync as readFileSync17, unlinkSync as unlinkSync2 } from "node:fs";
-import { basename as basename3, join as join24, relative as relative4, resolve as resolve6, sep as sep2 } from "node:path";
+import { existsSync as existsSync21, lstatSync as lstatSync5, readFileSync as readFileSync17, unlinkSync as unlinkSync2 } from "node:fs";
+import { basename as basename3, join as join26, relative as relative5, resolve as resolve6, sep as sep2 } from "node:path";
 function prepareMediaWorkspace(cwd) {
   const repoRoot = getRepoRoot(cwd);
   const primaryRoot = resolvePrimaryWorktreeRoot(repoRoot);
-  const docDir = join24(repoRoot, DOCS_REL_DIR);
+  const docDir = join26(repoRoot, DOCS_REL_DIR);
   const branch = getCurrentBranch(repoRoot);
   const workflow = requireWorkflowConfig(repoRoot);
   if (!workflow.mediaStorage) {
@@ -9501,14 +10883,14 @@ function assertMediaCredentials(adapter) {
   }
 }
 function displayLocalPath(cwd, rawArg, absPath) {
-  const rel = relative4(resolve6(cwd), absPath);
+  const rel = relative5(resolve6(cwd), absPath);
   if (rel && rel !== ".." && !rel.startsWith(`..${sep2}`) && !rel.startsWith("/")) {
     return rel.split(sep2).join("/");
   }
   return rawArg;
 }
 function assertUploadableFile(absPath, displayPath) {
-  if (!existsSync20(absPath)) {
+  if (!existsSync21(absPath)) {
     throw new SpecTrailError({
       code: "NOT_FOUND",
       message: `文件不存在：\`${displayPath}\``
@@ -9910,11 +11292,11 @@ async function runMedia(subcommand, argv, runtime) {
 }
 
 // packages/cli/src/commands/plugin.ts
-import { existsSync as existsSync21, realpathSync } from "node:fs";
-import { dirname as dirname6, join as join25, resolve as resolve7, sep as sep3 } from "node:path";
+import { existsSync as existsSync22, realpathSync as realpathSync2 } from "node:fs";
+import { dirname as dirname6, join as join27, resolve as resolve7, sep as sep3 } from "node:path";
 function canonicalPath(p) {
   try {
-    return realpathSync(p);
+    return realpathSync2(p);
   } catch {
     return resolve7(p);
   }
@@ -9924,13 +11306,13 @@ function resolveBundledPluginDir(repoRoot) {
   const normRepo = canonicalPath(repoRoot);
   const entry = process.argv[1] ? canonicalPath(process.argv[1]) : null;
   if (entry && (entry === normRepo || entry.startsWith(`${normRepo}${sep3}`))) {
-    const siblingPlugin = join25(dirname6(entry), "plugin");
-    if (existsSync21(join25(siblingPlugin, "meta.json"))) {
+    const siblingPlugin = join27(dirname6(entry), "plugin");
+    if (existsSync22(join27(siblingPlugin, "meta.json"))) {
       return siblingPlugin;
     }
   }
-  const defaultPlugin = join25(normRepo, ".agents", "skills", "spec-trail", "plugin");
-  if (existsSync21(join25(defaultPlugin, "meta.json"))) {
+  const defaultPlugin = join27(normRepo, ".agents", "skills", "spec-trail", "plugin");
+  if (existsSync22(join27(defaultPlugin, "meta.json"))) {
     return defaultPlugin;
   }
   return null;
@@ -10086,8 +11468,8 @@ async function runPlugin(sub, argv, runtime) {
 }
 
 // packages/cli/src/commands/share.ts
-import { existsSync as existsSync22 } from "node:fs";
-import { join as join26 } from "node:path";
+import { existsSync as existsSync23 } from "node:fs";
+import { join as join28 } from "node:path";
 var KIND_LABELS = {
   topic: "Topic",
   change: "Change",
@@ -10095,7 +11477,7 @@ var KIND_LABELS = {
 };
 var VALID_KINDS2 = /* @__PURE__ */ new Set(["topic", "change", "spike"]);
 function inferKindFromLocalDocs(docDir, trailRef) {
-  if (!existsSync22(docDir)) return null;
+  if (!existsSync23(docDir)) return null;
   try {
     const store = loadStore(docDir);
     const matches = /* @__PURE__ */ new Set();
@@ -10157,7 +11539,7 @@ async function runShare(subcommand, argv, runtime) {
     kind = inferred.kind;
   }
   if (!kind) {
-    const fromDocs = inferKindFromLocalDocs(join26(repoRoot, DOCS_REL_DIR), trail);
+    const fromDocs = inferKindFromLocalDocs(join28(repoRoot, DOCS_REL_DIR), trail);
     if (fromDocs) kind = fromDocs;
   }
   if (!kind) {
@@ -10203,8 +11585,8 @@ async function runShare(subcommand, argv, runtime) {
 }
 
 // packages/cli/src/commands/spike.ts
-import { existsSync as existsSync23, mkdirSync as mkdirSync7, writeFileSync as writeFileSync10 } from "node:fs";
-import { dirname as dirname7, join as join27 } from "node:path";
+import { existsSync as existsSync24, mkdirSync as mkdirSync7, writeFileSync as writeFileSync10 } from "node:fs";
+import { dirname as dirname7, join as join29 } from "node:path";
 function resolveSpikeId(parsedId, branch) {
   if (parsedId) return parsedId.trim();
   const ent = inferBranchEntity(branch);
@@ -10305,7 +11687,7 @@ async function spikeStart(argv, runtime) {
       });
     }
     const wt = getWorktreePath(ctx.repoRoot, "spike", id);
-    if (existsSync23(wt.absPath)) {
+    if (existsSync24(wt.absPath)) {
       throw new SpecTrailError({
         code: "ALREADY_EXISTS",
         message: `探索工作区目录已存在：\`${wt.relPath}\`，请先确认清理后再启动。`
@@ -10355,7 +11737,7 @@ async function spikeStart(argv, runtime) {
       throw err;
     }
     const spikeRelDir = `spikes/${id}`;
-    const spikeAbsJson = join27(ctx.docDir, spikeRelDir, "spike.json");
+    const spikeAbsJson = join29(ctx.docDir, spikeRelDir, "spike.json");
     const originalChange = linkedChange ? { ...linkedChange.state } : null;
     const publishScopes = [makeActiveScope("spike", id)];
     const explicitPrefixes = [spikeRelDir];
@@ -10382,7 +11764,7 @@ async function spikeStart(argv, runtime) {
       );
       pubWarnings = pubRes.warnings;
     } catch (err) {
-      removeDir(join27(ctx.docDir, spikeRelDir));
+      removeDir(join29(ctx.docDir, spikeRelDir));
       if (linkedChange && originalChange) {
         try {
           writeJsonClean(linkedChange.absJsonPath, originalChange);
@@ -10557,7 +11939,7 @@ async function spikeArchive(argv, runtime) {
       throw new SpecTrailError({ code: "NOT_FOUND", message: `未找到活跃 Change \`${changeId}\`。` });
     }
     const archiveDirName = buildArchiveDirName(ctx.docDir, "spikes", id);
-    const destAbs = join27(ctx.docDir, "archive", "spikes", archiveDirName);
+    const destAbs = join29(ctx.docDir, "archive", "spikes", archiveDirName);
     const protoPlan = planPrototypeIdRewrite(ctx.docDir, "spike", id, archiveDirName);
     const next = {
       ...rec.state,
@@ -10582,7 +11964,7 @@ async function spikeArchive(argv, runtime) {
     writeJsonClean(rec.absJsonPath, cleanedNext);
     moveDir(rec.absDir, destAbs);
     if (protoPlan.changed && protoPlan.nextContent !== void 0) {
-      writeFileSync10(join27(ctx.docDir, PROTOTYPES_FILENAME), protoPlan.nextContent, "utf8");
+      writeFileSync10(join29(ctx.docDir, PROTOTYPES_FILENAME), protoPlan.nextContent, "utf8");
     }
     const archiveTrail = `${DOCS_REL_DIR}/archive/spikes/${archiveDirName}`;
     const wt = getWorktreePath(ctx.repoRoot, "spike", id);
@@ -10611,8 +11993,8 @@ async function spikeArchive(argv, runtime) {
 }
 
 // packages/cli/src/commands/status.ts
-import { existsSync as existsSync24 } from "node:fs";
-import { join as join28, relative as relative5 } from "node:path";
+import { existsSync as existsSync25 } from "node:fs";
+import { join as join30, relative as relative6 } from "node:path";
 
 // packages/cli/src/commands/status-render.ts
 var RECENT_LIMIT = 20;
@@ -10724,6 +12106,9 @@ function buildFocusView(focusRecord, store, workflow) {
     if (ch.parent) parts.push(`父 Change：\`${ch.parent}\``);
     parts.push(`目标分支：\`${targetBranch}\``);
     parts.push(`PR：${ch.pr ?? "未登记"}`);
+    if (ch.submodulePrs && Object.keys(ch.submodulePrs).length > 0) {
+      parts.push(`子模块 PR：${Object.keys(ch.submodulePrs).length} 个`);
+    }
     return {
       lines: [
         `- 当前聚焦：Change \`${ch.id}\`（${parts.join("，")}）`,
@@ -10740,7 +12125,8 @@ function buildFocusView(focusRecord, store, workflow) {
         targetBranch,
         trailDir,
         upstreamTrails,
-        pr: ch.pr ?? null
+        pr: ch.pr ?? null,
+        ...ch.submodulePrs ? { submodulePrs: ch.submodulePrs } : {}
       }
     };
   }
@@ -10847,6 +12233,7 @@ function renderMissingDocOutput(repoInfo, workflow, actions, plugin = null, plug
         valid: true,
         specsPath: workflow.specsPath,
         mediaStorage: workflow.mediaStorage ? { provider: workflow.mediaStorage.provider } : null,
+        submodules: workflow.submodules ? { enabled: workflow.submodules.enabled } : null,
         errors: []
       },
       doc: {
@@ -10907,8 +12294,12 @@ function renderStatusOutput(input) {
   if (pendingMerge.length > 0) {
     lines.push("- 已归档待合入：");
     for (const item of pendingMerge) {
-      const suffix = item.prState === "UNKNOWN" ? "，状态未知" : item.prState === "MISMATCH" ? "，分支不匹配" : "";
+      const suffix = item.prState === "UNKNOWN" ? "，状态未知" : item.prState === "MISMATCH" ? "，分支不匹配" : item.prState === "MERGED_WAITING_SUBMODULES" ? "，主仓已合入但子模块未全合入" : "";
       lines.push(`  - Change \`${item.id}\`（PR：${item.pr || "未登记"}${suffix}）`);
+      for (const sub of item.submodulePrs ?? []) {
+        const subSuffix = sub.prState === "MISMATCH" ? "，分支不匹配" : `，${sub.prState}`;
+        lines.push(`    - 子模块 \`${sub.path}\`：${sub.pr}${subSuffix}`);
+      }
     }
   }
   if (autoMerged.length > 0) {
@@ -10954,6 +12345,7 @@ function renderStatusOutput(input) {
       valid: true,
       specsPath: workflow.specsPath,
       mediaStorage: workflow.mediaStorage ? { provider: workflow.mediaStorage.provider } : null,
+      submodules: workflow.submodules ? { enabled: workflow.submodules.enabled } : null,
       errors: []
     },
     doc: {
@@ -10979,7 +12371,12 @@ function renderStatusOutput(input) {
         change: s.state.change ?? null
       }))
     },
-    pendingMerge: pendingMerge.map(({ id, pr, prState }) => ({ id, pr, prState })),
+    pendingMerge: pendingMerge.map(({ id, pr, prState, submodulePrs }) => ({
+      id,
+      pr,
+      prState,
+      ...submodulePrs ? { submodulePrs } : {}
+    })),
     autoMerged,
     cleanupWorktrees,
     plugin,
@@ -11035,20 +12432,110 @@ async function reconcileArchivedPrs(repoRoot, docDir, workflow, store, docSync, 
       pendingMerge.push({ id: rec.id, dirName: rec.dirName, pr: "", prState: "UNKNOWN" });
       continue;
     }
+    const subEntries = Object.entries(rec.state.submodulePrs ?? {}).sort(([a], [b]) => a.localeCompare(b));
+    const subStatuses = [];
+    let allSubsMerged = true;
+    let hasSubMismatch = false;
+    let needsGitlinkSync = false;
     try {
       const prRes = await runtime.platform.getPrState(prUrl, { cwd: repoRoot });
+      let fetchedChangeBranch = false;
+      for (const [subPath, subState] of subEntries) {
+        try {
+          const subDir = join30(repoRoot, subPath);
+          const repoCwd = isSubmoduleInitialized(subDir) ? subDir : void 0;
+          const subRes = await runtime.platform.getPrState(subState.pr, { cwd: repoRoot, repoCwd });
+          const mismatch = Boolean(subRes.headBranch && subRes.headBranch !== rec.state.branch);
+          if (mismatch) {
+            hasSubMismatch = true;
+            allSubsMerged = false;
+            subStatuses.push({
+              path: subPath,
+              pr: subState.pr,
+              prState: "MISMATCH",
+              mergeCommit: subRes.mergeCommit,
+              headBranch: subRes.headBranch
+            });
+            actions.push(
+              `归档 Change \`${rec.id}\` 子模块 \`${subPath}\` 的 PR（${subState.pr}）源分支为 \`${subRes.headBranch}\`，与 \`${rec.state.branch}\` 不一致，请核对 PR 链接。`
+            );
+          } else {
+            if (subRes.state !== "MERGED") allSubsMerged = false;
+            subStatuses.push({
+              path: subPath,
+              pr: subState.pr,
+              prState: subRes.state,
+              mergeCommit: subRes.mergeCommit,
+              headBranch: subRes.headBranch
+            });
+            if (subRes.state === "CLOSED") {
+              actions.push(
+                `归档 Change \`${rec.id}\` 子模块 \`${subPath}\` 的 PR（${subState.pr}）已关闭未合入，请重新登记 PR 或处理。`
+              );
+            } else if (subRes.state === "MERGED" && prRes.state === "OPEN" && subRes.mergeCommit) {
+              if (!fetchedChangeBranch) {
+                fetchBranch(repoRoot, rec.state.branch);
+                fetchedChangeBranch = true;
+              }
+              const refToCheck = getLocalRefSha(repoRoot, `refs/remotes/origin/${rec.state.branch}`, true) ? `refs/remotes/origin/${rec.state.branch}` : getLocalRefSha(repoRoot, `refs/heads/${rec.state.branch}`, true) ? `refs/heads/${rec.state.branch}` : null;
+              if (refToCheck) {
+                const gl = getGitlinkShaAtRef(repoRoot, refToCheck, subPath, true);
+                if (gl && gl !== subRes.mergeCommit) {
+                  const subDirLocal = join30(repoRoot, subPath);
+                  const alreadyContains = isSubmoduleInitialized(subDirLocal) && isCommitReachableInSubmodule(subDirLocal, subRes.mergeCommit, gl);
+                  if (!alreadyContains) {
+                    needsGitlinkSync = true;
+                  }
+                }
+              }
+            }
+          }
+        } catch (subErr) {
+          allSubsMerged = false;
+          subStatuses.push({ path: subPath, pr: subState.pr, prState: "UNKNOWN" });
+          actions.push(
+            `无法查询归档 Change \`${rec.id}\` 子模块 \`${subPath}\` 的 PR 状态（${subErr.message}）。`
+          );
+        }
+      }
+      const subField = subStatuses.length > 0 ? { submodulePrs: subStatuses } : {};
       if (prRes.state === "OPEN") {
-        pendingMerge.push({ id: rec.id, dirName: rec.dirName, pr: prUrl, prState: "OPEN" });
+        if (needsGitlinkSync) {
+          actions.push(
+            `归档 Change \`${rec.id}\` 的子模块 PR 已合入但主仓 gitlink 尚未对齐，请在 \`${rec.state.branch}\` 工作区运行 \`cli change sync-submodules --id ${rec.id} --push\` 后再合入主仓 PR。`
+          );
+        }
+        pendingMerge.push({ id: rec.id, dirName: rec.dirName, pr: prUrl, prState: "OPEN", ...subField });
       } else if (prRes.state === "MERGED") {
         if (prRes.headBranch && prRes.headBranch !== rec.state.branch) {
-          pendingMerge.push({ id: rec.id, dirName: rec.dirName, pr: prUrl, prState: "MISMATCH" });
+          pendingMerge.push({ id: rec.id, dirName: rec.dirName, pr: prUrl, prState: "MISMATCH", ...subField });
           actions.push(
             `归档 Change \`${rec.id}\` 登记的 PR（${prUrl}）源分支为 \`${prRes.headBranch}\`，与 \`${rec.state.branch}\` 不一致，已跳过自动标记 \`merged\`，请核对 PR 链接。`
           );
           continue;
         }
+        if (!allSubsMerged || hasSubMismatch) {
+          const unmergedSubs = subStatuses.filter((s) => s.prState !== "MERGED").map((s) => `\`${s.path}\`(${s.prState})`);
+          pendingMerge.push({
+            id: rec.id,
+            dirName: rec.dirName,
+            pr: prUrl,
+            prState: "MERGED_WAITING_SUBMODULES",
+            ...subField
+          });
+          actions.push(
+            `异常：归档 Change \`${rec.id}\` 的主仓 PR 已合入，但子模块 PR 尚未全部合入（${unmergedSubs.join("、")}），已阻止自动标记 \`merged\`，请立即核查。`
+          );
+          continue;
+        }
         if (!canAutoWriteMerge) {
-          pendingMerge.push({ id: rec.id, dirName: rec.dirName, pr: prUrl, prState: "MERGED_PENDING_SYNC" });
+          pendingMerge.push({
+            id: rec.id,
+            dirName: rec.dirName,
+            pr: prUrl,
+            prState: "MERGED_PENDING_SYNC",
+            ...subField
+          });
           continue;
         }
         const pushOutcome = await commitAndPushSingleArchiveMerge(
@@ -11057,7 +12544,8 @@ async function reconcileArchivedPrs(repoRoot, docDir, workflow, store, docSync, 
           rec.relJsonPath,
           rec.id,
           prUrl,
-          `${rec.id}: mark merged after PR merge`
+          `${rec.id}: mark merged after PR merge`,
+          extractSubmodulePrUrlMap(rec.state.submodulePrs)
         );
         if (pushOutcome.outcome === "merged") {
           autoMerged.push(rec.id);
@@ -11071,10 +12559,10 @@ async function reconcileArchivedPrs(repoRoot, docDir, workflow, store, docSync, 
         } else if (pushOutcome.outcome === "local_only") {
           docMutated = true;
           if (pushOutcome.warning) actions.push(pushOutcome.warning);
-          pendingMerge.push({ id: rec.id, dirName: rec.dirName, pr: prUrl, prState: "MERGED_LOCAL" });
+          pendingMerge.push({ id: rec.id, dirName: rec.dirName, pr: prUrl, prState: "MERGED_LOCAL", ...subField });
         } else if (pushOutcome.outcome !== "skipped_changed") {
           if (pushOutcome.warning) actions.push(pushOutcome.warning);
-          pendingMerge.push({ id: rec.id, dirName: rec.dirName, pr: prUrl, prState: "MERGED_UNSYNCED" });
+          pendingMerge.push({ id: rec.id, dirName: rec.dirName, pr: prUrl, prState: "MERGED_UNSYNCED", ...subField });
         }
       } else if (prRes.state === "CLOSED") {
         actions.push(
@@ -11181,8 +12669,8 @@ function collectCleanupWorktrees(repoRoot, store, pendingMerge) {
     if (!ent || ent.kind !== "change" && ent.kind !== "spike") continue;
     if (erroredEntities.has(`${ent.kind}/${ent.id}`)) continue;
     const plural = ent.kind === "change" ? "changes" : "spikes";
-    if (existsSync24(join28(store.docDir, plural, ent.id))) continue;
-    const relPath = relative5(repoRoot, wt.path).split("\\").join("/") || ".";
+    if (existsSync25(join30(store.docDir, plural, ent.id))) continue;
+    const relPath = relative6(repoRoot, wt.path).split("\\").join("/") || ".";
     const current = relPath === ".";
     if (ent.kind === "change") {
       if (pendingMergeIds.has(ent.id)) continue;
@@ -11192,13 +12680,15 @@ function collectCleanupWorktrees(repoRoot, store, pendingMerge) {
         (c) => c.id === ent.id && c.state.branch === wt.branch && (c.state.status === "merged" || c.state.status === "cancelled")
       ).sort((a, b) => b.dirName.localeCompare(a.dirName))[0];
       if (!latest) continue;
+      const subBranches = latest.state.submodulePrs && Object.keys(latest.state.submodulePrs).length > 0 ? Object.keys(latest.state.submodulePrs).sort((a, b) => a.localeCompare(b)) : void 0;
       items.push({
         kind: "change",
         id: ent.id,
         status: latest.state.status,
         branch: wt.branch,
         worktree: relPath,
-        current
+        current,
+        ...subBranches ? { submoduleBranches: subBranches } : {}
       });
     } else {
       if (store.activeSpikes.some((s) => s.id === ent.id)) continue;
@@ -11222,13 +12712,14 @@ function appendCleanupWorktreeTodos(actions, cleanupWorktrees) {
   for (const item of cleanupWorktrees) {
     const kindLabel = item.kind === "change" ? "Change" : "Spike";
     const statusLabel = item.status === "merged" ? "已合入" : item.status === "cancelled" ? "已取消" : "已归档";
+    const subHint = item.submoduleBranches && item.submoduleBranches.length > 0 ? `；并检查清理子模块分支（${item.submoduleBranches.map((p) => `\`${p}\``).join("、")} 的 \`${item.branch}\`）` : "";
     if (item.current) {
       actions.push(
-        `${kindLabel} \`${item.id}\` ${statusLabel}，当前工作区与分支 \`${item.branch}\` 待清理（请经用户确认后，先解绑/切回主工作区再清理）。`
+        `${kindLabel} \`${item.id}\` ${statusLabel}，当前工作区与分支 \`${item.branch}\` 待清理（请经用户确认后，先解绑/切回主工作区再清理${subHint}）。`
       );
     } else {
       actions.push(
-        `${kindLabel} \`${item.id}\` ${statusLabel}，待清理本地 worktree \`${item.worktree}\` 与分支 \`${item.branch}\`（请经用户确认后清理）。`
+        `${kindLabel} \`${item.id}\` ${statusLabel}，待清理本地 worktree \`${item.worktree}\` 与分支 \`${item.branch}\`（请经用户确认后清理${subHint}）。`
       );
     }
   }
@@ -11294,15 +12785,28 @@ function appendSyncAndWorkflowTodos(repoRoot, docDir, repoInfo, docSync, focusRe
   appendCodeRepoTodos(actions, repoInfo, docSync.dirtyFiles > 0 || docSync.ahead > 0);
   if (focusRecord?.kind === "change") {
     const ch = focusRecord.state;
-    if (ch.status === "active" && ch.stage === "execute" && !ch.pr && repoInfo.branch === ch.branch) {
+    if (ch.status === "active" && ch.stage === "execute" && repoInfo.branch === ch.branch) {
       const targetBranch = resolveChangeTargetBranch(ch, store, workflow);
       fetchBranch(repoRoot, targetBranch);
       const targetRef = runGit(repoRoot, ["rev-parse", "--verify", "--quiet", `origin/${targetBranch}^{commit}`], {
         allowNonZero: true
       }).status === 0 ? `origin/${targetBranch}` : targetBranch;
-      const comparableCommits = revCount(repoRoot, `${targetRef}..HEAD`);
-      if (comparableCommits > 0) {
-        actions.push("创建 Draft PR 后登记链接（`cli change register-pr --url <url>`）。");
+      if (!ch.pr) {
+        const comparableCommits = revCount(repoRoot, `${targetRef}..HEAD`);
+        if (comparableCommits > 0) {
+          actions.push("创建 Draft PR 后登记链接（`cli change register-pr --url <url>`）。");
+        }
+      }
+      if (isSubmoduleWorkflowEnabled(workflow)) {
+        const modifiedSubs = detectModifiedManagedSubmodules(repoRoot, targetRef, "HEAD", workflow, { offline: true });
+        for (const mod of modifiedSubs) {
+          if (!ch.submodulePrs?.[mod.entry.path]?.pr) {
+            const baseHint = targetBranch !== workflow.integrationBranch ? `（若子仓远端尚无 \`${targetBranch}\` 分支，先运行 \`cli change handoff --ensure-submodule-base ${mod.entry.path}\`）` : "";
+            actions.push(
+              `改动了受管子模块 \`${mod.entry.path}\`，请开 Draft PR 并登记（\`cli change register-pr --submodule ${mod.entry.path} --url <url>\`）${baseHint}。`
+            );
+          }
+        }
       }
     }
   }
@@ -11344,8 +12848,8 @@ async function runStatus(argv, runtime) {
     );
   }
   const workflow = wfResult.config;
-  const docDir = join28(repoRoot, DOCS_REL_DIR);
-  if (!existsSync24(join28(docDir, ".git"))) {
+  const docDir = join30(repoRoot, DOCS_REL_DIR);
+  if (!existsSync25(join30(docDir, ".git"))) {
     actions.push("运行 `cli init` 初始化 `.spectrail/docs`。");
     appendCodeRepoTodos(actions, repoInfo);
     const pluginRes2 = await runLocalPluginCheck(repoRoot, actions, skipPluginCheck);
@@ -11402,7 +12906,7 @@ async function runStatus(argv, runtime) {
 }
 
 // packages/cli/src/commands/topic.ts
-import { join as join29 } from "node:path";
+import { join as join31 } from "node:path";
 function resolveTopicId(parsedId, branch) {
   if (parsedId) return parsedId.trim();
   const ent = inferBranchEntity(branch);
@@ -11488,11 +12992,11 @@ async function topicCreate(argv, runtime) {
       createdRemoteSha = baseSha;
     }
     const relDir = `topics/${id}`;
-    const absJsonPath = join29(ctx.docDir, relDir, "topic.json");
+    const absJsonPath = join31(ctx.docDir, relDir, "topic.json");
     try {
       writeJsonClean(absJsonPath, state);
     } catch (writeErr) {
-      removeDir(join29(ctx.docDir, relDir));
+      removeDir(join31(ctx.docDir, relDir));
       if (branchName && createdRemoteSha) {
         const rb = deleteRemoteBranchCas(ctx.repoRoot, branchName, createdRemoteSha);
         if (rb.status !== 0) {
@@ -11532,12 +13036,20 @@ async function topicUpdate(argv, runtime) {
     id: { type: "string" },
     title: { type: "string" },
     milestone: { type: "string" },
-    "remove-pr": { type: "string" }
+    "remove-pr": { type: "string" },
+    submodule: { type: "string" }
   });
   assertNoExtraPositionals(parsed, 0);
   const title = getStringFlag(parsed, "title");
   const milestone = getStringFlag(parsed, "milestone");
   const removePr = getStringFlag(parsed, "remove-pr");
+  const submoduleRaw = getStringFlag(parsed, "submodule");
+  if (submoduleRaw !== void 0 && removePr === void 0) {
+    throw new SpecTrailError({
+      code: "INVALID_ARGS",
+      message: "`--submodule` 仅与 `--remove-pr` 配合使用。"
+    });
+  }
   if (title === void 0 && milestone === void 0 && removePr === void 0) {
     throw new SpecTrailError({
       code: "INVALID_ARGS",
@@ -11564,11 +13076,27 @@ async function topicUpdate(argv, runtime) {
       next.milestone = milestone.trim();
     }
     if (removePr !== void 0) {
-      const existing = next.prs ?? [];
-      if (!existing.includes(removePr)) {
-        throw new SpecTrailError({ code: "NOT_FOUND", message: `Topic \`${id}\` 中未登记 PR：${removePr}` });
+      if (submoduleRaw !== void 0) {
+        const subPath = normalizeSubmodulePath(submoduleRaw);
+        const subMap = { ...next.submodulePrs ?? {} };
+        const existing = subMap[subPath] ?? [];
+        if (!existing.includes(removePr)) {
+          throw new SpecTrailError({
+            code: "NOT_FOUND",
+            message: `Topic \`${id}\` 子模块 \`${subPath}\` 中未登记 PR：${removePr}`
+          });
+        }
+        const filtered = existing.filter((u) => u !== removePr);
+        if (filtered.length > 0) subMap[subPath] = filtered;
+        else delete subMap[subPath];
+        next.submodulePrs = Object.keys(subMap).length > 0 ? sortRecordByKey(subMap) : void 0;
+      } else {
+        const existing = next.prs ?? [];
+        if (!existing.includes(removePr)) {
+          throw new SpecTrailError({ code: "NOT_FOUND", message: `Topic \`${id}\` 中未登记 PR：${removePr}` });
+        }
+        next.prs = existing.filter((u) => u !== removePr);
       }
-      next.prs = existing.filter((u) => u !== removePr);
     }
     const issues = validateTopic(next);
     if (issues.length > 0) {
@@ -11587,13 +13115,15 @@ async function topicUpdate(argv, runtime) {
 async function topicRegisterPr(argv, runtime) {
   const parsed = parseFlags(argv, {
     id: { type: "string" },
-    url: { type: "string" }
+    url: { type: "string" },
+    submodule: { type: "string" }
   });
   assertNoExtraPositionals(parsed, 0);
   const url = requireStringFlag(parsed, "url", "PR 链接");
   if (!isValidHttpUrl(url)) {
     throw new SpecTrailError({ code: "INVALID_ARGS", message: `无效的 PR URL：${url}` });
   }
+  const submoduleRaw = getStringFlag(parsed, "submodule");
   const explicitId = getStringFlag(parsed, "id");
   const targetScopes = explicitId ? [makeActiveScope("topic", explicitId)] : [];
   return withSyncedWorkspace(runtime.cwd, { targetScopes }, async (ctx) => {
@@ -11609,6 +13139,61 @@ async function topicRegisterPr(argv, runtime) {
         code: "GATE_FAILED",
         message: `Topic \`${id}\` 未启用独立集成分支（沿用 \`${ctx.workflow.integrationBranch}\`），子 Change 直接合入集成分支，无需登记 Topic 批次 PR。`
       });
+    }
+    const mainOriginUrl = readOriginUrl(ctx.repoRoot, true);
+    if (submoduleRaw !== void 0) {
+      if (!isSubmoduleWorkflowEnabled(ctx.workflow)) {
+        throw new SpecTrailError({
+          code: "GATE_FAILED",
+          message: "当前仓库未启用子模块协同（`.spectrail/workflow.json` 中 `submodules.enabled` 不为 `true`）。"
+        });
+      }
+      const subPath = normalizeSubmodulePath(submoduleRaw);
+      const subEntry = getManagedSubmodules(ctx.repoRoot, ctx.workflow).find((s) => s.path === subPath);
+      if (!subEntry) {
+        throw new SpecTrailError({
+          code: "NOT_FOUND",
+          message: `未找到受管子模块 \`${subPath}\`（请检查 \`.gitmodules\` 与 \`submodules.ignore\`）。`
+        });
+      }
+      if (!doesPrUrlMatchRepo(url, subEntry.url, mainOriginUrl)) {
+        throw new SpecTrailError({
+          code: "GATE_FAILED",
+          message: `PR URL（${url}）与子模块 \`${subPath}\` 的仓库地址（${subEntry.url}）不匹配。`
+        });
+      }
+      const subMap = { ...rec.state.submodulePrs ?? {} };
+      const list = [...subMap[subPath] ?? []];
+      if (!list.includes(url)) list.push(url);
+      subMap[subPath] = list;
+      const next2 = pruneEmptyKeys({
+        ...rec.state,
+        submodulePrs: sortRecordByKey(subMap)
+      });
+      writeJsonClean(rec.absJsonPath, next2);
+      return {
+        text: [
+          `已登记 Topic \`${id}\` 子模块 \`${subPath}\` 的批次 PR`,
+          `- PR：${url}`,
+          `- 累计子模块批次 PR：${list.length}`
+        ].join("\n"),
+        json: { topic: next2, submodule: subPath, pr: url, totalSubmodulePrs: list.length }
+      };
+    }
+    if (isSubmoduleWorkflowEnabled(ctx.workflow)) {
+      const matchesMain = mainOriginUrl ? doesPrUrlMatchRepo(url, mainOriginUrl) : false;
+      if (!matchesMain) {
+        const matchedSub = getManagedSubmodules(ctx.repoRoot, ctx.workflow).find(
+          (s) => doesPrUrlMatchRepo(url, s.url, mainOriginUrl)
+        );
+        if (matchedSub) {
+          throw new SpecTrailError({
+            code: "GATE_FAILED",
+            message: `该 PR URL 属于受管子模块 \`${matchedSub.path}\`，请使用 \`--submodule ${matchedSub.path}\` 登记。`,
+            nextCommand: `cli topic register-pr --id ${id} --submodule ${matchedSub.path} --url ${url}`
+          });
+        }
+      }
     }
     const prs = [...rec.state.prs ?? []];
     if (!prs.includes(url)) prs.push(url);
@@ -11656,8 +13241,8 @@ async function topicArchive(argv, runtime) {
         message: `Topic \`${id}\` 下仍有活跃 Spike，无法归档：${blockingSpikes.map((s) => `\`${s.id}\``).join("、")}。`
       });
     }
-    if (rec.state.branch && rec.state.prs && rec.state.prs.length > 0) {
-      for (const prUrl of rec.state.prs) {
+    if (rec.state.branch) {
+      for (const prUrl of rec.state.prs ?? []) {
         const st = await runtime.platform.getPrState(prUrl, { cwd: ctx.repoRoot });
         if (st.state !== "MERGED") {
           throw new SpecTrailError({
@@ -11672,9 +13257,28 @@ async function topicArchive(argv, runtime) {
           });
         }
       }
+      for (const [subPath, urls] of Object.entries(rec.state.submodulePrs ?? {})) {
+        const subDir = join31(ctx.repoRoot, subPath);
+        const repoCwd = isSubmoduleInitialized(subDir) ? subDir : void 0;
+        for (const prUrl of urls) {
+          const st = await runtime.platform.getPrState(prUrl, { cwd: ctx.repoRoot, repoCwd });
+          if (st.state !== "MERGED") {
+            throw new SpecTrailError({
+              code: "GATE_FAILED",
+              message: `Topic \`${id}\` 子模块 \`${subPath}\` 的批次 PR 尚未合入（当前 ${st.state}）：${prUrl}`
+            });
+          }
+          if (st.headBranch && st.headBranch !== rec.state.branch) {
+            throw new SpecTrailError({
+              code: "GATE_FAILED",
+              message: `Topic \`${id}\` 子模块 \`${subPath}\` 的批次 PR（${prUrl}）源分支为 \`${st.headBranch}\`，与 \`${rec.state.branch}\` 不一致，请先核对或移除误登记 PR。`
+            });
+          }
+        }
+      }
     }
     const archiveDirName = buildArchiveDirName(ctx.docDir, "topics", id);
-    const destAbs = join29(ctx.docDir, "archive", "topics", archiveDirName);
+    const destAbs = join31(ctx.docDir, "archive", "topics", archiveDirName);
     const next = { ...rec.state, status: "archived" };
     writeJsonClean(rec.absJsonPath, next);
     moveDir(rec.absDir, destAbs);
@@ -11747,12 +13351,20 @@ async function topicCancel(argv, runtime) {
           message: `Topic \`${id}\` 下已有合入业务仓的 Change（${mergedChildren.map((c) => `\`${c.id}\``).join("、")}），不可使用 --mode delete，请改用 --mode keep --reason。`
         });
       }
-      for (const prUrl of rec.state.prs ?? []) {
-        const st = await runtime.platform.getPrState(prUrl, { cwd: ctx.repoRoot });
+      const allTopicPrs = [
+        ...(rec.state.prs ?? []).map((url) => ({ url })),
+        ...Object.entries(rec.state.submodulePrs ?? {}).flatMap(
+          ([subPath, urls]) => urls.map((url) => ({ url, subPath }))
+        )
+      ];
+      for (const item of allTopicPrs) {
+        const subDir = item.subPath ? join31(ctx.repoRoot, item.subPath) : void 0;
+        const repoCwd = subDir && isSubmoduleInitialized(subDir) ? subDir : void 0;
+        const st = await runtime.platform.getPrState(item.url, { cwd: ctx.repoRoot, repoCwd });
         if (st.state !== "CLOSED") {
           throw new SpecTrailError({
             code: "GATE_FAILED",
-            message: `Topic \`${id}\` 的批次 PR 状态为 ${st.state}（${prUrl}），--mode delete 要求已登记 PR 均已关闭且未合入代码。`
+            message: `Topic \`${id}\` ${item.subPath ? `子模块 \`${item.subPath}\` ` : ""}批次 PR 状态为 ${st.state}（${item.url}），--mode delete 要求已登记 PR 均已关闭且未合入代码。`
           });
         }
       }
@@ -11786,7 +13398,7 @@ async function topicCancel(argv, runtime) {
       };
     }
     const archiveDirName = buildArchiveDirName(ctx.docDir, "topics", id);
-    const destAbs = join29(ctx.docDir, "archive", "topics", archiveDirName);
+    const destAbs = join31(ctx.docDir, "archive", "topics", archiveDirName);
     const next = { ...rec.state, status: "cancelled", cancelReason: reason };
     writeJsonClean(rec.absJsonPath, next);
     moveDir(rec.absDir, destAbs);
@@ -11826,7 +13438,7 @@ var TOP_HELP = `用法: cli <命令> [子命令] [选项]
 
 状态与 Git/PR:
   topic    create | update | register-pr | archive | cancel
-  change   create | update | rename | handoff | stage | register-pr | archive | cancel
+  change   create | update | rename | handoff | stage | register-pr | archive | sync-submodules | cancel
   spike    start | update | archive
   doc      publish
   media    upload | update | list | info
@@ -11933,16 +13545,18 @@ var HELP_TEXT = {
   --title <文本>       更新标题
   --milestone <文本>   更新归档里程碑
   --remove-pr <url>    移除误登记的批次 PR URL
+  --submodule <路径>   可选：配合 --remove-pr 移除指定子模块批次 PR
   --json               以 JSON 格式输出
   -h, --help           显示帮助`,
   "topic register-pr": `为启用独立分支（--branch）的 Topic 登记一次 topic/<id> -> 集成分支的批次 PR URL（按 URL 去重）。
 
 用法:
-  cli topic register-pr [--id <id>] --url <url> [选项]
+  cli topic register-pr [--id <id>] --url <url> [--submodule <路径>] [选项]
 
 选项:
   --id <id>            Topic id（在 topic/<id> 分支下可省略）
   --url <url>          必填：PR 链接（http/https）
+  --submodule <路径>   可选：启用子模块协同时登记指定受管子模块批次 PR
   --json               以 JSON 格式输出
   -h, --help           显示帮助`,
   "topic archive": `归档 Topic（要求其下无活跃或待合入 Change/Spike；启用独立分支时还要求批次 PR 均已合入），按北京时间（UTC+8）日期移入 archive/topics/YYYY-MM-DD-<id>/。
@@ -11978,6 +13592,7 @@ var HELP_TEXT = {
   stage                在 discuss / execute / accept 之间推进、回流、切换 substage 或解归档回流
   register-pr          登记或更新 Change 的 PR URL
   archive              校验 accept 阶段、工作区干净已推、关联 Spike 与 PR，归档发布并将 PR 转为非草稿
+  sync-submodules      归档后将已合入子模块 PR 的 mergeCommit 刷入主仓 gitlink（不触发解归档）
   cancel               取消 Change（删除记录并清理未变更空分支，或归档留存）
 
 说明:
@@ -12026,15 +13641,16 @@ var HELP_TEXT = {
   --title <文本>       可选：同步更新标题
   --json               以 JSON 格式输出
   -h, --help           显示帮助`,
-  "change handoff": `进入开发时为 change/<id> 创建/复用本地同级 worktree（../<项目名>-worktrees/change-<id>）并初始化其 .spectrail/docs（前置要求目标及关联文档范围干净且已推送远端，不阻塞无关未提交讨论；若分支尚无独有提交则自动快进对齐最新目标分支）。
+  "change handoff": `进入开发时为 change/<id> 创建/复用本地同级 worktree（../<项目名>-worktrees/change-<id>）并初始化其 .spectrail/docs（前置要求目标及关联文档范围干净且已推送远端，不阻塞无关未提交讨论；若分支尚无独有提交则自动快进对齐最新目标分支）。启用 submodules.enabled 时按白名单初始化受管子模块（复用主仓 .git/modules 对象）、建本地 change/<id> 分支并安装子模块 pre-push 护栏。
 
 用法:
-  cli change handoff [--id <id>] [选项]
+  cli change handoff [--id <id>] [--ensure-submodule-base <路径>] [选项]
 
 选项:
-  --id <id>            Change id（在 change/<id> 工作区可省略）
-  --json               以 JSON 格式输出
-  -h, --help           显示帮助`,
+  --id <id>                       Change id（在 change/<id> 工作区可省略）
+  --ensure-submodule-base <路径>  可选：按需在指定受管子模块懒建远端上游 change/<parent> 或 topic/<id> 分支
+  --json                          以 JSON 格式输出
+  -h, --help                      显示帮助`,
   "change stage": `在 discuss、execute、accept 之间推进或回流阶段，或切换轻量子状态 substage（Agent 主理中）。
 
 用法:
@@ -12054,23 +13670,34 @@ var HELP_TEXT = {
   --substage <值>      子状态：agent（标记 Agent 主理中）| none（清除子状态）
   --json               以 JSON 格式输出
   -h, --help           显示帮助`,
-  "change register-pr": `创建 Draft PR 后立即登记 PR URL 到 change.json（同一 URL 幂等；替换为不同 URL 时自动将旧链接留存到 previousPrs）。
+  "change register-pr": `创建 Draft PR 后立即登记 PR URL 到 change.json（同一 URL 幂等；替换为不同 URL 时自动将旧链接留存到 previousPrs）。启用子模块协同时传 --submodule <路径> 登记子模块 PR 并校验仓库 URL 匹配（须先登记主仓 PR）。
 
 用法:
-  cli change register-pr [--id <id>] --url <url> [选项]
+  cli change register-pr [--id <id>] --url <url> [--submodule <路径>] [选项]
 
 选项:
   --id <id>            Change id（在 change/<id> 工作区可省略）
   --url <url>          必填：PR 链接（http/https）
+  --submodule <路径>   可选：受管子模块相对路径
   --json               以 JSON 格式输出
   -h, --help           显示帮助`,
-  "change archive": `校验处于 active + accept、全部直接子项均已闭环、分支匹配且代码工作区干净并与远端同步、已检出的各级子模块干净且已推送（不自动检出）、全部 dependsOn 最新状态均为 merged、无活跃关联 Spike、已登记 PR URL；按北京时间（UTC+8）日期移入 archive/changes/YYYY-MM-DD-<id>/（status: "archived"）、发布文档仓并将 PR 自动转为非草稿。
+  "change archive": `校验处于 active + accept、全部直接子项均已闭环、分支匹配且代码工作区干净并与远端同步、已检出的各级子模块干净且已推送（跳过 ignore）、全部 dependsOn 最新状态均为 merged、无活跃关联 Spike、已登记 PR URL（启用子模块协同还校验改动受管子模块 PR 完整性、源/目标分支并放行已提前合入且 gitlink 对齐项）；按北京时间（UTC+8）日期移入 archive/changes/YYYY-MM-DD-<id>/（status: "archived"）、发布文档仓并将待评审的主/子仓 PR 自动转为非草稿。
 
 用法:
   cli change archive [--id <id>] [选项]
 
 选项:
   --id <id>            Change id（在 change/<id> 工作区可省略）
+  --json               以 JSON 格式输出
+  -h, --help           显示帮助`,
+  "change sync-submodules": `归档后且全部已登记子模块 PR 均已合入、主仓 PR 仍为 OPEN 时，校验工作区干净与防回退（origin/<targetBranch> gitlink 为 mergeCommit 祖先），将主仓 gitlink 刷至对应 PR 的 mergeCommit 并仅提交 gitlink 变更（不触发解归档）。
+
+用法:
+  cli change sync-submodules [--id <id>] [--push] [选项]
+
+选项:
+  --id <id>            Change id（在 change/<id> 工作区可省略）
+  --push               提交后同步推送到远端 origin/change/<id>
   --json               以 JSON 格式输出
   -h, --help           显示帮助`,
   "change cancel": `取消 Change（无活跃或待合入子项、无活跃关联 Spike、未被其他活跃项 dependsOn 引用；自动从父 children 摘除自身）：删除记录或按北京时间（UTC+8）日期移入 archive/changes/ 留存。当 --mode delete 且活跃 Change 业务分支无任何变更（无 PR/worktree/独有提交）时，自动原子发布文档仓删除并 CAS 清理空分支。
@@ -12281,13 +13908,15 @@ var HELP_TEXT = {
   - 仅删远端分支或仅推 spike/*：跳过文档仓同步直接放行
   - 正式 change/*/topic/*：须与当前工作区所在分支一致，同步文档仓（目标 Trail 远端有改则阻断）且 .spectrail/docs 干净已推
   - 直推 integrationBranch/releaseBranch：要求全部新增提交信息均包含经用户确认的 [skip-spectrail] 标记
+  - 传入 --submodule-cwd <dir> 时：校验受管子模块禁无 [skip-spectrail] 直推集成分支且禁跨 Change/Topic 推异名分支
 
 用法:
-  cli hook pre-push [选项]
+  cli hook pre-push [--submodule-cwd <dir>] [选项]
 
 选项:
-  --json               以 JSON 格式输出
-  -h, --help           显示帮助`,
+  --submodule-cwd <dir>  子模块工作区路径（由子模块共享 pre-push hook 传入）
+  --json                 以 JSON 格式输出
+  -h, --help             显示帮助`,
   "hook pre-commit": `校验暂存区 .spectrail/workflow.json 合法性，拦截误删 workflow.json 与误暂存 .spectrail/docs/（保留 GIT_INDEX_FILE）。
 
 用法:
@@ -12313,7 +13942,7 @@ var HELP_TEXT = {
   2. 放行正式发版 PR（integrationBranch -> releaseBranch）
   3. 放行启用独立分支的活跃 Topic 批次 PR（topic.branch -> integrationBranch 且 PR URL 已登记进 topic.json.prs）
   4. 放行免建修正 PR（diff 全部文件仅位于 <specsPath>/ 内，或全部新增提交均包含经用户确认的 [skip-spectrail] 标记）
-  5. 其余 Change PR 须匹配唯一 status === "archived" 的 Change：PR URL、源分支（change.branch）、递归目标分支均一致且无活跃关联 Spike
+  5. 其余 Change PR 须匹配唯一 status === "archived" 的 Change：PR URL、源分支（change.branch）、递归目标分支均一致且无活跃关联 Spike；启用 submodules.enabled 时离线校验三点 diff 改动的受管子模块均已在 submodulePrs 登记且仓库 URL 匹配 .gitmodules
 
 选项:
   --pr-url <url>       必填：PR 链接

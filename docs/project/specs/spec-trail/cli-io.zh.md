@@ -6,6 +6,12 @@
 退出码：`0` 成功，`1` 参数错误、前置校验失败、同步冲突或网络/权限异常，`2` 主动作完成但有清理遗留。
 顶层、各命令组与全部 31 个子命令的 `--help` 文案见 [cli-help.zh.md](./cli-help.zh.md)。
 
+- `cli change sync-submodules [--id <id>] [--push]`：启用 `submodules.enabled` 且处于 `archived`（待合入）状态时，校验主/子工作区干净、主 PR 为 `OPEN`、全部已登记子模块 PR 均为 `MERGED` 且 `mergeCommit` 在子模块 `origin/<subTargetBranch>` 可达，校验防回退（`origin/<mainTargetBranch>` gitlink 为 `mergeCommit` 祖先），仅更新并提交已登记子模块 gitlink（`--push` 推送失败抛出退出码 2 `GIT_ERROR` 结构化错误）。
+- `cli change handoff [--id <id>] [--ensure-submodule-base <路径>]`：启用 `submodules.enabled` 时按白名单（跳过 `ignore`）复用主工作区 `.git/modules/<name>` 初始化受管子模块、对齐空分支快进后的干净子模块、创建本地 `change/<id>` 分支并安装动态定位宿主仓的共享 `pre-push` 护栏；传 `--ensure-submodule-base <路径>` 时以主仓 `origin/<targetBranch>` 的 gitlink SHA 原子懒建子模块远端上游 `change/<parent>` / `topic/<id>` 分支。
+- `cli change register-pr` / `cli topic register-pr` 支持 `--submodule <路径>` 校验 PR URL 归属仓库并防止将子模块 PR 误登为主仓 PR（Change 登记子仓 PR 前须先登记主仓 PR）；`cli topic update --remove-pr` 同步支持 `--submodule <路径>`。
+- `cli hook pre-push --submodule-cwd <dir>`：动态定位宿主仓，阻断受管子模块无 `[skip-spectrail]` 直推子模块集成分支/发版分支，并拦截 Change/Topic worktree 下异名 `change/*`/`topic/*` 分支推送。
+- `cli ci check-pr`：启用 `submodules.enabled` 时纯离线从 `headRef` 解析 `.gitmodules`，通过三点 diff `baseRef...headRef` 判定改动受管子模块（浅克隆无 merge-base 或缺少引用时 fail-closed），校验 `change.json.submodulePrs` 登记完整性与仓库 URL 匹配。
+
 ```jsonc
 // 任意命令加 --json 且失败（非 0 退出码）时，stderr/stdout 统一返回稳定结构化错误体（默认纯文本输出不变）
 {

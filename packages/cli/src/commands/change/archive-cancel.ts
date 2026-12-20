@@ -10,18 +10,26 @@ import {
   deleteAndPublishTrail,
   deleteMulticaEntityIssue,
   deleteRemoteBranchCas,
+  detectModifiedManagedSubmodules,
+  doesPrUrlMatchRepo,
+  fetchBranch,
   findActiveChange,
   findPrototypeReferencesByRelDir,
   getDirtyEntries,
   getLocalRefSha,
+  getManagedSubmodules,
+  isSubmoduleInitialized,
+  isSubmoduleWorkflowEnabled,
   loadStore,
   moveAndPublishTrail,
   moveDir,
   planPrototypeIdRewrite,
   pruneEmptyKeys,
+  readOriginUrl,
   removeDir,
   resolveChangeTargetBranch,
   resolveDependencyStatus,
+  resolveSubmoduleTargetBranch,
   runGit,
   updateChangeArrayField,
   writeJsonClean,
@@ -42,7 +50,11 @@ import {
   buildMulticaTargetsBeforeCommit,
   reloadJsonIfExists,
 } from "../../multica-hook.js";
-import { assertCodeWorkspaceReady } from "./workspace-guard.js";
+import {
+  assertCodeWorkspaceReady,
+  assertSubmoduleOnBranchAndSynced,
+  isGitlinkAlignedWithMergedCommit,
+} from "./workspace-guard.js";
 import { resolveChangeId } from "./shared.js";
 
 export async function changeArchive(argv: string[], runtime: CliRuntime): Promise<CommandOutput> {
@@ -110,6 +122,119 @@ export async function changeArchive(argv: string[], runtime: CliRuntime): Promis
       });
     }
 
+    // Gate 7: Submodule collaboration pre-flight checks BEFORE moving Trail or mutating any PR.
+    const toReadySubPrs: Array<{ path: string; url: string; repoCwd: string }> = [];
+    const alreadyMergedSubPrs: Array<{ path: string; url: string; mergeCommit?: string }> = [];
+    if (isSubmoduleWorkflowEnabled(ctx.workflow)) {
+      const mainTargetBranch = resolveChangeTargetBranch(rec.state, store, ctx.workflow);
+      const fTarget = fetchBranch(ctx.repoRoot, mainTargetBranch);
+      if (fTarget.status !== 0) {
+        throw new SpecTrailError({
+          code: "GATE_FAILED",
+          message: `无法拉取目标分支 \`origin/${mainTargetBranch}\` 以核对改动子模块：${fTarget.stderr.trim() || "远端分支不存在"}`,
+        });
+      }
+      const modifiedSubs = detectModifiedManagedSubmodules(
+        ctx.repoRoot,
+        `origin/${mainTargetBranch}`,
+        "HEAD",
+        ctx.workflow,
+        { offline: true, strict: true },
+      );
+      const managedByPath = new Map(getManagedSubmodules(ctx.repoRoot, ctx.workflow).map((s) => [s.path, s]));
+      const mainOriginUrl = readOriginUrl(ctx.repoRoot, true);
+      const registeredMap = rec.state.submodulePrs ?? {};
+
+      // Every modified managed submodule must have a registered PR.
+      const missingSubPrs = modifiedSubs.filter((m) => !registeredMap[m.entry.path]?.pr);
+      if (missingSubPrs.length > 0) {
+        const list = missingSubPrs.map((m) => `\`${m.entry.path}\``).join("、");
+        throw new SpecTrailError({
+          code: "GATE_FAILED",
+          message: `本 Change 改动了受管子模块但尚未登记 PR：${list}。`,
+          nextCommand: `cli change register-pr --id ${id} --submodule ${missingSubPrs[0]!.entry.path} --url <url>`,
+        });
+      }
+
+      // Union of modified managed submodules and all registered submodulePrs entries.
+      const pathsToCheck = [
+        ...new Set([...modifiedSubs.map((m) => m.entry.path), ...Object.keys(registeredMap)]),
+      ].sort((a, b) => a.localeCompare(b));
+
+      const mainPrState = await runtime.platform.getPrState(prUrl, { cwd: ctx.repoRoot });
+      if (mainPrState.state === "CLOSED") {
+        throw new SpecTrailError({
+          code: "GATE_FAILED",
+          message: `Change \`${id}\` 的主仓 PR（${prUrl}）已关闭，禁止归档。`,
+        });
+      }
+      if (mainPrState.state === "MERGED") {
+        throw new SpecTrailError({
+          code: "GATE_FAILED",
+          message: `Change \`${id}\` 的主仓 PR（${prUrl}）已合入，禁止再执行归档。`,
+        });
+      }
+
+      for (const subPath of pathsToCheck) {
+        const subPrUrl = registeredMap[subPath]!.pr;
+        const subEntry = managedByPath.get(subPath);
+        if (!subEntry) {
+          throw new SpecTrailError({
+            code: "GATE_FAILED",
+            message: `已登记的子模块 \`${subPath}\` 不在当前受管子模块列表中，请检查 \`.gitmodules\` 与 \`submodules.ignore\`。`,
+          });
+        }
+        if (!doesPrUrlMatchRepo(subPrUrl, subEntry.url, mainOriginUrl)) {
+          throw new SpecTrailError({
+            code: "GATE_FAILED",
+            message: `子模块 \`${subPath}\` 登记的 PR（${subPrUrl}）与仓库地址（${subEntry.url}）不匹配。`,
+          });
+        }
+        const subDir = join(ctx.repoRoot, subPath);
+        const repoCwd = isSubmoduleInitialized(subDir) ? subDir : undefined;
+        const subTargetBranch = resolveSubmoduleTargetBranch(subEntry, mainTargetBranch, ctx.workflow);
+        const subPrState = await runtime.platform.getPrState(subPrUrl, { cwd: ctx.repoRoot, repoCwd });
+
+        if (subPrState.state === "CLOSED") {
+          throw new SpecTrailError({
+            code: "GATE_FAILED",
+            message: `子模块 \`${subPath}\` 的 PR（${subPrUrl}）已关闭未合入，请重新提 PR 并登记后归档。`,
+          });
+        }
+        if (subPrState.headBranch && subPrState.headBranch !== rec.state.branch) {
+          throw new SpecTrailError({
+            code: "GATE_FAILED",
+            message: `子模块 \`${subPath}\` PR 源分支为 \`${subPrState.headBranch}\`，与 \`${rec.state.branch}\` 不一致。`,
+          });
+        }
+        if (subPrState.baseBranch && subPrState.baseBranch !== subTargetBranch) {
+          throw new SpecTrailError({
+            code: "GATE_FAILED",
+            message: `子模块 \`${subPath}\` PR 目标分支为 \`${subPrState.baseBranch}\`，应为 \`${subTargetBranch}\`。`,
+          });
+        }
+
+        if (subPrState.state === "OPEN") {
+          assertSubmoduleOnBranchAndSynced(ctx.repoRoot, subPath, rec.state.branch, "归档");
+          toReadySubPrs.push({ path: subPath, url: subPrUrl, repoCwd: repoCwd ?? ctx.repoRoot });
+        } else if (subPrState.state === "MERGED") {
+          const align = isGitlinkAlignedWithMergedCommit(
+            ctx.repoRoot,
+            subPath,
+            subPrState.mergeCommit,
+            subTargetBranch,
+          );
+          if (!align.aligned) {
+            throw new SpecTrailError({
+              code: "GATE_FAILED",
+              message: `子模块 \`${subPath}\` 的 PR（${subPrUrl}）已提前合入，但${align.reason}。请先手动将主仓该子模块 gitlink 更新到 \`${subPrState.mergeCommit ?? "<mergeCommit>"}\` 并提交推送后再重试归档。`,
+            });
+          }
+          alreadyMergedSubPrs.push({ path: subPath, url: subPrUrl, mergeCommit: subPrState.mergeCommit });
+        }
+      }
+    }
+
     const archiveDirName = buildArchiveDirName(ctx.docDir, "changes", id);
     const archiveRelDir = `archive/changes/${archiveDirName}`;
     const archivedState: ChangeState = pruneEmptyKeys({
@@ -146,16 +271,25 @@ export async function changeArchive(argv: string[], runtime: CliRuntime): Promis
 
     const finalArchivedState = reloadJsonIfExists(join(ctx.docDir, archiveRelDir, "change.json"), archivedState);
     const archiveTrail = `${DOCS_REL_DIR}/${archiveRelDir}`;
+    const completedSteps = [`archived Change to ${archiveTrail}`, "published doc repo"];
+    const markedReadyUrls: string[] = [];
     try {
+      for (const sub of toReadySubPrs) {
+        await runtime.platform.setPrDraft(sub.url, false, { cwd: ctx.repoRoot, repoCwd: sub.repoCwd });
+        completedSteps.push(`marked submodule ${sub.path} PR ready: ${sub.url}`);
+        markedReadyUrls.push(sub.url);
+      }
       await runtime.platform.setPrDraft(prUrl, false, { cwd: ctx.repoRoot });
+      completedSteps.push(`marked main PR ready: ${prUrl}`);
+      markedReadyUrls.push(prUrl);
     } catch (err: unknown) {
       // P1-11: Exit code 2 uses SpecTrailError so `--json` strictly emits structured `{ ok: false, error }`!
       throw new SpecTrailError({
         code: "PLATFORM_ERROR",
         exitCode: 2,
         retryable: true,
-        completedSteps: [`archived Change to ${archiveTrail}`, "published doc repo"],
-        message: `已归档并发布 Change \`${id}\`（${archiveTrail}），但自动将 PR 转为非草稿失败：${(err as Error).message}。请手动在 PR 平台将 ${prUrl} 切换为 Ready for review。`,
+        completedSteps,
+        message: `已归档并发布 Change \`${id}\`（${archiveTrail}），但自动将 PR 转为非草稿失败：${(err as Error).message}。请手动在 PR 平台将未切换的 PR 切换为 Ready for review。`,
       });
     }
 
@@ -164,6 +298,14 @@ export async function changeArchive(argv: string[], runtime: CliRuntime): Promis
       `- 归档 Trail：\`${archiveTrail}\``,
       `- PR：${prUrl}（已转为非草稿，等待评审合入）`,
     ];
+    for (const sub of toReadySubPrs) {
+      lines.push(`- 子模块 \`${sub.path}\` PR：${sub.url}（已转为非草稿）`);
+    }
+    for (const sub of alreadyMergedSubPrs) {
+      lines.push(
+        `- 子模块 \`${sub.path}\` PR：${sub.url}（已提前合入且主仓 gitlink 已对齐${sub.mergeCommit ? ` \`${sub.mergeCommit.slice(0, 8)}\`` : ""}，跳过 Ready 切换）`,
+      );
+    }
     if (protoPlan.changed) {
       lines.push(`- 已同步更新 \`${PROTOTYPES_FILENAME}\` 中 ${protoPlan.count} 处引用为 \`${archiveDirName}\``);
     }
@@ -176,6 +318,8 @@ export async function changeArchive(argv: string[], runtime: CliRuntime): Promis
         archiveTrail,
         pr: prUrl,
         prReadyMarked: true,
+        markedReadyUrls,
+        ...(alreadyMergedSubPrs.length > 0 ? { alreadyMergedSubmodulePrs: alreadyMergedSubPrs } : {}),
         prototypesRewritten: protoPlan.count,
         ...(pubRes.warnings.length > 0 ? { warnings: pubRes.warnings } : {}),
       },
@@ -254,14 +398,28 @@ export async function changeCancel(argv: string[], runtime: CliRuntime): Promise
         });
       }
 
-      // P0-16: Verify BOTH `pr` AND all `previousPrs` are CLOSED (none OPEN or MERGED).
-      const allPrs = [...new Set([rec.state.pr, ...(rec.state.previousPrs ?? [])].filter((u): u is string => Boolean(u)))];
-      for (const prUrl of allPrs) {
-        const prState = await runtime.platform.getPrState(prUrl, { cwd: ctx.repoRoot });
+      // P0-16: Verify main `pr`, `previousPrs`, AND all `submodulePrs` (incl. history) are CLOSED.
+      const prItems: Array<{ url: string; subPath?: string }> = [];
+      const seenUrls = new Set<string>();
+      const pushPr = (url: string | undefined, subPath?: string) => {
+        if (!url || seenUrls.has(url)) return;
+        seenUrls.add(url);
+        prItems.push({ url, subPath });
+      };
+      pushPr(rec.state.pr);
+      for (const u of rec.state.previousPrs ?? []) pushPr(u);
+      for (const [subPath, subState] of Object.entries(rec.state.submodulePrs ?? {})) {
+        pushPr(subState.pr, subPath);
+        for (const u of subState.previousPrs ?? []) pushPr(u, subPath);
+      }
+      for (const item of prItems) {
+        const subDir = item.subPath ? join(ctx.repoRoot, item.subPath) : undefined;
+        const repoCwd = subDir && isSubmoduleInitialized(subDir) ? subDir : undefined;
+        const prState = await runtime.platform.getPrState(item.url, { cwd: ctx.repoRoot, repoCwd });
         if (prState.state !== "CLOSED") {
           throw new SpecTrailError({
             code: "GATE_FAILED",
-            message: `Change \`${id}\` 关联的 PR 状态为 ${prState.state}（${prUrl}），--mode delete 要求全部已登记 PR（含历史 previousPrs）均已关闭且未向业务仓合入代码。`,
+            message: `Change \`${id}\` 关联的${item.subPath ? `子模块 \`${item.subPath}\` ` : ""}PR 状态为 ${prState.state}（${item.url}），--mode delete 要求全部已登记 PR（含子仓 PR 与历史 previousPrs）均已关闭且未向业务仓合入代码。`,
           });
         }
       }

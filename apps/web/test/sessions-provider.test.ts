@@ -506,5 +506,54 @@ describe("GitHubProvider v2", () => {
       (err: unknown) => err instanceof ProviderError && err.code === "OPERATION_CANCELLED",
     );
     assert.equal(abortedBatchCalls, 1);
+
+    // Cross-repo PRs are grouped per owner/repo; denied submodule repo degrades locally without breaking main repo.
+    const groupedVars: Array<{ owner: string; name: string }> = [];
+    const crossProvider = new GitHubProvider(async (_url, init) => {
+      const body = JSON.parse(String(init?.body ?? "{}")) as { variables: { owner: string; name: string } };
+      groupedVars.push(body.variables);
+      if (body.variables.name === "sub-denied") {
+        return new Response(
+          JSON.stringify({
+            data: { repository: null },
+            errors: [{ type: "FORBIDDEN", message: "Resource not accessible by personal access token" }],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      return new Response(
+        JSON.stringify({
+          data: {
+            repository: {
+              p0: {
+                number: body.variables.name === "app" ? 10 : 42,
+                title: `PR for ${body.variables.name}`,
+                url: `https://github.com/org/${body.variables.name}/pull/${body.variables.name === "app" ? 10 : 42}`,
+                state: "OPEN",
+                isDraft: false,
+                baseRefName: "develop",
+                headRefName: "change/sub",
+                mergedAt: null,
+                updatedAt: "2026-12-20T00:00:00Z",
+                additions: 5,
+                deletions: 1,
+                changedFiles: 2,
+              },
+            },
+          },
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    });
+    const crossMap = await crossProvider.resolvePullRequests(ctx, repo, [
+      "https://github.com/org/app/pull/10",
+      "https://github.com/org/sub-ok/pull/42",
+      "https://github.com/org/sub-denied/pull/7",
+    ]);
+    assert.equal(groupedVars.length, 3);
+    assert.equal(crossMap.get("https://github.com/org/app/pull/10")?.state, "open");
+    assert.equal(crossMap.get("https://github.com/org/sub-ok/pull/42")?.state, "open");
+    assert.equal(crossMap.get("https://github.com/org/sub-denied/pull/7")?.state, "unknown");
+    assert.match(crossMap.get("https://github.com/org/sub-denied/pull/7")?.error ?? "", /权限/);
   });
 });
