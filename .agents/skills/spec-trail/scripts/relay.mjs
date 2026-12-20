@@ -1089,6 +1089,10 @@ function updateMulticaIssueDescription(config, issueId, description, options = {
 var PLUGIN_HOSTS = ["antigravity", "codex"];
 var HOST_SET = new Set(PLUGIN_HOSTS);
 
+// packages/core/src/update-check.ts
+var UPDATE_CHECK_TTL_MS = 3 * 60 * 60 * 1e3;
+var UPDATE_CHECK_FAILURE_TTL_MS = 15 * 60 * 1e3;
+
 // packages/cli/src/relay/trails.ts
 var MULTICA_TIMEOUT_MS = 15e3;
 var TRAIL_REF_RE = /^(topic|change|spike)\/([A-Za-z0-9._-]+)$/;

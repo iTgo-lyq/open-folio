@@ -22,26 +22,35 @@ function canonicalPath(p: string): string {
 }
 
 /**
- * Resolves the bundled `plugin/` directory strictly within `repoRoot` so invoking a
- * CLI binary from outside `repoRoot` never leaks another repository's plugin bundle.
+ * Resolves an asset path under the SpecTrail skill directory strictly within `repoRoot`
+ * so invoking a CLI binary from outside `repoRoot` never leaks another repository's files.
  */
-export function resolveBundledPluginDir(repoRoot: string | null): string | null {
+export function resolveRepoSkillAsset(repoRoot: string | null, relPath: string): string | null {
   if (!repoRoot) return null;
   const normRepo = canonicalPath(repoRoot);
   const entry = process.argv[1] ? canonicalPath(process.argv[1]) : null;
 
   if (entry && (entry === normRepo || entry.startsWith(`${normRepo}${sep}`))) {
-    const siblingPlugin = join(dirname(entry), "plugin");
-    if (existsSync(join(siblingPlugin, "meta.json"))) {
-      return siblingPlugin;
+    const sibling = join(dirname(entry), relPath);
+    if (existsSync(sibling)) {
+      return sibling;
     }
   }
 
-  const defaultPlugin = join(normRepo, ".agents", "skills", "spec-trail", "plugin");
-  if (existsSync(join(defaultPlugin, "meta.json"))) {
-    return defaultPlugin;
+  const defaultAsset = join(normRepo, ".agents", "skills", "spec-trail", relPath);
+  if (existsSync(defaultAsset)) {
+    return defaultAsset;
   }
   return null;
+}
+
+/**
+ * Resolves the bundled `plugin/` directory strictly within `repoRoot` so invoking a
+ * CLI binary from outside `repoRoot` never leaks another repository's plugin bundle.
+ */
+export function resolveBundledPluginDir(repoRoot: string | null): string | null {
+  const metaPath = resolveRepoSkillAsset(repoRoot, join("plugin", "meta.json"));
+  return metaPath ? dirname(metaPath) : null;
 }
 
 function tryGetRepoRoot(cwd: string): string | null {

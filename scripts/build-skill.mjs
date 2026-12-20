@@ -78,7 +78,16 @@ for (const skillName of skillNames) {
       // Generate distribution version.json directly from root package.json & distribution meta.
       writeFileSync(
         join(tmpSkill, "version.json"),
-        `${JSON.stringify({ version: meta.version, origin: meta.origin, upstreamBaseVersion: meta.upstreamBaseVersion }, null, 2)}\n`,
+        `${JSON.stringify(
+          {
+            version: meta.version,
+            origin: meta.origin,
+            upstreamBaseVersion: meta.upstreamBaseVersion,
+            ...(meta.updateCheckUrl ? { updateCheckUrl: meta.updateCheckUrl } : {}),
+          },
+          null,
+          2,
+        )}\n`,
         "utf8",
       );
       copiedFiles.push("version.json");

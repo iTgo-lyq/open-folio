@@ -14,6 +14,7 @@ import {
   type StoredRecord,
   type SyncDocResult,
   type TopicState,
+  type UpdateCheckSummary,
   type WorkflowConfig,
 } from "@open-folio/core";
 import type { CommandOutput } from "../context.js";
@@ -64,6 +65,7 @@ export interface StatusRenderInput {
   cleanupWorktrees: CleanupWorktreeItem[];
   plugin: PluginStatusSummary | null;
   pluginStatusLine?: string;
+  update?: UpdateCheckSummary | null;
   showRecent: boolean;
   recentMerged?: RecentMergedItem[];
   focusRecord?: FocusRecord;
@@ -279,6 +281,11 @@ function buildFocusView(
   };
 }
 
+function formatUpdateLine(update: UpdateCheckSummary | null | undefined): string | null {
+  if (update?.state !== "update-available" || !update.latestVersion) return null;
+  return `- 更新：发现 SpecTrail 新版本 \`${update.latestVersion}\`（当前 \`${update.currentVersion}\`）`;
+}
+
 export function renderMissingWorkflowOutput(
   repoInfo: CodeRepoInspection,
   exists: boolean,
@@ -286,14 +293,17 @@ export function renderMissingWorkflowOutput(
   actions: string[],
   plugin: PluginStatusSummary | null = null,
   pluginStatusLine?: string,
+  update: UpdateCheckSummary | null = null,
 ): CommandOutput {
   const label = exists ? "校验失败" : "缺失";
+  const updateLine = formatUpdateLine(update);
   const lines = [
     "# SpecTrail 状态",
     "",
     `- 分支：\`${repoInfo.branch ?? "(detached)"}\`（${formatCodeStateLabel(repoInfo)}）`,
     `- 配置文件：\`${WORKFLOW_REL_PATH}\`（${label}）`,
     ...(pluginStatusLine ? [`- 插件：${pluginStatusLine}`] : []),
+    ...(updateLine ? [updateLine] : []),
     ...actions.map((a) => `- 待办：${a}`),
   ];
   return {
@@ -313,6 +323,7 @@ export function renderMissingWorkflowOutput(
       autoMerged: [],
       cleanupWorktrees: [],
       plugin,
+      update,
       focus: null,
       actions,
     },
@@ -325,7 +336,9 @@ export function renderMissingDocOutput(
   actions: string[],
   plugin: PluginStatusSummary | null = null,
   pluginStatusLine?: string,
+  update: UpdateCheckSummary | null = null,
 ): CommandOutput {
+  const updateLine = formatUpdateLine(update);
   const lines = [
     "# SpecTrail 状态",
     "",
@@ -338,6 +351,7 @@ export function renderMissingDocOutput(
         ]
       : []),
     ...(pluginStatusLine ? [`- 插件：${pluginStatusLine}`] : []),
+    ...(updateLine ? [updateLine] : []),
     ...actions.map((a) => `- 待办：${a}`),
   ];
   return {
@@ -366,6 +380,7 @@ export function renderMissingDocOutput(
       autoMerged: [],
       cleanupWorktrees: [],
       plugin,
+      update,
       focus: null,
       actions,
     },
@@ -383,6 +398,7 @@ export function renderStatusOutput(input: StatusRenderInput): CommandOutput {
     cleanupWorktrees,
     plugin,
     pluginStatusLine,
+    update = null,
     showRecent,
     recentMerged,
     focusRecord,
@@ -436,6 +452,10 @@ export function renderStatusOutput(input: StatusRenderInput): CommandOutput {
   }
   if (pluginStatusLine) {
     lines.push(`- 插件：${pluginStatusLine}`);
+  }
+  const updateLine = formatUpdateLine(update);
+  if (updateLine) {
+    lines.push(updateLine);
   }
 
   if (showRecent) {
@@ -513,6 +533,7 @@ export function renderStatusOutput(input: StatusRenderInput): CommandOutput {
     autoMerged,
     cleanupWorktrees,
     plugin,
+    update,
     ...(showRecent
       ? {
           recentMerged: recentMerged ?? [],

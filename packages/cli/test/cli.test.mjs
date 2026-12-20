@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
+import http from "node:http";
 import { chmodSync, copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -2498,5 +2499,107 @@ process.exit(1);
     assert.ok(!JSON.parse(stEarly.stdout).actions.some((a) => a.includes("early-merged") && a.includes("sync-submodules")));
   } finally {
     rmSync(baseDir, { recursive: true, force: true });
+  }
+});
+
+test("cli status reports newer SpecTrail version concisely, caches 3h, honors skip flags, and degrades silently", async () => {
+  const f = createFixture();
+  let mode = "new";
+  let hits = 0;
+  const server = http.createServer((req, res) => {
+    hits++;
+    if (mode === "new") {
+      res.writeHead(302, { Location: "https://github.com/iTgo-lyq/open-folio/releases/tag/v9.9.9" });
+      res.end();
+      return;
+    }
+    res.writeHead(500);
+    res.end("boom");
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const { port } = server.address();
+
+  const runCliAsync = (args) =>
+    new Promise((resolve) => {
+      execFile(
+        process.execPath,
+        [join(f.codeRepo, ".agents/skills/spec-trail/cli.mjs"), ...args],
+        {
+          cwd: f.codeRepo,
+          env: {
+            ...process.env,
+            HOME: f.homeDir,
+            SPECTRAIL_CONFIG: f.userConfigPath,
+          },
+          encoding: "utf8",
+        },
+        (err, stdout, stderr) => {
+          resolve({ status: err ? err.code ?? 1 : 0, stdout: stdout ?? "", stderr: stderr ?? "" });
+        },
+      );
+    });
+
+  try {
+    f.writeWorkflow();
+    assert.equal(f.cli(["init"]).status, 0);
+    // Keep plugin disabled so `actions` stays free of plugin onboarding noise.
+    writeFileSync(f.userConfigPath, JSON.stringify({ schemaVersion: 1, plugin: { enabled: false, hosts: [] } }), "utf8");
+    const versionFile = join(f.codeRepo, ".agents/skills/spec-trail/version.json");
+    writeFileSync(
+      versionFile,
+      JSON.stringify({
+        version: "1.12.0",
+        origin: "upstream",
+        upstreamBaseVersion: "1.12.0",
+        updateCheckUrl: `http://127.0.0.1:${port}/releases/latest`,
+      }),
+      "utf8",
+    );
+    git(f.codeRepo, ["add", ".agents/skills/spec-trail/version.json"]);
+    git(f.codeRepo, ["commit", "-m", "chore: add version.json [skip-spectrail]"]);
+    git(f.codeRepo, ["push", "origin", "develop"]);
+
+    // 1. --skip-update-check & --skip-plugin-check skip remote request completely
+    const skipUpdate = await runCliAsync(["status", "--json", "--skip-update-check"]);
+    assert.equal(skipUpdate.status, 0, skipUpdate.stderr);
+    assert.equal(JSON.parse(skipUpdate.stdout).update, null);
+    assert.equal(hits, 0);
+
+    const skipPlugin = await runCliAsync(["status", "--json", "--skip-plugin-check"]);
+    assert.equal(skipPlugin.status, 0, skipPlugin.stderr);
+    assert.equal(JSON.parse(skipPlugin.stdout).update, null);
+    assert.equal(hits, 0);
+
+    // 2. Normal status prints concise version notice only (no upgrade command, no actions todo) and does not mutate repo
+    const textRes = await runCliAsync(["status"]);
+    assert.equal(textRes.status, 0, textRes.stderr);
+    assert.match(textRes.stdout, /- 更新：发现 SpecTrail 新版本 `9\.9\.9`（当前 `1\.12\.0`）/);
+    assert.doesNotMatch(textRes.stdout, /npx skills add/);
+    assert.doesNotMatch(textRes.stdout, /- 待办：/);
+    assert.equal(hits, 1);
+    assert.equal(git(f.codeRepo, ["status", "--porcelain"]), "");
+
+    // 3. Repeat status within 3h TTL reuses cache without hitting server again
+    const jsonRes = await runCliAsync(["status", "--json"]);
+    assert.equal(jsonRes.status, 0, jsonRes.stderr);
+    const parsed = JSON.parse(jsonRes.stdout);
+    assert.equal(parsed.update.state, "update-available");
+    assert.equal(parsed.update.latestVersion, "9.9.9");
+    assert.equal(parsed.update.cached, true);
+    assert.deepEqual(parsed.actions, []);
+    assert.equal(hits, 1);
+
+    // 4. Remote error degrades silently after clearing cache
+    mode = "error";
+    rmSync(join(dirname(f.userConfigPath), "update-check.json"), { force: true });
+    const errRes = await runCliAsync(["status", "--json"]);
+    assert.equal(errRes.status, 0, errRes.stderr);
+    const errParsed = JSON.parse(errRes.stdout);
+    assert.equal(errParsed.update.state, "check-failed");
+    assert.deepEqual(errParsed.actions, []);
+    assert.equal(hits, 2);
+  } finally {
+    await new Promise((done) => server.close(() => done()));
+    f.cleanup();
   }
 });
