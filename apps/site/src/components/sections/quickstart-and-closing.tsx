@@ -1,4 +1,3 @@
-import { useEffect, useRef, useState } from "react";
 import {
   ArrowUpRight,
   Bot,
@@ -11,29 +10,14 @@ import {
 import { Button } from "@open-folio/ui/components/ui/button";
 import { REPO_URL, type Lang } from "../../data/meta";
 import { SITE_COPY } from "../../data/site-copy";
-import { copyToClipboard } from "../../lib/clipboard";
+import { useCopyFeedback } from "../../hooks/use-copy-feedback";
 
 export function QuickStartAndClosingSection({ lang }: { lang: Lang }) {
   const bounds = SITE_COPY[lang].boundaries;
   const qs = SITE_COPY[lang].quickstart;
   const closing = SITE_COPY[lang].closing;
   const heroCopy = SITE_COPY[lang].hero;
-  const [copiedKey, setCopiedKey] = useState<string | null>(null);
-  const timerRef = useRef<number | null>(null);
-
-  useEffect(() => {
-    return () => {
-      if (timerRef.current !== null) window.clearTimeout(timerRef.current);
-    };
-  }, []);
-
-  const handleCopy = async (key: string, code: string) => {
-    const ok = await copyToClipboard(code);
-    if (!ok) return;
-    setCopiedKey(key);
-    if (timerRef.current !== null) window.clearTimeout(timerRef.current);
-    timerRef.current = window.setTimeout(() => setCopiedKey(null), 1600);
-  };
+  const { copiedKey, copy } = useCopyFeedback(lang);
 
   return (
     <div className="flex flex-col gap-20">
@@ -100,24 +84,29 @@ export function QuickStartAndClosingSection({ lang }: { lang: Lang }) {
                   </p>
                 </div>
 
-                <div className="site-theater relative flex items-center p-5 sm:p-6 lg:col-span-7">
-                  <button
-                    type="button"
-                    onClick={() => void handleCopy(step.num, step.code)}
-                    className="absolute top-3.5 right-3.5 inline-flex cursor-pointer items-center gap-1 rounded-md bg-white/10 px-2.5 py-1 text-[11px] font-medium text-white transition-colors hover:bg-white/15"
-                  >
-                    {copiedKey === step.num ? (
-                      <Check
-                        size={11}
-                        className="text-[#5ccb94]"
-                        aria-hidden="true"
-                      />
-                    ) : (
-                      <Copy size={11} aria-hidden="true" />
-                    )}
-                    {copiedKey === step.num ? heroCopy.copied : heroCopy.copy}
-                  </button>
-                  <pre className="m-0 w-full overflow-x-auto pr-16 font-mono text-xs leading-relaxed text-[#ececea]">
+                <div className="site-theater flex flex-col lg:col-span-7">
+                  <div className="flex items-center justify-between border-b border-border px-4 py-2.5 sm:px-5">
+                    <span className="font-mono text-[11px] text-muted-foreground">
+                      step-{step.num}
+                    </span>
+                    <Button
+                      size="xs"
+                      variant="secondary"
+                      onClick={() => void copy(step.num, step.code)}
+                    >
+                      {copiedKey === step.num ? (
+                        <Check
+                          data-icon="inline-start"
+                          className="text-success"
+                          aria-hidden="true"
+                        />
+                      ) : (
+                        <Copy data-icon="inline-start" aria-hidden="true" />
+                      )}
+                      {copiedKey === step.num ? heroCopy.copied : heroCopy.copy}
+                    </Button>
+                  </div>
+                  <pre className="m-0 w-full overflow-x-auto px-4 py-4 font-mono text-xs leading-relaxed text-foreground sm:px-5 sm:py-5">
                     <code>{step.code}</code>
                   </pre>
                 </div>
@@ -147,54 +136,52 @@ export function QuickStartAndClosingSection({ lang }: { lang: Lang }) {
       <section className="site-theater overflow-hidden rounded-3xl p-7 sm:p-10">
         <div className="grid grid-cols-1 items-center gap-8 lg:grid-cols-12">
           <div className="flex flex-col gap-4 lg:col-span-7">
-            <h2 className="text-[26px] font-bold leading-tight tracking-tight text-white sm:text-[34px]">
+            <h2 className="text-[26px] font-bold leading-tight tracking-tight text-foreground sm:text-[34px]">
               {closing.title}
             </h2>
-            <p className="max-w-xl text-[15px] leading-relaxed text-[#ababa5]">
+            <p className="max-w-xl text-[15px] leading-relaxed text-foreground-secondary">
               {closing.body}
             </p>
             <div className="pt-1">
-              <a
-                href={REPO_URL}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="inline-flex items-center gap-2 rounded-xl bg-[#e8926b] px-5 py-2.5 text-sm font-semibold text-[#23130b] no-underline transition-colors hover:bg-[#f1a886]"
+              <Button
+                size="lg"
+                nativeButton={false}
+                render={
+                  <a href={REPO_URL} target="_blank" rel="noopener noreferrer" />
+                }
               >
-                <Star size={15} aria-hidden="true" />
+                <Star data-icon="inline-start" aria-hidden="true" />
                 {closing.starCta}
-                <ArrowUpRight size={15} aria-hidden="true" />
-              </a>
+                <ArrowUpRight data-icon="inline-end" aria-hidden="true" />
+              </Button>
             </div>
           </div>
 
           <div className="site-theater-panel flex flex-col gap-3 rounded-2xl p-5 lg:col-span-5">
-            <div className="flex items-center gap-2 text-xs font-semibold text-[#f1a886]">
+            <div className="flex items-center gap-2 text-xs font-semibold text-primary-text">
               <Bot size={14} aria-hidden="true" />
               {closing.agentNoteTitle}
             </div>
-            <p className="text-xs leading-relaxed text-[#ababa5]">
+            <p className="text-xs leading-relaxed text-foreground-secondary">
               {closing.agentNoteBody}
             </p>
             <div className="site-theater-well flex items-center justify-between gap-2 rounded-xl px-3 py-2">
-              <code className="overflow-x-auto font-mono text-[11.5px] text-[#5ccb94]">
+              <code className="overflow-x-auto font-mono text-[11.5px] text-success">
                 {closing.agentCommand}
               </code>
-              <button
-                type="button"
+              <Button
+                size="icon-xs"
+                variant="secondary"
                 aria-label={heroCopy.copy}
-                onClick={() => void handleCopy("agent-star", closing.agentCommand)}
-                className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-md bg-white/10 px-2 py-1 text-[11px] font-medium text-white hover:bg-white/15"
+                className="shrink-0"
+                onClick={() => void copy("agent-star", closing.agentCommand)}
               >
                 {copiedKey === "agent-star" ? (
-                  <Check
-                    size={11}
-                    className="text-[#5ccb94]"
-                    aria-hidden="true"
-                  />
+                  <Check className="text-success" aria-hidden="true" />
                 ) : (
-                  <Copy size={11} aria-hidden="true" />
+                  <Copy aria-hidden="true" />
                 )}
-              </button>
+              </Button>
             </div>
           </div>
         </div>

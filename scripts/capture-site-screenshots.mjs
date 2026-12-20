@@ -156,6 +156,9 @@ async function main() {
       cwd: repoRoot,
       stdio: "inherit",
     });
+    if (res.error) {
+      throw new Error(`Failed to execute pnpm build: ${res.error.message}`);
+    }
     if (res.status !== 0) {
       process.exit(res.status ?? 1);
     }
@@ -232,8 +235,14 @@ async function main() {
       `\nUpload to object storage:\n  node .agents/skills/spec-trail/cli.mjs media upload ${captured.join(" ")} --rm`,
     );
   } finally {
-    if (browser) await browser.close();
-    await new Promise((resolve) => server.close(resolve));
+    try {
+      if (browser) {
+        await browser.close();
+      }
+    } finally {
+      server.closeAllConnections?.();
+      await new Promise((resolve) => server.close(resolve));
+    }
   }
 }
 

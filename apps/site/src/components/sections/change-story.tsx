@@ -113,13 +113,13 @@ function StageArtifact({ id, copy }: { id: StoryStepId; copy: StoryCopy }) {
     return (
       <div className="flex flex-col gap-3">
         <div className="site-theater site-stage-frame overflow-hidden rounded-2xl">
-          <div className="flex items-center justify-between border-b border-white/10 px-4 py-2.5">
-            <div className="flex items-center gap-1.5">
-              <span className="size-2.5 rounded-full bg-white/15" />
-              <span className="size-2.5 rounded-full bg-white/15" />
-              <span className="size-2.5 rounded-full bg-white/15" />
+          <div className="flex items-center justify-between border-b border-border px-4 py-2.5">
+            <div className="flex items-center gap-1.5" aria-hidden="true">
+              <span className="size-2.5 rounded-full bg-control-bg" />
+              <span className="size-2.5 rounded-full bg-control-bg" />
+              <span className="size-2.5 rounded-full bg-control-bg" />
             </div>
-            <span className="inline-flex items-center gap-1.5 text-[11px] text-[#f1a886]">
+            <span className="inline-flex items-center gap-1.5 text-[11px] text-primary-text">
               <Bot size={12} className="agent-dot-pulse" aria-hidden="true" />
               {e.agent}
             </span>
@@ -130,7 +130,7 @@ function StageArtifact({ id, copy }: { id: StoryStepId; copy: StoryCopy }) {
                 key={line}
                 className={cn(
                   "whitespace-pre",
-                  line.startsWith("$") ? "text-[#f1a886]" : "text-[#5ccb94]",
+                  line.startsWith("$") ? "text-primary-text" : "text-success",
                 )}
               >
                 {line}
@@ -153,8 +153,8 @@ function StageArtifact({ id, copy }: { id: StoryStepId; copy: StoryCopy }) {
               {e.prTitle}
             </span>
           </div>
-          <span className="inline-flex items-center gap-1.5 font-mono text-[11px] tabular-nums text-muted-foreground">
-            14 files
+          <span className="inline-flex items-center gap-1.5 font-mono text-[11px] tabular-nums text-foreground-secondary">
+            {e.prFilesLabel}
             <span className="text-success">+412</span>
             <span className="text-destructive">-86</span>
           </span>
@@ -196,7 +196,7 @@ function StageArtifact({ id, copy }: { id: StoryStepId; copy: StoryCopy }) {
                 />
                 <span className="truncate">{row.label}</span>
               </span>
-              <span className="shrink-0 font-mono text-[11px] text-muted-foreground">
+              <span className="shrink-0 font-mono text-[11px] text-foreground-secondary">
                 {row.note}
               </span>
             </div>
@@ -279,8 +279,9 @@ export function ChangeStorySection({ lang }: { lang: Lang }) {
 
   const focusStep = (idx: number) => {
     setActive(idx);
+    const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
     stepRefs.current[idx]?.scrollIntoView({
-      behavior: "smooth",
+      behavior: reduced ? "auto" : "smooth",
       block: "center",
     });
   };
@@ -360,7 +361,7 @@ export function ChangeStorySection({ lang }: { lang: Lang }) {
                         "mt-0.5 shrink-0",
                         step.checkpoint
                           ? "text-primary-text"
-                          : "text-muted-foreground",
+                          : "text-foreground-secondary",
                       )}
                       aria-hidden="true"
                     />
@@ -370,10 +371,10 @@ export function ChangeStorySection({ lang }: { lang: Lang }) {
                           "text-[14px]",
                           step.checkpoint
                             ? "font-semibold text-foreground"
-                            : "text-muted-foreground",
+                            : "text-foreground-secondary",
                         )}
                       >
-                        <span className="mr-1.5 text-xs font-medium text-muted-foreground">
+                        <span className="mr-1.5 text-xs font-medium text-foreground-secondary">
                           {copy.humanLabel}
                         </span>
                         {step.human}
@@ -387,7 +388,7 @@ export function ChangeStorySection({ lang }: { lang: Lang }) {
                   </div>
 
                   <div className="flex flex-col gap-2 pl-1">
-                    <span className="inline-flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
+                    <span className="inline-flex items-center gap-1.5 text-xs font-medium text-foreground-secondary">
                       <Terminal size={12} aria-hidden="true" />
                       {copy.machineLabel}
                     </span>
@@ -402,7 +403,7 @@ export function ChangeStorySection({ lang }: { lang: Lang }) {
                         </li>
                       ))}
                     </ul>
-                    <span className="mt-1 inline-flex items-center gap-1.5 text-xs text-muted-foreground">
+                    <span className="mt-1 inline-flex items-center gap-1.5 text-xs text-foreground-secondary">
                       <ShieldCheck
                         size={12}
                         className="text-primary-text"
@@ -422,7 +423,7 @@ export function ChangeStorySection({ lang }: { lang: Lang }) {
         </div>
 
         <div className="hidden lg:col-span-7 lg:block">
-          <div className="sticky top-[calc(50vh-200px)]">
+          <div className="sticky top-[max(76px,calc(50vh-200px))]">
             <div
               key={activeStep.id}
               className="animate-in fade-in slide-in-from-bottom-2 duration-300"
@@ -433,7 +434,7 @@ export function ChangeStorySection({ lang }: { lang: Lang }) {
         </div>
       </div>
 
-      <p className="max-w-3xl border-l-2 border-border pl-4 text-[13.5px] leading-relaxed text-muted-foreground">
+      <p className="max-w-3xl border-l-2 border-border pl-4 text-[13.5px] leading-relaxed text-foreground-secondary">
         {copy.footnote}
       </p>
     </section>

@@ -86,6 +86,7 @@ export interface SiteCopy {
       agent: string;
       prTitle: string;
       prState: string;
+      prFilesLabel: string;
     };
     accept: {
       file: string;
@@ -121,6 +122,7 @@ export interface SiteCopy {
     pluginDesc: string;
     pluginTrigger: string;
     pluginSynced: string;
+    pluginAgentWorking: string;
     pluginAttached: string;
     pluginAttach: string;
     pluginFooterHint: string;
@@ -129,6 +131,8 @@ export interface SiteCopy {
     prototypesTitle: string;
     prototypesDesc: string;
     prototypesCardTitle: string;
+    prototypesFxLabel: string;
+    prototypesStatusLabel: string;
     prototypesStatusValue: string;
     extensions: { title: string; tag: string; body: string }[];
   };
@@ -210,7 +214,7 @@ export const SITE_COPY: Record<Lang, SiteCopy> = {
           "│  └─ fix-webhook/ …",
           "└─ archive/ …",
         ],
-        footer: "每个需求的过程文档都进 PR，只增不减",
+        footer: "过程文档全部进入 PR，越积越多",
       },
       code: {
         title: "代码仓",
@@ -329,6 +333,7 @@ export const SITE_COPY: Record<Lang, SiteCopy> = {
         agent: "Agent 运行中",
         prTitle: "feat(settlement): multi-currency ledger",
         prState: "草稿",
+        prFilesLabel: "14 个文件",
       },
       accept: {
         file: "acceptance.html",
@@ -440,6 +445,7 @@ export const SITE_COPY: Record<Lang, SiteCopy> = {
         "随 spec-trail 零依赖分发。在 Antigravity 或 Codex 中发送 @SpecTrail 即刻呼出实时卡片，点击直达 OpenFolio 分享页，一键「确认现状」或「@ 附加」上下文芯片。",
       pluginTrigger: "查看当前进行中的任务",
       pluginSynced: "已同步",
+      pluginAgentWorking: "Agent 运行中",
       pluginAttached: "已附加",
       pluginAttach: "附加",
       pluginFooterHint: "点击任意条目通过 share link 打开 OpenFolio 详情页",
@@ -474,6 +480,8 @@ export const SITE_COPY: Record<Lang, SiteCopy> = {
       prototypesDesc:
         "文档仓放一份 prototypes.json 即自动启用。PC / iPad / 手机视口一键切换，支持明暗主题与免登录匿名分享。",
       prototypesCardTitle: "账单结算预览",
+      prototypesFxLabel: "汇率锁定",
+      prototypesStatusLabel: "状态",
       prototypesStatusValue: "已校验",
       extensions: [
         {
@@ -737,6 +745,7 @@ node .agents/skills/spec-trail/cli.mjs status`,
         agent: "Agent working",
         prTitle: "feat(settlement): multi-currency ledger",
         prState: "Draft",
+        prFilesLabel: "14 files",
       },
       accept: {
         file: "acceptance.html",
@@ -848,6 +857,7 @@ node .agents/skills/spec-trail/cli.mjs status`,
         "Bundled zero-dependency with spec-trail. Type @SpecTrail in Antigravity or Codex to summon active cards, open OpenFolio share views in one click, check status, or attach prompt chips.",
       pluginTrigger: "Show active trails",
       pluginSynced: "Synced",
+      pluginAgentWorking: "Agent Working",
       pluginAttached: "Attached",
       pluginAttach: "Attach",
       pluginFooterHint: "Click any row to open OpenFolio via share link",
@@ -883,6 +893,8 @@ node .agents/skills/spec-trail/cli.mjs status`,
       prototypesDesc:
         "Drop prototypes.json into your doc repo to unlock grouped previews, instant PC / iPad / Mobile viewports, light/dark themes, and anonymous sharing.",
       prototypesCardTitle: "Invoice Preview",
+      prototypesFxLabel: "FX Lock",
+      prototypesStatusLabel: "Status",
       prototypesStatusValue: "Verified",
       extensions: [
         {

@@ -7,6 +7,10 @@ import {
   Kanban,
   LayoutList,
 } from "lucide-react";
+import {
+  Avatar,
+  AvatarFallback,
+} from "@open-folio/ui/components/ui/avatar";
 import { Badge } from "@open-folio/ui/components/ui/badge";
 import { avatarHueStyle, initialOf } from "@open-folio/ui/lib/avatar-hue";
 import { cn } from "@open-folio/ui/lib/utils";
@@ -20,7 +24,7 @@ import { WorkbenchShell } from "./workbench-shell";
 
 export function CompactPrStats({ pr }: { pr: DemoPr }) {
   return (
-    <span className="inline-flex items-center gap-1.5 font-mono text-[11px] tabular-nums text-muted-foreground">
+    <span className="inline-flex shrink-0 items-center gap-1.5 font-mono text-[11px] whitespace-nowrap tabular-nums text-muted-foreground">
       <span className="inline-flex items-center gap-0.5">
         <Files size={11} aria-hidden="true" />
         {pr.changedFiles}
@@ -35,18 +39,18 @@ export function CompactPrStats({ pr }: { pr: DemoPr }) {
 
 export function TintedAvatars({ names }: { names: string[] }) {
   return (
-    <span className="inline-flex items-center -space-x-1">
+    <div className="flex items-center gap-1">
       {names.map((name) => (
-        <span
-          key={name}
-          style={avatarHueStyle(name)}
-          className="of-avatar-tint inline-flex size-5 items-center justify-center rounded-full text-[10px] font-semibold ring-1 ring-background"
-          title={name}
-        >
-          {initialOf(name)}
-        </span>
+        <Avatar key={name} size="xs" title={name}>
+          <AvatarFallback
+            style={avatarHueStyle(name)}
+            className="of-avatar-tint"
+          >
+            {initialOf(name)}
+          </AvatarFallback>
+        </Avatar>
       ))}
-    </span>
+    </div>
   );
 }
 
@@ -160,18 +164,13 @@ export function TrailsBoardView({
                               ? "destructive"
                               : "warning"
                           }
-                          className="h-4 px-1.5 text-[10.5px]"
                         >
                           {board.urgencyLabels[card.urgency]}
                         </Badge>
                       )}
                       {card.agentWorking && (
-                        <Badge
-                          variant="accent"
-                          className="h-4 gap-1 px-1.5 text-[10.5px]"
-                        >
+                        <Badge variant="accent">
                           <Bot
-                            size={10}
                             className="agent-dot-pulse"
                             aria-hidden="true"
                           />
@@ -189,11 +188,8 @@ export function TrailsBoardView({
                         {card.id}
                       </span>
                       {card.submodules && (
-                        <Badge
-                          variant="outline"
-                          className="h-4 gap-0.5 px-1 text-[10px] font-normal"
-                        >
-                          <GitBranch size={9} aria-hidden="true" />
+                        <Badge variant="outline">
+                          <GitBranch aria-hidden="true" />
                           {board.submoduleLabel(card.submodules)}
                         </Badge>
                       )}
@@ -209,11 +205,11 @@ export function TrailsBoardView({
                                 ? "success"
                                 : "secondary"
                           }
-                          className="h-4.5 gap-1 px-1.5 font-mono text-[10.5px]"
+                          className="font-mono"
                         >
-                          <GitPullRequest size={10} aria-hidden="true" />
+                          <GitPullRequest aria-hidden="true" />
                           #{card.pr.number} {board.prStateLabels[card.pr.state]}
-                          <ArrowUpRight size={10} aria-hidden="true" />
+                          <ArrowUpRight aria-hidden="true" />
                         </Badge>
                         <CompactPrStats pr={card.pr} />
                       </div>

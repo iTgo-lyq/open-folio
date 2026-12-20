@@ -11,6 +11,10 @@ import {
 import { BrandMark } from "@open-folio/ui/components/brand-mark";
 import { Badge } from "@open-folio/ui/components/ui/badge";
 import { Button } from "@open-folio/ui/components/ui/button";
+import {
+  ToggleGroup,
+  ToggleGroupItem,
+} from "@open-folio/ui/components/ui/toggle-group";
 import { cn } from "@open-folio/ui/lib/utils";
 import type { Lang } from "../../data/meta";
 import { SITE_COPY } from "../../data/site-copy";
@@ -102,42 +106,27 @@ export function EcosystemSection({ lang }: { lang: Lang }) {
                           <span className="font-mono text-[10.5px] text-muted-foreground">
                             {item.id}
                           </span>
-                          <Badge
-                            variant={item.stageTone}
-                            className="h-4 px-1.5 text-[10px]"
-                          >
-                            {item.stage}
-                          </Badge>
+                          <Badge variant={item.stageTone}>{item.stage}</Badge>
                           {item.agentWorking && (
-                            <Badge
-                              variant="accent"
-                              className="h-4 gap-1 px-1.5 text-[10px]"
-                            >
+                            <Badge variant="accent">
                               <Bot
-                                size={9}
                                 className="agent-dot-pulse"
                                 aria-hidden="true"
                               />
-                              Agent Working
+                              {copy.pluginAgentWorking}
                             </Badge>
                           )}
                         </div>
                       </div>
                       <div className="flex shrink-0 items-center gap-1.5">
-                        <Button
-                          size="xs"
-                          variant="outline"
-                          className="h-6 px-2 text-[11px]"
-                        >
-                          {item.action}
-                        </Button>
+                        <Badge variant="outline">{item.action}</Badge>
                         <Button
                           size="xs"
                           variant={isAttached ? "default" : "secondary"}
-                          className="h-6 gap-1 px-2 text-[11px]"
+                          aria-pressed={isAttached}
                           onClick={() => setAttachedId(item.id)}
                         >
-                          <AtSign size={10} aria-hidden="true" />
+                          <AtSign data-icon="inline-start" aria-hidden="true" />
                           {isAttached ? copy.pluginAttached : copy.pluginAttach}
                         </Button>
                       </div>
@@ -157,7 +146,7 @@ export function EcosystemSection({ lang }: { lang: Lang }) {
                   <AtSign size={10} aria-hidden="true" />
                   {attachedId}
                 </span>
-                <span className="text-xs text-muted-foreground">
+                <span className="text-xs text-foreground-secondary">
                   {copy.pluginComposerPrompt}
                 </span>
               </div>
@@ -177,34 +166,38 @@ export function EcosystemSection({ lang }: { lang: Lang }) {
           </div>
 
           <div className="flex flex-1 flex-col rounded-xl bg-window p-3 site-hairline">
-            <div className="mb-2.5 flex items-center justify-between gap-2">
+            <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
               <span className="font-mono text-[11px] text-muted-foreground">
                 prototypes.json · invoice-checkout
               </span>
-              <div className="inline-flex rounded-md bg-muted p-0.5 text-[11px]">
-                {(
-                  [
-                    { id: "pc", label: "PC", Icon: Laptop },
-                    { id: "ipad", label: "iPad", Icon: Tablet },
-                    { id: "mobile", label: "Mobile", Icon: Smartphone },
-                  ] as const
-                ).map(({ id, label, Icon }) => (
-                  <button
-                    key={id}
-                    type="button"
-                    onClick={() => setViewport(id)}
-                    className={cn(
-                      "inline-flex cursor-pointer items-center gap-1 rounded-sm px-2 py-0.5 font-medium transition-colors",
-                      viewport === id
-                        ? "bg-background text-foreground shadow-xs"
-                        : "text-muted-foreground hover:text-foreground",
-                    )}
-                  >
-                    <Icon size={11} aria-hidden="true" />
-                    {label}
-                  </button>
-                ))}
-              </div>
+              <ToggleGroup
+                size="sm"
+                aria-label={copy.prototypesTitle}
+                value={[viewport]}
+                onValueChange={(next) => {
+                  const chosen = next[0];
+                  if (
+                    chosen === "pc" ||
+                    chosen === "ipad" ||
+                    chosen === "mobile"
+                  ) {
+                    setViewport(chosen);
+                  }
+                }}
+              >
+                <ToggleGroupItem value="pc" aria-label="PC">
+                  <Laptop aria-hidden="true" />
+                  PC
+                </ToggleGroupItem>
+                <ToggleGroupItem value="ipad" aria-label="iPad">
+                  <Tablet aria-hidden="true" />
+                  iPad
+                </ToggleGroupItem>
+                <ToggleGroupItem value="mobile" aria-label="Mobile">
+                  <Smartphone aria-hidden="true" />
+                  Mobile
+                </ToggleGroupItem>
+              </ToggleGroup>
             </div>
 
             <div className="flex flex-1 items-center justify-center py-1">
@@ -220,9 +213,7 @@ export function EcosystemSection({ lang }: { lang: Lang }) {
                   <span className="text-[11.5px] font-semibold text-foreground">
                     {copy.prototypesCardTitle}
                   </span>
-                  <Badge variant="accent" className="h-4 px-1.5 text-[10px]">
-                    {viewport.toUpperCase()}
-                  </Badge>
+                  <Badge variant="accent">{viewport.toUpperCase()}</Badge>
                 </div>
                 <div
                   className={cn(
@@ -238,7 +229,7 @@ export function EcosystemSection({ lang }: { lang: Lang }) {
                   </div>
                   <div className="rounded-md bg-surface-subtle p-2 site-hairline">
                     <div className="text-[10px] text-muted-foreground">
-                      FX Lock
+                      {copy.prototypesFxLabel}
                     </div>
                     <div className="font-mono text-xs font-semibold tabular-nums text-success">
                       1.084200
@@ -246,7 +237,7 @@ export function EcosystemSection({ lang }: { lang: Lang }) {
                   </div>
                   <div className="rounded-md bg-surface-subtle p-2 site-hairline">
                     <div className="text-[10px] text-muted-foreground">
-                      Status
+                      {copy.prototypesStatusLabel}
                     </div>
                     <div className="text-xs font-semibold text-primary-text">
                       {copy.prototypesStatusValue}
@@ -267,9 +258,7 @@ export function EcosystemSection({ lang }: { lang: Lang }) {
               <span className="text-[14px] font-semibold text-foreground">
                 {ext.title}
               </span>
-              <Badge variant="outline" className="text-[10.5px] font-normal">
-                {ext.tag}
-              </Badge>
+              <Badge variant="outline">{ext.tag}</Badge>
             </div>
             <p className="text-[13px] leading-relaxed text-foreground-secondary">
               {ext.body}

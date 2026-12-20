@@ -48,9 +48,7 @@ export function SpecsReaderView({
             <span>/</span>
             <span className="text-foreground">{current.id}</span>
           </div>
-          <Badge variant="secondary" className="font-normal">
-            {current.updatedAt}
-          </Badge>
+          <Badge variant="secondary">{current.updatedAt}</Badge>
         </>
       }
     >
@@ -119,8 +117,8 @@ export function SpecsReaderView({
             {current.lead}
           </p>
 
-          <div className="mt-5 overflow-hidden rounded-lg site-hairline">
-            <table className="w-full border-collapse text-left text-xs">
+          <div className="mt-5 overflow-x-auto rounded-lg site-hairline">
+            <table className="w-full min-w-[460px] border-collapse text-left text-xs">
               <thead>
                 <tr className="border-b-[0.5px] border-border bg-surface-subtle text-muted-foreground">
                   {specs.contractCols.map((col) => (
@@ -140,9 +138,7 @@ export function SpecsReaderView({
                       {row.rule}
                     </td>
                     <td className="px-3 py-2.5 align-top">
-                      <Badge variant="secondary" className="font-normal">
-                        {row.enforcement}
-                      </Badge>
+                      <Badge variant="secondary">{row.enforcement}</Badge>
                     </td>
                   </tr>
                 ))}
@@ -150,14 +146,10 @@ export function SpecsReaderView({
             </table>
           </div>
 
-          <Alert className="mt-5 border-warning/30 bg-warning-soft/50">
-            <TriangleAlert className="text-warning" aria-hidden="true" />
-            <AlertTitle className="text-xs font-semibold text-foreground">
-              {current.pitfallTitle}
-            </AlertTitle>
-            <AlertDescription className="text-xs leading-relaxed text-foreground-secondary">
-              {current.pitfallBody}
-            </AlertDescription>
+          <Alert variant="warning" className="mt-5">
+            <TriangleAlert aria-hidden="true" />
+            <AlertTitle>{current.pitfallTitle}</AlertTitle>
+            <AlertDescription>{current.pitfallBody}</AlertDescription>
           </Alert>
         </article>
 
@@ -166,14 +158,14 @@ export function SpecsReaderView({
             <div className="mb-2 text-[11.5px] font-semibold text-muted-foreground">
               {specs.outlineHeading}
             </div>
-            <ul className="flex flex-col gap-1.5 border-l-[0.5px] border-border pl-2.5 text-xs">
+            <ul className="m-0 flex list-none flex-col gap-1.5 border-l-[0.5px] border-border pl-2.5 text-xs">
               {current.outline.map((item, idx) => (
                 <li
                   key={item}
                   className={cn(
                     idx === 0
                       ? "font-medium text-primary-text"
-                      : "text-muted-foreground",
+                      : "text-foreground-secondary",
                   )}
                 >
                   {item}
@@ -202,7 +194,6 @@ export function SpecsReaderView({
                     />
                     <Badge
                       variant={trail.status === "merged" ? "success" : "accent"}
-                      className="h-4 px-1.5 text-[10px]"
                     >
                       {trail.label}
                     </Badge>

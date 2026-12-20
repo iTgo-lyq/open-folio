@@ -32,7 +32,7 @@ function TreeCard({
       <pre
         className={cn(
           "m-0 flex-1 overflow-x-auto px-4 py-3 font-mono text-[11.5px] leading-[1.75]",
-          muted ? "text-muted-foreground" : "text-foreground",
+          muted ? "text-foreground-secondary" : "text-foreground",
         )}
       >
         {panel.lines.join("\n")}

@@ -4,7 +4,6 @@ export type ShowcaseTab = "trails" | "specs" | "overview";
 export type AgentTarget = "universal" | "codex";
 
 export const REPO_URL = "https://github.com/iTgo-lyq/open-folio";
-export const SITE_URL = "https://itgo-lyq.github.io/open-folio/";
 export const APP_VERSION = __APP_VERSION__;
 
 export const SHOWCASE_ORDER: readonly ShowcaseTab[] = [

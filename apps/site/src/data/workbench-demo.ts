@@ -14,7 +14,6 @@ export interface DemoChangeCard {
   id: string;
   title: string;
   stage: "discuss" | "execute" | "accept" | "pending-merge";
-  topic?: string;
   urgency?: "high" | "urgent";
   agentWorking?: boolean;
   submodules?: number;
@@ -74,12 +73,10 @@ export interface WorkbenchDemoData {
     copyLinkBtn: string;
     stageLabels: [string, string, string, string];
     activeChange: {
-      id: string;
       title: string;
       topic: string;
       statusLabel: string;
       urgencyLabel: string;
-      branch: string;
       submodulesBadge: string;
       collaborators: string[];
       prs: DemoPr[];
@@ -130,7 +127,6 @@ export const WORKBENCH_DEMO: Record<Lang, WorkbenchDemoData> = {
           id: "usage-metering-backfill",
           title: "按量计费补账与幂等重放边界",
           stage: "discuss",
-          topic: "billing-v3",
           collaborators: ["Lin", "Chen"],
           updatedAt: "18 分钟前",
         },
@@ -138,7 +134,6 @@ export const WORKBENCH_DEMO: Record<Lang, WorkbenchDemoData> = {
           id: "multi-currency-settlement",
           title: "多币种结算与子模块汇率引擎同步",
           stage: "execute",
-          topic: "billing-v3",
           urgency: "high",
           agentWorking: true,
           submodules: 2,
@@ -172,7 +167,6 @@ export const WORKBENCH_DEMO: Record<Lang, WorkbenchDemoData> = {
           id: "invoice-pdf-watermark",
           title: "账单 PDF 导出与多端打印预览验收",
           stage: "accept",
-          topic: "billing-v3",
           urgency: "urgent",
           pr: {
             number: 143,
@@ -327,12 +321,10 @@ export const WORKBENCH_DEMO: Record<Lang, WorkbenchDemoData> = {
       copyLinkBtn: "复制分享链",
       stageLabels: ["讨论", "执行", "验收", "归档"],
       activeChange: {
-        id: "multi-currency-settlement",
         title: "多币种结算与子模块汇率引擎同步",
         topic: "Topic: billing-v3",
         statusLabel: "验收中",
         urgencyLabel: "高优",
-        branch: "change/multi-currency-settlement",
         submodulesBadge: "含 2 个托管子模块",
         collaborators: ["Lin", "Miao", "Chen"],
         prs: [
@@ -457,7 +449,7 @@ export const WORKBENCH_DEMO: Record<Lang, WorkbenchDemoData> = {
         { id: "pending-merge", label: "Pending Merge" },
       ],
       agentWorkingLabel: "Agent Working",
-      submoduleLabel: (n) => `+${n} submodules`,
+      submoduleLabel: (n) => `+${n} ${n === 1 ? "submodule" : "submodules"}`,
       urgencyLabels: { high: "High", urgent: "Urgent" },
       prStateLabels: { draft: "Draft", open: "Open", merged: "Merged" },
       cards: [
@@ -465,7 +457,6 @@ export const WORKBENCH_DEMO: Record<Lang, WorkbenchDemoData> = {
           id: "usage-metering-backfill",
           title: "Idempotent usage metering backfill boundaries",
           stage: "discuss",
-          topic: "billing-v3",
           collaborators: ["Lin", "Chen"],
           updatedAt: "18m ago",
         },
@@ -473,7 +464,6 @@ export const WORKBENCH_DEMO: Record<Lang, WorkbenchDemoData> = {
           id: "multi-currency-settlement",
           title: "Multi-currency settlement & rates submodule sync",
           stage: "execute",
-          topic: "billing-v3",
           urgency: "high",
           agentWorking: true,
           submodules: 2,
@@ -507,7 +497,6 @@ export const WORKBENCH_DEMO: Record<Lang, WorkbenchDemoData> = {
           id: "invoice-pdf-watermark",
           title: "Invoice PDF pipeline & print-safe acceptance",
           stage: "accept",
-          topic: "billing-v3",
           urgency: "urgent",
           pr: {
             number: 143,
@@ -662,12 +651,10 @@ export const WORKBENCH_DEMO: Record<Lang, WorkbenchDemoData> = {
       copyLinkBtn: "Copy Share Link",
       stageLabels: ["Discuss", "Execute", "Accept", "Archive"],
       activeChange: {
-        id: "multi-currency-settlement",
         title: "Multi-currency settlement & rates submodule sync",
         topic: "Topic: billing-v3",
         statusLabel: "Accept",
         urgencyLabel: "High",
-        branch: "change/multi-currency-settlement",
         submodulesBadge: "2 managed submodules",
         collaborators: ["Lin", "Miao", "Chen"],
         prs: [
