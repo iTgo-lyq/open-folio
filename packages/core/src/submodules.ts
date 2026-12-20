@@ -1,4 +1,4 @@
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync } from "node:fs";
 import { join, posix } from "node:path";
 import { SpecTrailError } from "./errors.ts";
 import {
@@ -225,9 +225,9 @@ export function normalizeRepoIdentity(rawUrl: string, baseOriginUrl?: string | n
     if (!baseOriginUrl) return null;
     const base = parseScpOrUrl(baseOriginUrl);
     if (!base) return null;
-    const resolved = posix.normalize(posix.join(`/${base.path}`, trimmed));
+    const resolved = posix.normalize(posix.join(base.path, trimmed));
     const clean = stripGitSuffix(resolved);
-    if (!clean || clean.startsWith("..")) return null;
+    if (!clean || clean === "." || clean === ".." || clean.startsWith("../")) return null;
     return `${base.host}/${clean.toLowerCase()}`;
   }
 
@@ -457,15 +457,6 @@ export function resolvePrimarySubmoduleGitDir(primaryRoot: string, sub: Gitmodul
   return candidate && existsSync(candidate) ? candidate : null;
 }
 
-export function getSubmoduleGitDirIfExists(repoRoot: string, subPath: string): string | null {
-  const subDir = join(repoRoot, subPath);
-  return isSubmoduleInitialized(subDir) ? subDir : null;
-}
-
-export function getMainBranchRefShaOffline(repoRoot: string, ref: string): string | null {
-  return getLocalRefSha(repoRoot, ref, true);
-}
-
 /** Helper to read and validate `git status --porcelain=v1 -z` excluding unstaged entries of ignored submodules. */
 export function findBlockingDirtyEntry(
   dir: string,
@@ -526,14 +517,4 @@ export function extractSubmodulePrUrlMap(
     out[k] = submodulePrs[k]!.pr;
   }
   return out;
-}
-
-/** Reads `origin/branch` gitlink check helper for tests and callers. */
-export function getSubmoduleHeadSha(subDir: string): string | null {
-  return getLocalRefSha(subDir, "HEAD", true);
-}
-
-/** Helper to read raw `.gitmodules` file content if needed. */
-export function hasGitmodulesFile(repoRoot: string): boolean {
-  return existsSync(join(repoRoot, ".gitmodules")) && readFileSync(join(repoRoot, ".gitmodules"), "utf8").trim().length > 0;
 }

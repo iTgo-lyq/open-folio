@@ -141,6 +141,10 @@ function isImmutableMergedPr(pr: PullRequestInfo): boolean {
   );
 }
 
+function defaultPullDiffUrl(url: string): string {
+  return `${url.replace(/\/+$/, "")}/files`;
+}
+
 function pullRequestsFromSnapshot(snapshot: Snapshot): Map<string, PullRequestInfo> {
   const map = new Map<string, PullRequestInfo>();
   for (const t of snapshot.topics) {
@@ -845,7 +849,7 @@ export class SnapshotStore {
                           prMap.get(url) ??
                           t.submodulePrs?.[subPath]?.find((p) => p.url === url) ?? {
                             url,
-                            diffUrl: `${url}/files`,
+                            diffUrl: defaultPullDiffUrl(url),
                             state: "unknown" as const,
                           },
                       ),
@@ -859,7 +863,7 @@ export class SnapshotStore {
                 prMap.get(url) ??
                 t.prs.find((p) => p.url === url) ?? {
                   url,
-                  diffUrl: `${url}/files`,
+                  diffUrl: defaultPullDiffUrl(url),
                   state: "unknown" as const,
                 },
             ),
@@ -879,7 +883,7 @@ export class SnapshotStore {
                           prMap.get(entry.pr) ??
                           c.submodulePrs?.[subPath]?.pr ?? {
                             url: entry.pr,
-                            diffUrl: `${entry.pr}/files`,
+                            diffUrl: defaultPullDiffUrl(entry.pr),
                             state: "unknown" as const,
                           },
                         previousPrs: (entry.previousPrs ?? []).map(
@@ -887,7 +891,7 @@ export class SnapshotStore {
                             prMap.get(url) ??
                             c.submodulePrs?.[subPath]?.previousPrs.find((p) => p.url === url) ?? {
                               url,
-                              diffUrl: `${url}/files`,
+                              diffUrl: defaultPullDiffUrl(url),
                               state: "unknown" as const,
                             },
                         ),

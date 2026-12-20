@@ -7,7 +7,6 @@ import {
   assertDirectChildrenClosed,
   assertStoreHealthy,
   buildArchiveDirName,
-  collectChangeAllPrUrls,
   deleteAndPublishTrail,
   deleteMulticaEntityIssue,
   deleteRemoteBranchCas,
@@ -400,13 +399,27 @@ export async function changeCancel(argv: string[], runtime: CliRuntime): Promise
       }
 
       // P0-16: Verify main `pr`, `previousPrs`, AND all `submodulePrs` (incl. history) are CLOSED.
-      const allPrs = collectChangeAllPrUrls(rec.state);
-      for (const prUrl of allPrs) {
-        const prState = await runtime.platform.getPrState(prUrl, { cwd: ctx.repoRoot });
+      const prItems: Array<{ url: string; subPath?: string }> = [];
+      const seenUrls = new Set<string>();
+      const pushPr = (url: string | undefined, subPath?: string) => {
+        if (!url || seenUrls.has(url)) return;
+        seenUrls.add(url);
+        prItems.push({ url, subPath });
+      };
+      pushPr(rec.state.pr);
+      for (const u of rec.state.previousPrs ?? []) pushPr(u);
+      for (const [subPath, subState] of Object.entries(rec.state.submodulePrs ?? {})) {
+        pushPr(subState.pr, subPath);
+        for (const u of subState.previousPrs ?? []) pushPr(u, subPath);
+      }
+      for (const item of prItems) {
+        const subDir = item.subPath ? join(ctx.repoRoot, item.subPath) : undefined;
+        const repoCwd = subDir && isSubmoduleInitialized(subDir) ? subDir : undefined;
+        const prState = await runtime.platform.getPrState(item.url, { cwd: ctx.repoRoot, repoCwd });
         if (prState.state !== "CLOSED") {
           throw new SpecTrailError({
             code: "GATE_FAILED",
-            message: `Change \`${id}\` 关联的 PR 状态为 ${prState.state}（${prUrl}），--mode delete 要求全部已登记 PR（含子仓 PR 与历史 previousPrs）均已关闭且未向业务仓合入代码。`,
+            message: `Change \`${id}\` 关联的${item.subPath ? `子模块 \`${item.subPath}\` ` : ""}PR 状态为 ${prState.state}（${item.url}），--mode delete 要求全部已登记 PR（含子仓 PR 与历史 previousPrs）均已关闭且未向业务仓合入代码。`,
           });
         }
       }

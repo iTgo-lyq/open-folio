@@ -38,6 +38,7 @@ import {
   resolveChangeTargetBranch,
   resolvePrimarySubmoduleGitDir,
   resolvePrimaryWorktreeRoot,
+  resolveSubmoduleTargetBranch,
   runGit,
   sortRecordByKey,
   validatePrototypesFiles,
@@ -69,7 +70,11 @@ import {
   buildMulticaTargetsBeforeCommit,
   reloadJsonIfExists,
 } from "../../multica-hook.js";
-import { assertCodeWorkspaceReady, assertModifiedSubmodulesReady } from "./workspace-guard.js";
+import {
+  assertCodeWorkspaceReady,
+  assertModifiedSubmodulesReady,
+  isGitlinkAlignedWithMergedCommit,
+} from "./workspace-guard.js";
 import { resolveChangeId } from "./shared.js";
 
 function fastForwardEmptyBranchToTarget(
@@ -157,14 +162,16 @@ function handoffManagedSubmodules(
         if (localBranchExists(subDir, changeBranch)) {
           const localSha = getLocalRefSha(subDir, changeBranch, true);
           if (localSha === expectedGitlink) {
-            runGit(subDir, ["checkout", changeBranch], { allowNonZero: true });
-            branchesCreated.push(sub.path);
+            const coRes = runGit(subDir, ["checkout", changeBranch], { allowNonZero: true });
+            if (coRes.status === 0) branchesCreated.push(sub.path);
+            else notes.push(`子模块 \`${sub.path}\` 切换本地分支 \`${changeBranch}\` 失败：${coRes.stderr.trim() || "未知错误"}`);
           } else {
             notes.push(`子模块 \`${sub.path}\` 原本地分支 \`${changeBranch}\` 指向旧基线（${localSha?.slice(0, 8) ?? "未知"}），未自动切换以免覆写，请核对。`);
           }
         } else {
-          runGit(subDir, ["checkout", "-b", changeBranch], { allowNonZero: true });
-          branchesCreated.push(sub.path);
+          const cbRes = runGit(subDir, ["checkout", "-b", changeBranch], { allowNonZero: true });
+          if (cbRes.status === 0) branchesCreated.push(sub.path);
+          else notes.push(`子模块 \`${sub.path}\` 创建本地分支 \`${changeBranch}\` 失败：${cbRes.stderr.trim() || "未知错误"}`);
         }
       } else if (
         currentSubBranch === changeBranch &&
@@ -175,7 +182,10 @@ function handoffManagedSubmodules(
       ) {
         const oldGitlink = getGitlinkShaAtRef(worktreeAbsPath, fastForwardedFromSha, sub.path, true);
         if (oldGitlink && subHead === oldGitlink) {
-          runGit(subDir, ["reset", "--hard", expectedGitlink], { allowNonZero: true });
+          const rsRes = runGit(subDir, ["reset", "--hard", expectedGitlink], { allowNonZero: true });
+          if (rsRes.status !== 0) {
+            notes.push(`子模块 \`${sub.path}\` 对齐新 gitlink（${expectedGitlink.slice(0, 8)}）失败：${rsRes.stderr.trim() || "未知错误"}`);
+          }
         }
       }
     }
@@ -679,7 +689,30 @@ export async function changeStage(argv: string[], runtime: CliRuntime): Promise<
     if (stageChanged && nextStage === "accept") {
       assertDirectChildrenClosed(store, activeRec.state, "进入 `accept` ");
       assertCodeWorkspaceReady(ctx, activeRec.state.branch, "进入 `accept`");
-      assertModifiedSubmodulesReady(ctx, activeRec.state, store, "进入 `accept`");
+      const skipPaths = new Set<string>();
+      if (isSubmoduleWorkflowEnabled(ctx.workflow) && activeRec.state.submodulePrs) {
+        const mainTargetBranch = resolveChangeTargetBranch(activeRec.state, store, ctx.workflow);
+        const managedByPath = new Map(getManagedSubmodules(ctx.repoRoot, ctx.workflow).map((s) => [s.path, s]));
+        for (const [subPath, subState] of Object.entries(activeRec.state.submodulePrs)) {
+          const subEntry = managedByPath.get(subPath);
+          if (!subEntry) continue;
+          const subDir = join(ctx.repoRoot, subPath);
+          const repoCwd = isSubmoduleInitialized(subDir) ? subDir : undefined;
+          const subPrState = await runtime.platform.getPrState(subState.pr, { cwd: ctx.repoRoot, repoCwd });
+          if (subPrState.state === "MERGED") {
+            const subTarget = resolveSubmoduleTargetBranch(subEntry, mainTargetBranch, ctx.workflow);
+            const align = isGitlinkAlignedWithMergedCommit(ctx.repoRoot, subPath, subPrState.mergeCommit, subTarget);
+            if (!align.aligned) {
+              throw new SpecTrailError({
+                code: "GATE_FAILED",
+                message: `子模块 \`${subPath}\` 的 PR（${subState.pr}）已提前合入，但${align.reason}。请先手动将主仓该子模块 gitlink 更新到 \`${subPrState.mergeCommit ?? "<mergeCommit>"}\` 并提交推送后再进入 \`accept\`。`,
+              });
+            }
+            skipPaths.add(subPath);
+          }
+        }
+      }
+      assertModifiedSubmodulesReady(ctx, activeRec.state, store, "进入 `accept`", { skipPaths });
     }
 
     const next: ChangeState = pruneEmptyKeys({

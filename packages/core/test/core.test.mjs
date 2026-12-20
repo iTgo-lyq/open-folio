@@ -666,6 +666,7 @@ test("submodule URL normalization and PR matching cover HTTPS, SSH, SCP, relativ
     normalizeRepoIdentity("./nested-sub.git", "https://gitlab.example.com/group/main.git"),
     "gitlab.example.com/group/main/nested-sub",
   );
+  assert.equal(normalizeRepoIdentity("../../../escape.git", "git@github.com:org/main.git"), null);
 
   assert.equal(extractPrRepoIdentity("https://github.com/Org/Sub-Repo/pull/42"), "github.com/org/sub-repo");
   assert.equal(

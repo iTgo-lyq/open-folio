@@ -2249,30 +2249,21 @@ process.exit(1);
     assert.equal(cli(["change", "stage", "--to", "execute"], wt).status, 0);
     assert.equal(cli(["doc", "publish", "-m", "enter execute"], wt).status, 0);
 
-    // 2. Edit only sub-a; hook blocks direct push to develop without [skip-spectrail].
+    // 2. Edit only sub-a; REAL git push triggers installed shared pre-push hook and blocks direct push to develop without [skip-spectrail].
     const subADir = join(wt, "packages/sub-a");
     writeFileSync(join(subADir, "sub-a.txt"), "v1\n", "utf8");
     g(subADir, ["add", "sub-a.txt"]);
     g(subADir, ["commit", "-m", "feat: sub-a v1"]);
-    const blockedPush = cli(
-      ["hook", "pre-push", "--submodule-cwd", subADir],
-      subADir,
-    );
-    // Test direct hook call with stdin
     let hookStatus = 0;
+    let hookStderr = "";
     try {
-      execFileSync(process.execPath, [CLI_BIN, "hook", "pre-push", "--submodule-cwd", subADir], {
-        cwd: subADir,
-        env: { ...process.env, ...env },
-        input: `${g(subADir, ["rev-parse", "HEAD"])} ${g(subADir, ["rev-parse", "HEAD"])} refs/heads/develop ${"0".repeat(40)}\n`,
-        encoding: "utf8",
-        stdio: ["pipe", "pipe", "pipe"],
-      });
+      g(subADir, ["push", "origin", "HEAD:refs/heads/develop"]);
     } catch (e) {
       hookStatus = e.status ?? 1;
+      hookStderr = e.stderr?.toString() ?? "";
     }
-    assert.equal(hookStatus, 1, "submodule pre-push hook must block direct push to develop");
-    void blockedPush;
+    assert.equal(hookStatus, 1, "real git push must be blocked by installed shared submodule pre-push hook");
+    assert.match(hookStderr, /禁止直接向子模块/);
 
     g(subADir, ["push", "-u", "origin", "change/sub-feat"]);
     g(wt, ["add", "packages/sub-a"]);
@@ -2388,6 +2379,56 @@ process.exit(1);
     const stDoneJson = JSON.parse(stDone.stdout);
     assert.deepEqual(stDoneJson.autoMerged, ["sub-feat"]);
     assert.ok(stDoneJson.cleanupWorktrees.some((c) => c.id === "sub-feat" && c.submoduleBranches?.includes("packages/sub-a")));
+
+    // 10. Early-merged squash PR flow (CR-001/CR-002/CR-004): execute -> accept -> archive skips submodule Ready toggle.
+    assert.equal(cli(["change", "create", "--id", "early-merged", "--title", "Early Merged Sub"]).status, 0);
+    writeFileSync(join(mainRepo, ".spectrail/docs/changes/early-merged/requirement.md"), "# Req\n", "utf8");
+    assert.equal(cli(["doc", "publish", "--scope", "change/early-merged", "-m", "early req"]).status, 0);
+    const ho2 = cli(["change", "handoff", "--id", "early-merged", "--json"]);
+    assert.equal(ho2.status, 0, ho2.stderr || ho2.stdout);
+    const wt2 = join(mainRepo, JSON.parse(ho2.stdout).worktree);
+    assert.equal(cli(["change", "stage", "--to", "execute"], wt2).status, 0);
+    assert.equal(cli(["doc", "publish", "-m", "early exec"], wt2).status, 0);
+
+    const earlyMainPr = "https://github.com/org/main/pull/20";
+    const earlySubPr = "https://github.com/org/sub-a/pull/55";
+    const subA2 = join(wt2, "packages/sub-a");
+    g(subA2, ["fetch", "origin", "develop"]);
+    g(subA2, ["checkout", "--detach", "origin/develop"]);
+    // Simulate a squash commit already merged on sub-a develop, while wt2 gitlink is initially still behind.
+    const squash2Clone = join(baseDir, "squash-sub-a-2");
+    g(baseDir, ["clone", "https://github.com/org/sub-a.git", squash2Clone]);
+    g(squash2Clone, ["checkout", "develop"]);
+    writeFileSync(join(squash2Clone, "sub-a.txt"), "v2-squashed\n", "utf8");
+    g(squash2Clone, ["add", "."]);
+    g(squash2Clone, ["commit", "-m", "feat: sub-a v2 (#55)"]);
+    g(squash2Clone, ["push", "origin", "develop"]);
+    const squash2Sha = g(squash2Clone, ["rev-parse", "HEAD"]);
+    rmSync(squash2Clone, { recursive: true, force: true });
+
+    setPr(earlyMainPr, "OPEN", true, { headBranch: "change/early-merged", baseBranch: "develop" });
+    setPr(earlySubPr, "MERGED", false, { headBranch: "change/early-merged", baseBranch: "develop", mergeCommit: squash2Sha });
+    assert.equal(cli(["change", "register-pr", "--url", earlyMainPr], wt2).status, 0);
+    assert.equal(cli(["change", "register-pr", "--submodule", "packages/sub-a", "--url", earlySubPr], wt2).status, 0);
+    assert.equal(cli(["doc", "publish", "-m", "early prs"], wt2).status, 0);
+
+    // Align main repo gitlink to squash2Sha (detached HEAD in submodule) -> accept & archive succeed and skip submodule Ready.
+    g(subA2, ["fetch", "origin", "develop"]);
+    g(subA2, ["checkout", "--detach", squash2Sha]);
+    g(wt2, ["add", "packages/sub-a"]);
+    g(wt2, ["commit", "-m", "chore: align early merged sub-a"]);
+    g(wt2, ["push", "-u", "origin", "change/early-merged"]);
+    const earlyAccept = cli(["change", "stage", "--to", "accept"], wt2);
+    assert.equal(earlyAccept.status, 0, earlyAccept.stderr || earlyAccept.stdout);
+    const earlyArch = cli(["change", "archive", "--json"], wt2);
+    assert.equal(earlyArch.status, 0, earlyArch.stderr || earlyArch.stdout);
+    const earlyArchJson = JSON.parse(earlyArch.stdout);
+    assert.equal(earlyArchJson.alreadyMergedSubmodulePrs?.length, 1);
+    assert.equal(getPr(earlyMainPr).isDraft, false);
+    // Also verify status does not emit spurious sync-submodules reminder when already aligned.
+    const stEarly = cli(["status", "--skip-plugin-check", "--json"], wt2);
+    assert.equal(stEarly.status, 0);
+    assert.ok(!JSON.parse(stEarly.stdout).actions.some((a) => a.includes("early-merged") && a.includes("sync-submodules")));
   } finally {
     rmSync(baseDir, { recursive: true, force: true });
   }

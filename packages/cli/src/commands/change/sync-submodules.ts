@@ -161,7 +161,11 @@ export async function changeSyncSubmodules(argv: string[], runtime: CliRuntime):
       }
 
       const headGitlink = getGitlinkShaAtRef(ctx.repoRoot, "HEAD", subPath, true);
-      if (headGitlink === subPrState.mergeCommit) {
+      if (
+        headGitlink &&
+        (headGitlink === subPrState.mergeCommit ||
+          isCommitReachableInSubmodule(subDir, subPrState.mergeCommit, headGitlink))
+      ) {
         continue;
       }
 

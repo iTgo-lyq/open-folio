@@ -1493,9 +1493,11 @@ function getLocalRefSha(repoRoot, ref, offline = false) {
   return sha || null;
 }
 function fetchBranch(repoRoot, branch, remote = "origin") {
-  return runGit(repoRoot, ["fetch", "--prune", remote, `refs/heads/${branch}:refs/remotes/${remote}/${branch}`], {
-    allowNonZero: true
-  });
+  return runGit(
+    repoRoot,
+    ["fetch", "--no-recurse-submodules", "--prune", remote, `refs/heads/${branch}:refs/remotes/${remote}/${branch}`],
+    { allowNonZero: true }
+  );
 }
 function createRemoteBranchAtomic(repoRoot, baseSha, branch, remote = "origin") {
   const res = runGit(repoRoot, [
@@ -1723,7 +1725,7 @@ function getDiffNameOnly(repoRoot, range, options = {}) {
 }
 
 // packages/core/src/submodules.ts
-import { existsSync as existsSync4, readFileSync as readFileSync3 } from "node:fs";
+import { existsSync as existsSync4 } from "node:fs";
 import { join as join5, posix } from "node:path";
 function normalizeSubmodulePath(raw) {
   const trimmed = raw.trim();
@@ -1894,9 +1896,9 @@ function normalizeRepoIdentity(rawUrl, baseOriginUrl) {
     if (!baseOriginUrl) return null;
     const base = parseScpOrUrl(baseOriginUrl);
     if (!base) return null;
-    const resolved = posix.normalize(posix.join(`/${base.path}`, trimmed));
+    const resolved = posix.normalize(posix.join(base.path, trimmed));
     const clean = stripGitSuffix(resolved);
-    if (!clean || clean.startsWith("..")) return null;
+    if (!clean || clean === "." || clean === ".." || clean.startsWith("../")) return null;
     return `${base.host}/${clean.toLowerCase()}`;
   }
   const parsed = parseScpOrUrl(trimmed);
@@ -2108,7 +2110,7 @@ function extractSubmodulePrUrlMap(submodulePrs) {
 
 // packages/core/src/lock.ts
 import { randomBytes } from "node:crypto";
-import { existsSync as existsSync5, mkdirSync, readFileSync as readFileSync4, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync as existsSync5, mkdirSync, readFileSync as readFileSync3, rmSync, statSync, writeFileSync } from "node:fs";
 import { join as join6, resolve as resolve2 } from "node:path";
 var CORRUPT_LOCK_GRACE_MS = 5e3;
 var DEFAULT_WAIT_MS = 5e3;
@@ -2127,7 +2129,7 @@ function readLockOwner(lockDir) {
   try {
     const ownerFile = join6(lockDir, "owner.json");
     if (!existsSync5(ownerFile)) return null;
-    return JSON.parse(readFileSync4(ownerFile, "utf8"));
+    return JSON.parse(readFileSync3(ownerFile, "utf8"));
   } catch {
     return null;
   }
@@ -2222,7 +2224,7 @@ import {
   existsSync as existsSync6,
   mkdirSync as mkdirSync2,
   readdirSync as readdirSync2,
-  readFileSync as readFileSync5,
+  readFileSync as readFileSync4,
   renameSync,
   rmSync as rmSync2,
   statSync as statSync2,
@@ -2238,7 +2240,7 @@ function readWorkflowConfig(repoRoot) {
   }
   let parsed;
   try {
-    parsed = JSON.parse(readFileSync5(absPath, "utf8"));
+    parsed = JSON.parse(readFileSync4(absPath, "utf8"));
   } catch (err) {
     return {
       exists: true,
@@ -2288,7 +2290,7 @@ function readJsonDir(docDir, baseRel, kind, jsonFileName, archived, validator, o
     }
     let parsed;
     try {
-      parsed = JSON.parse(readFileSync5(absJsonPath, "utf8"));
+      parsed = JSON.parse(readFileSync4(absJsonPath, "utf8"));
     } catch (err) {
       outErrors.push({ path: relJsonPath, errors: [`JSON 解析失败：${err.message}`] });
       continue;
@@ -2670,11 +2672,11 @@ function updateChangeArrayField(changeRec, field, op, itemId) {
 }
 
 // packages/core/src/scope.ts
-import { existsSync as existsSync8, readFileSync as readFileSync7 } from "node:fs";
+import { existsSync as existsSync8, readFileSync as readFileSync6 } from "node:fs";
 import { join as join9 } from "node:path";
 
 // packages/core/src/multica/config.ts
-import { existsSync as existsSync7, readFileSync as readFileSync6 } from "node:fs";
+import { existsSync as existsSync7, readFileSync as readFileSync5 } from "node:fs";
 import { join as join8 } from "node:path";
 
 // packages/core/src/share.ts
@@ -2987,7 +2989,7 @@ function readMulticaConfig(docDir) {
   if (!existsSync7(absPath)) return { exists: false };
   let parsed;
   try {
-    parsed = JSON.parse(readFileSync6(absPath, "utf8"));
+    parsed = JSON.parse(readFileSync5(absPath, "utf8"));
   } catch (err) {
     return {
       exists: true,
@@ -3211,7 +3213,7 @@ function readWorkingTreeJson(docDir, relPath) {
   const abs = join9(docDir, relPath);
   if (!existsSync8(abs)) return null;
   try {
-    return JSON.parse(readFileSync7(abs, "utf8"));
+    return JSON.parse(readFileSync6(abs, "utf8"));
   } catch {
     return null;
   }
@@ -3536,7 +3538,7 @@ async function syncDocRepo(options) {
 
 // packages/core/src/publish.ts
 import { createHash as createHash2 } from "node:crypto";
-import { existsSync as existsSync11, lstatSync as lstatSync2, mkdtempSync, readFileSync as readFileSync8, writeFileSync as writeFileSync3 } from "node:fs";
+import { existsSync as existsSync11, lstatSync as lstatSync2, mkdtempSync, readFileSync as readFileSync7, writeFileSync as writeFileSync3 } from "node:fs";
 import { join as join11 } from "node:path";
 
 // packages/core/src/media.ts
@@ -3793,7 +3795,7 @@ function validateDocJsonFile(docDir, relPath) {
   if (relPath === MULTICA_CONFIG_FILENAME) {
     let parsed2;
     try {
-      parsed2 = JSON.parse(readFileSync8(absPath, "utf8"));
+      parsed2 = JSON.parse(readFileSync7(absPath, "utf8"));
     } catch (err) {
       return [`${relPath}: JSON 解析失败（${err.message}）`];
     }
@@ -3802,7 +3804,7 @@ function validateDocJsonFile(docDir, relPath) {
   if (relPath === PROTOTYPES_FILENAME) {
     let parsed2;
     try {
-      parsed2 = JSON.parse(readFileSync8(absPath, "utf8"));
+      parsed2 = JSON.parse(readFileSync7(absPath, "utf8"));
     } catch (err) {
       return [`${relPath}: JSON 解析失败（${err.message}）`];
     }
@@ -3821,7 +3823,7 @@ function validateDocJsonFile(docDir, relPath) {
   if (!validator) return [];
   let parsed;
   try {
-    parsed = JSON.parse(readFileSync8(absPath, "utf8"));
+    parsed = JSON.parse(readFileSync7(absPath, "utf8"));
   } catch (err) {
     return [`${relPath}: JSON 解析失败（${err.message}）`];
   }
@@ -3983,7 +3985,7 @@ function findBlockedDirtyMedia(docDir, matchedPaths) {
   const deletedBlobShas = collectDeletedHeadBlobShas(docDir, matchedPaths);
   const blocked = [];
   for (const c of candidates) {
-    const bytes = readFileSync8(c.absPath);
+    const bytes = readFileSync7(c.absPath);
     if (deletedBlobShas.size > 0 && deletedBlobShas.has(computeGitBlobSha1(bytes))) {
       continue;
     }
@@ -4423,7 +4425,7 @@ async function commitAndPushSingleArchiveMerge(docDir, docBranch, relJsonPath, e
       if (!existsSync11(absJsonPath)) return { outcome: "skipped_changed" };
       let freshState;
       try {
-        freshState = JSON.parse(readFileSync8(absJsonPath, "utf8"));
+        freshState = JSON.parse(readFileSync7(absJsonPath, "utf8"));
       } catch {
         return { outcome: "failed", warning: `归档文件 ${relJsonPath} JSON 损坏，无法自动标记 merged。` };
       }
@@ -4813,7 +4815,7 @@ function removeMulticaIssueLabel(config, issueId, labelId, cwd) {
 
 // packages/core/src/multica/description.ts
 import { createHash as createHash3 } from "node:crypto";
-import { existsSync as existsSync12, lstatSync as lstatSync3, readFileSync as readFileSync9 } from "node:fs";
+import { existsSync as existsSync12, lstatSync as lstatSync3, readFileSync as readFileSync8 } from "node:fs";
 import { join as join13 } from "node:path";
 var MANAGED_SECTION_HEADING = "## SpecTrail";
 var MANAGED_SECTION_FOOTER = "*Managed by SpecTrail*";
@@ -4822,7 +4824,7 @@ var METADATA_KEY_ACCEPTANCE_SHA = "spectrail_acceptance_sha";
 var METADATA_KEY_ACCEPTANCE_CARD = "spectrail_acceptance_card";
 var MAX_SUMMARY_CHARS = 3e4;
 function computeFileSha256Short(absPath) {
-  const bytes = readFileSync9(absPath);
+  const bytes = readFileSync8(absPath);
   return createHash3("sha256").update(bytes).digest("hex").slice(0, 16);
 }
 function findLocalRelativeAssetRefs(html) {
@@ -4851,7 +4853,7 @@ function readSummaryBody(input) {
     if (!existsSync12(abs)) continue;
     try {
       if (!lstatSync3(abs).isFile()) continue;
-      const content = readFileSync9(abs, "utf8").trim();
+      const content = readFileSync8(abs, "utf8").trim();
       if (content) {
         return { sourceLabel: filename, body: content };
       }
@@ -5008,7 +5010,7 @@ function extractUploadedAcceptanceCard(description, options = {}) {
 }
 
 // packages/core/src/multica/sync.ts
-import { existsSync as existsSync13, lstatSync as lstatSync4, readFileSync as readFileSync10 } from "node:fs";
+import { existsSync as existsSync13, lstatSync as lstatSync4, readFileSync as readFileSync9 } from "node:fs";
 import { join as join14 } from "node:path";
 function findNewestArchiveMatch(records, target) {
   const exact = records.find((r) => r.dirName === target);
@@ -5183,7 +5185,7 @@ function inspectAcceptanceHtml(rec) {
   try {
     if (!lstatSync4(absPath).isFile()) return null;
     const sha = computeFileSha256Short(absPath);
-    const html = readFileSync10(absPath, "utf8");
+    const html = readFileSync9(absPath, "utf8");
     const relativeAssetRefs = findLocalRelativeAssetRefs(html);
     return { absPath, sha, relativeAssetRefs };
   } catch {
@@ -5727,7 +5729,7 @@ function deleteMulticaEntityIssue(ctx, entity) {
 }
 
 // packages/core/src/user-config.ts
-import { existsSync as existsSync14, mkdirSync as mkdirSync3, readFileSync as readFileSync11, renameSync as renameSync2, rmSync as rmSync4, writeFileSync as writeFileSync5 } from "node:fs";
+import { existsSync as existsSync14, mkdirSync as mkdirSync3, readFileSync as readFileSync10, renameSync as renameSync2, rmSync as rmSync4, writeFileSync as writeFileSync5 } from "node:fs";
 import { homedir } from "node:os";
 import { dirname as dirname2, join as join15, posix as posix2, resolve as resolve4 } from "node:path";
 var PLUGIN_HOSTS = ["antigravity", "codex"];
@@ -5956,7 +5958,7 @@ function readUserConfig(overridePath) {
   }
   let parsed;
   try {
-    parsed = JSON.parse(readFileSync11(path, "utf8"));
+    parsed = JSON.parse(readFileSync10(path, "utf8"));
   } catch (err) {
     return {
       exists: true,
@@ -5993,7 +5995,7 @@ function writeUserConfig(config, overridePath) {
 
 // packages/core/src/plugin-install.ts
 import { execFileSync as execFileSync3 } from "node:child_process";
-import { existsSync as existsSync15, mkdirSync as mkdirSync4, readFileSync as readFileSync12, renameSync as renameSync3, rmSync as rmSync5, writeFileSync as writeFileSync6 } from "node:fs";
+import { existsSync as existsSync15, mkdirSync as mkdirSync4, readFileSync as readFileSync11, renameSync as renameSync3, rmSync as rmSync5, writeFileSync as writeFileSync6 } from "node:fs";
 import { homedir as homedir2 } from "node:os";
 import { dirname as dirname3, join as join16, resolve as resolve5 } from "node:path";
 var PLUGIN_NAME = "spectrail-trails";
@@ -6096,7 +6098,7 @@ function readPluginMeta(filePath) {
     return { exists: false, meta: null, error: null };
   }
   try {
-    const parsed = JSON.parse(readFileSync12(filePath, "utf8"));
+    const parsed = JSON.parse(readFileSync11(filePath, "utf8"));
     const { meta, error } = validatePluginMeta(parsed);
     return { exists: true, meta, error };
   } catch (err) {
@@ -6124,7 +6126,7 @@ function writeJsonFile(filePath, value) {
 }
 function copyFileContent(src, dst) {
   mkdirSync4(dirname3(dst), { recursive: true });
-  writeFileSync6(dst, readFileSync12(src));
+  writeFileSync6(dst, readFileSync11(src));
 }
 function swapIntoPlace(stagedDir, targetDir) {
   mkdirSync4(dirname3(targetDir), { recursive: true });
@@ -6965,7 +6967,7 @@ function assertNoExtraPositionals(parsed, maxAllowed = 0) {
 }
 
 // packages/cli/src/context.ts
-import { chmodSync, existsSync as existsSync16, mkdirSync as mkdirSync5, readFileSync as readFileSync13, writeFileSync as writeFileSync7 } from "node:fs";
+import { chmodSync, existsSync as existsSync16, mkdirSync as mkdirSync5, readFileSync as readFileSync12, writeFileSync as writeFileSync7 } from "node:fs";
 import { basename as basename2, dirname as dirname4, join as join17, relative as relative2 } from "node:path";
 import { fileURLToPath } from "node:url";
 function getCliVersion() {
@@ -6979,7 +6981,7 @@ function getCliVersion() {
   ]) {
     if (existsSync16(candidate)) {
       try {
-        const parsed = JSON.parse(readFileSync13(candidate, "utf8"));
+        const parsed = JSON.parse(readFileSync12(candidate, "utf8"));
         if (parsed.version) return parsed.version;
       } catch {
       }
@@ -7236,7 +7238,7 @@ ${snippet}
       installed.push(hookName);
       continue;
     }
-    const existing = readFileSync13(hookFile, "utf8");
+    const existing = readFileSync12(hookFile, "utf8");
     if (!existing.includes(`hook ${hookName}`)) {
       const separator = existing.endsWith("\n") ? "\n" : "\n\n";
       writeFileSync7(hookFile, `${existing}${separator}${snippet}
@@ -7266,7 +7268,7 @@ ${snippet}
     chmodSync(hookFile, 493);
     return { installed: true, hooksDir };
   }
-  const existing = readFileSync13(hookFile, "utf8");
+  const existing = readFileSync12(hookFile, "utf8");
   if (!existing.includes("--submodule-cwd")) {
     const separator = existing.endsWith("\n") ? "\n" : "\n\n";
     writeFileSync7(hookFile, `${existing}${separator}${snippet}
@@ -7278,7 +7280,7 @@ ${snippet}
 }
 
 // packages/cli/src/commands/change/branch-guard.ts
-import { readFileSync as readFileSync14 } from "node:fs";
+import { readFileSync as readFileSync13 } from "node:fs";
 function inspectUntouchedChangeBranch(repoRoot, rec, targetBranch, options = {}) {
   const { throwOnFetchError = true } = options;
   const reasons = [];
@@ -7371,7 +7373,7 @@ function buildParentChildrenRewrite(docDir, parentRec, oldChildId, newChildId, p
     ...parentRec.state,
     children: nextChildren.length > 0 ? nextChildren : void 0
   });
-  const originalContent = readFileSync14(parentRec.absJsonPath, "utf8");
+  const originalContent = readFileSync13(parentRec.absJsonPath, "utf8");
   const nextContent = `${JSON.stringify(nextParentState, null, 2)}
 `;
   const allowDirty = parentDirty && isParentDirtyOnlyForChildAdd(docDir, parentRec, oldChildId);
@@ -7387,7 +7389,7 @@ function buildParentChildrenRewrite(docDir, parentRec, oldChildId, newChildId, p
 }
 
 // packages/cli/src/multica-hook.ts
-import { existsSync as existsSync17, readFileSync as readFileSync15 } from "node:fs";
+import { existsSync as existsSync17, readFileSync as readFileSync14 } from "node:fs";
 import { join as join18 } from "node:path";
 var KIND_PLURAL = {
   topic: "topics",
@@ -7442,7 +7444,7 @@ function buildMulticaStageFastBeforeCommit(ctx, changeId) {
 function reloadJsonIfExists(absJsonPath, fallback) {
   try {
     if (!existsSync17(absJsonPath)) return fallback;
-    return JSON.parse(readFileSync15(absJsonPath, "utf8"));
+    return JSON.parse(readFileSync14(absJsonPath, "utf8"));
   } catch {
     return fallback;
   }
@@ -7586,10 +7588,6 @@ function assertModifiedSubmodulesReady(ctx, change, store, actionLabel, options 
     paths.push(mod.entry.path);
     if (options.skipPaths?.has(mod.entry.path)) continue;
     assertSubmoduleOnBranchAndSynced(ctx.repoRoot, mod.entry.path, change.branch, actionLabel);
-    const subTarget = resolveSubmoduleTargetBranch(mod.entry, mainTargetBranch, ctx.workflow);
-    if (subTarget !== ctx.workflow.integrationBranch) {
-      void subTarget;
-    }
   }
   return paths;
 }
@@ -7960,13 +7958,27 @@ async function changeCancel(argv, runtime) {
           message: `Change \`${id}\` 仍被 \`${DOCS_REL_DIR}/${PROTOTYPES_FILENAME}\` 中的原型引用（${protoRefs.map((p) => `\`${p.id}\``).join("、")}），请先摘除对应引用，或改用 \`--mode keep\` 保留归档。`
         });
       }
-      const allPrs = collectChangeAllPrUrls(rec.state);
-      for (const prUrl of allPrs) {
-        const prState = await runtime.platform.getPrState(prUrl, { cwd: ctx.repoRoot });
+      const prItems = [];
+      const seenUrls = /* @__PURE__ */ new Set();
+      const pushPr = (url, subPath) => {
+        if (!url || seenUrls.has(url)) return;
+        seenUrls.add(url);
+        prItems.push({ url, subPath });
+      };
+      pushPr(rec.state.pr);
+      for (const u of rec.state.previousPrs ?? []) pushPr(u);
+      for (const [subPath, subState] of Object.entries(rec.state.submodulePrs ?? {})) {
+        pushPr(subState.pr, subPath);
+        for (const u of subState.previousPrs ?? []) pushPr(u, subPath);
+      }
+      for (const item of prItems) {
+        const subDir = item.subPath ? join19(ctx.repoRoot, item.subPath) : void 0;
+        const repoCwd = subDir && isSubmoduleInitialized(subDir) ? subDir : void 0;
+        const prState = await runtime.platform.getPrState(item.url, { cwd: ctx.repoRoot, repoCwd });
         if (prState.state !== "CLOSED") {
           throw new SpecTrailError({
             code: "GATE_FAILED",
-            message: `Change \`${id}\` 关联的 PR 状态为 ${prState.state}（${prUrl}），--mode delete 要求全部已登记 PR（含子仓 PR 与历史 previousPrs）均已关闭且未向业务仓合入代码。`
+            message: `Change \`${id}\` 关联的${item.subPath ? `子模块 \`${item.subPath}\` ` : ""}PR 状态为 ${prState.state}（${item.url}），--mode delete 要求全部已登记 PR（含子仓 PR 与历史 previousPrs）均已关闭且未向业务仓合入代码。`
           });
         }
       }
@@ -8381,19 +8393,24 @@ function handoffManagedSubmodules(ctx, worktreeAbsPath, changeBranch, fastForwar
         if (localBranchExists(subDir, changeBranch)) {
           const localSha = getLocalRefSha(subDir, changeBranch, true);
           if (localSha === expectedGitlink) {
-            runGit(subDir, ["checkout", changeBranch], { allowNonZero: true });
-            branchesCreated.push(sub.path);
+            const coRes = runGit(subDir, ["checkout", changeBranch], { allowNonZero: true });
+            if (coRes.status === 0) branchesCreated.push(sub.path);
+            else notes.push(`子模块 \`${sub.path}\` 切换本地分支 \`${changeBranch}\` 失败：${coRes.stderr.trim() || "未知错误"}`);
           } else {
             notes.push(`子模块 \`${sub.path}\` 原本地分支 \`${changeBranch}\` 指向旧基线（${localSha?.slice(0, 8) ?? "未知"}），未自动切换以免覆写，请核对。`);
           }
         } else {
-          runGit(subDir, ["checkout", "-b", changeBranch], { allowNonZero: true });
-          branchesCreated.push(sub.path);
+          const cbRes = runGit(subDir, ["checkout", "-b", changeBranch], { allowNonZero: true });
+          if (cbRes.status === 0) branchesCreated.push(sub.path);
+          else notes.push(`子模块 \`${sub.path}\` 创建本地分支 \`${changeBranch}\` 失败：${cbRes.stderr.trim() || "未知错误"}`);
         }
       } else if (currentSubBranch === changeBranch && expectedGitlink && subHead && subHead !== expectedGitlink && fastForwardedFromSha) {
         const oldGitlink = getGitlinkShaAtRef(worktreeAbsPath, fastForwardedFromSha, sub.path, true);
         if (oldGitlink && subHead === oldGitlink) {
-          runGit(subDir, ["reset", "--hard", expectedGitlink], { allowNonZero: true });
+          const rsRes = runGit(subDir, ["reset", "--hard", expectedGitlink], { allowNonZero: true });
+          if (rsRes.status !== 0) {
+            notes.push(`子模块 \`${sub.path}\` 对齐新 gitlink（${expectedGitlink.slice(0, 8)}）失败：${rsRes.stderr.trim() || "未知错误"}`);
+          }
         }
       }
     }
@@ -8831,7 +8848,30 @@ async function changeStage(argv, runtime) {
     if (stageChanged && nextStage === "accept") {
       assertDirectChildrenClosed(store, activeRec.state, "进入 `accept` ");
       assertCodeWorkspaceReady(ctx, activeRec.state.branch, "进入 `accept`");
-      assertModifiedSubmodulesReady(ctx, activeRec.state, store, "进入 `accept`");
+      const skipPaths = /* @__PURE__ */ new Set();
+      if (isSubmoduleWorkflowEnabled(ctx.workflow) && activeRec.state.submodulePrs) {
+        const mainTargetBranch = resolveChangeTargetBranch(activeRec.state, store, ctx.workflow);
+        const managedByPath = new Map(getManagedSubmodules(ctx.repoRoot, ctx.workflow).map((s) => [s.path, s]));
+        for (const [subPath, subState] of Object.entries(activeRec.state.submodulePrs)) {
+          const subEntry = managedByPath.get(subPath);
+          if (!subEntry) continue;
+          const subDir = join21(ctx.repoRoot, subPath);
+          const repoCwd = isSubmoduleInitialized(subDir) ? subDir : void 0;
+          const subPrState = await runtime.platform.getPrState(subState.pr, { cwd: ctx.repoRoot, repoCwd });
+          if (subPrState.state === "MERGED") {
+            const subTarget = resolveSubmoduleTargetBranch(subEntry, mainTargetBranch, ctx.workflow);
+            const align = isGitlinkAlignedWithMergedCommit(ctx.repoRoot, subPath, subPrState.mergeCommit, subTarget);
+            if (!align.aligned) {
+              throw new SpecTrailError({
+                code: "GATE_FAILED",
+                message: `子模块 \`${subPath}\` 的 PR（${subState.pr}）已提前合入，但${align.reason}。请先手动将主仓该子模块 gitlink 更新到 \`${subPrState.mergeCommit ?? "<mergeCommit>"}\` 并提交推送后再进入 \`accept\`。`
+              });
+            }
+            skipPaths.add(subPath);
+          }
+        }
+      }
+      assertModifiedSubmodulesReady(ctx, activeRec.state, store, "进入 `accept`", { skipPaths });
     }
     const next = pruneEmptyKeys({
       ...activeRec.state,
@@ -9456,7 +9496,7 @@ async function changeSyncSubmodules(argv, runtime) {
         });
       }
       const headGitlink = getGitlinkShaAtRef(ctx.repoRoot, "HEAD", subPath, true);
-      if (headGitlink === subPrState.mergeCommit) {
+      if (headGitlink && (headGitlink === subPrState.mergeCommit || isCommitReachableInSubmodule(subDir, subPrState.mergeCommit, headGitlink))) {
         continue;
       }
       const baseGitlink = getGitlinkShaAtRef(ctx.repoRoot, `origin/${mainTargetBranch}`, subPath, true);
@@ -10139,7 +10179,7 @@ async function runDoc(subcommand, argv, runtime) {
 }
 
 // packages/cli/src/commands/hook.ts
-import { readFileSync as readFileSync16, realpathSync } from "node:fs";
+import { readFileSync as readFileSync15, realpathSync } from "node:fs";
 import { join as join25, relative as relative4 } from "node:path";
 var SKIP_MARKER2 = "[skip-spectrail]";
 function parsePrePushStdin(raw) {
@@ -10169,7 +10209,7 @@ async function runPrePush(argv, runtime) {
     "submodule-cwd": { type: "string" }
   });
   assertNoExtraPositionals(parsed, 0);
-  const rawStdin = runtime.stdin !== void 0 ? runtime.stdin : process.stdin.isTTY ? "" : readFileSync16(0, "utf8");
+  const rawStdin = runtime.stdin !== void 0 ? runtime.stdin : process.stdin.isTTY ? "" : readFileSync15(0, "utf8");
   const updates = parsePrePushStdin(rawStdin);
   const submoduleCwd = getStringFlag(parsed, "submodule-cwd");
   if (submoduleCwd) {
@@ -10425,7 +10465,7 @@ async function runInit(argv, runtime) {
 }
 
 // packages/cli/src/commands/media.ts
-import { existsSync as existsSync20, lstatSync as lstatSync5, readFileSync as readFileSync17, unlinkSync } from "node:fs";
+import { existsSync as existsSync20, lstatSync as lstatSync5, readFileSync as readFileSync16, unlinkSync } from "node:fs";
 import { basename as basename3, join as join26, relative as relative5, resolve as resolve6, sep as sep2 } from "node:path";
 function prepareMediaWorkspace(cwd) {
   const repoRoot = getRepoRoot(cwd);
@@ -10580,7 +10620,7 @@ async function runUpload(argv, runtime) {
   const completedSteps = [];
   for (const item of planned) {
     try {
-      const bytes = readFileSync17(item.absPath);
+      const bytes = readFileSync16(item.absPath);
       const info = await ctx.adapter.upload({
         key: item.key,
         body: bytes,
@@ -10693,7 +10733,7 @@ async function runUpdate(argv, runtime) {
     const explicitScope = scopeRaw ? parseScope(scopeRaw) : null;
     item = planTrailUploadItem(ctx, runtime.cwd, rawArg, explicitScope, customPath);
   }
-  const bytes = readFileSync17(item.absPath);
+  const bytes = readFileSync16(item.absPath);
   const info = await ctx.adapter.upload({
     key: item.key,
     body: bytes,
@@ -12055,7 +12095,11 @@ async function reconcileArchivedPrs(repoRoot, docDir, workflow, store, docSync, 
               if (refToCheck) {
                 const gl = getGitlinkShaAtRef(repoRoot, refToCheck, subPath, true);
                 if (gl && gl !== subRes.mergeCommit) {
-                  needsGitlinkSync = true;
+                  const subDirLocal = join30(repoRoot, subPath);
+                  const alreadyContains = isSubmoduleInitialized(subDirLocal) && isCommitReachableInSubmodule(subDirLocal, subRes.mergeCommit, gl);
+                  if (!alreadyContains) {
+                    needsGitlinkSync = true;
+                  }
                 }
               }
             }

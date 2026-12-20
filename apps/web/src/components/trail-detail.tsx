@@ -1214,7 +1214,7 @@ function ChangeOverviewBody({
                           href={prev.url}
                           target="_blank"
                           rel="noopener noreferrer"
-                          className="-mx-2 flex items-center justify-between gap-2 rounded-[8px] px-2 py-1.5 text-[12.5px] text-muted-foreground no-underline transition-colors hover:bg-accent hover:text-foreground"
+                          className="-mx-2 flex items-center justify-between gap-2 rounded-md px-2 py-1.5 text-[12.5px] text-foreground-secondary no-underline transition-colors hover:bg-accent hover:text-foreground"
                         >
                           <span className="truncate">
                             历史：{prev.number ? `#${prev.number} ` : ""}
@@ -1512,29 +1512,31 @@ function TopicOverviewBody({
         </div>
       )}
 
-      {topic.submodulePrs && Object.keys(topic.submodulePrs).length > 0 && (
-        <section className="flex flex-col gap-2.5">
-          <h2 className="type-card-title m-0 text-foreground">
-            子模块批次 PR
-          </h2>
-          {Object.entries(topic.submodulePrs)
-            .sort(([a], [b]) => a.localeCompare(b))
-            .flatMap(([subPath, prs]) =>
-              prs.map((pr, i) => (
-                <PullRequestCard
-                  key={`${subPath}:${pr.url}`}
-                  pr={pr}
-                  label={`${subPath} #${i + 1}`}
-                  onOpenEmbed={
-                    safeEmbedUrl(pr.embedUrl)
-                      ? () => onOpenEmbed(pr.url)
-                      : undefined
-                  }
-                />
-              )),
-            )}
-        </section>
-      )}
+      {(() => {
+        const subTopicPrEntries = Object.entries(topic.submodulePrs ?? {})
+          .sort(([a], [b]) => a.localeCompare(b))
+          .flatMap(([subPath, prs]) => prs.map((pr, i) => ({ subPath, pr, index: i })));
+        if (subTopicPrEntries.length === 0) return null;
+        return (
+          <section className="flex flex-col gap-2.5">
+            <h2 className="type-card-title m-0 text-foreground">
+              子模块批次 PR
+            </h2>
+            {subTopicPrEntries.map(({ subPath, pr, index }) => (
+              <PullRequestCard
+                key={`${subPath}:${pr.url}`}
+                pr={pr}
+                label={`${subPath} #${index + 1}`}
+                onOpenEmbed={
+                  safeEmbedUrl(pr.embedUrl)
+                    ? () => onOpenEmbed(pr.url)
+                    : undefined
+                }
+              />
+            ))}
+          </section>
+        );
+      })()}
 
       <div className="flex flex-col gap-6 border-t-[0.5px] border-border pt-5">
         <section className="flex flex-col gap-1.5">

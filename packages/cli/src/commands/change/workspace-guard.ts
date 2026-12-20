@@ -14,7 +14,6 @@ import {
   isSubmoduleInitialized,
   isSubmoduleWorkflowEnabled,
   resolveChangeTargetBranch,
-  resolveSubmoduleTargetBranch,
   runGit,
   type ChangeState,
   type LoadedStore,
@@ -180,11 +179,6 @@ export function assertModifiedSubmodulesReady(
     paths.push(mod.entry.path);
     if (options.skipPaths?.has(mod.entry.path)) continue;
     assertSubmoduleOnBranchAndSynced(ctx.repoRoot, mod.entry.path, change.branch, actionLabel);
-    const subTarget = resolveSubmoduleTargetBranch(mod.entry, mainTargetBranch, ctx.workflow);
-    if (subTarget !== ctx.workflow.integrationBranch) {
-      // Ensure non-default target branch hint is clear only if needed during archive (checked in archive).
-      void subTarget;
-    }
   }
   return paths;
 }

@@ -452,6 +452,9 @@ function TopicGroupSection({
             {topic.prs.map((pr) => (
               <PrPill key={pr.url} pr={pr} />
             ))}
+            {topic.submodulePrs && Object.keys(topic.submodulePrs).length > 0 && (
+              <Badge variant="secondary">+{Object.keys(topic.submodulePrs).length} 子仓</Badge>
+            )}
           </div>
         </div>
         <div className="flex shrink-0 items-center gap-2.5">
@@ -1108,7 +1111,13 @@ export function TrailsDirectory() {
                           ))}
                         </div>
                         <div className="flex flex-wrap items-center justify-between gap-1.5 border-t-[0.5px] border-border pt-2">
-                          <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+                          <div
+                            className={
+                              change.pr
+                                ? "flex min-w-0 flex-wrap items-center gap-1.5"
+                                : "flex min-w-0 flex-1 flex-wrap items-center gap-1.5"
+                            }
+                          >
                             {change.pr ? (
                               <PrPill pr={change.pr} />
                             ) : (
@@ -1276,6 +1285,11 @@ export function TrailsDirectory() {
                   </div>
                 </div>
                 <div className="flex max-w-full shrink-0 flex-wrap items-center gap-x-3 gap-y-1.5">
+                  {trail.kind === "topic" &&
+                    trail.submodulePrs &&
+                    Object.keys(trail.submodulePrs).length > 0 && (
+                      <Badge variant="secondary">+{Object.keys(trail.submodulePrs).length} 子仓</Badge>
+                    )}
                   {trail.kind === "change" && trail.pr && (
                     <PrPill pr={trail.pr} />
                   )}

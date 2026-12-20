@@ -18,6 +18,7 @@ import {
   getRepoRoot,
   inspectCodeRepo,
   isArchivedRecordRelevantToFocus,
+  isCommitReachableInSubmodule,
   isSubmoduleInitialized,
   isSubmoduleWorkflowEnabled,
   listWorktrees,
@@ -172,7 +173,13 @@ async function reconcileArchivedPrs(
               if (refToCheck) {
                 const gl = getGitlinkShaAtRef(repoRoot, refToCheck, subPath, true);
                 if (gl && gl !== subRes.mergeCommit) {
-                  needsGitlinkSync = true;
+                  const subDirLocal = join(repoRoot, subPath);
+                  const alreadyContains =
+                    isSubmoduleInitialized(subDirLocal) &&
+                    isCommitReachableInSubmodule(subDirLocal, subRes.mergeCommit, gl);
+                  if (!alreadyContains) {
+                    needsGitlinkSync = true;
+                  }
                 }
               }
             }
