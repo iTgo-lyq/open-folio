@@ -29,7 +29,7 @@ description: Engineering workflow governing Topics (long-lived initiatives), Cha
 
 - **No-Change path**: Pure Q&A, read-only research, reviews, localized mechanical fixes altering no behavior, contracts, persisted data, permissions, or external state, and direct corrections to inaccurate Spec descriptions. Direct pushes to `integrationBranch` (or exempt PRs) require explicit user approval and `[skip-spectrail]` in every new commit message (**never add autonomously**).
 - **Proactively offer a Spike**: Ask to branch a Spike worktree first when sketching UI prototypes / visual previews, doing broad experimental edits to validate a path, or exploring an unsettled design.
-- **Recursive PR target**: Change PR targets resolve as `parent Change branch -> (dedicated Topic branch, if enabled) -> integrationBranch (e.g., develop)`. Open a release PR from `integrationBranch` to `releaseBranch` (e.g., `master`) only when explicitly requested.
+- **Recursive PR target**: Change PR targets resolve as `parent Change branch -> (dedicated Topic branch, if enabled) -> integrationBranch (e.g., develop)`. Open a release PR from `integrationBranch` to `releaseBranch` (e.g., `master`) only when explicitly requested. When submodules are enabled, modified managed submodules follow the same Change loop: open and register the main PR first (cross-linked with submodule PRs), merge submodule PRs first after archive, run `cli change sync-submodules --push`, then merge the main PR.
 
 ### Change 4-Stage Loop
 

@@ -11849,7 +11849,6 @@ function renderMissingWorkflowOutput(repoInfo, exists, errors, actions, plugin =
     }
   };
 }
-var SUBMODULE_STATUS_HINT = "- 子模块协同：已开启（先读 `.agents/skills/spec-trail/references/submodules.md`；主仓 PR 先开后合，归档后用 `cli change sync-submodules --push` 刷 gitlink）";
 function renderMissingDocOutput(repoInfo, workflow, actions, plugin = null, pluginStatusLine) {
   const lines = [
     "# SpecTrail 状态",
@@ -11860,7 +11859,6 @@ function renderMissingDocOutput(repoInfo, workflow, actions, plugin = null, plug
     ...workflow.mediaStorage ? [
       `- 媒体存储：已开启（\`${workflow.mediaStorage.provider}\`，图片/视频等静态媒体资源优先通过 \`cli media upload\` 上传并引用外链）`
     ] : [],
-    ...isSubmoduleWorkflowEnabled(workflow) ? [SUBMODULE_STATUS_HINT] : [],
     ...pluginStatusLine ? [`- 插件：${pluginStatusLine}`] : [],
     ...actions.map((a) => `- 待办：${a}`)
   ];
@@ -11925,9 +11923,6 @@ function renderStatusOutput(input) {
     lines.push(
       `- 媒体存储：已开启（\`${workflow.mediaStorage.provider}\`，图片/视频等静态媒体资源优先通过 \`cli media upload\` 上传并引用外链）`
     );
-  }
-  if (isSubmoduleWorkflowEnabled(workflow)) {
-    lines.push(SUBMODULE_STATUS_HINT);
   }
   const treeLines = renderActiveTree(store);
   if (treeLines.length === 0) {
@@ -12445,8 +12440,9 @@ function appendSyncAndWorkflowTodos(repoRoot, docDir, repoInfo, docSync, focusRe
         const modifiedSubs = detectModifiedManagedSubmodules(repoRoot, targetRef, "HEAD", workflow, { offline: true });
         for (const mod of modifiedSubs) {
           if (!ch.submodulePrs?.[mod.entry.path]?.pr) {
+            const baseHint = targetBranch !== workflow.integrationBranch ? `（若子仓远端尚无 \`${targetBranch}\` 分支，先运行 \`cli change handoff --ensure-submodule-base ${mod.entry.path}\`）` : "";
             actions.push(
-              `改动了受管子模块 \`${mod.entry.path}\`，请开 Draft PR 并登记（\`cli change register-pr --submodule ${mod.entry.path} --url <url>\`）。`
+              `改动了受管子模块 \`${mod.entry.path}\`，请开 Draft PR 并登记（\`cli change register-pr --submodule ${mod.entry.path} --url <url>\`）${baseHint}。`
             );
           }
         }

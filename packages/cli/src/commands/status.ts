@@ -584,8 +584,12 @@ function appendSyncAndWorkflowTodos(
         const modifiedSubs = detectModifiedManagedSubmodules(repoRoot, targetRef, "HEAD", workflow, { offline: true });
         for (const mod of modifiedSubs) {
           if (!ch.submodulePrs?.[mod.entry.path]?.pr) {
+            const baseHint =
+              targetBranch !== workflow.integrationBranch
+                ? `（若子仓远端尚无 \`${targetBranch}\` 分支，先运行 \`cli change handoff --ensure-submodule-base ${mod.entry.path}\`）`
+                : "";
             actions.push(
-              `改动了受管子模块 \`${mod.entry.path}\`，请开 Draft PR 并登记（\`cli change register-pr --submodule ${mod.entry.path} --url <url>\`）。`,
+              `改动了受管子模块 \`${mod.entry.path}\`，请开 Draft PR 并登记（\`cli change register-pr --submodule ${mod.entry.path} --url <url>\`）${baseHint}。`,
             );
           }
         }

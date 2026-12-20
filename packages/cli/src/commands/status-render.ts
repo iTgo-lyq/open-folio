@@ -2,7 +2,6 @@ import {
   DOCS_REL_DIR,
   WORKFLOW_REL_PATH,
   getUpstreamTrailDirs,
-  isSubmoduleWorkflowEnabled,
   resolveChangeTargetBranch,
   type ChangeState,
   type CodeRepoInspection,
@@ -320,9 +319,6 @@ export function renderMissingWorkflowOutput(
   };
 }
 
-const SUBMODULE_STATUS_HINT =
-  "- 子模块协同：已开启（先读 `.agents/skills/spec-trail/references/submodules.md`；主仓 PR 先开后合，归档后用 `cli change sync-submodules --push` 刷 gitlink）";
-
 export function renderMissingDocOutput(
   repoInfo: CodeRepoInspection,
   workflow: WorkflowConfig,
@@ -341,7 +337,6 @@ export function renderMissingDocOutput(
           `- 媒体存储：已开启（\`${workflow.mediaStorage.provider}\`，图片/视频等静态媒体资源优先通过 \`cli media upload\` 上传并引用外链）`,
         ]
       : []),
-    ...(isSubmoduleWorkflowEnabled(workflow) ? [SUBMODULE_STATUS_HINT] : []),
     ...(pluginStatusLine ? [`- 插件：${pluginStatusLine}`] : []),
     ...actions.map((a) => `- 待办：${a}`),
   ];
@@ -410,10 +405,6 @@ export function renderStatusOutput(input: StatusRenderInput): CommandOutput {
       `- 媒体存储：已开启（\`${workflow.mediaStorage.provider}\`，图片/视频等静态媒体资源优先通过 \`cli media upload\` 上传并引用外链）`,
     );
   }
-  if (isSubmoduleWorkflowEnabled(workflow)) {
-    lines.push(SUBMODULE_STATUS_HINT);
-  }
-
   const treeLines = renderActiveTree(store);
   if (treeLines.length === 0) {
     lines.push("- 活跃项：无");
