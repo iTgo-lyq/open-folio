@@ -29,7 +29,7 @@ description: 研发工作流，管控 Topic (长期项目)、Change（讨论 -> 
 
 - **免建流程**：纯问答、只读调查、评审，或不改行为、契约、持久化数据、权限与外部状态的局部机械修正与直接纠正 Spec 错误描述；若需直推集成分支（或免建提 PR），须经用户明确确认后在每个新增提交信息中添加 `[skip-spectrail]` 标记（严禁擅自添加）。
 - **主动询问切入 Spike**：当提出要画 UI 原型/看界面效果，或验证某条链路需大范围试改代码、或难以敲定方案时，主动询问用户是否先切出探索工作区。
-- **递归分支合流**：任意 Change 的 PR 目标分支按 `父 Change 分支 -> (启用独立分支的 Topic 分支) -> 集成分支（如 develop）` 逐级推导；集成分支仅在用户明确要求发版时提 PR 合入发布分支（如 `master`）。当 `.spectrail/workflow.json` 开启 `submodules.enabled: true` 时，子仓协同细则见 [references/submodules.zh.md](references/submodules.zh.md)。
+- **递归分支合流**：任意 Change 的 PR 目标分支按 `父 Change 分支 -> (启用独立分支的 Topic 分支) -> 集成分支（如 develop）` 逐级推导；集成分支仅在用户明确要求发版时提 PR 合入发布分支（如 `master`）。
 
 ### Change 四阶段闭环
 

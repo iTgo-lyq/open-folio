@@ -11849,6 +11849,7 @@ function renderMissingWorkflowOutput(repoInfo, exists, errors, actions, plugin =
     }
   };
 }
+var SUBMODULE_STATUS_HINT = "- 子模块协同：已开启（先读 `.agents/skills/spec-trail/references/submodules.md`；主仓 PR 先开后合，归档后用 `cli change sync-submodules --push` 刷 gitlink）";
 function renderMissingDocOutput(repoInfo, workflow, actions, plugin = null, pluginStatusLine) {
   const lines = [
     "# SpecTrail 状态",
@@ -11859,6 +11860,7 @@ function renderMissingDocOutput(repoInfo, workflow, actions, plugin = null, plug
     ...workflow.mediaStorage ? [
       `- 媒体存储：已开启（\`${workflow.mediaStorage.provider}\`，图片/视频等静态媒体资源优先通过 \`cli media upload\` 上传并引用外链）`
     ] : [],
+    ...isSubmoduleWorkflowEnabled(workflow) ? [SUBMODULE_STATUS_HINT] : [],
     ...pluginStatusLine ? [`- 插件：${pluginStatusLine}`] : [],
     ...actions.map((a) => `- 待办：${a}`)
   ];
@@ -11872,6 +11874,7 @@ function renderMissingDocOutput(repoInfo, workflow, actions, plugin = null, plug
         valid: true,
         specsPath: workflow.specsPath,
         mediaStorage: workflow.mediaStorage ? { provider: workflow.mediaStorage.provider } : null,
+        submodules: workflow.submodules ? { enabled: workflow.submodules.enabled } : null,
         errors: []
       },
       doc: {
@@ -11924,9 +11927,7 @@ function renderStatusOutput(input) {
     );
   }
   if (isSubmoduleWorkflowEnabled(workflow)) {
-    lines.push(
-      `- 子模块协同：已开启（请按 \`.agents/skills/spec-trail/references/submodules.md\` 协同提 PR、归档与刷新 gitlink）`
-    );
+    lines.push(SUBMODULE_STATUS_HINT);
   }
   const treeLines = renderActiveTree(store);
   if (treeLines.length === 0) {

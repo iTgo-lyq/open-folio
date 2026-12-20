@@ -320,6 +320,9 @@ export function renderMissingWorkflowOutput(
   };
 }
 
+const SUBMODULE_STATUS_HINT =
+  "- 子模块协同：已开启（先读 `.agents/skills/spec-trail/references/submodules.md`；主仓 PR 先开后合，归档后用 `cli change sync-submodules --push` 刷 gitlink）";
+
 export function renderMissingDocOutput(
   repoInfo: CodeRepoInspection,
   workflow: WorkflowConfig,
@@ -338,6 +341,7 @@ export function renderMissingDocOutput(
           `- 媒体存储：已开启（\`${workflow.mediaStorage.provider}\`，图片/视频等静态媒体资源优先通过 \`cli media upload\` 上传并引用外链）`,
         ]
       : []),
+    ...(isSubmoduleWorkflowEnabled(workflow) ? [SUBMODULE_STATUS_HINT] : []),
     ...(pluginStatusLine ? [`- 插件：${pluginStatusLine}`] : []),
     ...actions.map((a) => `- 待办：${a}`),
   ];
@@ -351,6 +355,7 @@ export function renderMissingDocOutput(
         valid: true,
         specsPath: workflow.specsPath,
         mediaStorage: workflow.mediaStorage ? { provider: workflow.mediaStorage.provider } : null,
+        submodules: workflow.submodules ? { enabled: workflow.submodules.enabled } : null,
         errors: [],
       },
       doc: {
@@ -406,9 +411,7 @@ export function renderStatusOutput(input: StatusRenderInput): CommandOutput {
     );
   }
   if (isSubmoduleWorkflowEnabled(workflow)) {
-    lines.push(
-      `- 子模块协同：已开启（请按 \`.agents/skills/spec-trail/references/submodules.md\` 协同提 PR、归档与刷新 gitlink）`,
-    );
+    lines.push(SUBMODULE_STATUS_HINT);
   }
 
   const treeLines = renderActiveTree(store);

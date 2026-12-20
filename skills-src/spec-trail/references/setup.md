@@ -184,3 +184,27 @@ If forwarding fails, report the safe error summary and stop. Do not retry, take 
 
 3. **Multiple engines / roles in one Issue (optional)**:
    - Create separate Relay Agents with distinct `relay_id` values (e.g., `neon` with `antigravity`, `codex` with `codex`) and any custom platform instructions you want. Pulling multiple relays into the same Issue isolates their sessions (`issue-<id>-<relay_id>`) automatically; avoid having two relays edit the same Git worktree concurrently.
+
+## 6. Optional: Git Submodule Collaborative Delivery
+
+1. **Enable in superproject `.spectrail/workflow.json`**:
+
+```json
+"submodules": {
+  "enabled": true,
+  "ignore": ["third_party/restricted-creds"],
+  "branches": { "packages/special": "main" }
+}
+```
+
+   - `ignore` excludes non-delivery or restricted-credential submodules from both PR gates and `workspace-guard` unstaged cleanliness checks (staged gitlink changes are still blocked).
+   - `branches` overrides each submodule's target integration branch (fallback: `.gitmodules` `branch` -> `workflow.integrationBranch`).
+
+2. **Superproject CI**:
+   - `cli ci check-pr` runs purely offline using a 3-dot gitlink diff (`fetch-depth: 0` with `base` and `head` refs fetched; no submodule checkout needed) to verify modified managed submodules are registered in `change.json.submodulePrs`.
+   - Pair it with a host-repo online check verifying each modified gitlink commit is already merged into that submodule's remote target branch without regressing history.
+
+3. **Submodule repo protection & CI**:
+   - Enable branch protection / Rulesets on each managed submodule's integration branch (block direct push, force-push, and deletion; keep `delete_branch_on_merge: false` if using dedicated `topic/*` branches)—local `pre-push` hooks only guard against mistakes.
+   - Run regular build/test CI on submodule PRs; do **not** run `cli ci check-pr` inside submodules.
+   - If using Multica, connect managed submodule repos so linked submodule PRs resolve on Change Issues.

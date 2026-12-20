@@ -184,3 +184,27 @@ If forwarding fails, report the safe error summary and stop. Do not retry, take 
 
 3. **同一 Issue 多引擎/多角色协同（可选）**：
    - 为不同引擎或角色分别建传话筒并配不同的 `relay_id`（如 `neon` 配 `antigravity`、`codex` 配 `codex`），可按需在平台追加非通用自定义指令。拉入同一 Issue 时自动按 `issue-<id>-<relay_id>` 隔离会话；避免同时让两个传话筒并发修改同一份 Git worktree 代码。
+
+## 6. 可选：接入 Git Submodule 协同交付
+
+1. **在主仓 `.spectrail/workflow.json` 开启开关**：
+
+```json
+"submodules": {
+  "enabled": true,
+  "ignore": ["third_party/restricted-creds"],
+  "branches": { "packages/special": "main" }
+}
+```
+
+   - `ignore` 同时从 PR 门禁与 `workspace-guard` 未暂存脏状态检查中排除受限凭证或非交付子模块（暂存区 gitlink 变更仍会拦截）。
+   - `branches` 可覆写指定子模块的集成目标分支（默认回退：`.gitmodules` 的 `branch` -> `workflow.integrationBranch`）。
+
+2. **主仓 CI**：
+   - `cli ci check-pr` 纯离线基于三点 gitlink diff 校验改动受管子模块是否均已登记 `change.json.submodulePrs`（须 `fetch-depth: 0` 并拉取 `base`/`head` 引用；无需检出子模块）。
+   - 配套增加宿主仓联网校验：检查改动的 gitlink 提交已合入对应子模块远端目标分支且未回退历史。
+
+3. **子模块仓库保护与 CI**：
+   - 为每个受管子模块的集成分支开启保护分支 / Ruleset（禁直推、禁强推、禁删分支；启用专属 `topic/*` 时关闭 `delete_branch_on_merge`）——本地 `pre-push` hook 仅防误操作。
+   - 子模块 PR 只需运行常规构建/测试 CI，**不要**在子模块内运行 `cli ci check-pr`。
+   - 若启用 Multica，请将受管子模块仓库一并接入 Multica，以便 Change Issue 正确关联展示子模块 PR。
