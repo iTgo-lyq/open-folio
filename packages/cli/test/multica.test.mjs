@@ -380,6 +380,11 @@ if (sub === "pull-requests") {
     const { pos } = parseFlags(args.slice(3));
     const id = pos[0];
     const url = pos[1];
+    if (process.env.FAKE_MULTICA_FAIL_LINK_URL && url === process.env.FAKE_MULTICA_FAIL_LINK_URL) {
+      save();
+      console.error("simulated link failure for " + url);
+      process.exit(1);
+    }
     if (!state.prs[id]) state.prs[id] = [];
     if (!state.prs[id].includes(url)) state.prs[id].push(url);
     save();
@@ -918,6 +923,72 @@ test("Multica end-to-end lifecycle: cross-project hierarchy, atomic writeback, T
     const degraded = fx.runCli(["doc", "publish", "--scope", "change/child-change", "-m", "publish during outage"]);
     assert.match(degraded.stdout, /Multica 同步警告/);
     assert.equal(git(fx.docDir, ["status", "--porcelain"]), "");
+  } finally {
+    fx.cleanup();
+  }
+});
+
+test("Multica sync links main PR before submodulePrs and keeps Change prAutoComplete on", () => {
+  const fx = setupFixture();
+  try {
+    writeFileSync(
+      join(fx.docDir, "multica.json"),
+      JSON.stringify(
+        {
+          schemaVersion: 2,
+          serverUrl: "https://multica.example.com",
+          workspaceId: "ws-1",
+          workspaceSlug: "demo",
+          bindingProperty: "SpecTrail",
+          projects: {
+            change: { projectId: "proj-change", summaryDocs: ["requirement.md"] },
+          },
+        },
+        null,
+        2,
+      ) + "\n",
+      "utf8",
+    );
+    fx.runCli(["doc", "publish", "--scope", "multica", "-m", "add multica config"]);
+
+    // Enable submodules in workflow.json and record submodulePrs on a new Change.
+    const wfPath = join(fx.workDir, ".spectrail/workflow.json");
+    const wf = JSON.parse(readFileSync(wfPath, "utf8"));
+    wf.submodules = { enabled: true };
+    writeFileSync(wfPath, JSON.stringify(wf, null, 2) + "\n", "utf8");
+    git(fx.workDir, ["add", ".spectrail/workflow.json"]);
+    git(fx.workDir, ["commit", "-m", "enable submodules"]);
+    git(fx.workDir, ["push", "origin", "develop"]);
+
+    const mainPrUrl = "https://github.com/org/main/pull/50";
+    const subPrUrl = "https://github.com/org/sub-a/pull/12";
+    fx.runCli(["change", "create", "--id", "sub-mul", "--title", "Submodule Multica Test"]);
+    const chJsonPath = join(fx.docDir, "changes/sub-mul/change.json");
+    const ch = JSON.parse(readFileSync(chJsonPath, "utf8"));
+    ch.pr = mainPrUrl;
+    ch.submodulePrs = {
+      "packages/sub-a": { pr: subPrUrl },
+    };
+    writeFileSync(chJsonPath, JSON.stringify(ch, null, 2) + "\n", "utf8");
+    writeFileSync(join(fx.docDir, "changes/sub-mul/requirement.md"), "# Sub req\n", "utf8");
+
+    // 1. When main PR link fails, submodule PR must NOT be linked.
+    fx.runCli(["doc", "publish", "--scope", "change/sub-mul", "-m", "publish sub-mul fail main link"], {
+      extraEnv: { FAKE_MULTICA_FAIL_LINK_URL: mainPrUrl },
+    });
+    const afterFail = JSON.parse(readFileSync(chJsonPath, "utf8"));
+    assert.ok(afterFail.multica?.id);
+    const issue = fx.fake.readState().issues[afterFail.multica.id];
+    assert.equal(issue.pr_auto_complete, "on");
+    assert.match(issue.description, /packages\/sub-a/);
+    assert.match(issue.description, /https:\/\/github\.com\/org\/sub-a\/pull\/12/);
+    assert.deepEqual(fx.fake.readState().prs[afterFail.multica.id] ?? [], []);
+
+    // 2. Once main PR link succeeds on retry, both PRs are linked with main PR first.
+    writeFileSync(join(fx.docDir, "changes/sub-mul/requirement.md"), "# Sub req v2\n", "utf8");
+    fx.runCli(["doc", "publish", "--scope", "change/sub-mul", "-m", "retry sub-mul link"]);
+    const linked = fx.fake.readState().prs[afterFail.multica.id] ?? [];
+    assert.deepEqual(linked, [mainPrUrl, subPrUrl]);
   } finally {
     fx.cleanup();
   }

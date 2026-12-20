@@ -1,5 +1,5 @@
-import { readFileSync } from "node:fs";
-import { join } from "node:path";
+import { readFileSync, realpathSync } from "node:fs";
+import { join, relative } from "node:path";
 import {
   DOCS_REL_DIR,
   SpecTrailError,
@@ -7,14 +7,18 @@ import {
   ZERO_SHA,
   getCommitsInRange,
   getCurrentBranch,
+  getManagedSubmodules,
   getRepoRoot,
+  isSubmoduleWorkflowEnabled,
+  normalizeSubmodulePath,
   requireWorkflowConfig,
+  resolveSubmoduleTargetBranch,
   runGit,
   syncDocRepo,
   validateWorkflow,
   type DocScope,
 } from "@open-folio/core";
-import { assertNoExtraPositionals, parseFlags } from "../args.js";
+import { assertNoExtraPositionals, getStringFlag, parseFlags } from "../args.js";
 import { assertDocRepoCleanAndPushed, inferBranchScope, type CliRuntime, type CommandOutput } from "../context.js";
 
 const SKIP_MARKER = "[skip-spectrail]";
@@ -57,12 +61,10 @@ export async function runHook(
 }
 
 async function runPrePush(argv: string[], runtime: CliRuntime): Promise<CommandOutput> {
-  const parsed = parseFlags(argv, {});
+  const parsed = parseFlags(argv, {
+    "submodule-cwd": { type: "string" },
+  });
   assertNoExtraPositionals(parsed, 0);
-
-  const repoRoot = getRepoRoot(runtime.cwd);
-  const workflow = requireWorkflowConfig(repoRoot);
-  const currentBranch = getCurrentBranch(repoRoot);
 
   const rawStdin =
     runtime.stdin !== undefined
@@ -72,6 +74,15 @@ async function runPrePush(argv: string[], runtime: CliRuntime): Promise<CommandO
         : readFileSync(0, "utf8");
 
   const updates = parsePrePushStdin(rawStdin);
+  const submoduleCwd = getStringFlag(parsed, "submodule-cwd");
+
+  if (submoduleCwd) {
+    return runSubmodulePrePush(submoduleCwd, updates);
+  }
+
+  const repoRoot = getRepoRoot(runtime.cwd);
+  const workflow = requireWorkflowConfig(repoRoot);
+  const currentBranch = getCurrentBranch(repoRoot);
 
   const formalPushes: PushRefUpdate[] = [];
   const directProtectedPushes: PushRefUpdate[] = [];
@@ -89,27 +100,7 @@ async function runPrePush(argv: string[], runtime: CliRuntime): Promise<CommandO
   }
 
   // Rule 3 (P1-13 + P0-10): Direct push to integrationBranch / releaseBranch requires [skip-spectrail] on EVERY new commit.
-  // Use strict commit enumeration so missing remoteSha / shallow clone failures block instead of passing silently.
-  for (const upd of directProtectedPushes) {
-    const range = upd.remoteSha === ZERO_SHA ? upd.localSha : `${upd.remoteSha}..${upd.localSha}`;
-    let commits;
-    try {
-      commits = getCommitsInRange(repoRoot, range, { strict: true });
-    } catch {
-      throw new SpecTrailError({
-        code: "GATE_FAILED",
-        message: `无法枚举向受保护分支 \`${upd.remoteBranch}\` 推送的新增提交范围（${range}），请先 \`git fetch origin ${upd.remoteBranch}\` 获取远端基线后再重试。`,
-      });
-    }
-    const missing = commits.filter((c) => !c.message.includes(SKIP_MARKER));
-    if (missing.length > 0) {
-      const shas = missing.map((c) => c.sha.slice(0, 7)).join(", ");
-      throw new SpecTrailError({
-        code: "GATE_FAILED",
-        message: `禁止直接向受保护分支 \`${upd.remoteBranch}\` 推送未经确认的提交（缺失 \`${SKIP_MARKER}\`：${shas}）。常规改动请走 Change/Topic 与 PR；经用户确认的免建轻量修正须在每个新增提交信息中添加 \`${SKIP_MARKER}\`。`,
-      });
-    }
-  }
+  assertDirectProtectedPushHasSkipMarker(repoRoot, directProtectedPushes, "");
 
   // Rule 1: Delete-only or spike-only pushes (and approved direct pushes without formal branches) skip doc sync.
   if (formalPushes.length === 0) {
@@ -156,6 +147,105 @@ async function runPrePush(argv: string[], runtime: CliRuntime): Promise<CommandO
   return {
     text: `文档仓检查通过（\`${DOCS_REL_DIR}\`）`,
     json: { passed: true, docDir: DOCS_REL_DIR, checkedFormalBranches: formalPushes.map((u) => u.remoteBranch) },
+  };
+}
+
+function assertDirectProtectedPushHasSkipMarker(
+  gitDir: string,
+  updates: PushRefUpdate[],
+  label: string,
+): void {
+  for (const upd of updates) {
+    const range = upd.remoteSha === ZERO_SHA ? upd.localSha : `${upd.remoteSha}..${upd.localSha}`;
+    let commits;
+    try {
+      commits = getCommitsInRange(gitDir, range, { strict: true });
+    } catch {
+      throw new SpecTrailError({
+        code: "GATE_FAILED",
+        message: `无法枚举向${label}受保护分支 \`${upd.remoteBranch}\` 推送的新增提交范围（${range}），请先 \`git fetch origin ${upd.remoteBranch}\` 获取远端基线后再重试。`,
+      });
+    }
+    const missing = commits.filter((c) => !c.message.includes(SKIP_MARKER));
+    if (missing.length > 0) {
+      const shas = missing.map((c) => c.sha.slice(0, 7)).join(", ");
+      throw new SpecTrailError({
+        code: "GATE_FAILED",
+        message: `禁止直接向${label}受保护分支 \`${upd.remoteBranch}\` 推送未经确认的提交（缺失 \`${SKIP_MARKER}\`：${shas}）。常规改动请走 Change/Topic 与 PR；经用户确认的免建轻量修正须在每个新增提交信息中添加 \`${SKIP_MARKER}\`。`,
+      });
+    }
+  }
+}
+
+function runSubmodulePrePush(submoduleCwd: string, updates: PushRefUpdate[]): CommandOutput {
+  const subRoot = getRepoRoot(submoduleCwd);
+  const superRes = runGit(subRoot, ["rev-parse", "--show-superproject-working-tree"], { allowNonZero: true });
+  const superRoot = superRes.status === 0 ? superRes.stdout.trim() : "";
+  if (!superRoot) {
+    return {
+      text: "子模块推送检查跳过（未定位宿主仓库）",
+      json: { passed: true, skipped: true },
+    };
+  }
+  const workflow = requireWorkflowConfig(superRoot);
+  if (!isSubmoduleWorkflowEnabled(workflow)) {
+    return {
+      text: "子模块推送检查跳过（未开启 submodules.enabled）",
+      json: { passed: true, skipped: true },
+    };
+  }
+
+  let subPath: string;
+  try {
+    const rel = relative(realpathSync(superRoot), realpathSync(subRoot)).split("\\").join("/");
+    subPath = normalizeSubmodulePath(rel);
+  } catch {
+    return {
+      text: "子模块推送检查跳过（无法解析相对路径）",
+      json: { passed: true, skipped: true },
+    };
+  }
+
+  const managed = getManagedSubmodules(superRoot, workflow);
+  const subEntry = managed.find((s) => s.path === subPath);
+  if (!subEntry) {
+    return {
+      text: `子模块推送检查跳过（\`${subPath}\` 非受管子模块）`,
+      json: { passed: true, skipped: true, submodule: subPath },
+    };
+  }
+
+  const subIntegration = resolveSubmoduleTargetBranch(subEntry, workflow.integrationBranch, workflow);
+  const protectedBranches = new Set([subIntegration, workflow.releaseBranch]);
+  const mainBranch = getCurrentBranch(superRoot);
+  const isMainFormal = Boolean(mainBranch && (mainBranch.startsWith("change/") || mainBranch.startsWith("topic/")));
+
+  const directProtected: PushRefUpdate[] = [];
+  for (const upd of updates) {
+    if (upd.isDelete || !upd.remoteBranch) continue;
+    if (protectedBranches.has(upd.remoteBranch)) {
+      directProtected.push(upd);
+      continue;
+    }
+    if (isMainFormal && (upd.remoteBranch.startsWith("change/") || upd.remoteBranch.startsWith("topic/"))) {
+      if (upd.remoteBranch !== mainBranch) {
+        throw new SpecTrailError({
+          code: "GATE_FAILED",
+          message: `子模块 \`${subPath}\` 禁止跨工作区推送分支 \`${upd.remoteBranch}\`（主仓当前位于 \`${mainBranch}\`），请推送同名分支 \`${mainBranch}\`。`,
+        });
+      }
+    }
+  }
+
+  assertDirectProtectedPushHasSkipMarker(subRoot, directProtected, `子模块 \`${subPath}\` `);
+
+  return {
+    text: `子模块 \`${subPath}\` 推送检查通过`,
+    json: {
+      passed: true,
+      submodule: subPath,
+      checkedProtectedBranches: directProtected.map((u) => u.remoteBranch),
+    },
   };
 }
 

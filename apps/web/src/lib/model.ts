@@ -77,6 +77,22 @@ export type DocumentRef = {
   source: "code" | "documents";
 };
 
+export type WorkflowSubmodulesConfig = {
+  enabled: boolean;
+  ignore?: string[];
+  branches?: Record<string, string>;
+};
+
+export type SubmodulePrState = {
+  pr: string;
+  previousPrs?: string[];
+};
+
+export type SubmodulePullRequestRecord = {
+  pr: PullRequestInfo;
+  previousPrs: PullRequestInfo[];
+};
+
 export type WorkflowConfig = {
   schemaVersion: 2;
   integrationBranch: string;
@@ -88,6 +104,7 @@ export type WorkflowConfig = {
     provider: string;
     [key: string]: unknown;
   };
+  submodules?: WorkflowSubmodulesConfig;
   documentRepo: {
     repository: string;
     branch: string;
@@ -182,6 +199,7 @@ export type TopicState = {
   milestone: string;
   status: TopicStatus;
   prs?: string[];
+  submodulePrs?: Record<string, string[]>;
   cancelReason?: string;
   multica?: MulticaIssueRef;
 };
@@ -201,6 +219,7 @@ export type ChangeState = {
   status: ChangeStatus;
   pr?: string;
   previousPrs?: string[];
+  submodulePrs?: Record<string, SubmodulePrState>;
   types?: string[];
   urgency?: Urgency;
   cancelReason?: string;
@@ -259,6 +278,7 @@ export type TopicRecord = BaseTrailRecord & {
   kind: "topic";
   state?: TopicState;
   prs: PullRequestInfo[];
+  submodulePrs?: Record<string, PullRequestInfo[]>;
 };
 
 export type ChangeRecord = BaseTrailRecord & {
@@ -266,6 +286,7 @@ export type ChangeRecord = BaseTrailRecord & {
   state?: ChangeState;
   pr?: PullRequestInfo;
   previousPrs: PullRequestInfo[];
+  submodulePrs?: Record<string, SubmodulePullRequestRecord>;
 };
 
 export type SpikeRecord = BaseTrailRecord & {

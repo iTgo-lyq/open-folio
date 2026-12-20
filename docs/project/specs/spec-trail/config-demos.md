@@ -20,6 +20,11 @@
     "bucket": "open-folio-prototypes",         // R2 桶名
     "publicBaseUrl": "https://pub-example.r2.dev" // 公开访问 HTTPS 地址（可选 prefix、endpoint）
   },
+  "submodules": {                              // 可选：Git Submodule 协同交付开关与配置（enabled !== true 时不启用子仓 PR 门禁）
+    "enabled": true,
+    "ignore": ["third_party/restricted-creds"], // 可选：从受管 PR 门禁与工作区未暂存检查中排除的路径列表
+    "branches": { "packages/special": "main" }  // 可选：覆写指定子模块默认集成分支
+  },
   "documentRepo": {                            // 必填：独立文档仓坐标（固定检出在 .spectrail/docs，须被 .gitignore 忽略）
     "repository": "git@github.com:org/app-docs.git",
     "branch": "main"                           // 独立文档仓单一长期分支
@@ -56,7 +61,10 @@
   "status": "active",
   "prs": [                                               // 可选：启用独立分支时的 topic/<id> -> integrationBranch 批次 PR URL 列表
     "https://github.com/org/repo/pull/200"
-  ]
+  ],
+  "submodulePrs": {                                      // 可选：启用子模块协同时的子模块批次 PR URL 列表
+    "packages/core": ["https://github.com/org/core/pull/20"]
+  }
 }
 ```
 
@@ -111,6 +119,12 @@
   "status": "active",
   "pr": "https://github.com/org/repo/pull/101", // 建 Draft PR 后立即登记 URL（重开替换时旧 URL 自动写入可选 previousPrs）
   // "previousPrs": ["https://github.com/org/repo/pull/95"], // 可选：换 PR 时自动留存历史 PR URL（未替换时省略）
+  "submodulePrs": {             // 可选：启用 submodules.enabled 时按规范化相对路径登记子模块 PR
+    "packages/core": {
+      "pr": "https://github.com/org/core/pull/42"
+      // "previousPrs": ["https://github.com/org/core/pull/38"]
+    }
+  },
   "types": ["新功能", "安全"],   // 可选：看板短标签
   "urgency": "high"             // 可选："urgent" | "high" | "normal" | "low"
 }

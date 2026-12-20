@@ -229,9 +229,11 @@ export function getLocalRefSha(repoRoot: string, ref: string, offline = false): 
 }
 
 export function fetchBranch(repoRoot: string, branch: string, remote = "origin"): GitRunResult {
-  return runGit(repoRoot, ["fetch", "--prune", remote, `refs/heads/${branch}:refs/remotes/${remote}/${branch}`], {
-    allowNonZero: true,
-  });
+  return runGit(
+    repoRoot,
+    ["fetch", "--no-recurse-submodules", "--prune", remote, `refs/heads/${branch}:refs/remotes/${remote}/${branch}`],
+    { allowNonZero: true },
+  );
 }
 
 /**

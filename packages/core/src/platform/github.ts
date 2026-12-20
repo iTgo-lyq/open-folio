@@ -81,10 +81,25 @@ export const githubAdapter: PrPlatformAdapter = {
   },
 
   async getPrState(prUrl: string, ctx: PlatformContext): Promise<PrStateResult> {
-    const raw = runGh(["pr", "view", prUrl, "--json", "state,isDraft,headRefName,baseRefName"], ctx.cwd);
-    let parsed: { state?: string; isDraft?: boolean; headRefName?: string; baseRefName?: string };
+    const raw = runGh(
+      ["pr", "view", prUrl, "--json", "state,isDraft,headRefName,baseRefName,mergeCommit"],
+      ctx.repoCwd ?? ctx.cwd,
+    );
+    let parsed: {
+      state?: string;
+      isDraft?: boolean;
+      headRefName?: string;
+      baseRefName?: string;
+      mergeCommit?: { oid?: string } | null;
+    };
     try {
-      parsed = JSON.parse(raw) as { state?: string; isDraft?: boolean; headRefName?: string; baseRefName?: string };
+      parsed = JSON.parse(raw) as {
+        state?: string;
+        isDraft?: boolean;
+        headRefName?: string;
+        baseRefName?: string;
+        mergeCommit?: { oid?: string } | null;
+      };
     } catch {
       throw new SpecTrailError({
         code: "PLATFORM_ERROR",
@@ -98,16 +113,19 @@ export const githubAdapter: PrPlatformAdapter = {
         message: `无法识别的 PR 状态 "${parsed.state ?? ""}"（${prUrl}）`,
       });
     }
+    const mergeCommit =
+      typeof parsed.mergeCommit?.oid === "string" && parsed.mergeCommit.oid ? parsed.mergeCommit.oid : undefined;
     return {
       state: state as PrLifecycleState,
       isDraft: typeof parsed.isDraft === "boolean" ? parsed.isDraft : undefined,
       headBranch: typeof parsed.headRefName === "string" && parsed.headRefName ? parsed.headRefName : undefined,
       baseBranch: typeof parsed.baseRefName === "string" && parsed.baseRefName ? parsed.baseRefName : undefined,
+      mergeCommit,
     };
   },
 
   async setPrDraft(prUrl: string, draft: boolean, ctx: PlatformContext): Promise<void> {
     const args = draft ? ["pr", "ready", "--undo", prUrl] : ["pr", "ready", prUrl];
-    runGh(args, ctx.cwd);
+    runGh(args, ctx.repoCwd ?? ctx.cwd);
   },
 };

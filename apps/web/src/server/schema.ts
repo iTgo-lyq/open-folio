@@ -34,6 +34,43 @@ const httpUrl = z
 
 const nonEmptyText = z.string().trim().min(1).max(1000);
 
+function isCanonicalSubmodulePath(value: string): boolean {
+  if (!value || value !== value.trim() || value.length > 512) return false;
+  if (value.startsWith("/") || value.startsWith("./") || value.endsWith("/") || value.includes("\\")) {
+    return false;
+  }
+  if (/^[a-zA-Z]:/.test(value) || /[\u0000-\u001f\u007f]/.test(value)) return false;
+  return value.split("/").every((part) => part.length > 0 && part !== "." && part !== "..");
+}
+
+const canonicalSubmodulePath = z.string().refine(isCanonicalSubmodulePath, {
+  message: "必须为规范化子模块相对路径。",
+});
+
+const uniqueHttpUrlArray = z
+  .array(httpUrl)
+  .max(200)
+  .refine((arr) => new Set(arr).size === arr.length, { message: "存在重复的 PR URL。" });
+
+const workflowSubmodulesSchema = z
+  .object({
+    enabled: z.boolean(),
+    ignore: z
+      .array(canonicalSubmodulePath)
+      .max(200)
+      .refine((arr) => new Set(arr).size === arr.length, { message: "ignore 存在重复路径。" })
+      .optional(),
+    branches: z.record(canonicalSubmodulePath, z.string().refine(validBranchName)).optional(),
+  })
+  .strict();
+
+const submodulePrStateSchema = z
+  .object({
+    pr: httpUrl,
+    previousPrs: uniqueHttpUrlArray.optional(),
+  })
+  .strict();
+
 const multicaIssueRefSchema = z
   .object({
     id: z.string().min(1).max(128).refine((v) => v === v.trim()),
@@ -56,6 +93,7 @@ export const workflowV2Schema = z
       })
       .passthrough()
       .optional(),
+    submodules: workflowSubmodulesSchema.optional(),
     documentRepo: z
       .object({
         repository: z.string().trim().min(1).max(2048),
@@ -82,6 +120,7 @@ export const topicStateSchema: z.ZodType<TopicState> = z
     milestone: nonEmptyText,
     status: z.enum(["active", "archived", "cancelled"]),
     prs: z.array(httpUrl).max(200).optional(),
+    submodulePrs: z.record(canonicalSubmodulePath, uniqueHttpUrlArray).optional(),
     cancelReason: z.string().trim().min(1).max(2000).optional(),
     multica: multicaIssueRefSchema.optional(),
   })
@@ -103,6 +142,7 @@ export const changeStateSchema: z.ZodType<ChangeState> = z
     status: z.enum(["active", "archived", "merged", "cancelled"]),
     pr: httpUrl.optional(),
     previousPrs: z.array(httpUrl).max(100).optional(),
+    submodulePrs: z.record(canonicalSubmodulePath, submodulePrStateSchema).optional(),
     types: z.array(z.string().trim().min(1).max(60)).max(20).optional(),
     urgency: z.enum(["urgent", "high", "normal", "low"]).optional(),
     cancelReason: z.string().trim().min(1).max(2000).optional(),
