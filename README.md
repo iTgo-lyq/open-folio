@@ -2,7 +2,7 @@
 
 # OpenFolio & SpecTrail
 
-**轻量、闭环的 AI Spec 工程方案**
+**AI Spec 工程研发，更轻，也更闭环**
 
 [产品官网](https://itgo-lyq.github.io/open-folio/) · 中文 · [English](README.en.md)
 

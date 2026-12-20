@@ -176,7 +176,7 @@ export interface SiteCopy {
 
 export const SITE_COPY: Record<Lang, SiteCopy> = {
   zh: {
-    pageTitle: "OpenFolio & SpecTrail — 轻量、闭环的 AI Spec 工程方案",
+    pageTitle: "OpenFolio & SpecTrail — AI Spec 工程研发，更轻，也更闭环",
     nav: {
       light: "轻量",
       loop: "闭环",
@@ -185,8 +185,8 @@ export const SITE_COPY: Record<Lang, SiteCopy> = {
       quickstart: "上手",
     },
     hero: {
-      titleLine1: "轻量、闭环的",
-      titleLine2: "AI Spec 工程方案。",
+      titleLine1: "AI Spec 工程研发",
+      titleLine2: "更轻，也更闭环",
       subtitle:
         "代码仓只留精炼 Specs，过程档案放进独立文档仓；写码、评审、验收由不同的 Agent 完成，你只在 3 个关键点拍板。",
       primaryCta: "三步接入代码仓",
@@ -590,7 +590,7 @@ node .agents/skills/spec-trail/cli.mjs status`,
     },
   },
   en: {
-    pageTitle: "OpenFolio & SpecTrail — Lightweight, closed-loop specs for AI engineering",
+    pageTitle: "OpenFolio & SpecTrail — AI Spec Engineering, Lighter and Closed-Loop",
     nav: {
       light: "Lightweight",
       loop: "Closed Loop",
@@ -599,8 +599,8 @@ node .agents/skills/spec-trail/cli.mjs status`,
       quickstart: "Quick Start",
     },
     hero: {
-      titleLine1: "Lightweight, closed-loop specs",
-      titleLine2: "for AI engineering.",
+      titleLine1: "AI Spec Engineering",
+      titleLine2: "Lighter and Closed-Loop",
       subtitle:
         "Keep only concise Specs in your code repo and move process docs to a separate doc repo. Separate agents write, review, and verify—you sign off at just three checkpoints.",
       primaryCta: "Adopt in 3 Steps",

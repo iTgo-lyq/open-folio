@@ -2,7 +2,7 @@
 
 # OpenFolio & SpecTrail
 
-**Lightweight, closed-loop specs for AI engineering**
+**AI Spec Engineering, Lighter and Closed-Loop**
 
 [Website](https://itgo-lyq.github.io/open-folio/) · [中文](README.md) · English
 
