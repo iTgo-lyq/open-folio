@@ -22,11 +22,19 @@ export const RECENT_LIMIT = 20;
 
 export type FocusRecord = StoredRecord<TopicState> | StoredRecord<ChangeState> | StoredRecord<SpikeState>;
 
+export interface PendingSubmodulePrItem {
+  path: string;
+  pr: string;
+  prState: string;
+  mergeCommit?: string;
+}
+
 export interface PendingMergeItem {
   id: string;
   dirName: string;
   pr: string;
   prState: string;
+  submodulePrs?: PendingSubmodulePrItem[];
 }
 
 export interface RecentMergedItem {
@@ -43,6 +51,7 @@ export interface CleanupWorktreeItem {
   branch: string;
   worktree: string;
   current: boolean;
+  submoduleBranches?: string[];
 }
 
 export interface StatusRenderInput {
@@ -195,6 +204,9 @@ function buildFocusView(
     if (ch.parent) parts.push(`父 Change：\`${ch.parent}\``);
     parts.push(`目标分支：\`${targetBranch}\``);
     parts.push(`PR：${ch.pr ?? "未登记"}`);
+    if (ch.submodulePrs && Object.keys(ch.submodulePrs).length > 0) {
+      parts.push(`子模块 PR：${Object.keys(ch.submodulePrs).length} 个`);
+    }
     return {
       lines: [
         `- 当前聚焦：Change \`${ch.id}\`（${parts.join("，")}）`,
@@ -212,6 +224,7 @@ function buildFocusView(
         trailDir,
         upstreamTrails,
         pr: ch.pr ?? null,
+        ...(ch.submodulePrs ? { submodulePrs: ch.submodulePrs } : {}),
       },
     };
   }
@@ -337,6 +350,7 @@ export function renderMissingDocOutput(
         valid: true,
         specsPath: workflow.specsPath,
         mediaStorage: workflow.mediaStorage ? { provider: workflow.mediaStorage.provider } : null,
+        submodules: workflow.submodules ? { enabled: workflow.submodules.enabled } : null,
         errors: [],
       },
       doc: {
@@ -391,7 +405,6 @@ export function renderStatusOutput(input: StatusRenderInput): CommandOutput {
       `- 媒体存储：已开启（\`${workflow.mediaStorage.provider}\`，图片/视频等静态媒体资源优先通过 \`cli media upload\` 上传并引用外链）`,
     );
   }
-
   const treeLines = renderActiveTree(store);
   if (treeLines.length === 0) {
     lines.push("- 活跃项：无");
@@ -402,8 +415,19 @@ export function renderStatusOutput(input: StatusRenderInput): CommandOutput {
   if (pendingMerge.length > 0) {
     lines.push("- 已归档待合入：");
     for (const item of pendingMerge) {
-      const suffix = item.prState === "UNKNOWN" ? "，状态未知" : item.prState === "MISMATCH" ? "，分支不匹配" : "";
+      const suffix =
+        item.prState === "UNKNOWN"
+          ? "，状态未知"
+          : item.prState === "MISMATCH"
+            ? "，分支不匹配"
+            : item.prState === "MERGED_WAITING_SUBMODULES"
+              ? "，主仓已合入但子模块未全合入"
+              : "";
       lines.push(`  - Change \`${item.id}\`（PR：${item.pr || "未登记"}${suffix}）`);
+      for (const sub of item.submodulePrs ?? []) {
+        const subSuffix = sub.prState === "MISMATCH" ? "，分支不匹配" : `，${sub.prState}`;
+        lines.push(`    - 子模块 \`${sub.path}\`：${sub.pr}${subSuffix}`);
+      }
     }
   }
 
@@ -454,6 +478,7 @@ export function renderStatusOutput(input: StatusRenderInput): CommandOutput {
       valid: true,
       specsPath: workflow.specsPath,
       mediaStorage: workflow.mediaStorage ? { provider: workflow.mediaStorage.provider } : null,
+      submodules: workflow.submodules ? { enabled: workflow.submodules.enabled } : null,
       errors: [],
     },
     doc: {
@@ -479,7 +504,12 @@ export function renderStatusOutput(input: StatusRenderInput): CommandOutput {
         change: s.state.change ?? null,
       })),
     },
-    pendingMerge: pendingMerge.map(({ id, pr, prState }) => ({ id, pr, prState })),
+    pendingMerge: pendingMerge.map(({ id, pr, prState, submodulePrs }) => ({
+      id,
+      pr,
+      prState,
+      ...(submodulePrs ? { submodulePrs } : {}),
+    })),
     autoMerged,
     cleanupWorktrees,
     plugin,

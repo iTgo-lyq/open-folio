@@ -4,6 +4,7 @@ import { changeArchive, changeCancel } from "./archive-cancel.js";
 import { changeCreate } from "./create.js";
 import { changeHandoff, changeRegisterPr, changeStage } from "./handoff-stage.js";
 import { changeRename } from "./rename.js";
+import { changeSyncSubmodules } from "./sync-submodules.js";
 import { changeUpdate } from "./update.js";
 
 export async function runChange(
@@ -26,6 +27,8 @@ export async function runChange(
       return changeRegisterPr(argv, runtime);
     case "archive":
       return changeArchive(argv, runtime);
+    case "sync-submodules":
+      return changeSyncSubmodules(argv, runtime);
     case "cancel":
       return changeCancel(argv, runtime);
     default:
@@ -33,7 +36,7 @@ export async function runChange(
         code: "INVALID_ARGS",
         message: subcommand
           ? `未知 change 子命令：${subcommand}`
-          : "缺少 change 子命令（支持：create | update | rename | handoff | stage | register-pr | archive | cancel）。",
+          : "缺少 change 子命令（支持：create | update | rename | handoff | stage | register-pr | archive | sync-submodules | cancel）。",
       });
   }
 }

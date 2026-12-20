@@ -1,6 +1,6 @@
 # Archiving & Specs Sync Guide
 
-Read this reference before archiving any Change, editing code-repo Specs (`<specsPath>/`), or handling post-archive PR rework.
+Read this reference before archiving any Change, editing code-repo Specs (`<specsPath>/`), or handling merge conflicts and post-archive PR rework.
 
 ## 1. Code-Repo Specs (`<specsPath>/`) Sync
 
@@ -14,6 +14,8 @@ Complete code-repo Specs sync before running `cli change archive`:
 
 ## 2. Archive Execution, PR Merge & Post-Archive Rework
 
-- **Pre-archive readiness**: Confirm acceptance passed, Specs synced (if applicable), code branch is clean and pushed, PR URL is registered, all direct child Changes are `merged`/`cancelled`, all `dependsOn` prerequisites are `merged`, and no active linked Spikes remain.
+- **Pre-archive readiness & target-branch check**: Confirm acceptance passed, Specs synced (if applicable), code branch is clean and pushed, PR URL is registered, all direct child Changes are `merged`/`cancelled`, all `dependsOn` prerequisites are `merged`, and no active linked Spikes remain. Fetch and inspect the latest target branch: skip syncing if clean and unrelated; if conflicts exist or upstream noticeably changed overlapping modules, contracts, or higher-level design, sync/merge first and triage per below before archiving.
 - **Archive before merge & post-merge cleanup**: Run `cli change archive` to move the Trail into `archive/changes/YYYY-MM-DD-<id>/` (`status: "archived"`), publish the doc repo, and mark the PR Ready for review (triggering the `ready_for_review` archive CI gate). Once the PR merges, `cli status` flips status to `merged` and prompts stale worktree/branch cleanup; after verifying clean state and getting user confirmation, unbind the workspace if bound, remove the worktree/branch, and fast-forward the primary workspace as needed.
-- **Post-archive PR review changes**: Non-behavioral tweaks only need re-verification and push. Any substantive behavior change requires unarchiving via `cli change stage --to execute|discuss` (automatically reverts the PR to Draft and moves the Trail back to `changes/<id>/`), followed by re-acceptance, Specs sync, and re-archive.
+- **Merge conflicts & post-archive PR rework**: Applies to both pre-archive target-branch sync and post-archive PR merge/review updates:
+  - **Light / mechanical tweaks & conflicts**: Non-behavioral review tweaks, mechanical submodule gitlink syncs via `cli change sync-submodules --push`, or isolated mechanical conflicts (e.g., independent imports, adjacent lines, lockfiles) that do not alter design assumptions, contracts, or behavior only need clean resolution, re-verification, and push (no unarchive needed if already archived).
+  - **Heavy conflicts, upstream design drift, or substantive changes**: When conflicts overlap business logic, shared contracts/data/Specs, or upstream significantly changed affected modules or higher-level design—or PR review requires substantive behavior changes—**never simply resolve conflicts and merge**. Treat as **rework**: loop back to `execute` / `discuss` (if already archived, first run `cli change stage --to execute|discuss` to revert the PR to Draft and move the Trail back to `changes/<id>/`), then against the latest target branch **re-evaluate the design and plan, re-implement, re-review, re-run tests and acceptance, and re-verify Specs** before archiving again.

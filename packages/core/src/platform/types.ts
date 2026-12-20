@@ -7,11 +7,15 @@ export interface PrStateResult {
   headBranch?: string;
   /** Optional PR base branch reported by platform. */
   baseBranch?: string;
+  /** Optional merged commit SHA reported by platform (`mergeCommit.oid` on GitHub). */
+  mergeCommit?: string;
 }
 
 export interface PlatformContext {
   /** Business code repository root directory. */
   cwd: string;
+  /** Optional submodule working directory for platform CLIs that inspect local repo config. */
+  repoCwd?: string;
 }
 
 /**

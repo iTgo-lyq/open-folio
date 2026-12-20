@@ -612,130 +612,139 @@ export class GitHubProvider implements RepositoryProvider {
     const uniqueUrls = [...new Set(urls.filter(Boolean))];
     if (!uniqueUrls.length) return result;
 
-    const byNumberUrls = new Map<
-      number,
-      { url: string; canonicalUrl: string }[]
+    const byRepo = new Map<
+      string,
+      {
+        fullName: string;
+        byNumberUrls: Map<number, { url: string; canonicalUrl: string }[]>;
+      }
     >();
     for (const url of uniqueUrls) {
       const match = parseGitHubPullUrl(url);
-      if (
-        match &&
-        match.fullName.toLowerCase() === repo.fullName.toLowerCase()
-      ) {
-        const list = byNumberUrls.get(match.number) ?? [];
-        list.push({ url, canonicalUrl: match.canonicalUrl });
-        byNumberUrls.set(match.number, list);
-      } else {
+      if (!match) {
         result.set(url, {
           url,
-          diffUrl: match ? `${match.canonicalUrl}/files` : url,
-          number: match?.number,
+          diffUrl: url,
           state: "unknown",
         });
+        continue;
       }
+      const key = match.fullName.toLowerCase();
+      let bucket = byRepo.get(key);
+      if (!bucket) {
+        bucket = { fullName: match.fullName, byNumberUrls: new Map() };
+        byRepo.set(key, bucket);
+      }
+      const list = bucket.byNumberUrls.get(match.number) ?? [];
+      list.push({ url, canonicalUrl: match.canonicalUrl });
+      bucket.byNumberUrls.set(match.number, list);
     }
-    const numbers = [...byNumberUrls.keys()];
-    if (!numbers.length) return result;
 
-    const [owner, repoName] = repo.fullName.split("/");
-    const setUnknownForNumber = (num: number, error?: string) => {
-      for (const item of byNumberUrls.get(num) ?? []) {
-        result.set(item.url, {
-          url: item.url,
-          diffUrl: `${item.canonicalUrl}/files`,
-          number: num,
-          state: "unknown",
-          ...(error ? { error } : {}),
-        });
-      }
-    };
+    for (const bucket of byRepo.values()) {
+      const { byNumberUrls } = bucket;
+      const numbers = [...byNumberUrls.keys()];
+      if (!numbers.length) continue;
 
-    for (let offset = 0; offset < numbers.length; offset += GRAPHQL_PR_BATCH_SIZE) {
-      const batch = numbers.slice(offset, offset + GRAPHQL_PR_BATCH_SIZE);
-      const selection = batch
-        .map(
-          (num, i) =>
-            `p${i}: pullRequest(number: ${num}) { number title url state isDraft baseRefName headRefName mergedAt updatedAt additions deletions changedFiles }`,
-        )
-        .join("\n");
-      const query = `query($owner: String!, $name: String!) {\n  repository(owner: $owner, name: $name) {\n${selection}\n  }\n}`;
-
-      try {
-        const { value, headers } = await this.#request(
-          "/graphql",
-          ctx,
-          "pulls",
-          {
-            method: "POST",
-            body: JSON.stringify({
-              query,
-              variables: { owner, name: repoName },
-            }),
-          },
-        );
-        const body = parsed(graphqlResponseSchema, value);
-        const errors = body.errors ?? [];
-        if (errors.some((e) => e.type === "RATE_LIMITED")) {
-          this.#cooldown.recordLimit(headers, ctx.identity);
+      const [owner, repoName] = bucket.fullName.split("/");
+      const setUnknownForNumber = (num: number, error?: string) => {
+        for (const item of byNumberUrls.get(num) ?? []) {
+          result.set(item.url, {
+            url: item.url,
+            diffUrl: `${item.canonicalUrl}/files`,
+            number: num,
+            state: "unknown",
+            ...(error ? { error } : {}),
+          });
         }
+      };
 
-        const repoData = body.data?.repository;
-        if (!repoData) {
-          const message = errors.some(isGraphqlPermissionError)
-            ? PR_READ_DENIED_MESSAGE
-            : "PR 状态暂时无法获取";
-          for (const num of batch) setUnknownForNumber(num, message);
-          continue;
-        }
+      for (let offset = 0; offset < numbers.length; offset += GRAPHQL_PR_BATCH_SIZE) {
+        const batch = numbers.slice(offset, offset + GRAPHQL_PR_BATCH_SIZE);
+        const selection = batch
+          .map(
+            (num, i) =>
+              `p${i}: pullRequest(number: ${num}) { number title url state isDraft baseRefName headRefName mergedAt updatedAt additions deletions changedFiles }`,
+          )
+          .join("\n");
+        const query = `query($owner: String!, $name: String!) {\n  repository(owner: $owner, name: $name) {\n${selection}\n  }\n}`;
 
-        const hasTopLevelPermissionError = errors.some(
-          (e) =>
-            isGraphqlPermissionError(e) && (!e.path || e.path.length === 0),
-        );
+        try {
+          const { value, headers } = await this.#request(
+            "/graphql",
+            ctx,
+            "pulls",
+            {
+              method: "POST",
+              body: JSON.stringify({
+                query,
+                variables: { owner, name: repoName },
+              }),
+            },
+          );
+          const body = parsed(graphqlResponseSchema, value);
+          const errors = body.errors ?? [];
+          if (errors.some((e) => e.type === "RATE_LIMITED")) {
+            this.#cooldown.recordLimit(headers, ctx.identity);
+          }
 
-        for (let i = 0; i < batch.length; i++) {
-          const num = batch[i]!;
-          const alias = `p${i}`;
-          const parsedItem = graphqlPullSchema.safeParse(repoData[alias]);
-          if (parsedItem.success) {
-            for (const item of byNumberUrls.get(num) ?? []) {
-              result.set(
-                item.url,
-                toGraphqlPullRequestInfo(parsedItem.data, item.url),
-              );
-            }
+          const repoData = body.data?.repository;
+          if (!repoData) {
+            const message = errors.some(isGraphqlPermissionError)
+              ? PR_READ_DENIED_MESSAGE
+              : "PR 状态暂时无法获取";
+            for (const num of batch) setUnknownForNumber(num, message);
             continue;
           }
-          const aliasErrors = errors.filter(
-            (e) => e.path?.[0] === "repository" && e.path?.[1] === alias,
+
+          const hasTopLevelPermissionError = errors.some(
+            (e) =>
+              isGraphqlPermissionError(e) && (!e.path || e.path.length === 0),
           );
-          const aliasDenied =
-            hasTopLevelPermissionError ||
-            aliasErrors.some(isGraphqlPermissionError);
-          const aliasTransientFailure = aliasErrors.some(
-            (e) => e.type !== "NOT_FOUND" && !isGraphqlPermissionError(e),
-          );
-          setUnknownForNumber(
-            num,
-            aliasDenied
-              ? PR_READ_DENIED_MESSAGE
-              : aliasTransientFailure
-                ? "PR 状态暂时无法获取"
-                : undefined,
-          );
+
+          for (let i = 0; i < batch.length; i++) {
+            const num = batch[i]!;
+            const alias = `p${i}`;
+            const parsedItem = graphqlPullSchema.safeParse(repoData[alias]);
+            if (parsedItem.success) {
+              for (const item of byNumberUrls.get(num) ?? []) {
+                result.set(
+                  item.url,
+                  toGraphqlPullRequestInfo(parsedItem.data, item.url),
+                );
+              }
+              continue;
+            }
+            const aliasErrors = errors.filter(
+              (e) => e.path?.[0] === "repository" && e.path?.[1] === alias,
+            );
+            const aliasDenied =
+              hasTopLevelPermissionError ||
+              aliasErrors.some(isGraphqlPermissionError);
+            const aliasTransientFailure = aliasErrors.some(
+              (e) => e.type !== "NOT_FOUND" && !isGraphqlPermissionError(e),
+            );
+            setUnknownForNumber(
+              num,
+              aliasDenied
+                ? PR_READ_DENIED_MESSAGE
+                : aliasTransientFailure
+                  ? "PR 状态暂时无法获取"
+                  : undefined,
+            );
+          }
+        } catch (e) {
+          if (
+            e instanceof ProviderError &&
+            ["TOKEN_INVALID", "RATE_LIMITED", "OPERATION_CANCELLED"].includes(
+              e.code,
+            )
+          ) {
+            throw e;
+          }
+          const message =
+            e instanceof ProviderError ? e.message : "PR 状态暂时无法获取";
+          for (const num of batch) setUnknownForNumber(num, message);
         }
-      } catch (e) {
-        if (
-          e instanceof ProviderError &&
-          ["TOKEN_INVALID", "RATE_LIMITED", "OPERATION_CANCELLED"].includes(
-            e.code,
-          )
-        ) {
-          throw e;
-        }
-        const message =
-          e instanceof ProviderError ? e.message : "PR 状态暂时无法获取";
-        for (const num of batch) setUnknownForNumber(num, message);
       }
     }
     return result;

@@ -6,7 +6,7 @@ export const TOP_HELP = `用法: cli <命令> [子命令] [选项]
 
 状态与 Git/PR:
   topic    create | update | register-pr | archive | cancel
-  change   create | update | rename | handoff | stage | register-pr | archive | cancel
+  change   create | update | rename | handoff | stage | register-pr | archive | sync-submodules | cancel
   spike    start | update | archive
   doc      publish
   media    upload | update | list | info
@@ -121,17 +121,19 @@ export const HELP_TEXT: Record<string, string> = {
   --title <文本>       更新标题
   --milestone <文本>   更新归档里程碑
   --remove-pr <url>    移除误登记的批次 PR URL
+  --submodule <路径>   可选：配合 --remove-pr 移除指定子模块批次 PR
   --json               以 JSON 格式输出
   -h, --help           显示帮助`,
 
   "topic register-pr": `为启用独立分支（--branch）的 Topic 登记一次 topic/<id> -> 集成分支的批次 PR URL（按 URL 去重）。
 
 用法:
-  cli topic register-pr [--id <id>] --url <url> [选项]
+  cli topic register-pr [--id <id>] --url <url> [--submodule <路径>] [选项]
 
 选项:
   --id <id>            Topic id（在 topic/<id> 分支下可省略）
   --url <url>          必填：PR 链接（http/https）
+  --submodule <路径>   可选：启用子模块协同时登记指定受管子模块批次 PR
   --json               以 JSON 格式输出
   -h, --help           显示帮助`,
 
@@ -170,6 +172,7 @@ export const HELP_TEXT: Record<string, string> = {
   stage                在 discuss / execute / accept 之间推进、回流、切换 substage 或解归档回流
   register-pr          登记或更新 Change 的 PR URL
   archive              校验 accept 阶段、工作区干净已推、关联 Spike 与 PR，归档发布并将 PR 转为非草稿
+  sync-submodules      归档后将已合入子模块 PR 的 mergeCommit 刷入主仓 gitlink（不触发解归档）
   cancel               取消 Change（删除记录并清理未变更空分支，或归档留存）
 
 说明:
@@ -205,8 +208,8 @@ export const HELP_TEXT: Record<string, string> = {
   --parent <id>        更新父 Change id（传 "" 清空）
   --depends-on <ids>   更新前置依赖 id 列表，逗号分隔（传 "" 清空）
   --types <json>       更新短标签 JSON 数组（传 '[]' 清空）
-  --urgency <值>       更新优先级：urgent | high | normal | low
-  --force              改挂改变目标分支且已有独有提交或 PR 时，手动对齐代码与 PR 后强制更新关系
+  --urgency <值>       更新优先级：urgent | high | normal | low（传 "" 清空；已绑定 Multica 时即时核对远端，冲突默认拦截，一致或带 --force 立即更新并定向推送）
+  --force              强制覆盖（改挂改变目标分支且已有提交/PR 时强制更新关系；或与 Multica 优先级不一致时强制覆盖远端）
   --json               以 JSON 格式输出
   -h, --help           显示帮助`,
 
@@ -222,15 +225,16 @@ export const HELP_TEXT: Record<string, string> = {
   --json               以 JSON 格式输出
   -h, --help           显示帮助`,
 
-  "change handoff": `进入开发时为 change/<id> 创建/复用本地同级 worktree（../<项目名>-worktrees/change-<id>）并初始化其 .spectrail/docs（前置要求目标及关联文档范围干净且已推送远端，不阻塞无关未提交讨论；若分支尚无独有提交则自动快进对齐最新目标分支）。
+  "change handoff": `进入开发时为 change/<id> 创建/复用本地同级 worktree（../<项目名>-worktrees/change-<id>）并初始化其 .spectrail/docs（前置要求目标及关联文档范围干净且已推送远端，不阻塞无关未提交讨论；若分支尚无独有提交则自动快进对齐最新目标分支）。启用 submodules.enabled 时按白名单初始化受管子模块（复用主仓 .git/modules 对象）、建本地 change/<id> 分支并安装子模块 pre-push 护栏。
 
 用法:
-  cli change handoff [--id <id>] [选项]
+  cli change handoff [--id <id>] [--ensure-submodule-base <路径>] [选项]
 
 选项:
-  --id <id>            Change id（在 change/<id> 工作区可省略）
-  --json               以 JSON 格式输出
-  -h, --help           显示帮助`,
+  --id <id>                       Change id（在 change/<id> 工作区可省略）
+  --ensure-submodule-base <路径>  可选：按需在指定受管子模块懒建远端上游 change/<parent> 或 topic/<id> 分支
+  --json                          以 JSON 格式输出
+  -h, --help                      显示帮助`,
 
   "change stage": `在 discuss、execute、accept 之间推进或回流阶段，或切换轻量子状态 substage（Agent 主理中）。
 
@@ -252,24 +256,36 @@ export const HELP_TEXT: Record<string, string> = {
   --json               以 JSON 格式输出
   -h, --help           显示帮助`,
 
-  "change register-pr": `创建 Draft PR 后立即登记 PR URL 到 change.json（同一 URL 幂等；替换为不同 URL 时自动将旧链接留存到 previousPrs）。
+  "change register-pr": `创建 Draft PR 后立即登记 PR URL 到 change.json（同一 URL 幂等；替换为不同 URL 时自动将旧链接留存到 previousPrs）。启用子模块协同时传 --submodule <路径> 登记子模块 PR 并校验仓库 URL 匹配（须先登记主仓 PR）。
 
 用法:
-  cli change register-pr [--id <id>] --url <url> [选项]
+  cli change register-pr [--id <id>] --url <url> [--submodule <路径>] [选项]
 
 选项:
   --id <id>            Change id（在 change/<id> 工作区可省略）
   --url <url>          必填：PR 链接（http/https）
+  --submodule <路径>   可选：受管子模块相对路径
   --json               以 JSON 格式输出
   -h, --help           显示帮助`,
 
-  "change archive": `校验处于 active + accept、全部直接子项均已闭环、分支匹配且代码工作区干净并与远端同步、已检出的各级子模块干净且已推送（不自动检出）、全部 dependsOn 最新状态均为 merged、无活跃关联 Spike、已登记 PR URL；按北京时间（UTC+8）日期移入 archive/changes/YYYY-MM-DD-<id>/（status: "archived"）、发布文档仓并将 PR 自动转为非草稿。
+  "change archive": `校验处于 active + accept、全部直接子项均已闭环、分支匹配且代码工作区干净并与远端同步、已检出的各级子模块干净且已推送（跳过 ignore）、全部 dependsOn 最新状态均为 merged、无活跃关联 Spike、已登记 PR URL（启用子模块协同还校验改动受管子模块 PR 完整性、源/目标分支并放行已提前合入且 gitlink 对齐项）；按北京时间（UTC+8）日期移入 archive/changes/YYYY-MM-DD-<id>/（status: "archived"）、发布文档仓并将待评审的主/子仓 PR 自动转为非草稿。
 
 用法:
   cli change archive [--id <id>] [选项]
 
 选项:
   --id <id>            Change id（在 change/<id> 工作区可省略）
+  --json               以 JSON 格式输出
+  -h, --help           显示帮助`,
+
+  "change sync-submodules": `归档后且全部已登记子模块 PR 均已合入、主仓 PR 仍为 OPEN 时，校验工作区干净与防回退（origin/<targetBranch> gitlink 为 mergeCommit 祖先），将主仓 gitlink 刷至对应 PR 的 mergeCommit 并仅提交 gitlink 变更（不触发解归档）。
+
+用法:
+  cli change sync-submodules [--id <id>] [--push] [选项]
+
+选项:
+  --id <id>            Change id（在 change/<id> 工作区可省略）
+  --push               提交后同步推送到远端 origin/change/<id>
   --json               以 JSON 格式输出
   -h, --help           显示帮助`,
 
@@ -499,13 +515,15 @@ export const HELP_TEXT: Record<string, string> = {
   - 仅删远端分支或仅推 spike/*：跳过文档仓同步直接放行
   - 正式 change/*/topic/*：须与当前工作区所在分支一致，同步文档仓（目标 Trail 远端有改则阻断）且 .spectrail/docs 干净已推
   - 直推 integrationBranch/releaseBranch：要求全部新增提交信息均包含经用户确认的 [skip-spectrail] 标记
+  - 传入 --submodule-cwd <dir> 时：校验受管子模块禁无 [skip-spectrail] 直推集成分支且禁跨 Change/Topic 推异名分支
 
 用法:
-  cli hook pre-push [选项]
+  cli hook pre-push [--submodule-cwd <dir>] [选项]
 
 选项:
-  --json               以 JSON 格式输出
-  -h, --help           显示帮助`,
+  --submodule-cwd <dir>  子模块工作区路径（由子模块共享 pre-push hook 传入）
+  --json                 以 JSON 格式输出
+  -h, --help             显示帮助`,
 
   "hook pre-commit": `校验暂存区 .spectrail/workflow.json 合法性，拦截误删 workflow.json 与误暂存 .spectrail/docs/（保留 GIT_INDEX_FILE）。
 
@@ -534,7 +552,7 @@ export const HELP_TEXT: Record<string, string> = {
   2. 放行正式发版 PR（integrationBranch -> releaseBranch）
   3. 放行启用独立分支的活跃 Topic 批次 PR（topic.branch -> integrationBranch 且 PR URL 已登记进 topic.json.prs）
   4. 放行免建修正 PR（diff 全部文件仅位于 <specsPath>/ 内，或全部新增提交均包含经用户确认的 [skip-spectrail] 标记）
-  5. 其余 Change PR 须匹配唯一 status === "archived" 的 Change：PR URL、源分支（change.branch）、递归目标分支均一致且无活跃关联 Spike
+  5. 其余 Change PR 须匹配唯一 status === "archived" 的 Change：PR URL、源分支（change.branch）、递归目标分支均一致且无活跃关联 Spike；启用 submodules.enabled 时离线校验三点 diff 改动的受管子模块均已在 submodulePrs 登记且仓库 URL 匹配 .gitmodules
 
 选项:
   --pr-url <url>       必填：PR 链接

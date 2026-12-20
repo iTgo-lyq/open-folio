@@ -1,6 +1,9 @@
+import { existsSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import {
   DOCS_REL_DIR,
   SpecTrailError,
+  applyMulticaChangePriority,
   assertStoreHealthy,
   detectWaitGraphCycle,
   fetchBranch,
@@ -10,20 +13,27 @@ import {
   findAnyTopic,
   findArchivedChanges,
   getActiveDescendantChanges,
+  getDirtyEntries,
   getLocalRefSha,
   getRemoteBranchSha,
+  inspectMulticaChangeUrgencyBeforeUpdate,
   loadStore,
   localBranchExists,
   pruneEmptyKeys,
+  publishDocScopes,
   resetRemoteBranchCas,
   resolveChangeTargetBranch,
   revCount,
+  runGit,
+  syncMulticaEntities,
   updateChangeArrayField,
+  urgencyToMulticaPriority,
   validateChange,
   writeJsonClean,
   type ChangeState,
   type DocScope,
   type LoadedStore,
+  type MulticaSyncTarget,
   type SpikeState,
   type StoredRecord,
   type Urgency,
@@ -31,6 +41,7 @@ import {
 } from "@open-folio/core";
 import { assertNoExtraPositionals, getBoolFlag, getStringFlag, parseFlags } from "../../args.js";
 import { makeActiveScope, withSyncedWorkspace, type CliRuntime, type CommandOutput } from "../../context.js";
+import { appendMulticaWarnings, reloadJsonIfExists } from "../../multica-hook.js";
 import { VALID_URGENCY, parseCommaIds, parseTypesJson, resolveChangeId } from "./shared.js";
 
 interface ChangeUpdateInputs {
@@ -196,14 +207,19 @@ function buildUpdatedActiveState(
   return pruneEmptyKeys(next);
 }
 
-/** P0-2: Checks all fetches strictly and uses the exact same fetched SHA for revCount and CAS lease. */
-function alignOrGuardTargetBranchChange(
+interface TargetBranchResetPlan {
+  fromSha: string;
+  toSha: string;
+}
+
+/** P0-2: Checks all fetches strictly and returns an optional CAS reset plan without mutating remote refs yet. */
+function planTargetBranchChange(
   repoRoot: string,
   rec: StoredRecord<ChangeState>,
   oldTarget: string,
   newTarget: string,
   force: boolean,
-): void {
+): TargetBranchResetPlan | null {
   const fNew = fetchBranch(repoRoot, newTarget);
   if (fNew.status !== 0) {
     throw new SpecTrailError({
@@ -219,7 +235,8 @@ function alignOrGuardTargetBranchChange(
     });
   }
 
-  const hasPr = Boolean(rec.state.pr);
+  const hasSubPr = Object.keys(rec.state.submodulePrs ?? {}).length > 0;
+  const hasPr = Boolean(rec.state.pr) || hasSubPr;
   let hasUniqueCommits = false;
   let checkedRemoteBranchSha: string | null = null;
 
@@ -260,7 +277,7 @@ function alignOrGuardTargetBranchChange(
 
   if ((hasPr || hasUniqueCommits) && !force) {
     const reasons: string[] = [];
-    if (hasPr) reasons.push(`已登记 PR（${rec.state.pr}）`);
+    if (hasPr) reasons.push(`已登记 PR（${rec.state.pr ?? "子仓 PR"}）`);
     if (hasUniqueCommits) reasons.push(`分支 \`${rec.state.branch}\` 存在相对旧目标 \`${oldTarget}\` 的独有提交`);
     throw new SpecTrailError({
       code: "GATE_FAILED",
@@ -269,7 +286,46 @@ function alignOrGuardTargetBranchChange(
   }
 
   if (!force && !hasPr && !hasUniqueCommits && checkedRemoteBranchSha && checkedRemoteBranchSha !== newTargetSha) {
-    resetRemoteBranchCas(repoRoot, rec.state.branch, checkedRemoteBranchSha, newTargetSha);
+    return { fromSha: checkedRemoteBranchSha, toSha: newTargetSha };
+  }
+  return null;
+}
+
+interface ParentSyncResult {
+  syncedDescendants: string[];
+  syncedSpikes: string[];
+  modifiedPaths: string[];
+  modifiedScopes: DocScope[];
+  modifiedTargets: MulticaSyncTarget[];
+}
+
+function recordFileBackup(backups: Map<string, { absPath: string; content: string | null }>, relPath: string, absPath: string): void {
+  if (backups.has(relPath)) return;
+  backups.set(relPath, {
+    absPath,
+    content: existsSync(absPath) ? readFileSync(absPath, "utf8") : null,
+  });
+}
+
+function restoreFileBackups(docDir: string, backups: Map<string, { absPath: string; content: string | null }>): void {
+  const relPaths = [...backups.keys()];
+  for (const { absPath, content } of backups.values()) {
+    try {
+      if (content === null) {
+        if (existsSync(absPath)) unlinkSync(absPath);
+      } else {
+        writeFileSync(absPath, content, "utf8");
+      }
+    } catch {
+      // preserve original error
+    }
+  }
+  if (relPaths.length > 0) {
+    try {
+      runGit(docDir, ["reset", "--", ...relPaths], { allowNonZero: true });
+    } catch {
+      // preserve original error
+    }
   }
 }
 
@@ -278,15 +334,34 @@ function syncParentAndDescendantLinks(
   rec: StoredRecord<ChangeState>,
   oldState: ChangeState,
   cleanedNext: ChangeState,
-): { syncedDescendants: string[]; syncedSpikes: string[] } {
+  backups?: Map<string, { absPath: string; content: string | null }>,
+): ParentSyncResult {
+  const modifiedPaths: string[] = [];
+  const modifiedScopes: DocScope[] = [];
+  const modifiedTargets: MulticaSyncTarget[] = [];
+
   if (oldState.parent !== cleanedNext.parent) {
     if (oldState.parent) {
       const oldParent = findActiveChange(store, oldState.parent);
-      if (oldParent) updateChangeArrayField(oldParent, "children", "remove", rec.id);
+      if (oldParent) {
+        if (backups) recordFileBackup(backups, oldParent.relJsonPath, oldParent.absJsonPath);
+        if (updateChangeArrayField(oldParent, "children", "remove", rec.id)) {
+          modifiedPaths.push(oldParent.relJsonPath);
+          modifiedScopes.push(makeActiveScope("change", oldParent.id));
+          modifiedTargets.push({ kind: "change", target: oldParent.id });
+        }
+      }
     }
     if (cleanedNext.parent) {
       const newParent = findActiveChange(store, cleanedNext.parent);
-      if (newParent) updateChangeArrayField(newParent, "children", "add", rec.id);
+      if (newParent) {
+        if (backups) recordFileBackup(backups, newParent.relJsonPath, newParent.absJsonPath);
+        if (updateChangeArrayField(newParent, "children", "add", rec.id)) {
+          modifiedPaths.push(newParent.relJsonPath);
+          modifiedScopes.push(makeActiveScope("change", newParent.id));
+          modifiedTargets.push({ kind: "change", target: newParent.id });
+        }
+      }
     }
   }
 
@@ -298,21 +373,33 @@ function syncParentAndDescendantLinks(
 
     for (const desc of descendants) {
       if (desc.state.topic !== cleanedNext.topic) {
+        if (backups) recordFileBackup(backups, desc.relJsonPath, desc.absJsonPath);
         const upd: ChangeState = pruneEmptyKeys({ ...desc.state, topic: cleanedNext.topic });
         writeJsonClean(desc.absJsonPath, upd);
         syncedDescendants.push(desc.id);
+        modifiedPaths.push(desc.relJsonPath);
+        modifiedScopes.push(makeActiveScope("change", desc.id));
+        modifiedTargets.push({ kind: "change", target: desc.id });
       }
     }
     for (const sp of store.activeSpikes) {
       if (sp.state.change && affectedChangeIds.has(sp.state.change) && sp.state.topic !== cleanedNext.topic) {
+        if (backups) recordFileBackup(backups, sp.relJsonPath, sp.absJsonPath);
         const upd: SpikeState = pruneEmptyKeys({ ...sp.state, topic: cleanedNext.topic });
         writeJsonClean(sp.absJsonPath, upd);
         syncedSpikes.push(sp.id);
+        modifiedPaths.push(sp.relJsonPath);
+        modifiedScopes.push(makeActiveScope("spike", sp.id));
+        modifiedTargets.push({ kind: "spike", target: sp.id });
       }
     }
   }
 
-  return { syncedDescendants, syncedSpikes };
+  return { syncedDescendants, syncedSpikes, modifiedPaths, modifiedScopes, modifiedTargets };
+}
+
+function formatUrgencyFlagArg(urgency: Urgency | undefined): string {
+  return urgency ? urgency : '""';
 }
 
 export async function changeUpdate(argv: string[], runtime: CliRuntime): Promise<CommandOutput> {
@@ -366,7 +453,7 @@ export async function changeUpdate(argv: string[], runtime: CliRuntime): Promise
     }
 
     const oldState = activeRec.state;
-    const cleanedNext = buildUpdatedActiveState(activeRec, store, inputs);
+    let cleanedNext = buildUpdatedActiveState(activeRec, store, inputs);
     const issues = validateChange(cleanedNext);
     if (issues.length > 0) {
       throw new SpecTrailError({ code: "GATE_FAILED", message: `change.json 校验失败：${issues.join("；")}` });
@@ -383,32 +470,203 @@ export async function changeUpdate(argv: string[], runtime: CliRuntime): Promise
       });
     }
 
+    const multicaCtx = { repoRoot: ctx.repoRoot, docDir: ctx.docDir, workflow: ctx.workflow };
+    const inspection =
+      inputs.urgencyRaw !== undefined
+        ? inspectMulticaChangeUrgencyBeforeUpdate(multicaCtx, store, activeRec)
+        : { mode: "skip" as const, warnings: [] as string[] };
+    const syncWarnings: string[] = [...inspection.warnings];
+
+    if (inspection.mode === "bound") {
+      if (inspection.conflict && !inputs.force) {
+        const requestedArg = formatUrgencyFlagArg(cleanedNext.urgency);
+        const acceptArg = formatUrgencyFlagArg(inspection.remoteUrgency);
+        const forceCmd = `cli change update --id ${activeRec.id} --urgency ${requestedArg} --force`;
+        const acceptCmd = `cli change update --id ${activeRec.id} --urgency ${acceptArg} --force`;
+        throw new SpecTrailError({
+          code: "GATE_FAILED",
+          nextCommand: forceCmd,
+          message: [
+            `检测到 Change \`${activeRec.id}\` 的优先级与 Multica（${inspection.remote.identifier}）不一致，已中止更新：`,
+            `- 文档库当前值：${oldState.urgency ?? "未设置"}`,
+            `- Multica 当前值：${inspection.remoteUrgency ?? "未设置"}（priority=${inspection.remote.priority}）`,
+            `- 强制以本次 CLI 参数覆盖 Multica：\`${forceCmd}\``,
+            `- 接受 Multica 当前值：\`${acceptCmd}\`（或等待下次常规 \`cli doc publish\` 自动静默回写）`,
+          ].join("\n"),
+        });
+      }
+      if (!cleanedNext.multica) {
+        cleanedNext = { ...cleanedNext, multica: inspection.boundRef };
+      }
+    }
+
     const oldTarget = resolveChangeTargetBranch(oldState, store, ctx.workflow);
     const newTarget = resolveChangeTargetBranch(cleanedNext, store, ctx.workflow);
-    if (oldTarget !== newTarget) {
-      alignOrGuardTargetBranchChange(ctx.repoRoot, activeRec, oldTarget, newTarget, inputs.force);
+    const resetPlan =
+      oldTarget !== newTarget
+        ? planTargetBranchChange(ctx.repoRoot, activeRec, oldTarget, newTarget, inputs.force)
+        : null;
+
+    let syncedDescendants: string[] = [];
+    let syncedSpikes: string[] = [];
+    let published = false;
+    let pubBranch = ctx.workflow.documentRepo.branch;
+    let pubCommitSha = "";
+    let multicaPriority: string | undefined;
+
+    if (inspection.mode !== "bound") {
+      if (resetPlan) {
+        resetRemoteBranchCas(ctx.repoRoot, activeRec.state.branch, resetPlan.fromSha, resetPlan.toSha);
+      }
+      writeJsonClean(activeRec.absJsonPath, cleanedNext);
+      const linkRes = syncParentAndDescendantLinks(store, activeRec, oldState, cleanedNext);
+      syncedDescendants = linkRes.syncedDescendants;
+      syncedSpikes = linkRes.syncedSpikes;
+    } else {
+      const targetPriority = urgencyToMulticaPriority(cleanedNext.urgency);
+      const hadPreExistingDirtyJson = getDirtyEntries(ctx.docDir).some((e) => e.path === activeRec.relJsonPath);
+      const hasOtherMulticaFields =
+        inputs.title !== undefined ||
+        inputs.parentRaw !== undefined ||
+        inputs.topicRaw !== undefined ||
+        inputs.dependsOnRaw !== undefined;
+
+      const backups = new Map<string, { absPath: string; content: string | null }>();
+      recordFileBackup(backups, activeRec.relJsonPath, activeRec.absJsonPath);
+      const docHeadBefore = getLocalRefSha(ctx.docDir, "HEAD");
+      let branchResetDone = false;
+      let hasTouchedDiff = false;
+
+      try {
+        writeJsonClean(activeRec.absJsonPath, cleanedNext);
+        const linkRes = syncParentAndDescendantLinks(store, activeRec, oldState, cleanedNext, backups);
+        syncedDescendants = linkRes.syncedDescendants;
+        syncedSpikes = linkRes.syncedSpikes;
+
+        const touchedRelPaths = [...new Set([activeRec.relJsonPath, ...linkRes.modifiedPaths])];
+        const scopeByRaw = new Map<string, DocScope>();
+        const selfScope = makeActiveScope("change", activeRec.id);
+        scopeByRaw.set(selfScope.raw, selfScope);
+        for (const s of linkRes.modifiedScopes) scopeByRaw.set(s.raw, s);
+        const touchedScopes = [...scopeByRaw.values()];
+
+        const syncTargetsMap = new Map<string, MulticaSyncTarget>();
+        syncTargetsMap.set(`change:${activeRec.id}`, { kind: "change", target: activeRec.id });
+        for (const t of linkRes.modifiedTargets) {
+          syncTargetsMap.set(`${t.kind}:${t.target}`, t);
+        }
+        const affectedSyncTargets = [...syncTargetsMap.values()];
+
+        const touchedSet = new Set(touchedRelPaths);
+        hasTouchedDiff = getDirtyEntries(ctx.docDir).some((e) => touchedSet.has(e.path));
+
+        if (hasTouchedDiff) {
+          const commitMessage = `${activeRec.id}: update urgency${cleanedNext.urgency ? ` -> ${cleanedNext.urgency}` : " (clear)"}`;
+          const pubRes = await publishDocScopes({
+            docDir: ctx.docDir,
+            docBranch: ctx.workflow.documentRepo.branch,
+            docRepository: ctx.workflow.documentRepo.repository,
+            scopes: touchedScopes,
+            message: commitMessage,
+            explicitPathPrefixes: touchedRelPaths,
+            maxTrailSizeMb: ctx.workflow.maxTrailSizeMb,
+            beforeCommit: () => {
+              if (resetPlan) {
+                resetRemoteBranchCas(ctx.repoRoot, activeRec.state.branch, resetPlan.fromSha, resetPlan.toSha);
+                branchResetDone = true;
+              }
+              applyMulticaChangePriority(
+                inspection.config,
+                inspection.remote.id,
+                targetPriority,
+                inspection.remote.priority,
+                ctx.repoRoot,
+              );
+              if (hasOtherMulticaFields || hadPreExistingDirtyJson) {
+                const syncRes = syncMulticaEntities(multicaCtx, affectedSyncTargets);
+                return {
+                  modifiedPaths: syncRes.modifiedPaths,
+                  warnings: syncRes.warnings,
+                };
+              }
+              return undefined;
+            },
+          });
+          published = pubRes.pushed;
+          pubBranch = pubRes.branch;
+          pubCommitSha = pubRes.commitSha;
+          syncWarnings.push(...pubRes.warnings);
+        } else {
+          if (resetPlan) {
+            resetRemoteBranchCas(ctx.repoRoot, activeRec.state.branch, resetPlan.fromSha, resetPlan.toSha);
+            branchResetDone = true;
+          }
+          applyMulticaChangePriority(
+            inspection.config,
+            inspection.remote.id,
+            targetPriority,
+            inspection.remote.priority,
+            ctx.repoRoot,
+          );
+        }
+        multicaPriority = targetPriority;
+      } catch (err: unknown) {
+        const committedLocally = hasTouchedDiff && getLocalRefSha(ctx.docDir, "HEAD") !== docHeadBefore;
+        if (!committedLocally) {
+          restoreFileBackups(ctx.docDir, backups);
+          if (branchResetDone && resetPlan) {
+            try {
+              resetRemoteBranchCas(ctx.repoRoot, activeRec.state.branch, resetPlan.toSha, resetPlan.fromSha);
+            } catch {
+              // preserve original error
+            }
+          }
+          throw err;
+        }
+        const errCode = err instanceof SpecTrailError ? err.code : "GIT_ERROR";
+        throw new SpecTrailError({
+          code: errCode,
+          exitCode: 2,
+          retryable: true,
+          completedSteps: [`committed local update for ${DOCS_REL_DIR}/${activeRec.relJsonPath}`],
+          nextCommand: "cli doc publish",
+          message: `已在本地提交 Change \`${activeRec.id}\` 更新，但推送文档仓失败：${(err as Error).message}。请稍后执行 \`cli doc publish\` 补推。`,
+        });
+      }
     }
 
-    writeJsonClean(activeRec.absJsonPath, cleanedNext);
-    const { syncedDescendants, syncedSpikes } = syncParentAndDescendantLinks(store, activeRec, oldState, cleanedNext);
-
+    const finalNext = reloadJsonIfExists(activeRec.absJsonPath, cleanedNext);
     const trailDir = `${DOCS_REL_DIR}/${activeRec.relDir}`;
-    const lines = [`已更新 Change \`${activeRec.id}\``];
-    if (inputs.title !== undefined) lines.push(`- 标题：${cleanedNext.title}`);
-    if (inputs.parentRaw !== undefined) lines.push(`- 父 Change：${cleanedNext.parent ? `\`${cleanedNext.parent}\`` : "无"}`);
-    if (inputs.topicRaw !== undefined || oldState.topic !== cleanedNext.topic) {
-      lines.push(`- 所属 Topic：${cleanedNext.topic ? `\`${cleanedNext.topic}\`` : "无"}`);
+    const pushNote = published ? `（已同步推送至 \`${pubBranch}@${pubCommitSha}\`）` : "";
+    const lines = [`已更新 Change \`${activeRec.id}\`${pushNote}`];
+    if (inputs.title !== undefined) lines.push(`- 标题：${finalNext.title}`);
+    if (inputs.parentRaw !== undefined) lines.push(`- 父 Change：${finalNext.parent ? `\`${finalNext.parent}\`` : "无"}`);
+    if (inputs.topicRaw !== undefined || oldState.topic !== finalNext.topic) {
+      lines.push(`- 所属 Topic：${finalNext.topic ? `\`${finalNext.topic}\`` : "无"}`);
     }
-    if (inputs.dependsOnRaw !== undefined) lines.push(`- 依赖：${cleanedNext.dependsOn?.join(", ") || "无"}`);
-    if (inputs.typesRaw !== undefined) lines.push(`- 类型：${cleanedNext.types?.join(", ") || "无"}`);
-    if (inputs.urgencyRaw !== undefined) lines.push(`- 优先级：${cleanedNext.urgency ?? "无"}`);
+    if (inputs.dependsOnRaw !== undefined) lines.push(`- 依赖：${finalNext.dependsOn?.join(", ") || "无"}`);
+    if (inputs.typesRaw !== undefined) lines.push(`- 类型：${finalNext.types?.join(", ") || "无"}`);
+    if (inputs.urgencyRaw !== undefined) {
+      const prioSuffix = multicaPriority !== undefined ? `（Multica priority: ${multicaPriority}）` : "";
+      lines.push(`- 优先级：${finalNext.urgency ?? "无"}${prioSuffix}`);
+    }
     if (syncedDescendants.length > 0) lines.push(`- 已递归同步子 Change Topic：${syncedDescendants.join(", ")}`);
     if (syncedSpikes.length > 0) lines.push(`- 已同步关联 Spike Topic：${syncedSpikes.join(", ")}`);
     lines.push(`- Trail 目录：\`${trailDir}\``);
+    appendMulticaWarnings(lines, syncWarnings);
 
     return {
       text: lines.join("\n"),
-      json: { change: cleanedNext, targetBranch: newTarget, syncedDescendants, syncedSpikes, trailDir },
+      json: {
+        change: finalNext,
+        targetBranch: newTarget,
+        syncedDescendants,
+        syncedSpikes,
+        trailDir,
+        ...(inputs.urgencyRaw !== undefined ? { published } : {}),
+        ...(multicaPriority !== undefined ? { multicaPriority } : {}),
+        ...(syncWarnings.length > 0 ? { warnings: syncWarnings } : {}),
+      },
     };
   });
 }

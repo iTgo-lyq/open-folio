@@ -875,6 +875,21 @@ export interface SingleArchiveMergeResult {
   warning?: string;
 }
 
+function submodulePrMapEqual(
+  current: ChangeState["submodulePrs"],
+  expected: Record<string, string> | undefined,
+): boolean {
+  const curEntries = Object.entries(current ?? {}).map(([k, v]) => [k, v.pr] as const).sort(([a], [b]) => a.localeCompare(b));
+  const expEntries = Object.entries(expected ?? {}).sort(([a], [b]) => a.localeCompare(b));
+  if (curEntries.length !== expEntries.length) return false;
+  for (let i = 0; i < curEntries.length; i++) {
+    if (curEntries[i]![0] !== expEntries[i]![0] || curEntries[i]![1] !== expEntries[i]![1]) {
+      return false;
+    }
+  }
+  return true;
+}
+
 /**
  * Used by `cli status` to synchronously flip a single archived Change to `status: "merged"`.
  * Re-reads the file under lock to prevent clobbering concurrent edits, and never runs `--autostash` on dirty trees.
@@ -886,6 +901,7 @@ export async function commitAndPushSingleArchiveMerge(
   expectedId: string,
   expectedPr: string,
   commitMessage: string,
+  expectedSubmodulePrs?: Record<string, string>,
 ): Promise<SingleArchiveMergeResult> {
   try {
     return await withDocLock(docDir, () => {
@@ -919,7 +935,12 @@ export async function commitAndPushSingleArchiveMerge(
       } catch {
         return { outcome: "failed", warning: `归档文件 ${relJsonPath} JSON 损坏，无法自动标记 merged。` };
       }
-      if (freshState.id !== expectedId || freshState.status !== "archived" || freshState.pr !== expectedPr) {
+      if (
+        freshState.id !== expectedId ||
+        freshState.status !== "archived" ||
+        freshState.pr !== expectedPr ||
+        !submodulePrMapEqual(freshState.submodulePrs, expectedSubmodulePrs)
+      ) {
         return { outcome: "skipped_changed" };
       }
 

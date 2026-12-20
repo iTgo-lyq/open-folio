@@ -28,6 +28,10 @@ import {
   trailDocLabel,
   validateTrailDocRules,
 } from "../src/lib/trail-doc-rules.ts";
+import {
+  collectRegisteredPrUrls,
+  indexTrails,
+} from "../src/server/trails.ts";
 import { SnapshotStore, sanitizeEmbedUrl } from "../src/server/store.ts";
 
 const exec = promisify(execFile);
@@ -646,5 +650,147 @@ describe("GitReader + SnapshotStore + Trails unified views (end-to-end local Git
       },
     });
     assert.equal(badCreds.success, false);
+  });
+});
+
+describe("submodule collaboration schema & indexing", () => {
+  it("validates workflow.submodules, change.submodulePrs, and topic.submodulePrs", () => {
+    const wf = parseWorkflowV2({
+      schemaVersion: 2,
+      integrationBranch: "develop",
+      releaseBranch: "master",
+      openfolioUrl: "https://folio.example.com",
+      specsPath: "docs/project/specs",
+      submodules: {
+        enabled: true,
+        ignore: ["third_party/creds"],
+        branches: { "packages/core": "main" },
+      },
+      documentRepo: {
+        repository: "https://github.com/org/app-docs.git",
+        branch: "main",
+      },
+    });
+    assert.ok(wf);
+    assert.equal(wf.submodules?.enabled, true);
+
+    assert.equal(
+      changeStateSchema.safeParse({
+        schemaVersion: 2,
+        id: "sub-feat",
+        title: "Sub Feat",
+        branch: "change/sub-feat",
+        stage: "execute",
+        status: "active",
+        pr: "https://github.com/org/main/pull/1",
+        submodulePrs: {
+          "packages/core": {
+            pr: "https://github.com/org/core/pull/2",
+            previousPrs: ["https://github.com/org/core/pull/1"],
+          },
+        },
+      }).success,
+      true,
+    );
+    assert.equal(
+      changeStateSchema.safeParse({
+        schemaVersion: 2,
+        id: "sub-feat",
+        title: "Sub Feat",
+        branch: "change/sub-feat",
+        stage: "execute",
+        status: "active",
+        submodulePrs: {
+          "../bad": { pr: "https://github.com/org/core/pull/2" },
+        },
+      }).success,
+      false,
+    );
+    assert.equal(
+      topicStateSchema.safeParse({
+        schemaVersion: 2,
+        id: "sub-topic",
+        title: "Sub Topic",
+        branch: "topic/sub-topic",
+        milestone: "done",
+        status: "active",
+        submodulePrs: {
+          "packages/core": ["https://github.com/org/core/pull/9"],
+        },
+      }).success,
+      true,
+    );
+  });
+
+  it("collects and indexes submodulePrs for Changes and Topics", () => {
+    const chJson = Buffer.from(
+      JSON.stringify({
+        schemaVersion: 2,
+        id: "sub-feat",
+        title: "Sub Feat",
+        branch: "change/sub-feat",
+        stage: "execute",
+        status: "active",
+        pr: "https://github.com/org/main/pull/10",
+        submodulePrs: {
+          "packages/core": {
+            pr: "https://github.com/org/core/pull/42",
+            previousPrs: ["https://github.com/org/core/pull/40"],
+          },
+        },
+      }),
+      "utf8",
+    );
+    const docs = [
+      {
+        id: "d1",
+        branch: "main",
+        commit: "abc",
+        path: "changes/sub-feat/change.json",
+        blob: "b1",
+        bytes: chJson.length,
+        kind: "json" as const,
+        title: "change.json",
+        headings: [],
+        readable: true,
+        diagnostics: [],
+        source: "documents" as const,
+      },
+    ];
+    const blobs = new Map([["b1", chJson]]);
+    const urls = collectRegisteredPrUrls(docs, blobs);
+    assert.deepEqual(
+      new Set(urls),
+      new Set([
+        "https://github.com/org/main/pull/10",
+        "https://github.com/org/core/pull/42",
+        "https://github.com/org/core/pull/40",
+      ]),
+    );
+
+    const indexed = indexTrails({
+      documents: docs,
+      blobs,
+      specs: [],
+      specsPath: "docs/project/specs",
+      trailHistory: new Map(),
+      pullRequests: new Map<string, PullRequestInfo>([
+        [
+          "https://github.com/org/core/pull/42",
+          {
+            url: "https://github.com/org/core/pull/42",
+            diffUrl: "https://github.com/org/core/pull/42/files",
+            number: 42,
+            state: "open",
+            additions: 10,
+            deletions: 2,
+            changedFiles: 1,
+          },
+        ],
+      ]),
+    });
+    assert.equal(indexed.changes[0]?.submodulePrs?.["packages/core"]?.pr.state, "open");
+    assert.equal(indexed.changes[0]?.submodulePrs?.["packages/core"]?.pr.number, 42);
+    assert.equal(indexed.changes[0]?.submodulePrs?.["packages/core"]?.previousPrs.length, 1);
   });
 });

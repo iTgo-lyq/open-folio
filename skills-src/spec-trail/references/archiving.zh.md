@@ -1,6 +1,6 @@
 # 归档与 Specs 同步指南
 
-在归档 Change、更新代码仓 Specs（`<specsPath>/`）或处理归档后 PR 返工前读取本参考。
+在归档 Change、更新代码仓 Specs（`<specsPath>/`）或处理合码冲突与归档后 PR 返工前读取本参考。
 
 ## 1. 代码仓 Specs（`<specsPath>/`）同步
 
@@ -14,6 +14,8 @@ Change 归档前必须在代码仓完成 Specs 同步：
 
 ## 2. 归档执行、PR 合入与归档后返工
 
-- **归档前置核对**：确认验收通过、Specs 已同步（如适用）、代码分支干净且已推送、PR 链接已登记、全部直接子 Change 已为 `merged`/`cancelled`、全部 `dependsOn` 前置均已 `merged` 且无活跃关联 Spike。
+- **归档前置核对与目标分支检查**：确认验收通过、Specs 已同步（如适用）、代码分支干净且已推送、PR 链接已登记、全部直接子 Change 已为 `merged`/`cancelled`、全部 `dependsOn` 前置均已 `merged` 且无活跃关联 Spike。先拉取并核对最新目标分支：若无冲突且上游仅涉及无关改动，无需强行合码；若存在冲突，或目标分支对重叠模块、契约或上层设计有明显变化，先合码并按下方规则分流后再归档。
 - **先归档再合入 PR 与合入后清理**：执行 `cli change archive` 将 Trail 移入 `archive/changes/YYYY-MM-DD-<id>/`（`status: "archived"`）、发布文档仓并将 PR 自动转为非草稿（触发代码仓 `ready_for_review` 门禁 CI）；PR 合入后由 `cli status` 自动更新为 `merged` 并提示残留 worktree/分支，核对无未推改动与进程占用并经用户确认后，若已绑定先解绑工作区再清理并按需快进主工作区。
-- **归档后 PR Review 修改**：不改行为的小修重跑验证并推送即可；实质改行为必须先执行 `cli change stage --to execute|discuss` 解归档回流（自动将 PR 转回草稿并移回 `changes/<id>/`），修复并重新验收、同步 Specs 后再归档。
+- **合码冲突与归档后 PR 返工**：同时适用于归档前同步目标分支与归档后合入/评审 PR：
+  - **轻度修改与机械冲突**：不改行为的评审小修、通过 `cli change sync-submodules --push` 执行的机械 gitlink 刷新，或不影响方案假设、契约与语义的孤立机械冲突（如独立 import、无关邻行、lockfile），正常解决并补跑验证、推送即可（已归档时无需解归档）。
+  - **重冲突、上游设计变化或实质改行为**：一旦冲突涉及重叠业务逻辑、共享契约/数据/Specs，或目标分支的相关模块/上层设计已有明显变化，或 PR Review 需实质改行为，**绝不能解完冲突直接强合**。须按**回流**处理：退回 `execute` / `discuss`（已归档时先执行 `cli change stage --to execute|discuss` 解归档，自动将 PR 转回草稿并移回 `changes/<id>/`），基于最新目标分支**重新评估方案与计划、调整实现、重新评审、重跑测试与验收并复核 Specs**后再归档。

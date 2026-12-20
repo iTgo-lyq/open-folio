@@ -88,6 +88,83 @@ function checkStringArray(
   }
 }
 
+function isCanonicalSubmodulePath(value: unknown): value is string {
+  if (!isSafeRelativePath(value)) return false;
+  if (value.startsWith("./") || value.endsWith("/") || value.includes("\\")) return false;
+  return true;
+}
+
+const WORKFLOW_SUBMODULES_KEYS = new Set(["enabled", "ignore", "branches"]);
+const SUBMODULE_PR_KEYS = new Set(["pr", "previousPrs"]);
+
+function validateWorkflowSubmodules(value: unknown, errors: string[]): void {
+  if (!isPlainObject(value)) {
+    errors.push("submodules 必须为对象");
+    return;
+  }
+  const subErrors: string[] = [];
+  checkAllowedKeys(value, WORKFLOW_SUBMODULES_KEYS, subErrors);
+  if (typeof value.enabled !== "boolean") {
+    subErrors.push("enabled 必须为布尔值");
+  }
+  if (value.ignore !== undefined) {
+    checkStringArray(value.ignore, "ignore", isCanonicalSubmodulePath, "规范化子模块相对路径", subErrors);
+  }
+  if (value.branches !== undefined) {
+    if (!isPlainObject(value.branches)) {
+      subErrors.push("branches 必须为对象");
+    } else {
+      for (const [k, v] of Object.entries(value.branches)) {
+        if (!isCanonicalSubmodulePath(k)) {
+          subErrors.push(`branches 键 "${k}" 必须为规范化子模块相对路径`);
+        }
+        if (!isValidBranchName(v)) {
+          subErrors.push(`branches["${k}"] 必须为合法分支名`);
+        }
+      }
+    }
+  }
+  for (const e of subErrors) errors.push(`submodules.${e}`);
+}
+
+function validateChangeSubmodulePrs(value: unknown, errors: string[]): void {
+  if (!isPlainObject(value)) {
+    errors.push("submodulePrs 必须为对象");
+    return;
+  }
+  for (const [subPath, entry] of Object.entries(value)) {
+    if (!isCanonicalSubmodulePath(subPath)) {
+      errors.push(`submodulePrs 键 "${subPath}" 必须为规范化子模块相对路径`);
+    }
+    if (!isPlainObject(entry)) {
+      errors.push(`submodulePrs["${subPath}"] 必须为对象`);
+      continue;
+    }
+    const subErrors: string[] = [];
+    checkAllowedKeys(entry, SUBMODULE_PR_KEYS, subErrors);
+    if (!isValidHttpUrl(entry.pr)) {
+      subErrors.push("pr 必须为合法的 http/https URL");
+    }
+    if (entry.previousPrs !== undefined) {
+      checkStringArray(entry.previousPrs, "previousPrs", isValidHttpUrl, " http/https URL", subErrors);
+    }
+    for (const e of subErrors) errors.push(`submodulePrs["${subPath}"].${e}`);
+  }
+}
+
+function validateTopicSubmodulePrs(value: unknown, errors: string[]): void {
+  if (!isPlainObject(value)) {
+    errors.push("submodulePrs 必须为对象");
+    return;
+  }
+  for (const [subPath, urls] of Object.entries(value)) {
+    if (!isCanonicalSubmodulePath(subPath)) {
+      errors.push(`submodulePrs 键 "${subPath}" 必须为规范化子模块相对路径`);
+    }
+    checkStringArray(urls, `submodulePrs["${subPath}"]`, isValidHttpUrl, " http/https URL", errors);
+  }
+}
+
 const WORKFLOW_KEYS = new Set([
   "schemaVersion",
   "integrationBranch",
@@ -96,6 +173,7 @@ const WORKFLOW_KEYS = new Set([
   "specsPath",
   "maxTrailSizeMb",
   "mediaStorage",
+  "submodules",
   "documentRepo",
 ]);
 const DOC_REPO_KEYS = new Set(["repository", "branch"]);
@@ -129,6 +207,9 @@ export function validateWorkflow(value: unknown): string[] {
   }
   if (value.mediaStorage !== undefined) {
     errors.push(...validateMediaStorageConfig(value.mediaStorage));
+  }
+  if (value.submodules !== undefined) {
+    validateWorkflowSubmodules(value.submodules, errors);
   }
 
   if (!isPlainObject(value.documentRepo)) {
@@ -181,6 +262,7 @@ const TOPIC_KEYS = new Set([
   "milestone",
   "status",
   "prs",
+  "submodulePrs",
   "cancelReason",
   "multica",
 ]);
@@ -204,6 +286,9 @@ export function validateTopic(value: unknown): string[] {
   }
   if (value.prs !== undefined) {
     checkStringArray(value.prs, "prs", isValidHttpUrl, " http/https URL", errors);
+  }
+  if (value.submodulePrs !== undefined) {
+    validateTopicSubmodulePrs(value.submodulePrs, errors);
   }
   if (value.status === "cancelled" && !isNonEmptyString(value.cancelReason)) {
     errors.push("status 为 cancelled 时 cancelReason 不能为空");
@@ -232,6 +317,7 @@ const CHANGE_KEYS = new Set([
   "status",
   "pr",
   "previousPrs",
+  "submodulePrs",
   "types",
   "urgency",
   "cancelReason",
@@ -284,6 +370,9 @@ export function validateChange(value: unknown): string[] {
   }
   if (value.previousPrs !== undefined) {
     checkStringArray(value.previousPrs, "previousPrs", isValidHttpUrl, " http/https URL", errors);
+  }
+  if (value.submodulePrs !== undefined) {
+    validateChangeSubmodulePrs(value.submodulePrs, errors);
   }
   if (value.types !== undefined) {
     checkStringArray(value.types, "types", isNonEmptyString, "非空字符串", errors);

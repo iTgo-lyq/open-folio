@@ -4,6 +4,7 @@ export * from "./validation.ts";
 export * from "./schema.ts";
 export * from "./prototypes.ts";
 export * from "./git.ts";
+export * from "./submodules.ts";
 export * from "./lock.ts";
 export * from "./store.ts";
 export * from "./scope.ts";

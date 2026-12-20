@@ -17,6 +17,7 @@
   - **发版 PR 前按变更级别升版**：统一在发起 `develop -> master` 发版 PR 前执行 `pnpm release:prepare`（自动更新 `package.json` 并重建 `.agents/skills/`）：
     - 含**不兼容更新、较大新 feature 或 Skill 优化**：执行 `pnpm release:prepare --minor`（升中版本 `minor +1`；重大里程碑按需 `--major`）；
     - 仅**小修复 / 轻量调整**：执行 `pnpm release:prepare`（默认升小版本 `patch +1`）。
+  - **升版无需单独 PR**：用户确认发版后，直接在 `develop` 上执行升版，无需另建 Change、工作区或升版 PR。仅提交根 `package.json` 的版本变更和对应分发产物，提交信息使用 `chore(release): prepare v<version> [skip-spectrail]`，直接推送到 `origin/develop`。随后照常发起 `develop -> master` 发版 PR。
   - **门禁与自动发布**：`develop -> master` PR 的 CI 会校验新版本必须严格大于 `master` 当前版本及最新 `v*` Tag（禁止小于等于）；合入 `master` 后由 `.github/workflows/release.yml` 自动校验、打 `v<version>` Tag 并发布无附件的轻量 GitHub Release（含变更日志与全部自建 Skill 安装说明）。
 
 ## CLI 开发约定

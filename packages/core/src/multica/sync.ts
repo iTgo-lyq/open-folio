@@ -44,7 +44,12 @@ import {
   resolveMulticaSummaryDocs,
   resolveSpikeStatusKey,
   resolveTopicStatusKey,
+  urgencyToMulticaPriority,
 } from "./config.ts";
+import {
+  collectClaimedIssueIds,
+  reconcileChangeUrgencyFromRemote,
+} from "./urgency.ts";
 import {
   ACCEPTANCE_HTML_FILENAME,
   METADATA_KEY_ACCEPTANCE_CARD,
@@ -105,23 +110,6 @@ function resolveTargetRecord(store: LoadedStore, kind: EntityKind, target: strin
     store.activeSpikes.find((r) => r.id === target || r.dirName === target) ??
     findNewestArchiveMatch(store.archivedSpikes, target)
   );
-}
-
-function collectClaimedIssueIds(store: LoadedStore, excludeRelJsonPath?: string): Set<string> {
-  const ids = new Set<string>();
-  const all: AnyRecord[] = [
-    ...store.activeTopics,
-    ...store.archivedTopics,
-    ...store.activeChanges,
-    ...store.archivedChanges,
-    ...store.activeSpikes,
-    ...store.archivedSpikes,
-  ];
-  for (const r of all) {
-    if (excludeRelJsonPath && r.relJsonPath === excludeRelJsonPath) continue;
-    if (r.state.multica?.id) ids.add(r.state.multica.id);
-  }
-  return ids;
 }
 
 function resolveStatusKey(config: MulticaConfig, rec: AnyRecord): string {
@@ -282,11 +270,21 @@ function resolveDesiredBlockers(
 
 function getEntityPrUrls(rec: AnyRecord): string[] {
   if (rec.kind === "change") {
-    const pr = (rec.state as ChangeState).pr;
-    return pr ? [pr] : [];
+    const st = rec.state as ChangeState;
+    const urls: string[] = [];
+    if (st.pr) urls.push(st.pr);
+    for (const [, sub] of Object.entries(st.submodulePrs ?? {}).sort(([a], [b]) => a.localeCompare(b))) {
+      if (sub.pr) urls.push(sub.pr);
+    }
+    return [...new Set(urls)];
   }
   if (rec.kind === "topic") {
-    return [...((rec.state as TopicState).prs ?? [])];
+    const st = rec.state as TopicState;
+    const urls: string[] = [...(st.prs ?? [])];
+    for (const [, list] of Object.entries(st.submodulePrs ?? {}).sort(([a], [b]) => a.localeCompare(b))) {
+      urls.push(...list);
+    }
+    return [...new Set(urls)];
   }
   return [];
 }
@@ -337,14 +335,30 @@ function syncPrLinksBestEffort(
   repoRoot: string,
   label: string,
   warnings: string[],
+  options: { requirePrimaryPr?: boolean; primaryPrUrl?: string | null } = {},
 ): void {
   if (prUrls.length === 0) return;
+  if (options.requirePrimaryPr && !options.primaryPrUrl) {
+    warnings.push(`Multica 同步提示：${label} 主仓 PR 尚未登记，暂不同步子仓 PR 关联。`);
+    return;
+  }
   let existing: Set<string>;
   try {
     existing = new Set(listMulticaIssuePullRequests(config, issueId, repoRoot));
   } catch (err: unknown) {
     warnings.push(`Multica 同步警告：查询 ${label} 已关联 PR 失败（${(err as Error).message}），已跳过 PR 关联。`);
     return;
+  }
+  if (options.requirePrimaryPr && options.primaryPrUrl && !existing.has(options.primaryPrUrl)) {
+    try {
+      linkMulticaIssuePullRequest(config, issueId, options.primaryPrUrl, repoRoot);
+      existing.add(options.primaryPrUrl);
+    } catch (err: unknown) {
+      warnings.push(
+        `Multica 同步警告：关联 ${label} 的主仓 PR（${options.primaryPrUrl}）失败（${(err as Error).message}），已跳过本次子仓 PR 关联。`,
+      );
+      return;
+    }
   }
   for (const prUrl of prUrls) {
     if (existing.has(prUrl)) continue;
@@ -499,6 +513,7 @@ function syncSingleEntity(
       projectId: entityCfg.projectId,
       title: rec.state.title,
       status: targetStatus,
+      priority: rec.kind === "change" ? urgencyToMulticaPriority((rec.state as ChangeState).urgency) : undefined,
       bindingValue,
       description: managedBlock,
       parentIssueId: parentRes.parentIssueId ?? undefined,
@@ -534,12 +549,20 @@ function syncSingleEntity(
         warnings,
       );
     }
-    syncPrLinksBestEffort(config, createdIssue.id, getEntityPrUrls(rec), ctx.repoRoot, label, warnings);
+    const hasSubmodulePrs =
+      rec.kind === "change" && Object.keys((rec.state as ChangeState).submodulePrs ?? {}).length > 0;
+    syncPrLinksBestEffort(config, createdIssue.id, getEntityPrUrls(rec), ctx.repoRoot, label, warnings, {
+      requirePrimaryPr: hasSubmodulePrs,
+      primaryPrUrl: hasSubmodulePrs ? ((rec.state as ChangeState).pr ?? null) : null,
+    });
     return { issue: ref, created: true };
   }
 
-  // Step 3: Existing Issue — ensure ref is persisted, then apply minimal incremental updates.
+  // Step 3: Existing Issue — ensure ref is persisted, reconcile priority from remote, then apply minimal incremental updates.
   const ref = persistIssueRef(rec, config, remote, modifiedPaths);
+  if (rec.kind === "change") {
+    reconcileChangeUrgencyFromRemote(rec as StoredRecord<ChangeState>, remote, modifiedPaths);
+  }
 
   if (syncBindingProperty) {
     try {
@@ -699,7 +722,12 @@ function syncSingleEntity(
   }
 
   // 3c: Idempotent PR linking.
-  syncPrLinksBestEffort(config, remote.id, getEntityPrUrls(rec), ctx.repoRoot, label, warnings);
+  const hasSubmodulePrs =
+    rec.kind === "change" && Object.keys((rec.state as ChangeState).submodulePrs ?? {}).length > 0;
+  syncPrLinksBestEffort(config, remote.id, getEntityPrUrls(rec), ctx.repoRoot, label, warnings, {
+    requirePrimaryPr: hasSubmodulePrs,
+    primaryPrUrl: hasSubmodulePrs ? ((rec.state as ChangeState).pr ?? null) : null,
+  });
 
   return { issue: ref, created: false };
 }
@@ -821,6 +849,8 @@ export function syncMulticaChangeStatusFastPath(
     try {
       const remote = getMulticaIssue(config, rec.state.multica.id, ctx.repoRoot);
       if (remote) {
+        const modifiedPaths = new Set<string>();
+        reconcileChangeUrgencyFromRemote(rec, remote, modifiedPaths);
         if (remote.status !== targetStatus) {
           setMulticaIssueStatus(config, rec.state.multica.id, targetStatus, ctx.repoRoot);
         }
@@ -835,7 +865,7 @@ export function syncMulticaChangeStatusFastPath(
         );
         return {
           skipped: false,
-          modifiedPaths: [],
+          modifiedPaths: [...modifiedPaths],
           synced: [{ kind: "change", id: rec.id, issue: rec.state.multica, created: false }],
           warnings,
         };

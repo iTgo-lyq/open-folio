@@ -6,6 +6,12 @@
 退出码：`0` 成功，`1` 参数错误、前置校验失败、同步冲突或网络/权限异常，`2` 主动作完成但有清理遗留。
 顶层、各命令组与全部 31 个子命令的 `--help` 文案见 [cli-help.zh.md](./cli-help.zh.md)。
 
+- `cli change sync-submodules [--id <id>] [--push]`：启用 `submodules.enabled` 且处于 `archived`（待合入）状态时，校验主/子工作区干净、主 PR 为 `OPEN`、全部已登记子模块 PR 均为 `MERGED` 且 `mergeCommit` 在子模块 `origin/<subTargetBranch>` 可达，校验防回退（`origin/<mainTargetBranch>` gitlink 为 `mergeCommit` 祖先），仅更新并提交已登记子模块 gitlink（`--push` 推送失败抛出退出码 2 `GIT_ERROR` 结构化错误）。
+- `cli change handoff [--id <id>] [--ensure-submodule-base <路径>]`：启用 `submodules.enabled` 时按白名单（跳过 `ignore`）复用主工作区 `.git/modules/<name>` 初始化受管子模块、对齐空分支快进后的干净子模块、创建本地 `change/<id>` 分支并安装动态定位宿主仓的共享 `pre-push` 护栏；传 `--ensure-submodule-base <路径>` 时以主仓 `origin/<targetBranch>` 的 gitlink SHA 原子懒建子模块远端上游 `change/<parent>` / `topic/<id>` 分支。
+- `cli change register-pr` / `cli topic register-pr` 支持 `--submodule <路径>` 校验 PR URL 归属仓库并防止将子模块 PR 误登为主仓 PR（Change 登记子仓 PR 前须先登记主仓 PR）；`cli topic update --remove-pr` 同步支持 `--submodule <路径>`。
+- `cli hook pre-push --submodule-cwd <dir>`：动态定位宿主仓，阻断受管子模块无 `[skip-spectrail]` 直推子模块集成分支/发版分支，并拦截 Change/Topic worktree 下异名 `change/*`/`topic/*` 分支推送。
+- `cli ci check-pr`：启用 `submodules.enabled` 时纯离线从 `headRef` 解析 `.gitmodules`，通过三点 diff `baseRef...headRef` 判定改动受管子模块（浅克隆无 merge-base 或缺少引用时 fail-closed），校验 `change.json.submodulePrs` 登记完整性与仓库 URL 匹配。
+
 ```jsonc
 // 任意命令加 --json 且失败（非 0 退出码）时，stderr/stdout 统一返回稳定结构化错误体（默认纯文本输出不变）
 {
@@ -483,20 +489,21 @@ $ cli change create \
 #       * 存在 parent 时 topic 由 parent 推导，禁止单独传冲突的 --topic
 #       * 变更 parent 或顶层 topic 时自动递归同步子树 Change 与活跃关联 Spike 的 topic，并维护新旧父项 children
 #       * 改挂导致目标分支变化时，仅在无已登记 pr 且无相对旧基线的独有代码提交时直接放行（自动对齐空远端分支基线）；否则默认拒绝，须先手动处理分支与 PR 后带 --force 执行（挂入无独立分支的 Topic 不改目标分支，直接放行）
+#       * 已绑定 Multica 且显式传 --urgency（含 "" 清空）时，实时核对远端 priority 与修改前本地旧值：不一致且无 --force 时返回 GATE_FAILED 警告中止（不改本地与远端，空值命令显式带引号 --urgency ""）；一致或带 --force 时即时带 --no-start 更新 Multica（混合参数或既有脏 change.json 复用 syncMulticaEntities）并定向提交推送（本地无 diff 强刷远端不造空提交）；已知绑定遇 Multica 不可达 fail-closed 中止（CONFIG_ERROR/PLATFORM_ERROR），未配置或未绑定时仅更新本地
 #   - 已归档 Change（--id 支持传 <id> 或归档目录名 YYYY-MM-DD-<id> 消歧）：
 #       * 仅允许补关联/解除 --topic（禁止修改其余历史字段）
 #       * status === "merged" / "cancelled" 始终允许；status === "archived"（待合入）仅在不改变其递归目标分支时允许（如目标 Topic 无独立分支）
-# 可选：--title <文本>、--topic <id>、--parent <id>、--depends-on <id,id>、--types '<json数组>'、--urgency urgent|high|normal|low、--force
+# 可选：--title <文本>、--topic <id>、--parent <id>、--depends-on <id,id>、--types '<json数组>'、--urgency urgent|high|normal|low|""、--force
 $ cli change update \
   --id token-rotate \
   --title '实现 Refresh Token 轮换与吊销' \
   --depends-on key-store \
   --urgency urgent
 
-已更新 Change `token-rotate`
+已更新 Change `token-rotate`（已同步推送至 `main@<sha>`）
 - 标题：实现 Refresh Token 轮换与吊销
 - 依赖：key-store
-- 优先级：urgent
+- 优先级：urgent（Multica priority: urgent）
 - Trail 目录：`.spectrail/docs/changes/token-rotate`
 
 # 给已归档历史 Change 补关联 Topic（传归档目录名可直接消歧）

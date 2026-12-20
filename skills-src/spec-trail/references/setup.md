@@ -46,7 +46,7 @@ SpecTrail stores working Trails in an **independent document repository**. Requi
 
 ## 4. Optional: Multica Issue Sync (`.spectrail/docs/multica.json`)
 
-When `.spectrail/docs/multica.json` is present and the local `multica` CLI is authenticated, SpecTrail automatically syncs `Topic`, `Change`, and `Spike` lifecycles, cross-project parent/child and `dependsOn` links, managed summary descriptions (`## SpecTrail` … `*Managed by SpecTrail*`), PR links, and `acceptance.html` attachments during publish and terminal checkpoints—with zero extra CLI commands. Sync failures warn without blocking delivery; omit `multica.json` to skip silently.
+When `.spectrail/docs/multica.json` is present and the local `multica` CLI is authenticated, SpecTrail automatically syncs `Topic`, `Change`, and `Spike` lifecycles, `Change.urgency` ↔ native `priority` (`urgent`/`high`/`medium`/`low`/`none`; silent write-back from Multica on normal write/publish checkpoints, real-time conflict check with `--force` override on `cli change update --urgency`), cross-project parent/child and `dependsOn` links, managed summary descriptions (`## SpecTrail` … `*Managed by SpecTrail*`), PR links, and `acceptance.html` attachments during publish and terminal checkpoints—with zero extra CLI commands. Sync failures warn without blocking delivery; omit `multica.json` to skip silently.
 
 1. **Create the binding property** (workspace admin):
 
@@ -114,7 +114,7 @@ multica label create --name "Possibly Blocked" --color "#ef4444" --description "
 
 Publish and validate via `node .agents/skills/spec-trail/cli.mjs doc publish --scope multica -m "docs: configure multica sync"`. Optional fields: `webUrl` (if UI origin differs from `serverUrl`), `profile` (local `multica --profile`), and per-project `statusMap` overrides.
 
-4. **Enable board card properties (recommended)**: In each project's Multica board **Display** menu, toggle on the `SpecTrail` custom property (plus **Labels** and **Pull Requests**) so Trail IDs, agent/blocked chips, and linked PRs appear directly on cards.
+4. **Enable board card properties (recommended)**: In each project's Multica board **Display** menu, toggle on the `SpecTrail` custom property plus **Priority**, **Labels**, and **Pull Requests** so Trail IDs, priorities, agent/blocked chips, and linked PRs appear directly on cards.
 
 ## 5. Optional: Multica Pure-Agent Relay (`acpx`)
 
@@ -184,3 +184,27 @@ If forwarding fails, report the safe error summary and stop. Do not retry, take 
 
 3. **Multiple engines / roles in one Issue (optional)**:
    - Create separate Relay Agents with distinct `relay_id` values (e.g., `neon` with `antigravity`, `codex` with `codex`) and any custom platform instructions you want. Pulling multiple relays into the same Issue isolates their sessions (`issue-<id>-<relay_id>`) automatically; avoid having two relays edit the same Git worktree concurrently.
+
+## 6. Optional: Git Submodule Collaborative Delivery
+
+1. **Enable in superproject `.spectrail/workflow.json`**:
+
+```json
+"submodules": {
+  "enabled": true,
+  "ignore": ["third_party/restricted-creds"],
+  "branches": { "packages/special": "main" }
+}
+```
+
+   - `ignore` excludes non-delivery or restricted-credential submodules from both PR gates and `workspace-guard` unstaged cleanliness checks (staged gitlink changes are still blocked).
+   - `branches` overrides each submodule's target integration branch (fallback: `.gitmodules` `branch` -> `workflow.integrationBranch`).
+
+2. **Superproject CI**:
+   - `cli ci check-pr` runs purely offline using a 3-dot gitlink diff (`fetch-depth: 0` with `base` and `head` refs fetched; no submodule checkout needed) to verify modified managed submodules are registered in `change.json.submodulePrs`.
+   - Pair it with a host-repo online check verifying each modified gitlink commit is already merged into that submodule's remote target branch without regressing history.
+
+3. **Submodule repo protection & CI**:
+   - Enable branch protection / Rulesets on each managed submodule's integration branch (block direct push, force-push, and deletion; keep `delete_branch_on_merge: false` if using dedicated `topic/*` branches)—local `pre-push` hooks only guard against mistakes.
+   - Run regular build/test CI on submodule PRs; do **not** run `cli ci check-pr` inside submodules.
+   - If using Multica, connect managed submodule repos so linked submodule PRs resolve on Change Issues.

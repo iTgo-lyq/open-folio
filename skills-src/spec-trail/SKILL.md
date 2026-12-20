@@ -29,7 +29,7 @@ description: Engineering workflow governing Topics (long-lived initiatives), Cha
 
 - **No-Change path**: Pure Q&A, read-only research, reviews, localized mechanical fixes altering no behavior, contracts, persisted data, permissions, or external state, and direct corrections to inaccurate Spec descriptions. Direct pushes to `integrationBranch` (or exempt PRs) require explicit user approval and `[skip-spectrail]` in every new commit message (**never add autonomously**).
 - **Proactively offer a Spike**: Ask to branch a Spike worktree first when sketching UI prototypes / visual previews, doing broad experimental edits to validate a path, or exploring an unsettled design.
-- **Recursive PR target**: Change PR targets resolve as `parent Change branch -> (dedicated Topic branch, if enabled) -> integrationBranch (e.g., develop)`. Open a release PR from `integrationBranch` to `releaseBranch` (e.g., `master`) only when explicitly requested.
+- **Recursive PR target**: Change PR targets resolve as `parent Change branch -> (dedicated Topic branch, if enabled) -> integrationBranch (e.g., develop)`. Open a release PR from `integrationBranch` to `releaseBranch` (e.g., `master`) only when explicitly requested. Modified managed submodules follow the same Change loop: open and register the main PR first (cross-linked with submodule PRs), merge submodule PRs first after archive, run `cli change sync-submodules --push`, then merge the main PR.
 
 ### Change 4-Stage Loop
 
@@ -40,7 +40,7 @@ discuss (requirement / technical / plan) -> execute <-> accept -> archive
 1. **Discuss (`discuss`)**: Once clear iteration intent emerges, run `cli change create`, write a brief `requirement.md` outline, and publish without waiting for full clarification; adjust via `update` / `rename` / `cancel` if direction shifts. No preset question cap—verify checkable facts first, then ask substantive trade-offs (spawn a `Spike` if needed).
 2. **Execute (`execute`)**: Implement in the isolated worktree (`change/<id>`) per plan keeping commits runnable; once comparable commits exist, open a Draft PR early and **immediately register its URL** in the doc repo.
 3. **Accept (`accept`)**: Before requesting human acceptance, complete self-checks (may dispatch independent subagents in parallel), proactively combining companion skills in the environment or repo (e.g., acceptance, domain code review, live-env/E2E skills), and consolidate conclusions and evidence into the unified acceptance entry doc before handing off to the user (who may explicitly waive). On issues or rejection, loop back to `execute`/`discuss`, update the plan/docs as needed, and re-verify affected items.
-4. **Archive (`archive`)**: After acceptance and Specs sync pass, **archive before merging the PR** (moves Trail to `archive/changes/`, publishes doc repo, and auto-marks PR Ready; `cli status` later flips status to `merged` and prompts worktree/branch cleanup).
+4. **Archive (`archive`)**: After acceptance, Specs sync, and target-branch conflict check pass, **archive before merging the PR** (moves Trail to `archive/changes/`, publishes doc repo, and auto-marks PR Ready; `cli status` later flips status to `merged` and prompts worktree/branch cleanup). Treat heavy merge conflicts or significant upstream module/design drift as rework—never just resolve and merge.
 - **`substage` (`Agent Working`)**: **Mandatory** before any heavy autonomous work on an active Change—including **dispatching subagents or heterogeneous/third-party agents**, drafting technical design/plan, sustained coding/testing, or running review/acceptance loops—run `cli change stage --substage agent` **first**; **always** clear via `--substage none` before handing back to wait for user input (auto-pushes; auto-clears on stage change). Skip only for quick Q&A or lightweight chat turns.
 
 ## Trail Material Conventions
@@ -65,7 +65,7 @@ Assume the user will not read full docs. **At every trigger, do BOTH simultaneou
 
 ## Archiving & Specs Sync
 
-Before archiving a Change, updating code-repo Specs (`<specsPath>/`), or handling post-archive PR rework, read [references/archiving.md](references/archiving.md).
+Before archiving a Change, updating code-repo Specs (`<specsPath>/`), or handling merge conflicts / post-archive PR rework, read [references/archiving.md](references/archiving.md).
 
 ## CLI Usage
 
@@ -87,7 +87,7 @@ Guidance & Inspection:
 
 State & Git/PR:
   topic    create | update | register-pr | archive | cancel
-  change   create | update | rename | handoff | stage | register-pr | archive | cancel
+  change   create | update | rename | handoff | stage | register-pr | archive | sync-submodules | cancel
   spike    start | update | archive
   doc      publish
   media    upload | update | list | info
