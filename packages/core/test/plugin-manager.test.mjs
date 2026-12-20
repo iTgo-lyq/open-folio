@@ -335,6 +335,34 @@ test("reconcilePluginStatus covers full unconfigured -> install -> auto-update -
     assert.match(rCodexAuto.actions[0], /已自动更新至 `internal@1\.1\.0`.*宿主：codex.*重载或重启插件/);
     assert.doesNotMatch(rCodexAuto.actions[0], /customization:\/\/spectrail-trails/);
     assert.equal(rCodexAuto.actions[1], "codex register warn");
+
+    // 13. All plugin config write paths preserve user `updateCheck` preferences.
+    const preserveCfg = join(tmp, "preserve-update-check.json");
+    const preserveHome = join(tmp, "preserve-update-check-home");
+    const expectedUpdateCheck = { enabled: false, ignoredVersion: "1.13.0" };
+    writeUserConfig({ schemaVersion: 1, updateCheck: expectedUpdateCheck }, preserveCfg);
+
+    await installPluginCommandAction({
+      bundleDir: downstreamV1,
+      hosts: ["antigravity"],
+      preferredOrigin: "internal",
+      configPath: preserveCfg,
+      homeDir: preserveHome,
+    });
+    assert.deepEqual(readUserConfig(preserveCfg).config.updateCheck, expectedUpdateCheck);
+
+    await reconcilePluginStatus({
+      bundleDir: downstreamV2,
+      configPath: preserveCfg,
+      homeDir: preserveHome,
+    });
+    assert.deepEqual(readUserConfig(preserveCfg).config.updateCheck, expectedUpdateCheck);
+
+    await ignoreUpstreamCommandAction("1.2.0", { configPath: preserveCfg });
+    assert.deepEqual(readUserConfig(preserveCfg).config.updateCheck, expectedUpdateCheck);
+
+    await disablePluginCommandAction({ configPath: preserveCfg });
+    assert.deepEqual(readUserConfig(preserveCfg).config.updateCheck, expectedUpdateCheck);
   } finally {
     rmSync(tmp, { recursive: true, force: true });
   }

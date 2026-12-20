@@ -82,6 +82,23 @@ export function resolveDistributionMeta(rootPkg) {
     }
   }
 
+  let updateCheckUrl;
+  if (spectrail.updateCheckUrl !== undefined) {
+    if (typeof spectrail.updateCheckUrl !== "string" || spectrail.updateCheckUrl.trim().length === 0 || spectrail.updateCheckUrl.trim().length > 2048) {
+      throw new Error(`Invalid spectrail.updateCheckUrl: ${String(spectrail.updateCheckUrl)}`);
+    }
+    let parsedUrl;
+    try {
+      parsedUrl = new URL(spectrail.updateCheckUrl.trim());
+    } catch {
+      throw new Error(`Invalid spectrail.updateCheckUrl: ${String(spectrail.updateCheckUrl)}`);
+    }
+    if ((parsedUrl.protocol !== "http:" && parsedUrl.protocol !== "https:") || parsedUrl.username || parsedUrl.password) {
+      throw new Error(`Invalid spectrail.updateCheckUrl (must be http/https without credentials): ${String(spectrail.updateCheckUrl)}`);
+    }
+    updateCheckUrl = parsedUrl.toString();
+  }
+
   return {
     schemaVersion: 1,
     name: "spectrail-trails",
@@ -90,6 +107,7 @@ export function resolveDistributionMeta(rootPkg) {
     upstreamBaseVersion,
     cliPriority,
     extraCodexEnvVars,
+    ...(updateCheckUrl ? { updateCheckUrl } : {}),
   };
 }
 
@@ -159,7 +177,8 @@ export async function buildUnifiedPluginBundle({ root = DEFAULT_ROOT, outDir, ro
   copyFileContent(join(pluginPkgDir, "rules", "AGENTS.md"), join(outDir, "AGENTS.md"));
   copyFileContent(join(pluginPkgDir, "README.md"), join(outDir, "README.md"));
   copyFileContent(join(pluginPkgDir, "CODEX.md"), join(outDir, "CODEX.md"));
-  writeFileSync(join(outDir, "meta.json"), `${JSON.stringify(meta, null, 2)}\n`, "utf8");
+  const { updateCheckUrl: _omitUpdateCheckUrl, ...pluginMeta } = meta;
+  writeFileSync(join(outDir, "meta.json"), `${JSON.stringify(pluginMeta, null, 2)}\n`, "utf8");
 
   return { meta, outDir };
 }

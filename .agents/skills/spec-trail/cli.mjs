@@ -6011,6 +6011,9 @@ function getUserConfigPath(overridePath) {
 function getUserPluginLockDir(configPath) {
   return join15(dirname2(getUserConfigPath(configPath)), ".plugin.lock");
 }
+function getUpdateCheckCachePath(configPath) {
+  return join15(dirname2(getUserConfigPath(configPath)), "update-check.json");
+}
 function validateInstalledState(raw) {
   if (raw === void 0) return {};
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
@@ -6042,6 +6045,25 @@ function validateInstalledState(raw) {
     }
   };
 }
+function validateUpdateCheckConfig(raw) {
+  if (raw === void 0) return {};
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    return { error: "updateCheck 字段必须是对象。" };
+  }
+  const obj = raw;
+  if (obj.enabled !== void 0 && typeof obj.enabled !== "boolean") {
+    return { error: "updateCheck.enabled 必须是布尔值。" };
+  }
+  if (obj.ignoredVersion !== void 0 && !isValidSemver(obj.ignoredVersion)) {
+    return {
+      error: `updateCheck.ignoredVersion 必须是合法 SemVer：${String(obj.ignoredVersion)}`
+    };
+  }
+  const out = {};
+  if (typeof obj.enabled === "boolean") out.enabled = obj.enabled;
+  if (typeof obj.ignoredVersion === "string") out.ignoredVersion = obj.ignoredVersion;
+  return { value: out };
+}
 function validateUserConfig(raw) {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
     return { config: null, error: "配置文件根节点必须是 JSON 对象。" };
@@ -6050,8 +6072,18 @@ function validateUserConfig(raw) {
   if (obj.schemaVersion !== 1) {
     return { config: null, error: `不支持的 schemaVersion：${String(obj.schemaVersion)}（期望 1）。` };
   }
+  const updateCheckRes = validateUpdateCheckConfig(obj.updateCheck);
+  if (updateCheckRes.error) {
+    return { config: null, error: updateCheckRes.error };
+  }
   if (obj.plugin === void 0) {
-    return { config: { schemaVersion: 1 }, error: null };
+    return {
+      config: {
+        schemaVersion: 1,
+        ...updateCheckRes.value !== void 0 ? { updateCheck: updateCheckRes.value } : {}
+      },
+      error: null
+    };
   }
   if (!obj.plugin || typeof obj.plugin !== "object" || Array.isArray(obj.plugin)) {
     return { config: null, error: "plugin 字段必须是对象。" };
@@ -6121,7 +6153,8 @@ function validateUserConfig(raw) {
   return {
     config: {
       schemaVersion: 1,
-      plugin: pluginCfg
+      plugin: pluginCfg,
+      ...updateCheckRes.value !== void 0 ? { updateCheck: updateCheckRes.value } : {}
     },
     error: null
   };
@@ -6168,11 +6201,303 @@ function writeUserConfig(config, overridePath) {
   return path;
 }
 
+// packages/core/src/update-check.ts
+import { existsSync as existsSync15, mkdirSync as mkdirSync4, readFileSync as readFileSync11, renameSync as renameSync3, rmSync as rmSync5, writeFileSync as writeFileSync6 } from "node:fs";
+import { dirname as dirname3 } from "node:path";
+var DEFAULT_UPSTREAM_UPDATE_CHECK_URL = "https://github.com/iTgo-lyq/open-folio/releases/latest";
+var UPDATE_CHECK_TTL_MS = 3 * 60 * 60 * 1e3;
+var UPDATE_CHECK_FAILURE_TTL_MS = 15 * 60 * 1e3;
+var UPDATE_CHECK_TIMEOUT_MS = 1500;
+var MAX_CACHE_SOURCES = 20;
+var MAX_RESPONSE_BYTES = 16384;
+var MAX_URL_LENGTH = 2048;
+var REDIRECT_STATUS_CODES = /* @__PURE__ */ new Set([301, 302, 303, 307, 308]);
+var TAG_PATH_RE = /\/(?:releases\/tag|tag)\/v?([^/?#]+)\/?$/i;
+function validateUpdateCheckUrl(raw) {
+  if (typeof raw !== "string") return null;
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > MAX_URL_LENGTH) return null;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return null;
+    if (parsed.username || parsed.password) return null;
+    return parsed.toString();
+  } catch {
+    return null;
+  }
+}
+function readRepoVersionMeta(filePath) {
+  if (!existsSync15(filePath)) return null;
+  try {
+    const parsed = JSON.parse(readFileSync11(filePath, "utf8"));
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
+    if (!isValidSemver(parsed.version)) return null;
+    if (!isValidOrigin(parsed.origin)) return null;
+    if (!isValidSemver(parsed.upstreamBaseVersion)) return null;
+    let updateCheckUrl;
+    if (parsed.updateCheckUrl !== void 0) {
+      const validUrl = validateUpdateCheckUrl(parsed.updateCheckUrl);
+      if (!validUrl) return null;
+      updateCheckUrl = validUrl;
+    }
+    return {
+      version: parsed.version,
+      origin: parsed.origin,
+      upstreamBaseVersion: parsed.upstreamBaseVersion,
+      ...updateCheckUrl ? { updateCheckUrl } : {}
+    };
+  } catch {
+    return null;
+  }
+}
+function normalizeStableVersion(raw) {
+  const cleaned = raw.trim().replace(/^v/i, "");
+  if (!cleaned || !isValidSemver(cleaned) || cleaned.includes("-")) return null;
+  return cleaned;
+}
+function parseRedirectVersion(location, baseUrl) {
+  let resolved;
+  try {
+    resolved = new URL(location, baseUrl);
+  } catch {
+    return null;
+  }
+  if (resolved.protocol !== "http:" && resolved.protocol !== "https:") return null;
+  const match = TAG_PATH_RE.exec(resolved.pathname);
+  if (!match?.[1]) return null;
+  let tag;
+  try {
+    tag = decodeURIComponent(match[1]);
+  } catch {
+    return null;
+  }
+  return normalizeStableVersion(tag);
+}
+async function readBoundedText(res, maxBytes) {
+  if (!res.body) return "";
+  const reader = res.body.getReader();
+  const chunks = [];
+  let total = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value) continue;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel().catch(() => {
+        });
+        return null;
+      }
+      chunks.push(value);
+    }
+  } catch {
+    await reader.cancel().catch(() => {
+    });
+    return null;
+  }
+  const merged = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    merged.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return new TextDecoder("utf-8", { fatal: false }).decode(merged);
+}
+function parseJsonVersion(rawText) {
+  let parsed;
+  try {
+    parsed = JSON.parse(rawText);
+  } catch {
+    return null;
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
+  const obj = parsed;
+  const candidate = typeof obj.version === "string" ? obj.version : typeof obj.tag_name === "string" ? obj.tag_name : null;
+  return candidate ? normalizeStableVersion(candidate) : null;
+}
+function readCache(cachePath) {
+  if (!existsSync15(cachePath)) return { schemaVersion: 1, sources: {} };
+  try {
+    const raw = JSON.parse(readFileSync11(cachePath, "utf8"));
+    if (!raw || raw.schemaVersion !== 1 || !raw.sources || typeof raw.sources !== "object" || Array.isArray(raw.sources)) {
+      return { schemaVersion: 1, sources: {} };
+    }
+    const sources = {};
+    for (const [url, entry] of Object.entries(raw.sources)) {
+      if (!entry || typeof entry !== "object" || Array.isArray(entry)) continue;
+      const e = entry;
+      if (typeof e.ok !== "boolean" || typeof e.checkedAt !== "string") continue;
+      if (e.ok && (!isValidSemver(e.latestVersion) || e.latestVersion.includes("-"))) continue;
+      sources[url] = {
+        ok: e.ok,
+        ...typeof e.latestVersion === "string" ? { latestVersion: e.latestVersion } : {},
+        checkedAt: e.checkedAt
+      };
+    }
+    return { schemaVersion: 1, sources };
+  } catch {
+    return { schemaVersion: 1, sources: {} };
+  }
+}
+function writeCacheEntry(cachePath, checkUrl, entry) {
+  const cache = readCache(cachePath);
+  cache.sources[checkUrl] = entry;
+  const prunedEntries = Object.entries(cache.sources).sort(([, a], [, b]) => {
+    const ta = Date.parse(a.checkedAt);
+    const tb = Date.parse(b.checkedAt);
+    if (Number.isNaN(ta) && Number.isNaN(tb)) return 0;
+    if (Number.isNaN(ta)) return 1;
+    if (Number.isNaN(tb)) return -1;
+    return tb - ta;
+  }).slice(0, MAX_CACHE_SOURCES);
+  const next = {
+    schemaVersion: 1,
+    sources: Object.fromEntries(prunedEntries)
+  };
+  const tmp = `${cachePath}.${process.pid}.${Date.now()}.tmp`;
+  let renamed = false;
+  try {
+    mkdirSync4(dirname3(cachePath), { recursive: true });
+    writeFileSync6(tmp, `${JSON.stringify(next, null, 2)}
+`, "utf8");
+    renameSync3(tmp, cachePath);
+    renamed = true;
+  } catch {
+  } finally {
+    if (!renamed) {
+      try {
+        rmSync5(tmp, { force: true });
+      } catch {
+      }
+    }
+  }
+}
+function buildResultFromEntry(meta, entry, ignoredVersion, cached) {
+  if (!entry.ok || !entry.latestVersion) {
+    return {
+      state: "check-failed",
+      origin: meta.origin,
+      currentVersion: meta.version,
+      checkedAt: entry.checkedAt,
+      cached
+    };
+  }
+  if (compareSemver(entry.latestVersion, meta.version) > 0) {
+    if (ignoredVersion && compareSemver(entry.latestVersion, ignoredVersion) <= 0) {
+      return {
+        state: "ignored",
+        origin: meta.origin,
+        currentVersion: meta.version,
+        latestVersion: entry.latestVersion,
+        ignoredVersion,
+        checkedAt: entry.checkedAt,
+        cached
+      };
+    }
+    return {
+      state: "update-available",
+      origin: meta.origin,
+      currentVersion: meta.version,
+      latestVersion: entry.latestVersion,
+      checkedAt: entry.checkedAt,
+      cached
+    };
+  }
+  return {
+    state: "up-to-date",
+    origin: meta.origin,
+    currentVersion: meta.version,
+    latestVersion: entry.latestVersion,
+    checkedAt: entry.checkedAt,
+    cached
+  };
+}
+async function fetchLatestStableVersion(checkUrl, currentVersion, timeoutMs) {
+  const res = await fetch(checkUrl, {
+    method: "GET",
+    redirect: "manual",
+    signal: AbortSignal.timeout(timeoutMs),
+    headers: {
+      Accept: "application/json, text/html;q=0.9",
+      "User-Agent": `spectrail-cli/${currentVersion}`
+    }
+  });
+  if (REDIRECT_STATUS_CODES.has(res.status)) {
+    const location = res.headers.get("location");
+    res.body?.cancel().catch(() => {
+    });
+    if (!location) return null;
+    return parseRedirectVersion(location, checkUrl);
+  }
+  if (res.status === 200) {
+    const text = await readBoundedText(res, MAX_RESPONSE_BYTES);
+    if (text === null) return null;
+    return parseJsonVersion(text);
+  }
+  res.body?.cancel().catch(() => {
+  });
+  return null;
+}
+async function checkForUpdates(options) {
+  try {
+    if (!options.versionFilePath) return null;
+    const meta = readRepoVersionMeta(options.versionFilePath);
+    if (!meta) return null;
+    const cfgRes = readUserConfig(options.configPath);
+    if (cfgRes.error !== null) {
+      return {
+        state: "check-failed",
+        origin: meta.origin,
+        currentVersion: meta.version
+      };
+    }
+    const updateCfg = cfgRes.config?.updateCheck;
+    if (updateCfg?.enabled === false) {
+      return {
+        state: "disabled",
+        origin: meta.origin,
+        currentVersion: meta.version
+      };
+    }
+    const checkUrl = meta.updateCheckUrl ?? (meta.origin === UPSTREAM_ORIGIN ? DEFAULT_UPSTREAM_UPDATE_CHECK_URL : null);
+    if (!checkUrl) {
+      return {
+        state: "unsupported-origin",
+        origin: meta.origin,
+        currentVersion: meta.version
+      };
+    }
+    const cachePath = options.cachePath ?? getUpdateCheckCachePath(options.configPath);
+    const nowMs = options.now ?? Date.now();
+    const cachedEntry = readCache(cachePath).sources[checkUrl];
+    if (cachedEntry) {
+      const checkedMs = Date.parse(cachedEntry.checkedAt);
+      const ttl = cachedEntry.ok ? UPDATE_CHECK_TTL_MS : UPDATE_CHECK_FAILURE_TTL_MS;
+      if (!Number.isNaN(checkedMs) && nowMs - checkedMs >= 0 && nowMs - checkedMs < ttl) {
+        return buildResultFromEntry(meta, cachedEntry, updateCfg?.ignoredVersion, true);
+      }
+    }
+    const timeoutMs = options.timeoutMs ?? UPDATE_CHECK_TIMEOUT_MS;
+    let latestVersion = null;
+    try {
+      latestVersion = await fetchLatestStableVersion(checkUrl, meta.version, timeoutMs);
+    } catch {
+      latestVersion = null;
+    }
+    const entry = latestVersion ? { ok: true, latestVersion, checkedAt: new Date(nowMs).toISOString() } : { ok: false, checkedAt: new Date(nowMs).toISOString() };
+    writeCacheEntry(cachePath, checkUrl, entry);
+    return buildResultFromEntry(meta, entry, updateCfg?.ignoredVersion, false);
+  } catch {
+    return null;
+  }
+}
+
 // packages/core/src/plugin-install.ts
 import { execFileSync as execFileSync3 } from "node:child_process";
-import { existsSync as existsSync15, mkdirSync as mkdirSync4, readFileSync as readFileSync11, renameSync as renameSync3, rmSync as rmSync5, writeFileSync as writeFileSync6 } from "node:fs";
+import { existsSync as existsSync16, mkdirSync as mkdirSync5, readFileSync as readFileSync12, renameSync as renameSync4, rmSync as rmSync6, writeFileSync as writeFileSync7 } from "node:fs";
 import { homedir as homedir2 } from "node:os";
-import { dirname as dirname3, join as join16, resolve as resolve5 } from "node:path";
+import { dirname as dirname4, join as join16, resolve as resolve5 } from "node:path";
 var PLUGIN_NAME = "spectrail-trails";
 var CODEX_MARKETPLACE_NAME = "spectrail-local";
 var DEFAULT_CODEX_ENV_VARS = [
@@ -6269,11 +6594,11 @@ function validatePluginMeta(raw) {
   };
 }
 function readPluginMeta(filePath) {
-  if (!existsSync15(filePath)) {
+  if (!existsSync16(filePath)) {
     return { exists: false, meta: null, error: null };
   }
   try {
-    const parsed = JSON.parse(readFileSync11(filePath, "utf8"));
+    const parsed = JSON.parse(readFileSync12(filePath, "utf8"));
     const { meta, error } = validatePluginMeta(parsed);
     return { exists: true, meta, error };
   } catch (err) {
@@ -6295,32 +6620,32 @@ function getHostMetaPath(host, homeDir = homedir2()) {
   return join16(dir, "dist", "meta.json");
 }
 function writeJsonFile(filePath, value) {
-  mkdirSync4(dirname3(filePath), { recursive: true });
-  writeFileSync6(filePath, `${JSON.stringify(value, null, 2)}
+  mkdirSync5(dirname4(filePath), { recursive: true });
+  writeFileSync7(filePath, `${JSON.stringify(value, null, 2)}
 `, "utf8");
 }
 function copyFileContent(src, dst) {
-  mkdirSync4(dirname3(dst), { recursive: true });
-  writeFileSync6(dst, readFileSync11(src));
+  mkdirSync5(dirname4(dst), { recursive: true });
+  writeFileSync7(dst, readFileSync12(src));
 }
 function swapIntoPlace(stagedDir, targetDir) {
-  mkdirSync4(dirname3(targetDir), { recursive: true });
+  mkdirSync5(dirname4(targetDir), { recursive: true });
   const backupDir = `${targetDir}.old-${process.pid}-${Date.now()}`;
-  const hadOld = existsSync15(targetDir);
-  if (hadOld) renameSync3(targetDir, backupDir);
+  const hadOld = existsSync16(targetDir);
+  if (hadOld) renameSync4(targetDir, backupDir);
   try {
-    renameSync3(stagedDir, targetDir);
-    if (hadOld) rmSync5(backupDir, { recursive: true, force: true });
+    renameSync4(stagedDir, targetDir);
+    if (hadOld) rmSync6(backupDir, { recursive: true, force: true });
   } catch (err) {
-    if (hadOld && existsSync15(backupDir) && !existsSync15(targetDir)) {
-      renameSync3(backupDir, targetDir);
+    if (hadOld && existsSync16(backupDir) && !existsSync16(targetDir)) {
+      renameSync4(backupDir, targetDir);
     }
     throw err;
   }
 }
 function requireBundleFile(bundleDir, rel) {
   const abs = join16(bundleDir, rel);
-  if (!existsSync15(abs)) {
+  if (!existsSync16(abs)) {
     throw new SpecTrailError({
       code: "NOT_FOUND",
       message: `内置插件包缺少必要文件：${rel}`
@@ -6351,14 +6676,14 @@ function defaultRunCodexRegister(installDir) {
 function installSingleHost(bundleDir, meta, host, options) {
   const homeDir = options.homeDir ?? homedir2();
   const targetDir = getHostInstallDir(host, homeDir);
-  const stageDir = join16(dirname3(targetDir), `.${PLUGIN_NAME}.${host}.tmp-${process.pid}-${Date.now()}`);
+  const stageDir = join16(dirname4(targetDir), `.${PLUGIN_NAME}.${host}.tmp-${process.pid}-${Date.now()}`);
   const warnings = [];
-  mkdirSync4(stageDir, { recursive: true });
+  mkdirSync5(stageDir, { recursive: true });
   try {
     if (host === "antigravity") {
-      mkdirSync4(join16(stageDir, "dist"), { recursive: true });
-      mkdirSync4(join16(stageDir, "assets"), { recursive: true });
-      mkdirSync4(join16(stageDir, "rules"), { recursive: true });
+      mkdirSync5(join16(stageDir, "dist"), { recursive: true });
+      mkdirSync5(join16(stageDir, "assets"), { recursive: true });
+      mkdirSync5(join16(stageDir, "rules"), { recursive: true });
       copyFileContent(requireBundleFile(bundleDir, "server.mjs"), join16(stageDir, "dist", "server.mjs"));
       copyFileContent(requireBundleFile(bundleDir, "hook.mjs"), join16(stageDir, "dist", "hook.mjs"));
       copyFileContent(requireBundleFile(bundleDir, "ui.html"), join16(stageDir, "dist", "ui.html"));
@@ -6401,10 +6726,10 @@ function installSingleHost(bundleDir, meta, host, options) {
     }
     if (host === "codex") {
       const pluginDir = join16(stageDir, "plugins", PLUGIN_NAME);
-      mkdirSync4(join16(pluginDir, "dist"), { recursive: true });
-      mkdirSync4(join16(pluginDir, "assets"), { recursive: true });
-      mkdirSync4(join16(pluginDir, ".codex-plugin"), { recursive: true });
-      mkdirSync4(join16(stageDir, ".agents", "plugins"), { recursive: true });
+      mkdirSync5(join16(pluginDir, "dist"), { recursive: true });
+      mkdirSync5(join16(pluginDir, "assets"), { recursive: true });
+      mkdirSync5(join16(pluginDir, ".codex-plugin"), { recursive: true });
+      mkdirSync5(join16(stageDir, ".agents", "plugins"), { recursive: true });
       copyFileContent(requireBundleFile(bundleDir, "server.mjs"), join16(pluginDir, "dist", "server.mjs"));
       copyFileContent(requireBundleFile(bundleDir, "ui.html"), join16(pluginDir, "dist", "ui.html"));
       copyFileContent(requireBundleFile(bundleDir, "logo.svg"), join16(pluginDir, "assets", "logo.svg"));
@@ -6449,7 +6774,7 @@ function installSingleHost(bundleDir, meta, host, options) {
       message: `不支持的宿主：${String(host)}`
     });
   } catch (err) {
-    rmSync5(stageDir, { recursive: true, force: true });
+    rmSync6(stageDir, { recursive: true, force: true });
     throw err;
   }
 }
@@ -6634,7 +6959,14 @@ async function reconcilePluginStatus(options) {
             installed: nextInstalled
             // Clear ignoredUpstreamVersion whenever an install/update succeeds.
           };
-          writeUserConfig({ schemaVersion: 1, plugin: nextPlugin }, configPath);
+          writeUserConfig(
+            {
+              schemaVersion: 1,
+              plugin: nextPlugin,
+              ...lockedCfgRes.config?.updateCheck !== void 0 ? { updateCheck: lockedCfgRes.config.updateCheck } : {}
+            },
+            configPath
+          );
           actions.push(formatAutoUpdatedAction(repoMeta, latestCfg.hosts));
           for (const w of warnings) actions.push(w);
           return {
@@ -6800,7 +7132,8 @@ async function installPluginCommandAction(input) {
           ...nextCliPriority ? { cliPriority: nextCliPriority } : {},
           installed
           // Always clear ignoredUpstreamVersion on any install/update.
-        }
+        },
+        ...cfgRes.config?.updateCheck !== void 0 ? { updateCheck: cfgRes.config.updateCheck } : {}
       };
       writeUserConfig(nextConfig, configPath);
       return {
@@ -6836,7 +7169,8 @@ async function disablePluginCommandAction(options = {}) {
         ...prev?.preferredOrigin ? { preferredOrigin: prev.preferredOrigin } : {},
         ...prev?.cliPriority ? { cliPriority: prev.cliPriority } : {},
         ...prev?.installed ? { installed: prev.installed } : {}
-      }
+      },
+      ...cfgRes.config?.updateCheck !== void 0 ? { updateCheck: cfgRes.config.updateCheck } : {}
     };
     writeUserConfig(nextConfig, configPath);
     return { configPath };
@@ -6871,7 +7205,8 @@ async function ignoreUpstreamCommandAction(version, options = {}) {
         plugin: {
           ...prev,
           ignoredUpstreamVersion: version
-        }
+        },
+        ...cfgRes.config?.updateCheck !== void 0 ? { updateCheck: cfgRes.config.updateCheck } : {}
       },
       configPath
     );
@@ -7026,7 +7361,7 @@ function createDefaultPlatformRegistry() {
 }
 
 // packages/cli/src/commands/change/archive-cancel.ts
-import { writeFileSync as writeFileSync8 } from "node:fs";
+import { writeFileSync as writeFileSync9 } from "node:fs";
 import { join as join19 } from "node:path";
 
 // packages/cli/src/args.ts
@@ -7142,21 +7477,21 @@ function assertNoExtraPositionals(parsed, maxAllowed = 0) {
 }
 
 // packages/cli/src/context.ts
-import { chmodSync, existsSync as existsSync16, mkdirSync as mkdirSync5, readFileSync as readFileSync12, writeFileSync as writeFileSync7 } from "node:fs";
-import { basename as basename2, dirname as dirname4, join as join17, relative as relative2 } from "node:path";
+import { chmodSync, existsSync as existsSync17, mkdirSync as mkdirSync6, readFileSync as readFileSync13, writeFileSync as writeFileSync8 } from "node:fs";
+import { basename as basename2, dirname as dirname5, join as join17, relative as relative2 } from "node:path";
 import { fileURLToPath } from "node:url";
 function getCliVersion() {
   if ("1.12.0") {
     return "1.12.0";
   }
-  const here = dirname4(fileURLToPath(import.meta.url));
+  const here = dirname5(fileURLToPath(import.meta.url));
   for (const candidate of [
     join17(here, "version.json"),
     join17(here, "..", "..", "..", "package.json")
   ]) {
-    if (existsSync16(candidate)) {
+    if (existsSync17(candidate)) {
       try {
-        const parsed = JSON.parse(readFileSync12(candidate, "utf8"));
+        const parsed = JSON.parse(readFileSync13(candidate, "utf8"));
         if (parsed.version) return parsed.version;
       } catch {
       }
@@ -7182,7 +7517,7 @@ function makeActiveScope(kind, id) {
 function getWorktreePath(repoRoot, dirPrefix, id) {
   const primaryRoot = resolvePrimaryWorktreeRoot(repoRoot);
   const projectName = basename2(primaryRoot);
-  const worktreesDir = join17(dirname4(primaryRoot), `${projectName}-worktrees`);
+  const worktreesDir = join17(dirname5(primaryRoot), `${projectName}-worktrees`);
   const absPath = join17(worktreesDir, `${dirPrefix}-${id}`);
   const relPath = relative2(repoRoot, absPath).split("\\").join("/");
   return { absPath, relPath };
@@ -7211,7 +7546,7 @@ async function withSyncedWorkspace(cwd, options, fn) {
   const repoRoot = getRepoRoot(cwd);
   const workflow = requireWorkflowConfig(repoRoot);
   const docDir = join17(repoRoot, DOCS_REL_DIR);
-  if (!existsSync16(join17(docDir, ".git"))) {
+  if (!existsSync17(join17(docDir, ".git"))) {
     throw new SpecTrailError({
       code: "DOC_MISSING",
       message: "文档仓 `.spectrail/docs` 尚未初始化，请先运行 `cli init`。",
@@ -7360,8 +7695,8 @@ function assertDocScopesCleanAndPushed(options) {
 function cloneOrSyncDocRepo(targetWorkspaceRoot, workflow) {
   const docDir = join17(targetWorkspaceRoot, DOCS_REL_DIR);
   const { repository, branch } = workflow.documentRepo;
-  if (!existsSync16(join17(docDir, ".git"))) {
-    mkdirSync5(dirname4(docDir), { recursive: true });
+  if (!existsSync17(join17(docDir, ".git"))) {
+    mkdirSync6(dirname5(docDir), { recursive: true });
     runGit(targetWorkspaceRoot, ["clone", "--branch", branch, "--single-branch", repository, docDir]);
     const sha = runGit(docDir, ["rev-parse", "--short", "HEAD"], { allowNonZero: true }).stdout.trim() || "empty";
     return { status: "cloned", headSha: sha };
@@ -7400,23 +7735,23 @@ function buildHookSnippet(hookName) {
 function installGitHooks(repoRoot) {
   const customHooksPath = runGit(repoRoot, ["config", "--get", "core.hooksPath"], { allowNonZero: true }).stdout.trim();
   const hooksDir = customHooksPath ? customHooksPath.startsWith("/") ? customHooksPath : join17(repoRoot, customHooksPath) : join17(getGitCommonDir(repoRoot), "hooks");
-  mkdirSync5(hooksDir, { recursive: true });
+  mkdirSync6(hooksDir, { recursive: true });
   const installed = [];
   for (const hookName of ["pre-push", "pre-commit"]) {
     const hookFile = join17(hooksDir, hookName);
     const snippet = buildHookSnippet(hookName);
-    if (!existsSync16(hookFile)) {
-      writeFileSync7(hookFile, `#!/usr/bin/env sh
+    if (!existsSync17(hookFile)) {
+      writeFileSync8(hookFile, `#!/usr/bin/env sh
 ${snippet}
 `, "utf8");
       chmodSync(hookFile, 493);
       installed.push(hookName);
       continue;
     }
-    const existing = readFileSync12(hookFile, "utf8");
+    const existing = readFileSync13(hookFile, "utf8");
     if (!existing.includes(`hook ${hookName}`)) {
       const separator = existing.endsWith("\n") ? "\n" : "\n\n";
-      writeFileSync7(hookFile, `${existing}${separator}${snippet}
+      writeFileSync8(hookFile, `${existing}${separator}${snippet}
 `, "utf8");
       chmodSync(hookFile, 493);
       installed.push(hookName);
@@ -7427,7 +7762,7 @@ ${snippet}
 function installSubmoduleGitHooks(subDir) {
   const customHooksPath = runGit(subDir, ["config", "--get", "core.hooksPath"], { allowNonZero: true }).stdout.trim();
   const hooksDir = customHooksPath ? customHooksPath.startsWith("/") ? customHooksPath : join17(subDir, customHooksPath) : join17(getGitCommonDir(subDir), "hooks");
-  mkdirSync5(hooksDir, { recursive: true });
+  mkdirSync6(hooksDir, { recursive: true });
   const hookFile = join17(hooksDir, "pre-push");
   const snippet = [
     HOOK_MARKER,
@@ -7436,17 +7771,17 @@ function installSubmoduleGitHooks(subDir) {
     `  node "$SPECTRAIL_SUPER/.agents/skills/spec-trail/cli.mjs" hook pre-push --submodule-cwd "$(pwd)" || exit $?`,
     `fi`
   ].join("\n");
-  if (!existsSync16(hookFile)) {
-    writeFileSync7(hookFile, `#!/usr/bin/env sh
+  if (!existsSync17(hookFile)) {
+    writeFileSync8(hookFile, `#!/usr/bin/env sh
 ${snippet}
 `, "utf8");
     chmodSync(hookFile, 493);
     return { installed: true, hooksDir };
   }
-  const existing = readFileSync12(hookFile, "utf8");
+  const existing = readFileSync13(hookFile, "utf8");
   if (!existing.includes("--submodule-cwd")) {
     const separator = existing.endsWith("\n") ? "\n" : "\n\n";
-    writeFileSync7(hookFile, `${existing}${separator}${snippet}
+    writeFileSync8(hookFile, `${existing}${separator}${snippet}
 `, "utf8");
     chmodSync(hookFile, 493);
     return { installed: true, hooksDir };
@@ -7455,7 +7790,7 @@ ${snippet}
 }
 
 // packages/cli/src/commands/change/branch-guard.ts
-import { readFileSync as readFileSync13 } from "node:fs";
+import { readFileSync as readFileSync14 } from "node:fs";
 function inspectUntouchedChangeBranch(repoRoot, rec, targetBranch, options = {}) {
   const { throwOnFetchError = true } = options;
   const reasons = [];
@@ -7548,7 +7883,7 @@ function buildParentChildrenRewrite(docDir, parentRec, oldChildId, newChildId, p
     ...parentRec.state,
     children: nextChildren.length > 0 ? nextChildren : void 0
   });
-  const originalContent = readFileSync13(parentRec.absJsonPath, "utf8");
+  const originalContent = readFileSync14(parentRec.absJsonPath, "utf8");
   const nextContent = `${JSON.stringify(nextParentState, null, 2)}
 `;
   const allowDirty = parentDirty && isParentDirtyOnlyForChildAdd(docDir, parentRec, oldChildId);
@@ -7564,7 +7899,7 @@ function buildParentChildrenRewrite(docDir, parentRec, oldChildId, newChildId, p
 }
 
 // packages/cli/src/multica-hook.ts
-import { existsSync as existsSync17, readFileSync as readFileSync14 } from "node:fs";
+import { existsSync as existsSync18, readFileSync as readFileSync15 } from "node:fs";
 import { join as join18 } from "node:path";
 var KIND_PLURAL = {
   topic: "topics",
@@ -7579,7 +7914,7 @@ function deriveTargetsFromMatchedPaths(docDir, matchedPaths) {
     if (!sc || sc.kind === "prototypes" || sc.kind === "multica") continue;
     const plural = KIND_PLURAL[sc.kind];
     const trailJsonPath = sc.explicitArchive ? join18(docDir, "archive", plural, sc.target, `${sc.kind}.json`) : join18(docDir, plural, sc.target, `${sc.kind}.json`);
-    if (!existsSync17(trailJsonPath)) continue;
+    if (!existsSync18(trailJsonPath)) continue;
     const key = `${sc.kind}:${sc.explicitArchive ? "archive" : "active"}:${sc.target}`;
     if (seen.has(key)) continue;
     seen.add(key);
@@ -7618,8 +7953,8 @@ function buildMulticaStageFastBeforeCommit(ctx, changeId) {
 }
 function reloadJsonIfExists(absJsonPath, fallback) {
   try {
-    if (!existsSync17(absJsonPath)) return fallback;
-    return JSON.parse(readFileSync14(absJsonPath, "utf8"));
+    if (!existsSync18(absJsonPath)) return fallback;
+    return JSON.parse(readFileSync15(absJsonPath, "utf8"));
   } catch {
     return fallback;
   }
@@ -8313,7 +8648,7 @@ async function changeCancel(argv, runtime) {
       moveDir(rec.absDir, destAbs);
     }
     if (protoPlan.changed && protoPlan.nextContent !== void 0) {
-      writeFileSync8(join19(ctx.docDir, PROTOTYPES_FILENAME), protoPlan.nextContent, "utf8");
+      writeFileSync9(join19(ctx.docDir, PROTOTYPES_FILENAME), protoPlan.nextContent, "utf8");
     }
     detachFromParent();
     const archiveTrail = `${DOCS_REL_DIR}/archive/changes/${archiveDirName}`;
@@ -8504,8 +8839,8 @@ async function changeCreate(argv, runtime) {
 }
 
 // packages/cli/src/commands/change/handoff-stage.ts
-import { existsSync as existsSync18, mkdirSync as mkdirSync6 } from "node:fs";
-import { dirname as dirname5, join as join21, relative as relative3 } from "node:path";
+import { existsSync as existsSync19, mkdirSync as mkdirSync7 } from "node:fs";
+import { dirname as dirname6, join as join21, relative as relative3 } from "node:path";
 function fastForwardEmptyBranchToTarget(worktreeAbsPath, branchName, targetBranch, remoteTargetSha) {
   if (!remoteTargetSha || getDirtyEntries(worktreeAbsPath).length > 0) return false;
   const headSha = getLocalRefSha(worktreeAbsPath, "HEAD");
@@ -8665,13 +9000,13 @@ async function changeHandoff(argv, runtime) {
       actualAbsPath = existingWt;
       actualRelPath = relative3(ctx.repoRoot, existingWt).split("\\").join("/") || ".";
     } else {
-      if (existsSync18(wt.absPath)) {
+      if (existsSync19(wt.absPath)) {
         throw new SpecTrailError({
           code: "ALREADY_EXISTS",
           message: `工作区目录 \`${wt.relPath}\` 已存在但未绑定分支 \`${branchName}\`，请先核实处理。`
         });
       }
-      mkdirSync6(dirname5(wt.absPath), { recursive: true });
+      mkdirSync7(dirname6(wt.absPath), { recursive: true });
       if (localBranchExists(ctx.repoRoot, branchName)) {
         runGit(ctx.repoRoot, ["worktree", "add", wt.absPath, branchName]);
       } else if (remoteBranchSha) {
@@ -9780,7 +10115,7 @@ async function changeSyncSubmodules(argv, runtime) {
 }
 
 // packages/cli/src/commands/change/update.ts
-import { existsSync as existsSync19, readFileSync as readFileSync15, unlinkSync, writeFileSync as writeFileSync9 } from "node:fs";
+import { existsSync as existsSync20, readFileSync as readFileSync16, unlinkSync, writeFileSync as writeFileSync10 } from "node:fs";
 function updateArchivedChange(store, workflow, idOrDir, inputs) {
   const archivedMatches = findArchivedChanges(store, idOrDir);
   if (archivedMatches.length === 0) {
@@ -9970,7 +10305,7 @@ function recordFileBackup(backups, relPath, absPath) {
   if (backups.has(relPath)) return;
   backups.set(relPath, {
     absPath,
-    content: existsSync19(absPath) ? readFileSync15(absPath, "utf8") : null
+    content: existsSync20(absPath) ? readFileSync16(absPath, "utf8") : null
   });
 }
 function restoreFileBackups(docDir, backups) {
@@ -9978,9 +10313,9 @@ function restoreFileBackups(docDir, backups) {
   for (const { absPath, content } of backups.values()) {
     try {
       if (content === null) {
-        if (existsSync19(absPath)) unlinkSync(absPath);
+        if (existsSync20(absPath)) unlinkSync(absPath);
       } else {
-        writeFileSync9(absPath, content, "utf8");
+        writeFileSync10(absPath, content, "utf8");
       }
     } catch {
     }
@@ -10314,7 +10649,7 @@ async function runChange(subcommand, argv, runtime) {
 }
 
 // packages/cli/src/commands/ci.ts
-import { existsSync as existsSync20 } from "node:fs";
+import { existsSync as existsSync21 } from "node:fs";
 import { join as join24 } from "node:path";
 var SKIP_MARKER = "[skip-spectrail]";
 async function runCi(subcommand, argv, runtime) {
@@ -10342,7 +10677,7 @@ async function runCi(subcommand, argv, runtime) {
   const repoRoot = getRepoRoot(runtime.cwd);
   const workflow = requireWorkflowConfig(repoRoot);
   const docDir = join24(repoRoot, DOCS_REL_DIR);
-  if (!existsSync20(docDir)) {
+  if (!existsSync21(docDir)) {
     throw new SpecTrailError({
       code: "DOC_MISSING",
       message: `未找到文档仓目录 \`${DOCS_REL_DIR}\`，请确认 CI 已将独立文档仓检出至该路径。`
@@ -10568,7 +10903,7 @@ async function runDoc(subcommand, argv, runtime) {
 }
 
 // packages/cli/src/commands/hook.ts
-import { readFileSync as readFileSync16, realpathSync } from "node:fs";
+import { readFileSync as readFileSync17, realpathSync } from "node:fs";
 import { join as join25, relative as relative4 } from "node:path";
 var SKIP_MARKER2 = "[skip-spectrail]";
 function parsePrePushStdin(raw) {
@@ -10598,7 +10933,7 @@ async function runPrePush(argv, runtime) {
     "submodule-cwd": { type: "string" }
   });
   assertNoExtraPositionals(parsed, 0);
-  const rawStdin = runtime.stdin !== void 0 ? runtime.stdin : process.stdin.isTTY ? "" : readFileSync16(0, "utf8");
+  const rawStdin = runtime.stdin !== void 0 ? runtime.stdin : process.stdin.isTTY ? "" : readFileSync17(0, "utf8");
   const updates = parsePrePushStdin(rawStdin);
   const submoduleCwd = getStringFlag(parsed, "submodule-cwd");
   if (submoduleCwd) {
@@ -10870,7 +11205,7 @@ async function runInit(argv, runtime) {
 }
 
 // packages/cli/src/commands/media.ts
-import { existsSync as existsSync21, lstatSync as lstatSync5, readFileSync as readFileSync17, unlinkSync as unlinkSync2 } from "node:fs";
+import { existsSync as existsSync22, lstatSync as lstatSync5, readFileSync as readFileSync18, unlinkSync as unlinkSync2 } from "node:fs";
 import { basename as basename3, join as join27, relative as relative5, resolve as resolve6, sep as sep2 } from "node:path";
 function prepareMediaWorkspace(cwd) {
   const repoRoot = getRepoRoot(cwd);
@@ -10905,7 +11240,7 @@ function displayLocalPath(cwd, rawArg, absPath) {
   return rawArg;
 }
 function assertUploadableFile(absPath, displayPath) {
-  if (!existsSync21(absPath)) {
+  if (!existsSync22(absPath)) {
     throw new SpecTrailError({
       code: "NOT_FOUND",
       message: `文件不存在：\`${displayPath}\``
@@ -11025,7 +11360,7 @@ async function runUpload(argv, runtime) {
   const completedSteps = [];
   for (const item of planned) {
     try {
-      const bytes = readFileSync17(item.absPath);
+      const bytes = readFileSync18(item.absPath);
       const info = await ctx.adapter.upload({
         key: item.key,
         body: bytes,
@@ -11138,7 +11473,7 @@ async function runUpdate(argv, runtime) {
     const explicitScope = scopeRaw ? parseScope(scopeRaw) : null;
     item = planTrailUploadItem(ctx, runtime.cwd, rawArg, explicitScope, customPath);
   }
-  const bytes = readFileSync17(item.absPath);
+  const bytes = readFileSync18(item.absPath);
   const info = await ctx.adapter.upload({
     key: item.key,
     body: bytes,
@@ -11307,8 +11642,8 @@ async function runMedia(subcommand, argv, runtime) {
 }
 
 // packages/cli/src/commands/plugin.ts
-import { existsSync as existsSync22, realpathSync as realpathSync2 } from "node:fs";
-import { dirname as dirname6, join as join28, resolve as resolve7, sep as sep3 } from "node:path";
+import { existsSync as existsSync23, realpathSync as realpathSync2 } from "node:fs";
+import { dirname as dirname7, join as join28, resolve as resolve7, sep as sep3 } from "node:path";
 function canonicalPath(p) {
   try {
     return realpathSync2(p);
@@ -11316,21 +11651,25 @@ function canonicalPath(p) {
     return resolve7(p);
   }
 }
-function resolveBundledPluginDir(repoRoot) {
+function resolveRepoSkillAsset(repoRoot, relPath) {
   if (!repoRoot) return null;
   const normRepo = canonicalPath(repoRoot);
   const entry = process.argv[1] ? canonicalPath(process.argv[1]) : null;
   if (entry && (entry === normRepo || entry.startsWith(`${normRepo}${sep3}`))) {
-    const siblingPlugin = join28(dirname6(entry), "plugin");
-    if (existsSync22(join28(siblingPlugin, "meta.json"))) {
-      return siblingPlugin;
+    const sibling = join28(dirname7(entry), relPath);
+    if (existsSync23(sibling)) {
+      return sibling;
     }
   }
-  const defaultPlugin = join28(normRepo, ".agents", "skills", "spec-trail", "plugin");
-  if (existsSync22(join28(defaultPlugin, "meta.json"))) {
-    return defaultPlugin;
+  const defaultAsset = join28(normRepo, ".agents", "skills", "spec-trail", relPath);
+  if (existsSync23(defaultAsset)) {
+    return defaultAsset;
   }
   return null;
+}
+function resolveBundledPluginDir(repoRoot) {
+  const metaPath = resolveRepoSkillAsset(repoRoot, join28("plugin", "meta.json"));
+  return metaPath ? dirname7(metaPath) : null;
 }
 function tryGetRepoRoot(cwd) {
   try {
@@ -11483,7 +11822,7 @@ async function runPlugin(sub, argv, runtime) {
 }
 
 // packages/cli/src/commands/share.ts
-import { existsSync as existsSync23 } from "node:fs";
+import { existsSync as existsSync24 } from "node:fs";
 import { join as join29 } from "node:path";
 var KIND_LABELS = {
   topic: "Topic",
@@ -11492,7 +11831,7 @@ var KIND_LABELS = {
 };
 var VALID_KINDS2 = /* @__PURE__ */ new Set(["topic", "change", "spike"]);
 function inferKindFromLocalDocs(docDir, trailRef) {
-  if (!existsSync23(docDir)) return null;
+  if (!existsSync24(docDir)) return null;
   try {
     const store = loadStore(docDir);
     const matches = /* @__PURE__ */ new Set();
@@ -11600,8 +11939,8 @@ async function runShare(subcommand, argv, runtime) {
 }
 
 // packages/cli/src/commands/spike.ts
-import { existsSync as existsSync24, mkdirSync as mkdirSync7, writeFileSync as writeFileSync10 } from "node:fs";
-import { dirname as dirname7, join as join30 } from "node:path";
+import { existsSync as existsSync25, mkdirSync as mkdirSync8, writeFileSync as writeFileSync11 } from "node:fs";
+import { dirname as dirname8, join as join30 } from "node:path";
 function resolveSpikeId(parsedId, branch) {
   if (parsedId) return parsedId.trim();
   const ent = inferBranchEntity(branch);
@@ -11702,7 +12041,7 @@ async function spikeStart(argv, runtime) {
       });
     }
     const wt = getWorktreePath(ctx.repoRoot, "spike", id);
-    if (existsSync24(wt.absPath)) {
+    if (existsSync25(wt.absPath)) {
       throw new SpecTrailError({
         code: "ALREADY_EXISTS",
         message: `探索工作区目录已存在：\`${wt.relPath}\`，请先确认清理后再启动。`
@@ -11736,7 +12075,7 @@ async function spikeStart(argv, runtime) {
     try {
       createRemoteBranchAtomic(ctx.repoRoot, baseSha, spikeBranch);
       createdRemoteBranch = true;
-      mkdirSync7(dirname7(wt.absPath), { recursive: true });
+      mkdirSync8(dirname8(wt.absPath), { recursive: true });
       runGit(ctx.repoRoot, ["worktree", "add", "-b", spikeBranch, wt.absPath, baseSha]);
       createdWorktree = true;
       runGit(wt.absPath, ["branch", `--set-upstream-to=origin/${spikeBranch}`, spikeBranch], { allowNonZero: true });
@@ -11979,7 +12318,7 @@ async function spikeArchive(argv, runtime) {
     writeJsonClean(rec.absJsonPath, cleanedNext);
     moveDir(rec.absDir, destAbs);
     if (protoPlan.changed && protoPlan.nextContent !== void 0) {
-      writeFileSync10(join30(ctx.docDir, PROTOTYPES_FILENAME), protoPlan.nextContent, "utf8");
+      writeFileSync11(join30(ctx.docDir, PROTOTYPES_FILENAME), protoPlan.nextContent, "utf8");
     }
     const archiveTrail = `${DOCS_REL_DIR}/archive/spikes/${archiveDirName}`;
     const wt = getWorktreePath(ctx.repoRoot, "spike", id);
@@ -12008,7 +12347,7 @@ async function spikeArchive(argv, runtime) {
 }
 
 // packages/cli/src/commands/status.ts
-import { existsSync as existsSync25 } from "node:fs";
+import { existsSync as existsSync26 } from "node:fs";
 import { join as join31, relative as relative6 } from "node:path";
 
 // packages/cli/src/commands/status-render.ts
@@ -12193,14 +12532,20 @@ function buildFocusView(focusRecord, store, workflow) {
     }
   };
 }
-function renderMissingWorkflowOutput(repoInfo, exists, errors, actions, plugin = null, pluginStatusLine) {
+function formatUpdateLine(update) {
+  if (update?.state !== "update-available" || !update.latestVersion) return null;
+  return `- 更新：发现 SpecTrail 新版本 \`${update.latestVersion}\`（当前 \`${update.currentVersion}\`）`;
+}
+function renderMissingWorkflowOutput(repoInfo, exists, errors, actions, plugin = null, pluginStatusLine, update = null) {
   const label = exists ? "校验失败" : "缺失";
+  const updateLine = formatUpdateLine(update);
   const lines = [
     "# SpecTrail 状态",
     "",
     `- 分支：\`${repoInfo.branch ?? "(detached)"}\`（${formatCodeStateLabel(repoInfo)}）`,
     `- 配置文件：\`${WORKFLOW_REL_PATH}\`（${label}）`,
     ...pluginStatusLine ? [`- 插件：${pluginStatusLine}`] : [],
+    ...updateLine ? [updateLine] : [],
     ...actions.map((a) => `- 待办：${a}`)
   ];
   return {
@@ -12220,12 +12565,14 @@ function renderMissingWorkflowOutput(repoInfo, exists, errors, actions, plugin =
       autoMerged: [],
       cleanupWorktrees: [],
       plugin,
+      update,
       focus: null,
       actions
     }
   };
 }
-function renderMissingDocOutput(repoInfo, workflow, actions, plugin = null, pluginStatusLine) {
+function renderMissingDocOutput(repoInfo, workflow, actions, plugin = null, pluginStatusLine, update = null) {
+  const updateLine = formatUpdateLine(update);
   const lines = [
     "# SpecTrail 状态",
     "",
@@ -12236,6 +12583,7 @@ function renderMissingDocOutput(repoInfo, workflow, actions, plugin = null, plug
       `- 媒体存储：已开启（\`${workflow.mediaStorage.provider}\`，图片/视频等静态媒体资源优先通过 \`cli media upload\` 上传并引用外链）`
     ] : [],
     ...pluginStatusLine ? [`- 插件：${pluginStatusLine}`] : [],
+    ...updateLine ? [updateLine] : [],
     ...actions.map((a) => `- 待办：${a}`)
   ];
   return {
@@ -12264,6 +12612,7 @@ function renderMissingDocOutput(repoInfo, workflow, actions, plugin = null, plug
       autoMerged: [],
       cleanupWorktrees: [],
       plugin,
+      update,
       focus: null,
       actions
     }
@@ -12280,6 +12629,7 @@ function renderStatusOutput(input) {
     cleanupWorktrees,
     plugin,
     pluginStatusLine,
+    update = null,
     showRecent,
     recentMerged,
     focusRecord,
@@ -12322,6 +12672,10 @@ function renderStatusOutput(input) {
   }
   if (pluginStatusLine) {
     lines.push(`- 插件：${pluginStatusLine}`);
+  }
+  const updateLine = formatUpdateLine(update);
+  if (updateLine) {
+    lines.push(updateLine);
   }
   if (showRecent) {
     const archiveChangesDir = `${DOCS_REL_DIR}/archive/changes`;
@@ -12395,6 +12749,7 @@ function renderStatusOutput(input) {
     autoMerged,
     cleanupWorktrees,
     plugin,
+    update,
     ...showRecent ? {
       recentMerged: recentMerged ?? [],
       archiveDir: `${DOCS_REL_DIR}/archive/changes`
@@ -12684,7 +13039,7 @@ function collectCleanupWorktrees(repoRoot, store, pendingMerge) {
     if (!ent || ent.kind !== "change" && ent.kind !== "spike") continue;
     if (erroredEntities.has(`${ent.kind}/${ent.id}`)) continue;
     const plural = ent.kind === "change" ? "changes" : "spikes";
-    if (existsSync25(join31(store.docDir, plural, ent.id))) continue;
+    if (existsSync26(join31(store.docDir, plural, ent.id))) continue;
     const relPath = relative6(repoRoot, wt.path).split("\\").join("/") || ".";
     const current = relPath === ".";
     if (ent.kind === "change") {
@@ -12838,13 +13193,16 @@ async function runLocalPluginCheck(repoRoot, actions, skipPluginCheck) {
 async function runStatus(argv, runtime) {
   const parsed = parseFlags(argv, {
     recent: { type: "boolean" },
-    "skip-plugin-check": { type: "boolean" }
+    "skip-plugin-check": { type: "boolean" },
+    "skip-update-check": { type: "boolean" }
   });
   assertNoExtraPositionals(parsed, 1);
   const explicitId = parsed.positionals[0];
   const showRecent = getBoolFlag(parsed, "recent");
   const skipPluginCheck = getBoolFlag(parsed, "skip-plugin-check");
+  const skipUpdateCheck = getBoolFlag(parsed, "skip-update-check") || skipPluginCheck;
   const repoRoot = getRepoRoot(runtime.cwd);
+  const updateCheckPromise = skipUpdateCheck ? Promise.resolve(null) : checkForUpdates({ versionFilePath: resolveRepoSkillAsset(repoRoot, "version.json") });
   const repoInfo = inspectCodeRepo(repoRoot, true);
   const wfResult = readWorkflowConfig(repoRoot);
   const actions = [];
@@ -12853,22 +13211,25 @@ async function runStatus(argv, runtime) {
       wfResult.exists ? `修复 \`${WORKFLOW_REL_PATH}\` 校验错误：${wfResult.errors.join("；")}。` : `创建 \`${WORKFLOW_REL_PATH}\`（参考 \`${SETUP_GUIDE_PATH2}\`）。`
     );
     const pluginRes2 = await runLocalPluginCheck(repoRoot, actions, skipPluginCheck);
+    const update2 = await updateCheckPromise;
     return renderMissingWorkflowOutput(
       repoInfo,
       wfResult.exists,
       wfResult.errors,
       actions,
       pluginRes2.summary,
-      pluginRes2.statusLine
+      pluginRes2.statusLine,
+      update2
     );
   }
   const workflow = wfResult.config;
   const docDir = join31(repoRoot, DOCS_REL_DIR);
-  if (!existsSync25(join31(docDir, ".git"))) {
+  if (!existsSync26(join31(docDir, ".git"))) {
     actions.push("运行 `cli init` 初始化 `.spectrail/docs`。");
     appendCodeRepoTodos(actions, repoInfo);
     const pluginRes2 = await runLocalPluginCheck(repoRoot, actions, skipPluginCheck);
-    return renderMissingDocOutput(repoInfo, workflow, actions, pluginRes2.summary, pluginRes2.statusLine);
+    const update2 = await updateCheckPromise;
+    return renderMissingDocOutput(repoInfo, workflow, actions, pluginRes2.summary, pluginRes2.statusLine, update2);
   }
   const targetScopes = collectTargetScopes(docDir, repoInfo.branch, explicitId);
   const docSync = await syncDocRepo({
@@ -12901,6 +13262,7 @@ async function runStatus(argv, runtime) {
   const cleanupWorktrees = collectCleanupWorktrees(repoRoot, store, pendingMerge);
   appendCleanupWorktreeTodos(actions, cleanupWorktrees);
   const pluginRes = await runLocalPluginCheck(repoRoot, actions, skipPluginCheck);
+  const update = await updateCheckPromise;
   const recentMerged = showRecent ? collectRecentMerged(store, focusRecord) : void 0;
   return renderStatusOutput({
     repoInfo,
@@ -12912,6 +13274,7 @@ async function runStatus(argv, runtime) {
     cleanupWorktrees,
     plugin: pluginRes.summary,
     pluginStatusLine: pluginRes.statusLine,
+    update,
     showRecent,
     recentMerged,
     focusRecord,
@@ -13475,7 +13838,8 @@ var HELP_TEXT = {
 
 选项:
   --recent             附带展示近期已合入 Change（最近 20 条，仅含顶层及与当前聚焦相关的子项）及归档目录提示
-  --skip-plugin-check  跳过本机 SpecTrail 插件检查与自动更新（供程序化/后台调用使用）
+  --skip-plugin-check  跳过本机 SpecTrail 插件检查与自动更新（同时跳过远端版本更新检查；供程序化/后台调用使用）
+  --skip-update-check  跳过远端 SpecTrail 新版本检查（默认每 3 小时检查一次）
   --json               以 JSON 格式输出
   -h, --help           显示帮助
 

@@ -46,7 +46,8 @@ $ cli status --help
 
 选项:
   --recent             附带展示近期已合入 Change（最近 20 条，仅含顶层及与当前聚焦相关的子项）及归档目录提示
-  --skip-plugin-check  跳过本机 SpecTrail 插件检查与自动更新（供程序化/后台调用使用）
+  --skip-plugin-check  跳过本机 SpecTrail 插件检查与自动更新（同时跳过远端版本更新检查；供程序化/后台调用使用）
+  --skip-update-check  跳过远端 SpecTrail 新版本检查（默认每 3 小时检查一次）
   --json               以 JSON 格式输出
   -h, --help           显示帮助
 

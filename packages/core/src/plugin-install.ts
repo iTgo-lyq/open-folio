@@ -605,7 +605,16 @@ export async function reconcilePluginStatus(
             installed: nextInstalled,
             // Clear ignoredUpstreamVersion whenever an install/update succeeds.
           };
-          writeUserConfig({ schemaVersion: 1, plugin: nextPlugin }, configPath);
+          writeUserConfig(
+            {
+              schemaVersion: 1,
+              plugin: nextPlugin,
+              ...(lockedCfgRes.config?.updateCheck !== undefined
+                ? { updateCheck: lockedCfgRes.config.updateCheck }
+                : {}),
+            },
+            configPath,
+          );
           actions.push(formatAutoUpdatedAction(repoMeta, latestCfg.hosts));
           for (const w of warnings) actions.push(w);
           return {
@@ -808,6 +817,7 @@ export async function installPluginCommandAction(input: InstallPluginCommandInpu
           installed,
           // Always clear ignoredUpstreamVersion on any install/update.
         },
+        ...(cfgRes.config?.updateCheck !== undefined ? { updateCheck: cfgRes.config.updateCheck } : {}),
       };
       writeUserConfig(nextConfig, configPath);
 
@@ -848,6 +858,7 @@ export async function disablePluginCommandAction(options: { configPath?: string 
         ...(prev?.cliPriority ? { cliPriority: prev.cliPriority } : {}),
         ...(prev?.installed ? { installed: prev.installed } : {}),
       },
+      ...(cfgRes.config?.updateCheck !== undefined ? { updateCheck: cfgRes.config.updateCheck } : {}),
     };
     writeUserConfig(nextConfig, configPath);
     return { configPath };
@@ -887,6 +898,7 @@ export async function ignoreUpstreamCommandAction(
           ...prev,
           ignoredUpstreamVersion: version,
         },
+        ...(cfgRes.config?.updateCheck !== undefined ? { updateCheck: cfgRes.config.updateCheck } : {}),
       },
       configPath,
     );

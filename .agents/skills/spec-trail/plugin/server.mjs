@@ -478,6 +478,25 @@ function validateInstalledState(raw) {
     }
   };
 }
+function validateUpdateCheckConfig(raw) {
+  if (raw === void 0) return {};
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    return { error: "updateCheck 字段必须是对象。" };
+  }
+  const obj = raw;
+  if (obj.enabled !== void 0 && typeof obj.enabled !== "boolean") {
+    return { error: "updateCheck.enabled 必须是布尔值。" };
+  }
+  if (obj.ignoredVersion !== void 0 && !isValidSemver(obj.ignoredVersion)) {
+    return {
+      error: `updateCheck.ignoredVersion 必须是合法 SemVer：${String(obj.ignoredVersion)}`
+    };
+  }
+  const out = {};
+  if (typeof obj.enabled === "boolean") out.enabled = obj.enabled;
+  if (typeof obj.ignoredVersion === "string") out.ignoredVersion = obj.ignoredVersion;
+  return { value: out };
+}
 function validateUserConfig(raw) {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
     return { config: null, error: "配置文件根节点必须是 JSON 对象。" };
@@ -486,8 +505,18 @@ function validateUserConfig(raw) {
   if (obj.schemaVersion !== 1) {
     return { config: null, error: `不支持的 schemaVersion：${String(obj.schemaVersion)}（期望 1）。` };
   }
+  const updateCheckRes = validateUpdateCheckConfig(obj.updateCheck);
+  if (updateCheckRes.error) {
+    return { config: null, error: updateCheckRes.error };
+  }
   if (obj.plugin === void 0) {
-    return { config: { schemaVersion: 1 }, error: null };
+    return {
+      config: {
+        schemaVersion: 1,
+        ...updateCheckRes.value !== void 0 ? { updateCheck: updateCheckRes.value } : {}
+      },
+      error: null
+    };
   }
   if (!obj.plugin || typeof obj.plugin !== "object" || Array.isArray(obj.plugin)) {
     return { config: null, error: "plugin 字段必须是对象。" };
@@ -557,7 +586,8 @@ function validateUserConfig(raw) {
   return {
     config: {
       schemaVersion: 1,
-      plugin: pluginCfg
+      plugin: pluginCfg,
+      ...updateCheckRes.value !== void 0 ? { updateCheck: updateCheckRes.value } : {}
     },
     error: null
   };
@@ -581,6 +611,10 @@ function readUserConfig(overridePath) {
   const { config, error } = validateUserConfig(parsed);
   return { exists: true, path, config, error };
 }
+
+// packages/core/src/update-check.ts
+var UPDATE_CHECK_TTL_MS = 3 * 60 * 60 * 1e3;
+var UPDATE_CHECK_FAILURE_TTL_MS = 15 * 60 * 1e3;
 
 // packages/plugin/src/trails.ts
 var execFileAsync = promisify(execFile);
