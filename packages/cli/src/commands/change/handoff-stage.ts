@@ -855,6 +855,13 @@ export async function changeRegisterPr(argv: string[], runtime: CliRuntime): Pro
           message: "当前仓库未启用子模块协同（`.spectrail/workflow.json` 中 `submodules.enabled` 不为 `true`）。",
         });
       }
+      if (!rec.state.pr) {
+        throw new SpecTrailError({
+          code: "GATE_FAILED",
+          message: "登记子模块 PR 前须先登记主仓 PR（保证主仓 PR 最先开启、最后合入）。",
+          nextCommand: `cli change register-pr --id ${id} --url <主仓-PR-URL>`,
+        });
+      }
       const subPath = normalizeSubmodulePath(submoduleRaw);
       const managed = getManagedSubmodules(ctx.repoRoot, ctx.workflow);
       const subEntry = managed.find((s) => s.path === subPath);

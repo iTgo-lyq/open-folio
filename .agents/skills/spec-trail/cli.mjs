@@ -5206,14 +5206,29 @@ function persistIssueRef(rec, config, issue, modifiedPaths) {
   }
   return ref;
 }
-function syncPrLinksBestEffort(config, issueId, prUrls, repoRoot, label, warnings) {
+function syncPrLinksBestEffort(config, issueId, prUrls, repoRoot, label, warnings, options = {}) {
   if (prUrls.length === 0) return;
+  if (options.requirePrimaryPr && !options.primaryPrUrl) {
+    warnings.push(`Multica 同步提示：${label} 主仓 PR 尚未登记，暂不同步子仓 PR 关联。`);
+    return;
+  }
   let existing;
   try {
     existing = new Set(listMulticaIssuePullRequests(config, issueId, repoRoot));
   } catch (err) {
     warnings.push(`Multica 同步警告：查询 ${label} 已关联 PR 失败（${err.message}），已跳过 PR 关联。`);
     return;
+  }
+  if (options.requirePrimaryPr && options.primaryPrUrl && !existing.has(options.primaryPrUrl)) {
+    try {
+      linkMulticaIssuePullRequest(config, issueId, options.primaryPrUrl, repoRoot);
+      existing.add(options.primaryPrUrl);
+    } catch (err) {
+      warnings.push(
+        `Multica 同步警告：关联 ${label} 的主仓 PR（${options.primaryPrUrl}）失败（${err.message}），已跳过本次子仓 PR 关联。`
+      );
+      return;
+    }
   }
   for (const prUrl of prUrls) {
     if (existing.has(prUrl)) continue;
@@ -5318,7 +5333,6 @@ function syncSingleEntity(ctx, config, store, rec, syncBindingProperty, modified
       acceptanceHtmlOpenfolioUrl: acceptanceShare?.webUrl ?? null,
       acceptanceAttachmentLine: acceptance ? `!file[${ACCEPTANCE_HTML_FILENAME}](${acceptance.absPath})` : null
     });
-    const disableAutoComplete = rec.kind === "topic" || rec.kind === "change" && (isSubmoduleWorkflowEnabled(ctx.workflow) || Object.keys(rec.state.submodulePrs ?? {}).length > 0);
     const createdIssue = createMulticaIssue(config, {
       projectId: entityCfg.projectId,
       title: rec.state.title,
@@ -5327,7 +5341,7 @@ function syncSingleEntity(ctx, config, store, rec, syncBindingProperty, modified
       description: managedBlock,
       parentIssueId: parentRes.parentIssueId ?? void 0,
       blockedBy: blockerRes.blockerIds,
-      prAutoComplete: disableAutoComplete ? "off" : void 0,
+      prAutoComplete: rec.kind === "topic" ? "off" : void 0,
       attachmentPath: acceptance?.absPath,
       cwd: ctx.repoRoot
     });
@@ -5357,7 +5371,11 @@ function syncSingleEntity(ctx, config, store, rec, syncBindingProperty, modified
         warnings
       );
     }
-    syncPrLinksBestEffort(config, createdIssue.id, getEntityPrUrls(rec), ctx.repoRoot, label, warnings);
+    const hasSubmodulePrs2 = rec.kind === "change" && Object.keys(rec.state.submodulePrs ?? {}).length > 0;
+    syncPrLinksBestEffort(config, createdIssue.id, getEntityPrUrls(rec), ctx.repoRoot, label, warnings, {
+      requirePrimaryPr: hasSubmodulePrs2,
+      primaryPrUrl: hasSubmodulePrs2 ? rec.state.pr ?? null : null
+    });
     return { issue: ref2, created: true };
   }
   const ref = persistIssueRef(rec, config, remote, modifiedPaths);
@@ -5484,7 +5502,11 @@ function syncSingleEntity(ctx, config, store, rec, syncBindingProperty, modified
       });
     }
   }
-  syncPrLinksBestEffort(config, remote.id, getEntityPrUrls(rec), ctx.repoRoot, label, warnings);
+  const hasSubmodulePrs = rec.kind === "change" && Object.keys(rec.state.submodulePrs ?? {}).length > 0;
+  syncPrLinksBestEffort(config, remote.id, getEntityPrUrls(rec), ctx.repoRoot, label, warnings, {
+    requirePrimaryPr: hasSubmodulePrs,
+    primaryPrUrl: hasSubmodulePrs ? rec.state.pr ?? null : null
+  });
   return { issue: ref, created: false };
 }
 function syncMulticaEntities(ctx, targets) {
@@ -8987,6 +9009,13 @@ async function changeRegisterPr(argv, runtime) {
         throw new SpecTrailError({
           code: "GATE_FAILED",
           message: "当前仓库未启用子模块协同（`.spectrail/workflow.json` 中 `submodules.enabled` 不为 `true`）。"
+        });
+      }
+      if (!rec.state.pr) {
+        throw new SpecTrailError({
+          code: "GATE_FAILED",
+          message: "登记子模块 PR 前须先登记主仓 PR（保证主仓 PR 最先开启、最后合入）。",
+          nextCommand: `cli change register-pr --id ${id} --url <主仓-PR-URL>`
         });
       }
       const subPath = normalizeSubmodulePath(submoduleRaw);
@@ -13283,7 +13312,7 @@ var HELP_TEXT = {
   --substage <值>      子状态：agent（标记 Agent 主理中）| none（清除子状态）
   --json               以 JSON 格式输出
   -h, --help           显示帮助`,
-  "change register-pr": `创建 Draft PR 后立即登记 PR URL 到 change.json（同一 URL 幂等；替换为不同 URL 时自动将旧链接留存到 previousPrs）。启用子模块协同时传 --submodule <路径> 登记子模块 PR 并校验仓库 URL 匹配。
+  "change register-pr": `创建 Draft PR 后立即登记 PR URL 到 change.json（同一 URL 幂等；替换为不同 URL 时自动将旧链接留存到 previousPrs）。启用子模块协同时传 --submodule <路径> 登记子模块 PR 并校验仓库 URL 匹配（须先登记主仓 PR）。
 
 用法:
   cli change register-pr [--id <id>] --url <url> [--submodule <路径>] [选项]

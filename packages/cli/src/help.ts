@@ -256,7 +256,7 @@ export const HELP_TEXT: Record<string, string> = {
   --json               以 JSON 格式输出
   -h, --help           显示帮助`,
 
-  "change register-pr": `创建 Draft PR 后立即登记 PR URL 到 change.json（同一 URL 幂等；替换为不同 URL 时自动将旧链接留存到 previousPrs）。启用子模块协同时传 --submodule <路径> 登记子模块 PR 并校验仓库 URL 匹配。
+  "change register-pr": `创建 Draft PR 后立即登记 PR URL 到 change.json（同一 URL 幂等；替换为不同 URL 时自动将旧链接留存到 previousPrs）。启用子模块协同时传 --submodule <路径> 登记子模块 PR 并校验仓库 URL 匹配（须先登记主仓 PR）。
 
 用法:
   cli change register-pr [--id <id>] --url <url> [--submodule <路径>] [选项]

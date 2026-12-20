@@ -2270,10 +2270,13 @@ process.exit(1);
     g(wt, ["commit", "-m", "chore: bump sub-a"]);
     g(wt, ["push", "-u", "origin", "change/sub-feat"]);
 
-    // 3. register-pr anti-misregistration + submodule registration.
+    // 3. register-pr main-PR-first gate + anti-misregistration + submodule registration.
     const mainPrUrl = "https://github.com/org/main/pull/10";
     const subAPrUrl = "https://github.com/org/sub-a/pull/42";
     const subBPrUrl = "https://github.com/org/sub-b/pull/99";
+    const subBeforeMain = cli(["change", "register-pr", "--submodule", "packages/sub-a", "--url", subAPrUrl], wt);
+    assert.notEqual(subBeforeMain.status, 0);
+    assert.match(subBeforeMain.stderr + subBeforeMain.stdout, /主仓 PR/);
     assert.notEqual(cli(["change", "register-pr", "--url", subAPrUrl], wt).status, 0);
     assert.equal(cli(["change", "register-pr", "--url", mainPrUrl], wt).status, 0);
     assert.notEqual(cli(["change", "register-pr", "--submodule", "packages/sub-a", "--url", subBPrUrl], wt).status, 0);

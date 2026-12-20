@@ -1,7 +1,6 @@
 import { existsSync, lstatSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { tryBuildRepoShareLinks } from "../share.ts";
-import { isSubmoduleWorkflowEnabled } from "../submodules.ts";
 import {
   findAnyChange,
   findAnyTopic,
@@ -348,14 +347,30 @@ function syncPrLinksBestEffort(
   repoRoot: string,
   label: string,
   warnings: string[],
+  options: { requirePrimaryPr?: boolean; primaryPrUrl?: string | null } = {},
 ): void {
   if (prUrls.length === 0) return;
+  if (options.requirePrimaryPr && !options.primaryPrUrl) {
+    warnings.push(`Multica 同步提示：${label} 主仓 PR 尚未登记，暂不同步子仓 PR 关联。`);
+    return;
+  }
   let existing: Set<string>;
   try {
     existing = new Set(listMulticaIssuePullRequests(config, issueId, repoRoot));
   } catch (err: unknown) {
     warnings.push(`Multica 同步警告：查询 ${label} 已关联 PR 失败（${(err as Error).message}），已跳过 PR 关联。`);
     return;
+  }
+  if (options.requirePrimaryPr && options.primaryPrUrl && !existing.has(options.primaryPrUrl)) {
+    try {
+      linkMulticaIssuePullRequest(config, issueId, options.primaryPrUrl, repoRoot);
+      existing.add(options.primaryPrUrl);
+    } catch (err: unknown) {
+      warnings.push(
+        `Multica 同步警告：关联 ${label} 的主仓 PR（${options.primaryPrUrl}）失败（${(err as Error).message}），已跳过本次子仓 PR 关联。`,
+      );
+      return;
+    }
   }
   for (const prUrl of prUrls) {
     if (existing.has(prUrl)) continue;
@@ -506,11 +521,6 @@ function syncSingleEntity(
       acceptanceAttachmentLine: acceptance ? `!file[${ACCEPTANCE_HTML_FILENAME}](${acceptance.absPath})` : null,
     });
 
-    const disableAutoComplete =
-      rec.kind === "topic" ||
-      (rec.kind === "change" &&
-        (isSubmoduleWorkflowEnabled(ctx.workflow) ||
-          Object.keys((rec.state as ChangeState).submodulePrs ?? {}).length > 0));
     const createdIssue = createMulticaIssue(config, {
       projectId: entityCfg.projectId,
       title: rec.state.title,
@@ -519,7 +529,7 @@ function syncSingleEntity(
       description: managedBlock,
       parentIssueId: parentRes.parentIssueId ?? undefined,
       blockedBy: blockerRes.blockerIds,
-      prAutoComplete: disableAutoComplete ? "off" : undefined,
+      prAutoComplete: rec.kind === "topic" ? "off" : undefined,
       attachmentPath: acceptance?.absPath,
       cwd: ctx.repoRoot,
     });
@@ -550,7 +560,12 @@ function syncSingleEntity(
         warnings,
       );
     }
-    syncPrLinksBestEffort(config, createdIssue.id, getEntityPrUrls(rec), ctx.repoRoot, label, warnings);
+    const hasSubmodulePrs =
+      rec.kind === "change" && Object.keys((rec.state as ChangeState).submodulePrs ?? {}).length > 0;
+    syncPrLinksBestEffort(config, createdIssue.id, getEntityPrUrls(rec), ctx.repoRoot, label, warnings, {
+      requirePrimaryPr: hasSubmodulePrs,
+      primaryPrUrl: hasSubmodulePrs ? ((rec.state as ChangeState).pr ?? null) : null,
+    });
     return { issue: ref, created: true };
   }
 
@@ -715,7 +730,12 @@ function syncSingleEntity(
   }
 
   // 3c: Idempotent PR linking.
-  syncPrLinksBestEffort(config, remote.id, getEntityPrUrls(rec), ctx.repoRoot, label, warnings);
+  const hasSubmodulePrs =
+    rec.kind === "change" && Object.keys((rec.state as ChangeState).submodulePrs ?? {}).length > 0;
+  syncPrLinksBestEffort(config, remote.id, getEntityPrUrls(rec), ctx.repoRoot, label, warnings, {
+    requirePrimaryPr: hasSubmodulePrs,
+    primaryPrUrl: hasSubmodulePrs ? ((rec.state as ChangeState).pr ?? null) : null,
+  });
 
   return { issue: ref, created: false };
 }

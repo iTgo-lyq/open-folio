@@ -20,7 +20,7 @@
 - **`cli change handoff`**：按白名单仅初始化受管子模块（跳过 `ignore`，主工作区存在 `.git/modules/<name>` 时用 `--reference` 复用本地对象），主仓空分支快进后对齐干净无独有提交的子模块，创建**本地** `change/<id>` 分支（不预推远端），并安装动态定位宿主仓的共享 `pre-push` 护栏（禁止无 `[skip-spectrail]` 直推子模块集成分支/发版分支，禁止在 Change/Topic worktree 推送异名 `change/*`/`topic/*` 分支）。
 - **改动判定**：通过三点 diff（`origin/<targetBranch>...HEAD`）精准判定本 Change 改动的受管子模块，天然排除回合目标分支带入的其他更新；未改动的子模块不要求建远端分支或提 PR。
 - **上游分支懒创建**：子 Change 或 Topic 专属分支下首次改动某子模块时，运行 `cli change handoff --ensure-submodule-base <path>`，以主仓 `origin/<targetBranch>` 固定住的 gitlink SHA 为基线原子建出子模块远端目标分支。
-- **PR 登记**：使用 `cli change register-pr --submodule <path> --url <url>`（或 `cli topic register-pr --submodule <path> --url <url>`），自动跨 HTTPS/SSH/SCP/相对 URL 校验所属仓库并防止将子模块 PR 误登为主仓 PR；建议在主/子仓 PR 描述中互相附链接方便审阅。
+- **PR 登记**：须先登记主仓 PR（保证主仓 PR 最先开启、最后合入），再使用 `cli change register-pr --submodule <path> --url <url>`（或 `cli topic register-pr --submodule <path> --url <url>`），自动跨 HTTPS/SSH/SCP/相对 URL 校验所属仓库并防止将子模块 PR 误登为主仓 PR；建议在主/子仓 PR 描述中互相附链接方便审阅。
 
 ## 3. 归档、合入顺序与解归档
 
