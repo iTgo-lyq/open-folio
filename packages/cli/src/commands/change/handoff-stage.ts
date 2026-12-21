@@ -32,6 +32,7 @@ import {
   planPrototypeIdRewrite,
   pruneEmptyKeys,
   publishDocScopes,
+  requireWorkflowConfig,
   resolveChangeTargetBranch,
   resolvePrimarySubmoduleGitDir,
   resolvePrimaryWorktreeRoot,
@@ -45,6 +46,7 @@ import {
   type DocScope,
   type ExtraFileRewrite,
   type LoadedStore,
+  type WorkflowConfig,
 } from "@open-folio/core";
 import { assertNoExtraPositionals, getStringFlag, parseFlags } from "../../args.js";
 import {
@@ -102,8 +104,8 @@ function fastForwardEmptyBranchToTarget(
 }
 
 function handoffManagedSubmodules(
-  ctx: SyncedWorkspaceContext,
   worktreeAbsPath: string,
+  workflow: WorkflowConfig,
   changeBranch: string,
   fastForwardedFromSha: string | null,
 ): { initialized: string[]; branchesCreated: string[]; hooksInstalled: string[]; notes: string[] } {
@@ -111,12 +113,12 @@ function handoffManagedSubmodules(
   const branchesCreated: string[] = [];
   const hooksInstalled: string[] = [];
   const notes: string[] = [];
-  if (!isSubmoduleWorkflowEnabled(ctx.workflow)) {
+  if (!isSubmoduleWorkflowEnabled(workflow)) {
     return { initialized, branchesCreated, hooksInstalled, notes };
   }
 
-  const primaryRoot = resolvePrimaryWorktreeRoot(ctx.repoRoot);
-  const managed = getManagedSubmodules(worktreeAbsPath, ctx.workflow);
+  const primaryRoot = resolvePrimaryWorktreeRoot(worktreeAbsPath);
+  const managed = getManagedSubmodules(worktreeAbsPath, workflow);
 
   for (const sub of managed) {
     const subDir = join(worktreeAbsPath, sub.path);
@@ -295,9 +297,6 @@ export async function changeHandoff(argv: string[], runtime: CliRuntime): Promis
       created = true;
     }
 
-    // P1-4: Initialize `.spectrail/docs` in target worktree FIRST, then align empty branch and verify push!
-    cloneOrSyncDocRepo(actualAbsPath, ctx.workflow);
-
     const headBeforeFf = getLocalRefSha(actualAbsPath, "HEAD");
     const fastForwardedToTarget = fastForwardEmptyBranchToTarget(
       actualAbsPath,
@@ -306,9 +305,26 @@ export async function changeHandoff(argv: string[], runtime: CliRuntime): Promis
       remoteTargetSha,
     );
 
+    // Load `.spectrail/workflow.json` from the handed-off worktree AFTER aligning to targetBranch,
+    // so parent Change / Topic branch workflow updates (e.g., submodules) take effect when invoked from develop.
+    let wtWorkflow: WorkflowConfig;
+    try {
+      wtWorkflow = requireWorkflowConfig(actualAbsPath);
+    } catch (err: unknown) {
+      if (actualAbsPath !== ctx.repoRoot && err instanceof SpecTrailError && err.code === "WORKFLOW_INVALID") {
+        throw new SpecTrailError({
+          code: "WORKFLOW_INVALID",
+          message: `目标工作区 \`${actualRelPath}\`（分支 \`${branchName}\`）：${err.message}`,
+        });
+      }
+      throw err;
+    }
+
+    cloneOrSyncDocRepo(actualAbsPath, wtWorkflow);
+
     const subRes = handoffManagedSubmodules(
-      ctx,
       actualAbsPath,
+      wtWorkflow,
       branchName,
       fastForwardedToTarget ? headBeforeFf : null,
     );
@@ -340,7 +356,7 @@ export async function changeHandoff(argv: string[], runtime: CliRuntime): Promis
         docDir: wtDocRel,
         created,
         fastForwardedToTarget,
-        ...(isSubmoduleWorkflowEnabled(ctx.workflow) ? { submodules: subRes } : {}),
+        ...(isSubmoduleWorkflowEnabled(wtWorkflow) ? { submodules: subRes } : {}),
       },
     };
   });

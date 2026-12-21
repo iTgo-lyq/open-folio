@@ -2581,6 +2581,52 @@ process.exit(1);
     const topicSubOk = cli(["topic", "register-pr", "--id", "topic-warn", "--submodule", "packages/sub-a", "--url", topicSubPr, "--json"]);
     assert.equal(topicSubOk.status, 0);
     assert.equal(JSON.parse(topicSubOk.stdout).warnings, undefined);
+
+    // 10. handoff reads `.spectrail/workflow.json` from the handed-off target worktree (after fast-forward), not caller's develop.
+    const wfPath = join(mainRepo, ".spectrail/workflow.json");
+    const savedWf = readFileSync(wfPath, "utf8");
+    const wfDisabled = JSON.parse(savedWf);
+    wfDisabled.submodules = { enabled: false };
+    writeFileSync(wfPath, JSON.stringify(wfDisabled, null, 2) + "\n", "utf8");
+    g(mainRepo, ["add", ".spectrail/workflow.json"]);
+    g(mainRepo, ["commit", "-m", "chore: disable submodules on develop [skip-spectrail]"]);
+    g(mainRepo, ["push", "origin", "develop"]);
+
+    // Parent Change starts from develop (submodules disabled), child Change is created before parent enables submodules.
+    assert.equal(cli(["change", "create", "--id", "parent-wf", "--title", "Parent WF"]).status, 0);
+    assert.equal(cli(["change", "create", "--id", "child-wf", "--title", "Child WF", "--parent", "parent-wf"]).status, 0);
+    assert.equal(cli(["doc", "publish", "--scope", "change/parent-wf,change/child-wf", "-m", "parent+child wf"]).status, 0);
+
+    // Parent enables submodules (ignoring packages/sub-b) and pushes to origin/change/parent-wf.
+    const parentHo = cli(["change", "handoff", "--id", "parent-wf", "--json"]);
+    assert.equal(parentHo.status, 0, parentHo.stderr || parentHo.stdout);
+    const parentWt = join(baseDir, "my-app-worktrees/change-parent-wf");
+    const wfEnabled = JSON.parse(savedWf);
+    wfEnabled.submodules = { enabled: true, ignore: ["packages/sub-b", "third_party/creds"] };
+    writeFileSync(join(parentWt, ".spectrail/workflow.json"), JSON.stringify(wfEnabled, null, 2) + "\n", "utf8");
+    g(parentWt, ["add", ".spectrail/workflow.json"]);
+    g(parentWt, ["commit", "-m", "chore: enable submodules on parent Change"]);
+    g(parentWt, ["push", "origin", "change/parent-wf"]);
+
+    // Invoking handoff for child-wf from develop (where submodules.enabled === false) MUST fast-forward to parent-wf,
+    // read child-wf worktree's workflow.json, initialize packages/sub-a, and skip ignored packages/sub-b.
+    const childHo = cli(["change", "handoff", "--id", "child-wf", "--json"], mainRepo);
+    assert.equal(childHo.status, 0, childHo.stderr || childHo.stdout);
+    const childHoJson = JSON.parse(childHo.stdout);
+    assert.equal(childHoJson.fastForwardedToTarget, true);
+    assert.deepEqual(childHoJson.submodules?.initialized, ["packages/sub-a"]);
+    assert.deepEqual(childHoJson.submodules?.branchesCreated, ["packages/sub-a"]);
+    const childWt = join(baseDir, "my-app-worktrees/change-child-wf");
+    assert.equal(g(join(childWt, "packages/sub-a"), ["symbolic-ref", "--short", "HEAD"]), "change/child-wf");
+
+    // Corrupted target worktree workflow.json fails honestly with WORKFLOW_INVALID mentioning target worktree (no fallback to develop).
+    writeFileSync(join(childWt, ".spectrail/workflow.json"), "{ invalid json", "utf8");
+    const badWfHo = cli(["change", "handoff", "--id", "child-wf", "--json"], mainRepo);
+    assert.equal(badWfHo.status, 1);
+    const badWfParsed = JSON.parse(badWfHo.stdout);
+    assert.equal(badWfParsed.error?.code, "WORKFLOW_INVALID");
+    assert.match(badWfParsed.error?.message ?? "", /目标工作区.*change-child-wf/);
+    assert.equal(badWfParsed.error?.nextCommand, undefined);
   } finally {
     rmSync(baseDir, { recursive: true, force: true });
   }

@@ -8860,16 +8860,16 @@ function fastForwardEmptyBranchToTarget(worktreeAbsPath, branchName, targetBranc
   }
   return true;
 }
-function handoffManagedSubmodules(ctx, worktreeAbsPath, changeBranch, fastForwardedFromSha) {
+function handoffManagedSubmodules(worktreeAbsPath, workflow, changeBranch, fastForwardedFromSha) {
   const initialized = [];
   const branchesCreated = [];
   const hooksInstalled = [];
   const notes = [];
-  if (!isSubmoduleWorkflowEnabled(ctx.workflow)) {
+  if (!isSubmoduleWorkflowEnabled(workflow)) {
     return { initialized, branchesCreated, hooksInstalled, notes };
   }
-  const primaryRoot = resolvePrimaryWorktreeRoot(ctx.repoRoot);
-  const managed = getManagedSubmodules(worktreeAbsPath, ctx.workflow);
+  const primaryRoot = resolvePrimaryWorktreeRoot(worktreeAbsPath);
+  const managed = getManagedSubmodules(worktreeAbsPath, workflow);
   for (const sub of managed) {
     const subDir = join21(worktreeAbsPath, sub.path);
     const wasInitialized = isSubmoduleInitialized(subDir);
@@ -9019,7 +9019,6 @@ async function changeHandoff(argv, runtime) {
       }
       created = true;
     }
-    cloneOrSyncDocRepo(actualAbsPath, ctx.workflow);
     const headBeforeFf = getLocalRefSha(actualAbsPath, "HEAD");
     const fastForwardedToTarget = fastForwardEmptyBranchToTarget(
       actualAbsPath,
@@ -9027,9 +9026,22 @@ async function changeHandoff(argv, runtime) {
       targetBranch,
       remoteTargetSha
     );
+    let wtWorkflow;
+    try {
+      wtWorkflow = requireWorkflowConfig(actualAbsPath);
+    } catch (err) {
+      if (actualAbsPath !== ctx.repoRoot && err instanceof SpecTrailError && err.code === "WORKFLOW_INVALID") {
+        throw new SpecTrailError({
+          code: "WORKFLOW_INVALID",
+          message: `目标工作区 \`${actualRelPath}\`（分支 \`${branchName}\`）：${err.message}`
+        });
+      }
+      throw err;
+    }
+    cloneOrSyncDocRepo(actualAbsPath, wtWorkflow);
     const subRes = handoffManagedSubmodules(
-      ctx,
       actualAbsPath,
+      wtWorkflow,
       branchName,
       fastForwardedToTarget ? headBeforeFf : null
     );
@@ -9060,7 +9072,7 @@ async function changeHandoff(argv, runtime) {
         docDir: wtDocRel,
         created,
         fastForwardedToTarget,
-        ...isSubmoduleWorkflowEnabled(ctx.workflow) ? { submodules: subRes } : {}
+        ...isSubmoduleWorkflowEnabled(wtWorkflow) ? { submodules: subRes } : {}
       }
     };
   });
