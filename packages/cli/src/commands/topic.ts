@@ -24,6 +24,7 @@ import {
   pruneEmptyKeys,
   readOriginUrl,
   removeDir,
+  resolveSubmoduleTargetBranch,
   runGit,
   sortRecordByKey,
   tryBuildRepoShareLinks,
@@ -41,6 +42,7 @@ import {
   type CommandOutput,
 } from "../context.js";
 import { appendMulticaWarnings } from "../multica-hook.js";
+import { checkRegisteredPrBranches } from "../pr-warnings.js";
 
 function resolveTopicId(parsedId: string | undefined, branch: string | null): string {
   if (parsedId) return parsedId.trim();
@@ -339,13 +341,33 @@ async function topicRegisterPr(argv: string[], runtime: CliRuntime): Promise<Com
         submodulePrs: sortRecordByKey(subMap),
       });
       writeJsonClean(rec.absJsonPath, next);
+      const subDir = join(ctx.repoRoot, subPath);
+      const repoCwd = isSubmoduleInitialized(subDir) ? subDir : undefined;
+      const subTargetBranch = resolveSubmoduleTargetBranch(subEntry, ctx.workflow.integrationBranch, ctx.workflow);
+      const warnings = await checkRegisteredPrBranches({
+        platform: runtime.platform,
+        prUrl: url,
+        cwd: ctx.repoRoot,
+        repoCwd,
+        expectedHeadBranch: rec.state.branch,
+        expectedBaseBranch: subTargetBranch,
+        subjectLabel: `Topic 子模块 \`${subPath}\` 批次 PR`,
+      });
+      const lines = [
+        `已登记 Topic \`${id}\` 子模块 \`${subPath}\` 的批次 PR`,
+        `- PR：${url}`,
+        `- 累计子模块批次 PR：${list.length}`,
+      ];
+      for (const w of warnings) lines.push(`- 警告：${w}`);
       return {
-        text: [
-          `已登记 Topic \`${id}\` 子模块 \`${subPath}\` 的批次 PR`,
-          `- PR：${url}`,
-          `- 累计子模块批次 PR：${list.length}`,
-        ].join("\n"),
-        json: { topic: next, submodule: subPath, pr: url, totalSubmodulePrs: list.length },
+        text: lines.join("\n"),
+        json: {
+          topic: next,
+          submodule: subPath,
+          pr: url,
+          totalSubmodulePrs: list.length,
+          ...(warnings.length > 0 ? { warnings } : {}),
+        },
       };
     }
 
@@ -370,13 +392,29 @@ async function topicRegisterPr(argv: string[], runtime: CliRuntime): Promise<Com
     const next: TopicState = { ...rec.state, prs };
     writeJsonClean(rec.absJsonPath, next);
 
+    const warnings = await checkRegisteredPrBranches({
+      platform: runtime.platform,
+      prUrl: url,
+      cwd: ctx.repoRoot,
+      expectedHeadBranch: rec.state.branch,
+      expectedBaseBranch: ctx.workflow.integrationBranch,
+      subjectLabel: "Topic 批次 PR",
+    });
+    const lines = [
+      `已登记 Topic \`${id}\` 的批次 PR`,
+      `- PR：${url}`,
+      `- 累计批次 PR：${prs.length}`,
+    ];
+    for (const w of warnings) lines.push(`- 警告：${w}`);
+
     return {
-      text: [
-        `已登记 Topic \`${id}\` 的批次 PR`,
-        `- PR：${url}`,
-        `- 累计批次 PR：${prs.length}`,
-      ].join("\n"),
-      json: { topic: next, pr: url, totalBatchPrs: prs.length },
+      text: lines.join("\n"),
+      json: {
+        topic: next,
+        pr: url,
+        totalBatchPrs: prs.length,
+        ...(warnings.length > 0 ? { warnings } : {}),
+      },
     };
   });
 }
