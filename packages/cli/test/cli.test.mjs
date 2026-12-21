@@ -2497,6 +2497,90 @@ process.exit(1);
     const stEarly = cli(["status", "--skip-plugin-check", "--json"], wt2);
     assert.equal(stEarly.status, 0);
     assert.ok(!JSON.parse(stEarly.stdout).actions.some((a) => a.includes("early-merged") && a.includes("sync-submodules")));
+
+    // 9. register-pr non-blocking branch mismatch & platform lookup warnings (parent Change, submodule, Topic, idempotent, 404).
+    assert.equal(cli(["change", "create", "--id", "parent-warn", "--title", "Parent Warn"]).status, 0);
+    assert.equal(cli(["change", "create", "--id", "child-warn", "--title", "Child Warn", "--parent", "parent-warn"]).status, 0);
+    assert.equal(cli(["doc", "publish", "--scope", "change/parent-warn,change/child-warn", "-m", "parent+child"]).status, 0);
+
+    const childMainPr = "https://github.com/org/main/pull/301";
+    const childSubPr = "https://github.com/org/sub-a/pull/302";
+    const childSub404Pr = "https://github.com/org/sub-a/pull/404";
+
+    // Main PR targeting develop instead of change/parent-warn -> exit 0 + warning
+    setPr(childMainPr, "OPEN", true, { headBranch: "change/wrong-head", baseBranch: "develop" });
+    const warnMainText = cli(["change", "register-pr", "--id", "child-warn", "--url", childMainPr]);
+    assert.equal(warnMainText.status, 0, warnMainText.stderr || warnMainText.stdout);
+    assert.match(warnMainText.stdout, /- 警告：主仓 PR 源分支为 `change\/wrong-head`，与预期源分支 `change\/child-warn` 不一致/);
+    assert.match(warnMainText.stdout, /- 警告：主仓 PR 目标分支为 `develop`，与推导目标分支 `change\/parent-warn` 不一致/);
+
+    // Idempotent re-register after fixing head/base -> exit 0 + no warnings
+    setPr(childMainPr, "OPEN", true, { headBranch: "change/child-warn", baseBranch: "change/parent-warn" });
+    const okMainJson = cli(["change", "register-pr", "--id", "child-warn", "--url", childMainPr, "--json"]);
+    assert.equal(okMainJson.status, 0, okMainJson.stderr || okMainJson.stdout);
+    assert.equal(JSON.parse(okMainJson.stdout).warnings, undefined);
+
+    // Submodule PR targeting develop instead of change/parent-warn -> exit 0 + warning (and persists to change.json)
+    setPr(childSubPr, "OPEN", true, { headBranch: "change/child-warn", baseBranch: "develop" });
+    const warnSubJson = cli(["change", "register-pr", "--id", "child-warn", "--submodule", "packages/sub-a", "--url", childSubPr, "--json"]);
+    assert.equal(warnSubJson.status, 0, warnSubJson.stderr || warnSubJson.stdout);
+    const warnSubParsed = JSON.parse(warnSubJson.stdout);
+    assert.equal(warnSubParsed.warnings?.length, 1);
+    assert.match(warnSubParsed.warnings[0], /子模块 `packages\/sub-a` PR 目标分支为 `develop`，与推导目标分支 `change\/parent-warn` 不一致/);
+
+    // Idempotent re-register of submodule PR still warns while mismatched, then clears once aligned
+    const warnSubIdem = cli(["change", "register-pr", "--id", "child-warn", "--submodule", "packages/sub-a", "--url", childSubPr, "--json"]);
+    assert.equal(warnSubIdem.status, 0);
+    assert.equal(JSON.parse(warnSubIdem.stdout).warnings?.length, 1);
+
+    setPr(childSubPr, "OPEN", true, { headBranch: "change/child-warn", baseBranch: "change/parent-warn" });
+    const okSubIdem = cli(["change", "register-pr", "--id", "child-warn", "--submodule", "packages/sub-a", "--url", childSubPr, "--json"]);
+    assert.equal(okSubIdem.status, 0);
+    assert.equal(JSON.parse(okSubIdem.stdout).warnings, undefined);
+
+    // Platform lookup error (404) degrades to non-blocking warning and still saves PR URL on disk
+    const err404Json = cli(["change", "register-pr", "--id", "child-warn", "--submodule", "packages/sub-a", "--url", childSub404Pr, "--json"]);
+    assert.equal(err404Json.status, 0, err404Json.stderr || err404Json.stdout);
+    const err404Parsed = JSON.parse(err404Json.stdout);
+    assert.equal(err404Parsed.pr, childSub404Pr);
+    assert.equal(err404Parsed.warnings?.length, 1);
+    assert.match(err404Parsed.warnings[0], /无法核对 子模块 `packages\/sub-a` PR 的分支信息/);
+    assert.ok(!err404Parsed.warnings[0].includes("\n"));
+    const childJsonOnDisk = JSON.parse(readFileSync(join(mainRepo, ".spectrail/docs/changes/child-warn/change.json"), "utf8"));
+    assert.equal(childJsonOnDisk.submodulePrs?.["packages/sub-a"]?.pr, childSub404Pr);
+
+    // Topic register-pr (main + submodule) and dedicated-branch Topic child Change non-blocking branch mismatch warnings
+    assert.equal(cli(["topic", "create", "--id", "topic-warn", "--title", "Topic Warn", "--milestone", "done", "--branch"]).status, 0);
+    assert.equal(cli(["change", "create", "--id", "topic-child-warn", "--title", "Topic Child Warn", "--topic", "topic-warn"]).status, 0);
+    assert.equal(cli(["doc", "publish", "--scope", "topic/topic-warn,change/topic-child-warn", "-m", "topic-warn"]).status, 0);
+    const topicChildPr = "https://github.com/org/main/pull/305";
+    setPr(topicChildPr, "OPEN", true, { headBranch: "change/topic-child-warn", baseBranch: "develop" });
+    const topicChildWarn = cli(["change", "register-pr", "--id", "topic-child-warn", "--url", topicChildPr, "--json"]);
+    assert.equal(topicChildWarn.status, 0, topicChildWarn.stderr || topicChildWarn.stdout);
+    const topicChildParsed = JSON.parse(topicChildWarn.stdout);
+    assert.equal(topicChildParsed.warnings?.length, 1);
+    assert.match(topicChildParsed.warnings[0], /主仓 PR 目标分支为 `develop`，与推导目标分支 `topic\/topic-warn` 不一致/);
+    const topicMainPr = "https://github.com/org/main/pull/303";
+    const topicSubPr = "https://github.com/org/sub-a/pull/304";
+    setPr(topicMainPr, "OPEN", true, { headBranch: "topic/other", baseBranch: "main" });
+    const topicMainWarn = cli(["topic", "register-pr", "--id", "topic-warn", "--url", topicMainPr, "--json"]);
+    assert.equal(topicMainWarn.status, 0, topicMainWarn.stderr || topicMainWarn.stdout);
+    const topicMainParsed = JSON.parse(topicMainWarn.stdout);
+    assert.equal(topicMainParsed.warnings?.length, 2);
+    assert.match(topicMainParsed.warnings[0], /Topic 批次 PR 源分支为 `topic\/other`，与预期源分支 `topic\/topic-warn` 不一致/);
+    assert.match(topicMainParsed.warnings[1], /Topic 批次 PR 目标分支为 `main`，与推导目标分支 `develop` 不一致/);
+
+    setPr(topicSubPr, "OPEN", true, { headBranch: "topic/topic-warn", baseBranch: "main" });
+    const topicSubWarn = cli(["topic", "register-pr", "--id", "topic-warn", "--submodule", "packages/sub-a", "--url", topicSubPr, "--json"]);
+    assert.equal(topicSubWarn.status, 0, topicSubWarn.stderr || topicSubWarn.stdout);
+    const topicSubParsed = JSON.parse(topicSubWarn.stdout);
+    assert.equal(topicSubParsed.warnings?.length, 1);
+    assert.match(topicSubParsed.warnings[0], /Topic 子模块 `packages\/sub-a` 批次 PR 目标分支为 `main`，与推导目标分支 `develop` 不一致/);
+
+    setPr(topicSubPr, "OPEN", true, { headBranch: "topic/topic-warn", baseBranch: "develop" });
+    const topicSubOk = cli(["topic", "register-pr", "--id", "topic-warn", "--submodule", "packages/sub-a", "--url", topicSubPr, "--json"]);
+    assert.equal(topicSubOk.status, 0);
+    assert.equal(JSON.parse(topicSubOk.stdout).warnings, undefined);
   } finally {
     rmSync(baseDir, { recursive: true, force: true });
   }

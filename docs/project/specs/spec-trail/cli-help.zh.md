@@ -147,7 +147,7 @@ $ cli topic update --help
 ```text
 $ cli topic register-pr --help
 
-为启用独立分支（--branch）的 Topic 登记一次 topic/<id> -> 集成分支的批次 PR URL（按 URL 去重）。
+为启用独立分支（--branch）的 Topic 登记一次 topic/<id> -> 集成分支的批次 PR URL（按 URL 去重）；登记时会顺带核对 PR 源/目标分支，偏离预期或无法查询时仅输出警告不阻断。
 
 用法:
   cli topic register-pr [--id <id>] --url <url> [--submodule <路径>] [选项]
@@ -318,7 +318,7 @@ $ cli change stage --help
 ```text
 $ cli change register-pr --help
 
-创建 Draft PR 后立即登记 PR URL 到 change.json（同一 URL 幂等；替换为不同 URL 时自动将旧链接留存到 previousPrs）。启用子模块协同时传 --submodule <路径> 登记子模块 PR 并校验仓库 URL 匹配（须先登记主仓 PR）。
+创建 Draft PR 后立即登记 PR URL 到 change.json（同一 URL 幂等；替换为不同 URL 时自动将旧链接留存到 previousPrs）。启用子模块协同时传 --submodule <路径> 登记子模块 PR 并校验仓库 URL 匹配（须先登记主仓 PR）；登记时会顺带核对 PR 源/目标分支，偏离推导分支或无法查询时仅输出警告不阻断。
 
 用法:
   cli change register-pr [--id <id>] --url <url> [--submodule <路径>] [选项]

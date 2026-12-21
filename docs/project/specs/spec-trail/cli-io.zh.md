@@ -426,6 +426,7 @@ $ cli topic update \
 ### `cli topic register-pr`
 ```bash
 # 仅对启用了 --branch（存在 topic.branch）的 Topic 有效：登记一次 topic/<id> -> integrationBranch 的批次合入 PR URL（跨多次发版可重复登记，按 URL 去重）
+# 登记时顺带向 PR 平台核对源/目标分支（含 --submodule 子模块批次 PR），若偏离预期或无法查询，仅输出 `- 警告：...`（--json 含 `warnings`），退出码保持 0 不阻断
 $ cli topic register-pr \
   --id auth-v2 \
   --url https://github.com/org/repo/pull/200
@@ -589,6 +590,7 @@ $ cli change stage --id token-rotate --to execute
 ### `cli change register-pr`
 ```bash
 # 创建 Draft PR 后立即登记 PR URL 到文档仓（同一 URL 幂等；替换为不同 URL 时自动把旧 URL 留存到 change.json.previousPrs）
+# 登记时顺带向 PR 平台核对源/目标分支（含 --submodule 子模块 PR 与幂等重复登记），若偏离推导目标分支（父 Change / 独立分支 Topic / 集成分支）或无法查询，仅输出 `- 警告：...`（--json 含 `warnings`），退出码保持 0 不阻断
 $ cli change register-pr \
   --id token-rotate \
   --url https://github.com/org/repo/pull/101

@@ -9469,6 +9469,35 @@ async function changeStage(argv, runtime) {
     };
   });
 }
+
+// packages/cli/src/commands/change/register-pr.ts
+import { join as join22 } from "node:path";
+
+// packages/cli/src/pr-warnings.ts
+async function checkRegisteredPrBranches(input) {
+  const { platform, prUrl, cwd, repoCwd, expectedHeadBranch, expectedBaseBranch, subjectLabel } = input;
+  try {
+    const state = await platform.getPrState(prUrl, { cwd, repoCwd });
+    const warnings = [];
+    if (state.headBranch && state.headBranch !== expectedHeadBranch) {
+      warnings.push(
+        `${subjectLabel} 源分支为 \`${state.headBranch}\`，与预期源分支 \`${expectedHeadBranch}\` 不一致，请确认是否误登记或提错分支。`
+      );
+    }
+    if (state.baseBranch && state.baseBranch !== expectedBaseBranch) {
+      warnings.push(
+        `${subjectLabel} 目标分支为 \`${state.baseBranch}\`，与推导目标分支 \`${expectedBaseBranch}\` 不一致（若非有意调整，建议先修改 PR 目标分支）。`
+      );
+    }
+    return warnings;
+  } catch (err) {
+    const rawMsg = err instanceof Error ? err.message : String(err);
+    const msg = rawMsg.replace(/\s*\r?\n\s*/g, " ").trim() || "未知错误";
+    return [`无法核对 ${subjectLabel} 的分支信息（${msg}），已照常登记。`];
+  }
+}
+
+// packages/cli/src/commands/change/register-pr.ts
 async function changeRegisterPr(argv, runtime) {
   const parsed = parseFlags(argv, {
     id: { type: "string" },
@@ -9492,6 +9521,7 @@ async function changeRegisterPr(argv, runtime) {
       throw new SpecTrailError({ code: "NOT_FOUND", message: `未找到活跃或待合入 Change \`${id}\`。` });
     }
     const mainOriginUrl = readOriginUrl(ctx.repoRoot, true);
+    const mainTargetBranch = resolveChangeTargetBranch(rec.state, store, ctx.workflow);
     if (submoduleRaw !== void 0) {
       if (!isSubmoduleWorkflowEnabled(ctx.workflow)) {
         throw new SpecTrailError({
@@ -9523,29 +9553,49 @@ async function changeRegisterPr(argv, runtime) {
       }
       const currentMap = { ...rec.state.submodulePrs ?? {} };
       const existing = currentMap[subPath];
-      if (existing?.pr === url) {
-        return {
-          text: [`已登记子模块 \`${subPath}\` 的 PR（无变更）`, `- PR：${url}`].join("\n"),
-          json: { change: rec.state, submodule: subPath, pr: url, replaced: null }
-        };
+      const unchanged2 = existing?.pr === url;
+      const replaced2 = unchanged2 ? null : existing?.pr ?? null;
+      let nextState2 = rec.state;
+      if (!unchanged2) {
+        const previousPrs = [...existing?.previousPrs ?? []];
+        if (replaced2 && !previousPrs.includes(replaced2)) previousPrs.push(replaced2);
+        currentMap[subPath] = pruneEmptyKeys({
+          pr: url,
+          previousPrs: previousPrs.length > 0 ? previousPrs : void 0
+        });
+        nextState2 = pruneEmptyKeys({
+          ...rec.state,
+          submodulePrs: sortRecordByKey(currentMap)
+        });
+        writeJsonClean(rec.absJsonPath, nextState2);
       }
-      const replaced2 = existing?.pr ?? null;
-      const previousPrs2 = [...existing?.previousPrs ?? []];
-      if (replaced2 && !previousPrs2.includes(replaced2)) previousPrs2.push(replaced2);
-      currentMap[subPath] = pruneEmptyKeys({
-        pr: url,
-        previousPrs: previousPrs2.length > 0 ? previousPrs2 : void 0
+      const subDir = join22(ctx.repoRoot, subPath);
+      const repoCwd = isSubmoduleInitialized(subDir) ? subDir : void 0;
+      const subTargetBranch = resolveSubmoduleTargetBranch(subEntry, mainTargetBranch, ctx.workflow);
+      const warnings2 = await checkRegisteredPrBranches({
+        platform: runtime.platform,
+        prUrl: url,
+        cwd: ctx.repoRoot,
+        repoCwd,
+        expectedHeadBranch: rec.state.branch,
+        expectedBaseBranch: subTargetBranch,
+        subjectLabel: `子模块 \`${subPath}\` PR`
       });
-      const next2 = pruneEmptyKeys({
-        ...rec.state,
-        submodulePrs: sortRecordByKey(currentMap)
-      });
-      writeJsonClean(rec.absJsonPath, next2);
-      const lines2 = [`已登记 Change \`${id}\` 子模块 \`${subPath}\` 的 PR`, `- PR：${url}`];
+      const lines2 = [
+        unchanged2 ? `已登记子模块 \`${subPath}\` 的 PR（无变更）` : `已登记 Change \`${id}\` 子模块 \`${subPath}\` 的 PR`,
+        `- PR：${url}`
+      ];
       if (replaced2) lines2.push(`- 已留存旧 PR（previousPrs）：${replaced2}`);
+      for (const w of warnings2) lines2.push(`- 警告：${w}`);
       return {
         text: lines2.join("\n"),
-        json: { change: next2, submodule: subPath, pr: url, replaced: replaced2 }
+        json: {
+          change: nextState2,
+          submodule: subPath,
+          pr: url,
+          replaced: replaced2,
+          ...warnings2.length > 0 ? { warnings: warnings2 } : {}
+        }
       };
     }
     if (isSubmoduleWorkflowEnabled(ctx.workflow)) {
@@ -9563,34 +9613,49 @@ async function changeRegisterPr(argv, runtime) {
         }
       }
     }
-    if (rec.state.pr === url) {
-      return {
-        text: [`已登记 Change \`${id}\` 的 PR（无变更）`, `- PR：${url}`].join("\n"),
-        json: { change: rec.state, pr: url, replaced: null }
-      };
+    const unchanged = rec.state.pr === url;
+    const replaced = unchanged ? null : rec.state.pr ?? null;
+    let nextState = rec.state;
+    if (!unchanged) {
+      const previousPrs = [...rec.state.previousPrs ?? []];
+      if (replaced && !previousPrs.includes(replaced)) {
+        previousPrs.push(replaced);
+      }
+      nextState = pruneEmptyKeys({
+        ...rec.state,
+        pr: url,
+        previousPrs: previousPrs.length > 0 ? previousPrs : void 0
+      });
+      writeJsonClean(rec.absJsonPath, nextState);
     }
-    const replaced = rec.state.pr ?? null;
-    const previousPrs = [...rec.state.previousPrs ?? []];
-    if (replaced && !previousPrs.includes(replaced)) {
-      previousPrs.push(replaced);
-    }
-    const next = pruneEmptyKeys({
-      ...rec.state,
-      pr: url,
-      previousPrs: previousPrs.length > 0 ? previousPrs : void 0
+    const warnings = await checkRegisteredPrBranches({
+      platform: runtime.platform,
+      prUrl: url,
+      cwd: ctx.repoRoot,
+      expectedHeadBranch: rec.state.branch,
+      expectedBaseBranch: mainTargetBranch,
+      subjectLabel: "主仓 PR"
     });
-    writeJsonClean(rec.absJsonPath, next);
-    const lines = [`已登记 Change \`${id}\` 的 PR`, `- PR：${url}`];
+    const lines = [
+      unchanged ? `已登记 Change \`${id}\` 的 PR（无变更）` : `已登记 Change \`${id}\` 的 PR`,
+      `- PR：${url}`
+    ];
     if (replaced) lines.push(`- 已留存旧 PR（previousPrs）：${replaced}`);
+    for (const w of warnings) lines.push(`- 警告：${w}`);
     return {
       text: lines.join("\n"),
-      json: { change: next, pr: url, replaced }
+      json: {
+        change: nextState,
+        pr: url,
+        replaced,
+        ...warnings.length > 0 ? { warnings } : {}
+      }
     };
   });
 }
 
 // packages/cli/src/commands/change/rename.ts
-import { join as join22 } from "node:path";
+import { join as join23 } from "node:path";
 function assertNoInboundReferences(docDir, store, rec) {
   const oldId = rec.id;
   if (rec.state.children && rec.state.children.length > 0) {
@@ -9847,7 +9912,7 @@ async function changeRename(argv, runtime) {
         });
       }
     }
-    const finalNextState = reloadJsonIfExists(join22(ctx.docDir, toRelDir, "change.json"), nextState);
+    const finalNextState = reloadJsonIfExists(join23(ctx.docDir, toRelDir, "change.json"), nextState);
     const trailDir = `${DOCS_REL_DIR}/${toRelDir}`;
     const share = tryBuildRepoShareLinks(ctx.repoRoot, ctx.workflow, {
       kind: "change",
@@ -9883,7 +9948,7 @@ async function changeRename(argv, runtime) {
 }
 
 // packages/cli/src/commands/change/sync-submodules.ts
-import { join as join23 } from "node:path";
+import { join as join24 } from "node:path";
 async function changeSyncSubmodules(argv, runtime) {
   const parsed = parseFlags(argv, {
     id: { type: "string" },
@@ -9970,7 +10035,7 @@ async function changeSyncSubmodules(argv, runtime) {
           message: `已登记的子模块 \`${subPath}\` 不在当前受管子模块列表中。`
         });
       }
-      const subDir = join23(ctx.repoRoot, subPath);
+      const subDir = join24(ctx.repoRoot, subPath);
       if (!isSubmoduleInitialized(subDir)) {
         throw new SpecTrailError({
           code: "GATE_FAILED",
@@ -10650,7 +10715,7 @@ async function runChange(subcommand, argv, runtime) {
 
 // packages/cli/src/commands/ci.ts
 import { existsSync as existsSync21 } from "node:fs";
-import { join as join24 } from "node:path";
+import { join as join25 } from "node:path";
 var SKIP_MARKER = "[skip-spectrail]";
 async function runCi(subcommand, argv, runtime) {
   if (subcommand !== "check-pr") {
@@ -10676,7 +10741,7 @@ async function runCi(subcommand, argv, runtime) {
   }
   const repoRoot = getRepoRoot(runtime.cwd);
   const workflow = requireWorkflowConfig(repoRoot);
-  const docDir = join24(repoRoot, DOCS_REL_DIR);
+  const docDir = join25(repoRoot, DOCS_REL_DIR);
   if (!existsSync21(docDir)) {
     throw new SpecTrailError({
       code: "DOC_MISSING",
@@ -10904,7 +10969,7 @@ async function runDoc(subcommand, argv, runtime) {
 
 // packages/cli/src/commands/hook.ts
 import { readFileSync as readFileSync17, realpathSync } from "node:fs";
-import { join as join25, relative as relative4 } from "node:path";
+import { join as join26, relative as relative4 } from "node:path";
 var SKIP_MARKER2 = "[skip-spectrail]";
 function parsePrePushStdin(raw) {
   const updates = [];
@@ -10977,7 +11042,7 @@ async function runPrePush(argv, runtime) {
     const sc = inferBranchScope(upd.remoteBranch);
     if (sc) targetScopes.push(sc);
   }
-  const docDir = join25(repoRoot, DOCS_REL_DIR);
+  const docDir = join26(repoRoot, DOCS_REL_DIR);
   await syncDocRepo({
     docDir,
     docBranch: workflow.documentRepo.branch,
@@ -11129,7 +11194,7 @@ ${errors.map((e) => `  - ${e}`).join("\n")}`
 }
 
 // packages/cli/src/commands/init.ts
-import { join as join26 } from "node:path";
+import { join as join27 } from "node:path";
 var SETUP_GUIDE_PATH = ".agents/skills/spec-trail/references/setup.md";
 var STATUS_LABEL = {
   cloned: "已克隆",
@@ -11171,7 +11236,7 @@ async function runInit(argv, runtime) {
   const submoduleHooksInstalled = [];
   if (submodulesEnabled) {
     for (const sub of getManagedSubmodules(repoRoot, config)) {
-      const subDir = join26(repoRoot, sub.path);
+      const subDir = join27(repoRoot, sub.path);
       if (!isSubmoduleInitialized(subDir)) continue;
       const subHookRes = installSubmoduleGitHooks(subDir);
       if (subHookRes.installed) submoduleHooksInstalled.push(sub.path);
@@ -11206,11 +11271,11 @@ async function runInit(argv, runtime) {
 
 // packages/cli/src/commands/media.ts
 import { existsSync as existsSync22, lstatSync as lstatSync5, readFileSync as readFileSync18, unlinkSync as unlinkSync2 } from "node:fs";
-import { basename as basename3, join as join27, relative as relative5, resolve as resolve6, sep as sep2 } from "node:path";
+import { basename as basename3, join as join28, relative as relative5, resolve as resolve6, sep as sep2 } from "node:path";
 function prepareMediaWorkspace(cwd) {
   const repoRoot = getRepoRoot(cwd);
   const primaryRoot = resolvePrimaryWorktreeRoot(repoRoot);
-  const docDir = join27(repoRoot, DOCS_REL_DIR);
+  const docDir = join28(repoRoot, DOCS_REL_DIR);
   const branch = getCurrentBranch(repoRoot);
   const workflow = requireWorkflowConfig(repoRoot);
   if (!workflow.mediaStorage) {
@@ -11643,7 +11708,7 @@ async function runMedia(subcommand, argv, runtime) {
 
 // packages/cli/src/commands/plugin.ts
 import { existsSync as existsSync23, realpathSync as realpathSync2 } from "node:fs";
-import { dirname as dirname7, join as join28, resolve as resolve7, sep as sep3 } from "node:path";
+import { dirname as dirname7, join as join29, resolve as resolve7, sep as sep3 } from "node:path";
 function canonicalPath(p) {
   try {
     return realpathSync2(p);
@@ -11656,19 +11721,19 @@ function resolveRepoSkillAsset(repoRoot, relPath) {
   const normRepo = canonicalPath(repoRoot);
   const entry = process.argv[1] ? canonicalPath(process.argv[1]) : null;
   if (entry && (entry === normRepo || entry.startsWith(`${normRepo}${sep3}`))) {
-    const sibling = join28(dirname7(entry), relPath);
+    const sibling = join29(dirname7(entry), relPath);
     if (existsSync23(sibling)) {
       return sibling;
     }
   }
-  const defaultAsset = join28(normRepo, ".agents", "skills", "spec-trail", relPath);
+  const defaultAsset = join29(normRepo, ".agents", "skills", "spec-trail", relPath);
   if (existsSync23(defaultAsset)) {
     return defaultAsset;
   }
   return null;
 }
 function resolveBundledPluginDir(repoRoot) {
-  const metaPath = resolveRepoSkillAsset(repoRoot, join28("plugin", "meta.json"));
+  const metaPath = resolveRepoSkillAsset(repoRoot, join29("plugin", "meta.json"));
   return metaPath ? dirname7(metaPath) : null;
 }
 function tryGetRepoRoot(cwd) {
@@ -11823,7 +11888,7 @@ async function runPlugin(sub, argv, runtime) {
 
 // packages/cli/src/commands/share.ts
 import { existsSync as existsSync24 } from "node:fs";
-import { join as join29 } from "node:path";
+import { join as join30 } from "node:path";
 var KIND_LABELS = {
   topic: "Topic",
   change: "Change",
@@ -11893,7 +11958,7 @@ async function runShare(subcommand, argv, runtime) {
     kind = inferred.kind;
   }
   if (!kind) {
-    const fromDocs = inferKindFromLocalDocs(join29(repoRoot, DOCS_REL_DIR), trail);
+    const fromDocs = inferKindFromLocalDocs(join30(repoRoot, DOCS_REL_DIR), trail);
     if (fromDocs) kind = fromDocs;
   }
   if (!kind) {
@@ -11940,7 +12005,7 @@ async function runShare(subcommand, argv, runtime) {
 
 // packages/cli/src/commands/spike.ts
 import { existsSync as existsSync25, mkdirSync as mkdirSync8, writeFileSync as writeFileSync11 } from "node:fs";
-import { dirname as dirname8, join as join30 } from "node:path";
+import { dirname as dirname8, join as join31 } from "node:path";
 function resolveSpikeId(parsedId, branch) {
   if (parsedId) return parsedId.trim();
   const ent = inferBranchEntity(branch);
@@ -12091,7 +12156,7 @@ async function spikeStart(argv, runtime) {
       throw err;
     }
     const spikeRelDir = `spikes/${id}`;
-    const spikeAbsJson = join30(ctx.docDir, spikeRelDir, "spike.json");
+    const spikeAbsJson = join31(ctx.docDir, spikeRelDir, "spike.json");
     const originalChange = linkedChange ? { ...linkedChange.state } : null;
     const publishScopes = [makeActiveScope("spike", id)];
     const explicitPrefixes = [spikeRelDir];
@@ -12118,7 +12183,7 @@ async function spikeStart(argv, runtime) {
       );
       pubWarnings = pubRes.warnings;
     } catch (err) {
-      removeDir(join30(ctx.docDir, spikeRelDir));
+      removeDir(join31(ctx.docDir, spikeRelDir));
       if (linkedChange && originalChange) {
         try {
           writeJsonClean(linkedChange.absJsonPath, originalChange);
@@ -12293,7 +12358,7 @@ async function spikeArchive(argv, runtime) {
       throw new SpecTrailError({ code: "NOT_FOUND", message: `未找到活跃 Change \`${changeId}\`。` });
     }
     const archiveDirName = buildArchiveDirName(ctx.docDir, "spikes", id);
-    const destAbs = join30(ctx.docDir, "archive", "spikes", archiveDirName);
+    const destAbs = join31(ctx.docDir, "archive", "spikes", archiveDirName);
     const protoPlan = planPrototypeIdRewrite(ctx.docDir, "spike", id, archiveDirName);
     const next = {
       ...rec.state,
@@ -12318,7 +12383,7 @@ async function spikeArchive(argv, runtime) {
     writeJsonClean(rec.absJsonPath, cleanedNext);
     moveDir(rec.absDir, destAbs);
     if (protoPlan.changed && protoPlan.nextContent !== void 0) {
-      writeFileSync11(join30(ctx.docDir, PROTOTYPES_FILENAME), protoPlan.nextContent, "utf8");
+      writeFileSync11(join31(ctx.docDir, PROTOTYPES_FILENAME), protoPlan.nextContent, "utf8");
     }
     const archiveTrail = `${DOCS_REL_DIR}/archive/spikes/${archiveDirName}`;
     const wt = getWorktreePath(ctx.repoRoot, "spike", id);
@@ -12348,7 +12413,7 @@ async function spikeArchive(argv, runtime) {
 
 // packages/cli/src/commands/status.ts
 import { existsSync as existsSync26 } from "node:fs";
-import { join as join31, relative as relative6 } from "node:path";
+import { join as join32, relative as relative6 } from "node:path";
 
 // packages/cli/src/commands/status-render.ts
 var RECENT_LIMIT = 20;
@@ -12812,7 +12877,7 @@ async function reconcileArchivedPrs(repoRoot, docDir, workflow, store, docSync, 
       let fetchedChangeBranch = false;
       for (const [subPath, subState] of subEntries) {
         try {
-          const subDir = join31(repoRoot, subPath);
+          const subDir = join32(repoRoot, subPath);
           const repoCwd = isSubmoduleInitialized(subDir) ? subDir : void 0;
           const subRes = await runtime.platform.getPrState(subState.pr, { cwd: repoRoot, repoCwd });
           const mismatch = Boolean(subRes.headBranch && subRes.headBranch !== rec.state.branch);
@@ -12851,7 +12916,7 @@ async function reconcileArchivedPrs(repoRoot, docDir, workflow, store, docSync, 
               if (refToCheck) {
                 const gl = getGitlinkShaAtRef(repoRoot, refToCheck, subPath, true);
                 if (gl && gl !== subRes.mergeCommit) {
-                  const subDirLocal = join31(repoRoot, subPath);
+                  const subDirLocal = join32(repoRoot, subPath);
                   const alreadyContains = isSubmoduleInitialized(subDirLocal) && isCommitReachableInSubmodule(subDirLocal, subRes.mergeCommit, gl);
                   if (!alreadyContains) {
                     needsGitlinkSync = true;
@@ -13039,7 +13104,7 @@ function collectCleanupWorktrees(repoRoot, store, pendingMerge) {
     if (!ent || ent.kind !== "change" && ent.kind !== "spike") continue;
     if (erroredEntities.has(`${ent.kind}/${ent.id}`)) continue;
     const plural = ent.kind === "change" ? "changes" : "spikes";
-    if (existsSync26(join31(store.docDir, plural, ent.id))) continue;
+    if (existsSync26(join32(store.docDir, plural, ent.id))) continue;
     const relPath = relative6(repoRoot, wt.path).split("\\").join("/") || ".";
     const current = relPath === ".";
     if (ent.kind === "change") {
@@ -13223,8 +13288,8 @@ async function runStatus(argv, runtime) {
     );
   }
   const workflow = wfResult.config;
-  const docDir = join31(repoRoot, DOCS_REL_DIR);
-  if (!existsSync26(join31(docDir, ".git"))) {
+  const docDir = join32(repoRoot, DOCS_REL_DIR);
+  if (!existsSync26(join32(docDir, ".git"))) {
     actions.push("运行 `cli init` 初始化 `.spectrail/docs`。");
     appendCodeRepoTodos(actions, repoInfo);
     const pluginRes2 = await runLocalPluginCheck(repoRoot, actions, skipPluginCheck);
@@ -13284,7 +13349,7 @@ async function runStatus(argv, runtime) {
 }
 
 // packages/cli/src/commands/topic.ts
-import { join as join32 } from "node:path";
+import { join as join33 } from "node:path";
 function resolveTopicId(parsedId, branch) {
   if (parsedId) return parsedId.trim();
   const ent = inferBranchEntity(branch);
@@ -13370,11 +13435,11 @@ async function topicCreate(argv, runtime) {
       createdRemoteSha = baseSha;
     }
     const relDir = `topics/${id}`;
-    const absJsonPath = join32(ctx.docDir, relDir, "topic.json");
+    const absJsonPath = join33(ctx.docDir, relDir, "topic.json");
     try {
       writeJsonClean(absJsonPath, state);
     } catch (writeErr) {
-      removeDir(join32(ctx.docDir, relDir));
+      removeDir(join33(ctx.docDir, relDir));
       if (branchName && createdRemoteSha) {
         const rb = deleteRemoteBranchCas(ctx.repoRoot, branchName, createdRemoteSha);
         if (rb.status !== 0) {
@@ -13549,13 +13614,33 @@ async function topicRegisterPr(argv, runtime) {
         submodulePrs: sortRecordByKey(subMap)
       });
       writeJsonClean(rec.absJsonPath, next2);
+      const subDir = join33(ctx.repoRoot, subPath);
+      const repoCwd = isSubmoduleInitialized(subDir) ? subDir : void 0;
+      const subTargetBranch = resolveSubmoduleTargetBranch(subEntry, ctx.workflow.integrationBranch, ctx.workflow);
+      const warnings2 = await checkRegisteredPrBranches({
+        platform: runtime.platform,
+        prUrl: url,
+        cwd: ctx.repoRoot,
+        repoCwd,
+        expectedHeadBranch: rec.state.branch,
+        expectedBaseBranch: subTargetBranch,
+        subjectLabel: `Topic 子模块 \`${subPath}\` 批次 PR`
+      });
+      const lines2 = [
+        `已登记 Topic \`${id}\` 子模块 \`${subPath}\` 的批次 PR`,
+        `- PR：${url}`,
+        `- 累计子模块批次 PR：${list.length}`
+      ];
+      for (const w of warnings2) lines2.push(`- 警告：${w}`);
       return {
-        text: [
-          `已登记 Topic \`${id}\` 子模块 \`${subPath}\` 的批次 PR`,
-          `- PR：${url}`,
-          `- 累计子模块批次 PR：${list.length}`
-        ].join("\n"),
-        json: { topic: next2, submodule: subPath, pr: url, totalSubmodulePrs: list.length }
+        text: lines2.join("\n"),
+        json: {
+          topic: next2,
+          submodule: subPath,
+          pr: url,
+          totalSubmodulePrs: list.length,
+          ...warnings2.length > 0 ? { warnings: warnings2 } : {}
+        }
       };
     }
     if (isSubmoduleWorkflowEnabled(ctx.workflow)) {
@@ -13577,13 +13662,28 @@ async function topicRegisterPr(argv, runtime) {
     if (!prs.includes(url)) prs.push(url);
     const next = { ...rec.state, prs };
     writeJsonClean(rec.absJsonPath, next);
+    const warnings = await checkRegisteredPrBranches({
+      platform: runtime.platform,
+      prUrl: url,
+      cwd: ctx.repoRoot,
+      expectedHeadBranch: rec.state.branch,
+      expectedBaseBranch: ctx.workflow.integrationBranch,
+      subjectLabel: "Topic 批次 PR"
+    });
+    const lines = [
+      `已登记 Topic \`${id}\` 的批次 PR`,
+      `- PR：${url}`,
+      `- 累计批次 PR：${prs.length}`
+    ];
+    for (const w of warnings) lines.push(`- 警告：${w}`);
     return {
-      text: [
-        `已登记 Topic \`${id}\` 的批次 PR`,
-        `- PR：${url}`,
-        `- 累计批次 PR：${prs.length}`
-      ].join("\n"),
-      json: { topic: next, pr: url, totalBatchPrs: prs.length }
+      text: lines.join("\n"),
+      json: {
+        topic: next,
+        pr: url,
+        totalBatchPrs: prs.length,
+        ...warnings.length > 0 ? { warnings } : {}
+      }
     };
   });
 }
@@ -13636,7 +13736,7 @@ async function topicArchive(argv, runtime) {
         }
       }
       for (const [subPath, urls] of Object.entries(rec.state.submodulePrs ?? {})) {
-        const subDir = join32(ctx.repoRoot, subPath);
+        const subDir = join33(ctx.repoRoot, subPath);
         const repoCwd = isSubmoduleInitialized(subDir) ? subDir : void 0;
         for (const prUrl of urls) {
           const st = await runtime.platform.getPrState(prUrl, { cwd: ctx.repoRoot, repoCwd });
@@ -13656,7 +13756,7 @@ async function topicArchive(argv, runtime) {
       }
     }
     const archiveDirName = buildArchiveDirName(ctx.docDir, "topics", id);
-    const destAbs = join32(ctx.docDir, "archive", "topics", archiveDirName);
+    const destAbs = join33(ctx.docDir, "archive", "topics", archiveDirName);
     const next = { ...rec.state, status: "archived" };
     writeJsonClean(rec.absJsonPath, next);
     moveDir(rec.absDir, destAbs);
@@ -13736,7 +13836,7 @@ async function topicCancel(argv, runtime) {
         )
       ];
       for (const item of allTopicPrs) {
-        const subDir = item.subPath ? join32(ctx.repoRoot, item.subPath) : void 0;
+        const subDir = item.subPath ? join33(ctx.repoRoot, item.subPath) : void 0;
         const repoCwd = subDir && isSubmoduleInitialized(subDir) ? subDir : void 0;
         const st = await runtime.platform.getPrState(item.url, { cwd: ctx.repoRoot, repoCwd });
         if (st.state !== "CLOSED") {
@@ -13776,7 +13876,7 @@ async function topicCancel(argv, runtime) {
       };
     }
     const archiveDirName = buildArchiveDirName(ctx.docDir, "topics", id);
-    const destAbs = join32(ctx.docDir, "archive", "topics", archiveDirName);
+    const destAbs = join33(ctx.docDir, "archive", "topics", archiveDirName);
     const next = { ...rec.state, status: "cancelled", cancelReason: reason };
     writeJsonClean(rec.absJsonPath, next);
     moveDir(rec.absDir, destAbs);
@@ -13927,7 +14027,7 @@ var HELP_TEXT = {
   --submodule <路径>   可选：配合 --remove-pr 移除指定子模块批次 PR
   --json               以 JSON 格式输出
   -h, --help           显示帮助`,
-  "topic register-pr": `为启用独立分支（--branch）的 Topic 登记一次 topic/<id> -> 集成分支的批次 PR URL（按 URL 去重）。
+  "topic register-pr": `为启用独立分支（--branch）的 Topic 登记一次 topic/<id> -> 集成分支的批次 PR URL（按 URL 去重）；登记时会顺带核对 PR 源/目标分支，偏离预期或无法查询时仅输出警告不阻断。
 
 用法:
   cli topic register-pr [--id <id>] --url <url> [--submodule <路径>] [选项]
@@ -14049,7 +14149,7 @@ var HELP_TEXT = {
   --substage <值>      子状态：agent（标记 Agent 主理中）| none（清除子状态）
   --json               以 JSON 格式输出
   -h, --help           显示帮助`,
-  "change register-pr": `创建 Draft PR 后立即登记 PR URL 到 change.json（同一 URL 幂等；替换为不同 URL 时自动将旧链接留存到 previousPrs）。启用子模块协同时传 --submodule <路径> 登记子模块 PR 并校验仓库 URL 匹配（须先登记主仓 PR）。
+  "change register-pr": `创建 Draft PR 后立即登记 PR URL 到 change.json（同一 URL 幂等；替换为不同 URL 时自动将旧链接留存到 previousPrs）。启用子模块协同时传 --submodule <路径> 登记子模块 PR 并校验仓库 URL 匹配（须先登记主仓 PR）；登记时会顺带核对 PR 源/目标分支，偏离推导分支或无法查询时仅输出警告不阻断。
 
 用法:
   cli change register-pr [--id <id>] --url <url> [--submodule <路径>] [选项]
