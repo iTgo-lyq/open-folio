@@ -268,6 +268,68 @@ test("cold-start init, status, and missing workflow onboarding", () => {
   }
 });
 
+test("status checks fast-forward and prompts for the current worktree doc checkout", () => {
+  const f = createFixture();
+  try {
+    f.writeWorkflow();
+    assert.equal(f.cli(["init"]).status, 0);
+
+    const linked = join(f.baseDir, "linked");
+    git(f.codeRepo, ["worktree", "add", "--detach", linked]);
+    assert.equal(f.cli(["init"], { cwd: linked }).status, 0);
+
+    const primaryDocs = join(f.codeRepo, ".spectrail/docs");
+    const linkedDocs = join(linked, ".spectrail/docs");
+    const primaryHead = git(primaryDocs, ["rev-parse", "HEAD"]);
+    writeFileSync(join(primaryDocs, ".gitkeep"), "primary edit\n");
+
+    const remoteWriter = join(f.baseDir, "doc-writer");
+    git(f.baseDir, ["clone", f.docRemote, remoteWriter]);
+    writeFileSync(join(remoteWriter, ".gitkeep"), "remote edit\n");
+    git(remoteWriter, ["add", ".gitkeep"]);
+    git(remoteWriter, ["commit", "-m", "remote doc commit"]);
+    git(remoteWriter, ["push", "origin", "main"]);
+
+    const statusArgs = ["status", "--skip-plugin-check"];
+    const pausePrompt = /当前工作区的文档仓 .*无法快进同步。请暂停当前任务，询问用户是否要先处理，并等待答复。/;
+    const linkedSynced = f.cli(statusArgs, { cwd: linked });
+    assert.equal(linkedSynced.status, 0);
+    assert.match(linkedSynced.stdout, /文档仓：.*（已同步）/);
+    assert.doesNotMatch(linkedSynced.stdout, pausePrompt);
+    assert.equal(git(linkedDocs, ["rev-parse", "HEAD"]), git(remoteWriter, ["rev-parse", "HEAD"]));
+    assert.equal(git(primaryDocs, ["rev-parse", "origin/main"]), primaryHead);
+
+    const blocked = f.cli(statusArgs);
+    assert.equal(blocked.status, 0);
+    assert.match(blocked.stdout.split("\n")[0], pausePrompt);
+    assert.match(blocked.stdout, /无法快进（本地领先 0 \/ 远端领先 1，未提交 1 个文件）/);
+    assert.doesNotMatch(blocked.stdout, /cli doc publish/);
+    assert.equal(git(primaryDocs, ["rev-parse", "HEAD"]), primaryHead);
+    assert.equal(readFileSync(join(primaryDocs, ".gitkeep"), "utf8"), "primary edit\n");
+
+    git(primaryDocs, ["add", ".gitkeep"]);
+    git(primaryDocs, ["commit", "-m", "primary doc commit"]);
+    const diverged = f.cli([...statusArgs, "--json"]);
+    assert.equal(diverged.status, 0);
+    const primaryStatus = JSON.parse(diverged.stdout);
+    assert.equal(primaryStatus.doc.state, "diverged");
+    assert.equal(primaryStatus.doc.ahead, 1);
+    assert.match(primaryStatus.actions[0], pausePrompt);
+    assert.ok(primaryStatus.actions.every((action) => !action.includes("cli doc publish")));
+
+    git(linkedDocs, ["commit", "--allow-empty", "-m", "linked doc commit"]);
+    git(remoteWriter, ["commit", "--allow-empty", "-m", "second remote doc commit"]);
+    git(remoteWriter, ["push", "origin", "main"]);
+    const linkedStatus = f.cli(statusArgs, { cwd: linked });
+    assert.equal(linkedStatus.status, 0);
+    assert.equal(linkedStatus.stdout.split("\n")[0], blocked.stdout.split("\n")[0]);
+    assert.match(linkedStatus.stdout, /无法快进（本地领先 1 \/ 远端领先 1）/);
+    assert.doesNotMatch(linkedStatus.stdout, /cli doc publish/);
+  } finally {
+    f.cleanup();
+  }
+});
+
 test("accept and archive require clean, published worktrees including checked-out nested submodules", () => {
   const f = createFixture();
   try {

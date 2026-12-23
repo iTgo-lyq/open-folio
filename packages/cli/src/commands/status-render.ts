@@ -406,6 +406,13 @@ export function renderStatusOutput(input: StatusRenderInput): CommandOutput {
   } = input;
   const lines: string[] = [];
 
+  const docSyncBlocker = docSync.state === "diverged"
+    ? `当前工作区的文档仓 \`${DOCS_REL_DIR}\` 无法快进同步。请暂停当前任务，询问用户是否要先处理，并等待答复。`
+    : null;
+  if (docSyncBlocker) {
+    lines.push(`阻塞：${docSyncBlocker}`, "");
+  }
+
   if (docSync.remoteUpdatedTrailFiles.length > 0) {
     lines.push("提醒：远端文档仓已快进更新，以下目标 Trail 文件在远端有修改，请先查阅核对：");
     for (const f of docSync.remoteUpdatedTrailFiles) lines.push(`  - ${f}`);
@@ -541,7 +548,7 @@ export function renderStatusOutput(input: StatusRenderInput): CommandOutput {
         }
       : {}),
     focus: focusJson,
-    actions,
+    actions: docSyncBlocker ? [docSyncBlocker, ...actions] : actions,
   };
 
   return { text: lines.join("\n"), json: jsonPayload };
