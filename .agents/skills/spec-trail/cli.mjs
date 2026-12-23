@@ -7481,8 +7481,8 @@ import { chmodSync, existsSync as existsSync17, mkdirSync as mkdirSync6, readFil
 import { basename as basename2, dirname as dirname5, join as join17, relative as relative2 } from "node:path";
 import { fileURLToPath } from "node:url";
 function getCliVersion() {
-  if ("1.13.1") {
-    return "1.13.1";
+  if ("1.14.0") {
+    return "1.14.0";
   }
   const here = dirname5(fileURLToPath(import.meta.url));
   for (const candidate of [
@@ -12713,6 +12713,10 @@ function renderStatusOutput(input) {
     actions
   } = input;
   const lines = [];
+  const docSyncBlocker = docSync.state === "diverged" ? `当前工作区的文档仓 \`${DOCS_REL_DIR}\` 无法快进同步。请暂停当前任务，询问用户是否要先处理，并等待答复。` : null;
+  if (docSyncBlocker) {
+    lines.push(`阻塞：${docSyncBlocker}`, "");
+  }
   if (docSync.remoteUpdatedTrailFiles.length > 0) {
     lines.push("提醒：远端文档仓已快进更新，以下目标 Trail 文件在远端有修改，请先查阅核对：");
     for (const f of docSync.remoteUpdatedTrailFiles) lines.push(`  - ${f}`);
@@ -12832,7 +12836,7 @@ function renderStatusOutput(input) {
       archiveDir: `${DOCS_REL_DIR}/archive/changes`
     } : {},
     focus: focusJson,
-    actions
+    actions: docSyncBlocker ? [docSyncBlocker, ...actions] : actions
   };
   return { text: lines.join("\n"), json: jsonPayload };
 }
@@ -13209,19 +13213,10 @@ function appendSyncAndWorkflowTodos(repoRoot, docDir, repoInfo, docSync, focusRe
   if (docSync.offlineError) {
     actions.push(`远端文档仓同步失败（${docSync.offlineError}），当前展示本地缓存状态。`);
   }
-  if (docSync.state === "diverged") {
-    if (docSync.dirtyFiles === 0 && docSync.ahead > 0) {
-      actions.push(
-        `文档仓本地领先 ${docSync.ahead} / 远端领先 ${docSync.behind}，可运行 \`cli doc publish\` 自动变基推送或手动在 \`${DOCS_REL_DIR}\` 处理。`
-      );
-    } else {
-      actions.push(`文档仓 \`${DOCS_REL_DIR}\` 无法快进同步，请先在 \`${DOCS_REL_DIR}\` 处理同步与冲突。`);
-    }
-  }
   if (docSync.remoteUpdatedTrailFiles.length > 0) {
     actions.push(`远端修改了当前目标 Trail 文件，请先查阅核对：${docSync.remoteUpdatedTrailFiles.join("、")}。`);
   }
-  if (docSync.dirtyFiles > 0 || docSync.ahead > 0 && docSync.state !== "diverged") {
+  if (docSync.state !== "diverged" && (docSync.dirtyFiles > 0 || docSync.ahead > 0)) {
     const pubCmd = buildDocPublishSuggestion(docDir, repoInfo.branch, docSync.dirtyFiles);
     if (docSync.dirtyFiles > 0) {
       actions.push(`先发布文档仓改动到远端（\`${pubCmd}\`）。`);
@@ -13941,6 +13936,7 @@ var TOP_HELP = `用法: cli <命令> [子命令] [选项]
 var HELP_TEXT = {
   "": TOP_HELP,
   status: `定位 .spectrail/docs 与业务仓 Specs，自动快进同步远端文档仓、轻量 fetch 代码仓当前与目标分支（均不做自动 rebase）、核查已归档待合入 Change 的 PR 状态（已合入时自动翻为 merged 并推送）、扫描已终结的本地残留 worktree 并输出活跃项树与聚焦状态。
+当前工作区的文档仓无法快进时，提示暂停任务并询问用户是否要先处理。
 
 用法:
   cli status [id] [选项]
