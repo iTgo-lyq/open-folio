@@ -7481,8 +7481,8 @@ import { chmodSync, existsSync as existsSync17, mkdirSync as mkdirSync6, readFil
 import { basename as basename2, dirname as dirname5, join as join17, relative as relative2 } from "node:path";
 import { fileURLToPath } from "node:url";
 function getCliVersion() {
-  if ("1.13.1") {
-    return "1.13.1";
+  if ("1.14.0") {
+    return "1.14.0";
   }
   const here = dirname5(fileURLToPath(import.meta.url));
   for (const candidate of [
