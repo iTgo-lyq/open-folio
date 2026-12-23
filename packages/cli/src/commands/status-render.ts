@@ -59,7 +59,6 @@ export interface StatusRenderInput {
   repoInfo: CodeRepoInspection;
   workflow: WorkflowConfig;
   docSync: SyncDocResult;
-  primaryDocSyncBlocked: boolean;
   store: LoadedStore;
   pendingMerge: PendingMergeItem[];
   autoMerged: string[];
@@ -393,7 +392,6 @@ export function renderStatusOutput(input: StatusRenderInput): CommandOutput {
     repoInfo,
     workflow,
     docSync,
-    primaryDocSyncBlocked,
     store,
     pendingMerge,
     autoMerged,
@@ -408,11 +406,11 @@ export function renderStatusOutput(input: StatusRenderInput): CommandOutput {
   } = input;
   const lines: string[] = [];
 
-  const primaryDocSyncBlocker = primaryDocSyncBlocked
-    ? `主工作区文档仓 \`${DOCS_REL_DIR}\` 无法快进同步。请暂停当前任务，询问用户是否要先处理，并等待答复。`
+  const docSyncBlocker = docSync.state === "diverged"
+    ? `当前工作区的文档仓 \`${DOCS_REL_DIR}\` 无法快进同步。请暂停当前任务，询问用户是否要先处理，并等待答复。`
     : null;
-  if (primaryDocSyncBlocker) {
-    lines.push(`阻塞：${primaryDocSyncBlocker}`, "");
+  if (docSyncBlocker) {
+    lines.push(`阻塞：${docSyncBlocker}`, "");
   }
 
   if (docSync.remoteUpdatedTrailFiles.length > 0) {
@@ -550,7 +548,7 @@ export function renderStatusOutput(input: StatusRenderInput): CommandOutput {
         }
       : {}),
     focus: focusJson,
-    actions: primaryDocSyncBlocker ? [primaryDocSyncBlocker, ...actions] : actions,
+    actions: docSyncBlocker ? [docSyncBlocker, ...actions] : actions,
   };
 
   return { text: lines.join("\n"), json: jsonPayload };

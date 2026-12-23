@@ -40,7 +40,7 @@
   - .spectrail/docs/changes/token-rotate/technical.md
 
 # 情况 C：无法快进（本地与远端分叉，或本地未提交改动与远端更新冲突）
-# -> status 照常展示本地状态，退出码 0。主工作区提示暂停任务并询问用户；其他 worktree 列同步待办，文档仓分叉且工作区干净时提示可用 cli doc publish；
+# -> status 提示暂停任务并询问用户是否先处理当前工作区的文档仓，继续展示本地状态，退出码 0
 # -> doc publish 遇无文件重叠的非快进分叉会自动 fetch + rebase 重试（最多 3 次），有真实文件冲突则 rebase --abort 中止；
 # -> 其余写命令直接退出码 1 中止，交由 Agent 在 .spectrail/docs 解决
 提醒：文档仓 `.spectrail/docs` 无法快进同步（本地领先 1 个提交，远端领先 2 个提交；本地未提交改动与远端存在潜在冲突）：
@@ -62,7 +62,7 @@
 # 定位 .spectrail/docs 与 workflow.json.specsPath，自动同步远端文档仓、对代码仓当前分支与目标基线做轻量 fetch（不做自动 rebase）、核查已归档待合入 Change 的 PR 状态，并输出主仓库/文档仓同步态、活跃项与当前聚焦对象
 # 约定：
 #   - 不输出主仓库绝对路径，仅输出当前分支及同步状态（离线/fetch 失败降级为「远端状态未知」不阻断 status）
-#   - 主工作区的文档仓无法快进时，纯文本首行输出「阻塞：主工作区文档仓 `.spectrail/docs` 无法快进同步。请暂停当前任务，询问用户是否要先处理，并等待答复。」；--json 将对应消息置于 actions 首位。经同意才处理同步，确认恢复快进后再继续任务。
+#   - 文档仓同步仅检查当前工作区的 `.spectrail/docs`。无法快进时，纯文本首行输出「阻塞：当前工作区的文档仓 `.spectrail/docs` 无法快进同步。请暂停当前任务，询问用户是否要先处理，并等待答复。」；--json 将对应消息置于 actions 首位。
 #   - 每次检查 archive/changes/ 下 status === "archived" 的 Change 对应 PR 状态：
 #       * 仍 OPEN：在「已归档待合入」区块展示（无待合入项时省略该区块）
 #       * 已 MERGED：先核对平台返回的 PR 源分支（若有）匹配 change.branch 且文档仓在线未分叉，再带锁重读文件校验未并发变更后定向翻为 status: "merged" 并推送远端（不碰其他未提交改动，工作区脏遇竞态直接降级不跑 --autostash；推送完成后刷新本地文档仓同步态；离线或推送失败时降级提示不阻断 status）
@@ -73,8 +73,8 @@
 #   - 仅在以下情况输出一条或多条「待办」（同时有文档仓和代码仓待推时，固定先列文档仓发布、再列代码推送；主工作区输出的 doc publish 附完整 --scope）：
 #       1) .spectrail/workflow.json 缺失或校验报错
 #       2) .spectrail/docs 尚未初始化（提醒 cli init）
-#       3) 远端文档仓无法快进同步（分叉/冲突）、离线失败，或本次同步拉取到当前目标 Trail 的远端修改
-#       4) 文档仓或主仓库存在未提交/未推送改动、落后/分叉（behind/diverged）或远端跟踪分支已删除（upstream-gone，提醒先核对 PR 与归档状态、勿盲目重推）
+#       3) 文档仓离线失败，或本次同步拉取到当前目标 Trail 的远端修改
+#       4) 文档仓可同步且存在未提交/未推送改动，或代码仓存在未提交/未推送改动、落后/分叉（behind/diverged）或远端跟踪分支已删除（upstream-gone，提醒先核对 PR 与归档状态、勿盲目重推）
 #       5) 聚焦的 Change 处于 execute 阶段、代码分支相对目标分支已有可比较的实际提交差异、且尚未登记 PR（提醒 cli change register-pr）
 #       6) 存在已归档但 PR 已关闭未合入的 Change
 #       7) 启用独立分支的活跃 Topic 远端 topic/<id> 缺失（提醒从最新集成分支恢复），或已有已合入批次 PR 且 topic/<id> 落后于集成分支（提醒先回同步再开下一批）
