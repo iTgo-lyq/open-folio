@@ -268,6 +268,69 @@ test("cold-start init, status, and missing workflow onboarding", () => {
   }
 });
 
+test("status asks the user before resolving a primary worktree doc sync blocker", () => {
+  const f = createFixture();
+  try {
+    f.writeWorkflow();
+    assert.equal(f.cli(["init"]).status, 0);
+
+    const worktree = join(f.baseDir, "linked");
+    git(f.codeRepo, ["worktree", "add", "--detach", worktree]);
+    assert.equal(f.cli(["init"], { cwd: worktree }).status, 0);
+
+    const primaryDoc = join(f.codeRepo, ".spectrail/docs");
+    const linkedDoc = join(worktree, ".spectrail/docs");
+    const remoteDoc = join(f.baseDir, "remote-editor");
+    git(f.baseDir, ["clone", f.docRemote, remoteDoc]);
+    const statusArgs = ["status", "--skip-plugin-check"];
+    const blocker = /主工作区文档仓 .*必须暂停当前任务，先询问用户是否要处理文档仓同步，并等待答复/;
+
+    writeFileSync(join(primaryDoc, ".gitkeep"), "local edit\n");
+    writeFileSync(join(remoteDoc, ".gitkeep"), "remote edit\n");
+    git(remoteDoc, ["commit", "-am", "remote document edit"]);
+    git(remoteDoc, ["push", "origin", "main"]);
+
+    const dirty = f.cli(statusArgs);
+    assert.equal(dirty.status, 0);
+    assert.match(dirty.stdout, /无法快进（本地领先 0 \/ 远端领先 1，未提交 1 个文件）/);
+    assert.match(dirty.stdout, blocker);
+    assert.doesNotMatch(dirty.stdout, /cli doc publish/);
+    assert.equal(readFileSync(join(primaryDoc, ".gitkeep"), "utf8"), "local edit\n");
+
+    git(primaryDoc, ["restore", ".gitkeep"]);
+    const recovered = f.cli([...statusArgs, "--json"]);
+    assert.equal(recovered.status, 0);
+    assert.equal(JSON.parse(recovered.stdout).doc.state, "synced");
+    assert.equal(readFileSync(join(primaryDoc, ".gitkeep"), "utf8"), "remote edit\n");
+    assert.equal(f.cli(statusArgs, { cwd: worktree }).status, 0);
+
+    const brokenTrail = "changes/malformed/change.json";
+    mkdirSync(dirname(join(primaryDoc, brokenTrail)), { recursive: true });
+    writeFileSync(join(primaryDoc, brokenTrail), "{\n");
+    git(primaryDoc, ["add", brokenTrail]);
+    git(primaryDoc, ["commit", "-m", "local document commit with a store diagnostic"]);
+    git(linkedDoc, ["commit", "--allow-empty", "-m", "local document commit"]);
+    git(remoteDoc, ["commit", "--allow-empty", "-m", "remote document commit"]);
+    git(remoteDoc, ["push", "origin", "main"]);
+
+    const primary = f.cli([...statusArgs, "--json"]);
+    assert.equal(primary.status, 0);
+    const { doc, actions } = JSON.parse(primary.stdout);
+    assert.equal(doc.state, "diverged");
+    assert.equal(doc.dirtyFiles, 0);
+    assert.match(actions[0], blocker);
+    assert.match(actions[1], /文档仓状态文件异常/);
+    assert.doesNotMatch(primary.stdout, /cli doc publish/);
+
+    const linked = f.cli(statusArgs, { cwd: worktree });
+    assert.equal(linked.status, 0);
+    assert.doesNotMatch(linked.stdout, blocker);
+    assert.match(linked.stdout, /可运行 `cli doc publish` 自动变基推送/);
+  } finally {
+    f.cleanup();
+  }
+});
+
 test("accept and archive require clean, published worktrees including checked-out nested submodules", () => {
   const f = createFixture();
   try {

@@ -40,7 +40,9 @@
   - .spectrail/docs/changes/token-rotate/technical.md
 
 # 情况 C：无法快进（本地与远端分叉，或本地未提交改动与远端更新冲突）
-# -> status 不做自动 rebase，照常展示现状并列待办（工作区干净且仅领先提交时提示运行 cli doc publish 自动变基推送）；
+# -> status 照常展示现状。主工作区在首条待办（JSON 的 actions[0]）要求暂停当前任务、先询问用户并等待答复，暂停期间省略文档发布待办
+- 待办：主工作区文档仓 `.spectrail/docs` 无法快进同步。必须暂停当前任务，先询问用户是否要处理文档仓同步，并等待答复。
+# -> 独立 worktree 分叉且工作区干净时，status 提示可运行 cli doc publish 自动变基推送
 # -> doc publish 遇无文件重叠的非快进分叉会自动 fetch + rebase 重试（最多 3 次），有真实文件冲突则 rebase --abort 中止；
 # -> 其余写命令直接退出码 1 中止，交由 Agent 在 .spectrail/docs 解决
 提醒：文档仓 `.spectrail/docs` 无法快进同步（本地领先 1 个提交，远端领先 2 个提交；本地未提交改动与远端存在潜在冲突）：
@@ -72,7 +74,7 @@
 #   - 仅在以下情况输出一条或多条「待办」（同时有文档仓和代码仓待推时，固定先列文档仓发布、再列代码推送；主工作区输出的 doc publish 附完整 --scope）：
 #       1) .spectrail/workflow.json 缺失或校验报错
 #       2) .spectrail/docs 尚未初始化（提醒 cli init）
-#       3) 远端文档仓无法快进同步（分叉/冲突）、离线失败，或本次同步拉取到当前目标 Trail 的远端修改
+#       3) 远端文档仓无法快进同步（见全局前置的情况 C）、离线失败，或本次同步拉取到当前目标 Trail 的远端修改
 #       4) 文档仓或主仓库存在未提交/未推送改动、落后/分叉（behind/diverged）或远端跟踪分支已删除（upstream-gone，提醒先核对 PR 与归档状态、勿盲目重推）
 #       5) 聚焦的 Change 处于 execute 阶段、代码分支相对目标分支已有可比较的实际提交差异、且尚未登记 PR（提醒 cli change register-pr）
 #       6) 存在已归档但 PR 已关闭未合入的 Change

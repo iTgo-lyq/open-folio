@@ -27,6 +27,7 @@ import {
   readWorkflowConfig,
   reconcilePluginStatus,
   resolveChangeTargetBranch,
+  resolvePrimaryWorktreeRoot,
   revCount,
   runGit,
   syncDocRepo,
@@ -539,7 +540,12 @@ function appendSyncAndWorkflowTodos(
   if (docSync.offlineError) {
     actions.push(`远端文档仓同步失败（${docSync.offlineError}），当前展示本地缓存状态。`);
   }
-  if (docSync.state === "diverged") {
+  const primaryDocSyncBlocked = docSync.state === "diverged" && repoRoot === resolvePrimaryWorktreeRoot(repoRoot);
+  if (primaryDocSyncBlocked) {
+    actions.unshift(
+      `主工作区文档仓 \`${DOCS_REL_DIR}\` 无法快进同步。必须暂停当前任务，先询问用户是否要处理文档仓同步，并等待答复。`,
+    );
+  } else if (docSync.state === "diverged") {
     if (docSync.dirtyFiles === 0 && docSync.ahead > 0) {
       actions.push(
         `文档仓本地领先 ${docSync.ahead} / 远端领先 ${docSync.behind}，可运行 \`cli doc publish\` 自动变基推送或手动在 \`${DOCS_REL_DIR}\` 处理。`,
@@ -552,8 +558,8 @@ function appendSyncAndWorkflowTodos(
     actions.push(`远端修改了当前目标 Trail 文件，请先查阅核对：${docSync.remoteUpdatedTrailFiles.join("、")}。`);
   }
 
-  // P2-1: ALWAYS emit doc publish BEFORE code push!
-  if (docSync.dirtyFiles > 0 || (docSync.ahead > 0 && docSync.state !== "diverged")) {
+  // List doc publishing before code pushes when doc sync allows it.
+  if (!primaryDocSyncBlocked && (docSync.dirtyFiles > 0 || (docSync.ahead > 0 && docSync.state !== "diverged"))) {
     const pubCmd = buildDocPublishSuggestion(docDir, repoInfo.branch, docSync.dirtyFiles);
     if (docSync.dirtyFiles > 0) {
       actions.push(`先发布文档仓改动到远端（\`${pubCmd}\`）。`);
