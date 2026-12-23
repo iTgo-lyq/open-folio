@@ -74,7 +74,6 @@ Change 归档、更新代码仓 Specs（`<specsPath>/`）或处理合码冲突�
 不手工猜文档仓路径、不直接手改状态 JSON：
 
 - **开场与查现状**：接到任务、切换会话或核对状态先跑 `cli status`，再按其提示查阅业务仓 Specs 与对应 Trail 目录；除 `version`、`--help`、`plugin`、`media`、`share` 与纯离线门禁外，命令执行前均自动同步远端文档仓（离线/认证失败时 `status` 降级提示、写命令中止），若提示同步冲突或当前目标 Trail 在远端有修改（写命令将直接阻断）须先查阅处理后再继续。若 `cli status` 提示本机插件未配置或上游版本超前，须先向用户确认（绝不自动探测宿主）再按意愿执行 `cli plugin install|disable|ignore-upstream`。
-- **主工作区文档仓阻塞**：主工作区文档仓无法快进时，**暂停任务，询问用户是否要先处理同步，并等待答复**。经用户同意后才能着手处理，重新运行 `cli status` 确认可快进后再继续任务。
 - **状态与高频同步**：创建 Draft PR 或 Topic 批次 PR 后立即 `register-pr`；讨论定稿、阶段推进、登记 PR、归档后及时 `cli doc publish` 发布检查点。
 
 顶层 `cli --help` 输出如下（子命令详细参数用 `cli <command> [subcommand] --help` 查看）：
