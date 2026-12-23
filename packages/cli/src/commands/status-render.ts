@@ -59,6 +59,7 @@ export interface StatusRenderInput {
   repoInfo: CodeRepoInspection;
   workflow: WorkflowConfig;
   docSync: SyncDocResult;
+  primaryDocSyncBlocked: boolean;
   store: LoadedStore;
   pendingMerge: PendingMergeItem[];
   autoMerged: string[];
@@ -392,6 +393,7 @@ export function renderStatusOutput(input: StatusRenderInput): CommandOutput {
     repoInfo,
     workflow,
     docSync,
+    primaryDocSyncBlocked,
     store,
     pendingMerge,
     autoMerged,
@@ -405,6 +407,13 @@ export function renderStatusOutput(input: StatusRenderInput): CommandOutput {
     actions,
   } = input;
   const lines: string[] = [];
+
+  const primaryDocSyncBlocker = primaryDocSyncBlocked
+    ? `主工作区文档仓 \`${DOCS_REL_DIR}\` 无法快进同步。请暂停当前任务，询问用户是否要先处理，并等待答复。`
+    : null;
+  if (primaryDocSyncBlocker) {
+    lines.push(`阻塞：${primaryDocSyncBlocker}`, "");
+  }
 
   if (docSync.remoteUpdatedTrailFiles.length > 0) {
     lines.push("提醒：远端文档仓已快进更新，以下目标 Trail 文件在远端有修改，请先查阅核对：");
@@ -541,7 +550,7 @@ export function renderStatusOutput(input: StatusRenderInput): CommandOutput {
         }
       : {}),
     focus: focusJson,
-    actions,
+    actions: primaryDocSyncBlocker ? [primaryDocSyncBlocker, ...actions] : actions,
   };
 
   return { text: lines.join("\n"), json: jsonPayload };

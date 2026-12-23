@@ -27,6 +27,7 @@ import {
   readWorkflowConfig,
   reconcilePluginStatus,
   resolveChangeTargetBranch,
+  resolvePrimaryWorktreeRoot,
   revCount,
   runGit,
   syncDocRepo,
@@ -534,12 +535,13 @@ function appendSyncAndWorkflowTodos(
   focusRecord: FocusRecord | undefined,
   store: LoadedStore,
   workflow: WorkflowConfig,
+  primaryDocSyncBlocked: boolean,
   actions: string[],
 ): void {
   if (docSync.offlineError) {
     actions.push(`远端文档仓同步失败（${docSync.offlineError}），当前展示本地缓存状态。`);
   }
-  if (docSync.state === "diverged") {
+  if (docSync.state === "diverged" && !primaryDocSyncBlocked) {
     if (docSync.dirtyFiles === 0 && docSync.ahead > 0) {
       actions.push(
         `文档仓本地领先 ${docSync.ahead} / 远端领先 ${docSync.behind}，可运行 \`cli doc publish\` 自动变基推送或手动在 \`${DOCS_REL_DIR}\` 处理。`,
@@ -553,7 +555,7 @@ function appendSyncAndWorkflowTodos(
   }
 
   // P2-1: ALWAYS emit doc publish BEFORE code push!
-  if (docSync.dirtyFiles > 0 || (docSync.ahead > 0 && docSync.state !== "diverged")) {
+  if (!primaryDocSyncBlocked && (docSync.dirtyFiles > 0 || (docSync.ahead > 0 && docSync.state !== "diverged"))) {
     const pubCmd = buildDocPublishSuggestion(docDir, repoInfo.branch, docSync.dirtyFiles);
     if (docSync.dirtyFiles > 0) {
       actions.push(`先发布文档仓改动到远端（\`${pubCmd}\`）。`);
@@ -673,6 +675,8 @@ export async function runStatus(argv: string[], runtime: CliRuntime): Promise<Co
     targetScopes,
     readOnly: true,
   });
+  const primaryDocSyncBlocked =
+    docSync.state === "diverged" && relative(repoRoot, resolvePrimaryWorktreeRoot(repoRoot)) === "";
 
   const initialStore = loadStore(docDir);
   // P0-12: Surface corrupted / status-mismatched JSON files clearly in `actions`.
@@ -698,7 +702,7 @@ export async function runStatus(argv: string[], runtime: CliRuntime): Promise<Co
         trail: focusRecord.archived ? focusRecord.dirName : focusRecord.id,
       })
     : null;
-  appendSyncAndWorkflowTodos(repoRoot, docDir, repoInfo, docSync, focusRecord, store, workflow, actions);
+  appendSyncAndWorkflowTodos(repoRoot, docDir, repoInfo, docSync, focusRecord, store, workflow, primaryDocSyncBlocked, actions);
   const cleanupWorktrees = collectCleanupWorktrees(repoRoot, store, pendingMerge);
   appendCleanupWorktreeTodos(actions, cleanupWorktrees);
   const pluginRes = await runLocalPluginCheck(repoRoot, actions, skipPluginCheck);
@@ -709,6 +713,7 @@ export async function runStatus(argv: string[], runtime: CliRuntime): Promise<Co
     repoInfo,
     workflow,
     docSync,
+    primaryDocSyncBlocked,
     store,
     pendingMerge,
     autoMerged,

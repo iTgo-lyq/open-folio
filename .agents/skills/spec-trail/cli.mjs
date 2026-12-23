@@ -12700,6 +12700,7 @@ function renderStatusOutput(input) {
     repoInfo,
     workflow,
     docSync,
+    primaryDocSyncBlocked,
     store,
     pendingMerge,
     autoMerged,
@@ -12713,6 +12714,10 @@ function renderStatusOutput(input) {
     actions
   } = input;
   const lines = [];
+  const primaryDocSyncBlocker = primaryDocSyncBlocked ? `主工作区文档仓 \`${DOCS_REL_DIR}\` 无法快进同步。请暂停当前任务，询问用户是否要先处理，并等待答复。` : null;
+  if (primaryDocSyncBlocker) {
+    lines.push(`阻塞：${primaryDocSyncBlocker}`, "");
+  }
   if (docSync.remoteUpdatedTrailFiles.length > 0) {
     lines.push("提醒：远端文档仓已快进更新，以下目标 Trail 文件在远端有修改，请先查阅核对：");
     for (const f of docSync.remoteUpdatedTrailFiles) lines.push(`  - ${f}`);
@@ -12832,7 +12837,7 @@ function renderStatusOutput(input) {
       archiveDir: `${DOCS_REL_DIR}/archive/changes`
     } : {},
     focus: focusJson,
-    actions
+    actions: primaryDocSyncBlocker ? [primaryDocSyncBlocker, ...actions] : actions
   };
   return { text: lines.join("\n"), json: jsonPayload };
 }
@@ -13205,11 +13210,11 @@ function appendCodeRepoTodos(actions, repoInfo, hasDocPending = false) {
       break;
   }
 }
-function appendSyncAndWorkflowTodos(repoRoot, docDir, repoInfo, docSync, focusRecord, store, workflow, actions) {
+function appendSyncAndWorkflowTodos(repoRoot, docDir, repoInfo, docSync, focusRecord, store, workflow, primaryDocSyncBlocked, actions) {
   if (docSync.offlineError) {
     actions.push(`远端文档仓同步失败（${docSync.offlineError}），当前展示本地缓存状态。`);
   }
-  if (docSync.state === "diverged") {
+  if (docSync.state === "diverged" && !primaryDocSyncBlocked) {
     if (docSync.dirtyFiles === 0 && docSync.ahead > 0) {
       actions.push(
         `文档仓本地领先 ${docSync.ahead} / 远端领先 ${docSync.behind}，可运行 \`cli doc publish\` 自动变基推送或手动在 \`${DOCS_REL_DIR}\` 处理。`
@@ -13221,7 +13226,7 @@ function appendSyncAndWorkflowTodos(repoRoot, docDir, repoInfo, docSync, focusRe
   if (docSync.remoteUpdatedTrailFiles.length > 0) {
     actions.push(`远端修改了当前目标 Trail 文件，请先查阅核对：${docSync.remoteUpdatedTrailFiles.join("、")}。`);
   }
-  if (docSync.dirtyFiles > 0 || docSync.ahead > 0 && docSync.state !== "diverged") {
+  if (!primaryDocSyncBlocked && (docSync.dirtyFiles > 0 || docSync.ahead > 0 && docSync.state !== "diverged")) {
     const pubCmd = buildDocPublishSuggestion(docDir, repoInfo.branch, docSync.dirtyFiles);
     if (docSync.dirtyFiles > 0) {
       actions.push(`先发布文档仓改动到远端（\`${pubCmd}\`）。`);
@@ -13316,6 +13321,7 @@ async function runStatus(argv, runtime) {
     targetScopes,
     readOnly: true
   });
+  const primaryDocSyncBlocked = docSync.state === "diverged" && relative6(repoRoot, resolvePrimaryWorktreeRoot(repoRoot)) === "";
   const initialStore = loadStore(docDir);
   for (const errItem of initialStore.errors) {
     actions.push(`文档仓状态文件异常 \`${DOCS_REL_DIR}/${errItem.path}\`：${errItem.errors.join("；")}，请先修复。`);
@@ -13335,7 +13341,7 @@ async function runStatus(argv, runtime) {
     kind: focusRecord.kind,
     trail: focusRecord.archived ? focusRecord.dirName : focusRecord.id
   }) : null;
-  appendSyncAndWorkflowTodos(repoRoot, docDir, repoInfo, docSync, focusRecord, store, workflow, actions);
+  appendSyncAndWorkflowTodos(repoRoot, docDir, repoInfo, docSync, focusRecord, store, workflow, primaryDocSyncBlocked, actions);
   const cleanupWorktrees = collectCleanupWorktrees(repoRoot, store, pendingMerge);
   appendCleanupWorktreeTodos(actions, cleanupWorktrees);
   const pluginRes = await runLocalPluginCheck(repoRoot, actions, skipPluginCheck);
@@ -13345,6 +13351,7 @@ async function runStatus(argv, runtime) {
     repoInfo,
     workflow,
     docSync,
+    primaryDocSyncBlocked,
     store,
     pendingMerge,
     autoMerged,
@@ -13941,6 +13948,7 @@ var TOP_HELP = `用法: cli <命令> [子命令] [选项]
 var HELP_TEXT = {
   "": TOP_HELP,
   status: `定位 .spectrail/docs 与业务仓 Specs，自动快进同步远端文档仓、轻量 fetch 代码仓当前与目标分支（均不做自动 rebase）、核查已归档待合入 Change 的 PR 状态（已合入时自动翻为 merged 并推送）、扫描已终结的本地残留 worktree 并输出活跃项树与聚焦状态。
+主工作区文档仓无法快进时，提示暂停任务并询问用户是否要先处理。
 
 用法:
   cli status [id] [选项]

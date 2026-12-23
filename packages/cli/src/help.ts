@@ -20,6 +20,7 @@ export const TOP_HELP = `用法: cli <命令> [子命令] [选项]
 export const HELP_TEXT: Record<string, string> = {
   "": TOP_HELP,
   status: `定位 .spectrail/docs 与业务仓 Specs，自动快进同步远端文档仓、轻量 fetch 代码仓当前与目标分支（均不做自动 rebase）、核查已归档待合入 Change 的 PR 状态（已合入时自动翻为 merged 并推送）、扫描已终结的本地残留 worktree 并输出活跃项树与聚焦状态。
+主工作区文档仓无法快进时，提示暂停任务并询问用户是否要先处理。
 
 用法:
   cli status [id] [选项]

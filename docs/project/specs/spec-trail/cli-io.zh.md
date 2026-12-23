@@ -40,7 +40,7 @@
   - .spectrail/docs/changes/token-rotate/technical.md
 
 # 情况 C：无法快进（本地与远端分叉，或本地未提交改动与远端更新冲突）
-# -> status 不做自动 rebase，照常展示现状并列待办（工作区干净且仅领先提交时提示运行 cli doc publish 自动变基推送）；
+# -> status 照常展示本地状态，退出码 0。主工作区提示暂停任务并询问用户；其他 worktree 列同步待办，文档仓分叉且工作区干净时提示可用 cli doc publish；
 # -> doc publish 遇无文件重叠的非快进分叉会自动 fetch + rebase 重试（最多 3 次），有真实文件冲突则 rebase --abort 中止；
 # -> 其余写命令直接退出码 1 中止，交由 Agent 在 .spectrail/docs 解决
 提醒：文档仓 `.spectrail/docs` 无法快进同步（本地领先 1 个提交，远端领先 2 个提交；本地未提交改动与远端存在潜在冲突）：
@@ -62,6 +62,7 @@
 # 定位 .spectrail/docs 与 workflow.json.specsPath，自动同步远端文档仓、对代码仓当前分支与目标基线做轻量 fetch（不做自动 rebase）、核查已归档待合入 Change 的 PR 状态，并输出主仓库/文档仓同步态、活跃项与当前聚焦对象
 # 约定：
 #   - 不输出主仓库绝对路径，仅输出当前分支及同步状态（离线/fetch 失败降级为「远端状态未知」不阻断 status）
+#   - 主工作区的文档仓无法快进时，纯文本首行输出「阻塞：主工作区文档仓 `.spectrail/docs` 无法快进同步。请暂停当前任务，询问用户是否要先处理，并等待答复。」；--json 将对应消息置于 actions 首位。经同意才处理同步，确认恢复快进后再继续任务。
 #   - 每次检查 archive/changes/ 下 status === "archived" 的 Change 对应 PR 状态：
 #       * 仍 OPEN：在「已归档待合入」区块展示（无待合入项时省略该区块）
 #       * 已 MERGED：先核对平台返回的 PR 源分支（若有）匹配 change.branch 且文档仓在线未分叉，再带锁重读文件校验未并发变更后定向翻为 status: "merged" 并推送远端（不碰其他未提交改动，工作区脏遇竞态直接降级不跑 --autostash；推送完成后刷新本地文档仓同步态；离线或推送失败时降级提示不阻断 status）
