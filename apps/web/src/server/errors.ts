@@ -2,10 +2,13 @@ class AppErrorClass extends Error {
   code: string;
   status: number;
   retryAfter?: string;
-  constructor(code: string, message: string, status = 503) {
+  /** Internal server-side sanitized diagnostic detail; never exposed by publicError/HTTP JSON. */
+  causeDetail?: string;
+  constructor(code: string, message: string, status = 503, causeDetail?: string) {
     super(message);
     this.code = code;
     this.status = status;
+    if (causeDetail) this.causeDetail = causeDetail;
   }
 }
 

@@ -21,8 +21,9 @@ import {
   type TrailAuthor,
   type WorkflowConfig,
 } from "../lib/model.ts";
-import { inspectMarkdown } from "../lib/markdown.ts";
+import { fastInspectMarkdown } from "../lib/markdown.ts";
 import { AppError } from "./errors.ts";
+import { sanitizeLogDetail } from "./sync-log.ts";
 import { isSvgImage } from "./svg.ts";
 import { readBlobs } from "./git-objects.ts";
 import { parseWorkflowV2 } from "./schema.ts";
@@ -65,7 +66,7 @@ export function imageMime(b: Buffer): string | undefined {
   if (isSvgImage(b)) return "image/svg+xml";
 }
 
-function safeRelativePath(p: string): boolean {
+export function safeRelativePath(p: string): boolean {
   if (!p || /[\\\u0000-\u001f\u007f]/.test(p)) return false;
   return p.split("/").every((part) => part && part !== "." && part !== "..");
 }
@@ -79,6 +80,266 @@ function fileExtension(path: string): string {
 const IMAGE_EXTS = new Set([".png", ".jpg", ".jpeg", ".gif", ".webp", ".avif", ".svg"]);
 const HTML_EXTS = new Set([".html", ".htm"]);
 const READONLY_GIT_TIMEOUT_MS = 30_000;
+
+export function classifyDocumentPath(
+  source: "code" | "documents",
+  path: string,
+): DocumentRef["kind"] | null {
+  if (!safeRelativePath(path)) return null;
+  const ext = fileExtension(path);
+  if (source === "code") {
+    if (ext === ".md") return "markdown";
+    if (ext === ".json") return "json";
+    if (IMAGE_EXTS.has(ext)) return "image";
+    return null;
+  }
+  if (path === "prototypes.json") return "json";
+  const trailParsed = parseTrailDocPath(path);
+  if (!trailParsed) return null;
+  const isFirstLevel = !trailParsed.relPath.includes("/");
+  if (isFirstLevel) {
+    if (ext === ".md") return "markdown";
+    if (ext === ".json") return "json";
+    if (IMAGE_EXTS.has(ext)) return "image";
+    if (HTML_EXTS.has(ext)) return "html";
+    return "unsupported";
+  }
+  return IMAGE_EXTS.has(ext) ? "image" : null;
+}
+
+export function buildDocumentRefFromBlob(input: {
+  source: "code" | "documents";
+  branch: string;
+  commit: string;
+  path: string;
+  sha: string;
+  size: number;
+  kind: DocumentRef["kind"];
+  limits: Limits;
+  content?: Buffer;
+}): {
+  document: DocumentRef;
+  links?: { url: string; line: number }[];
+} {
+  const { source, branch, commit, path, sha, size, kind, limits, content } = input;
+  const id = documentId(source, branch, path);
+  const baseName = path.slice(path.lastIndexOf("/") + 1);
+
+  if (kind === "html") {
+    const readable = size <= MAX_TRAIL_FILE_BYTES;
+    return {
+      document: {
+        id,
+        branch,
+        commit,
+        path,
+        blob: sha,
+        bytes: size,
+        kind: "html",
+        mime: "text/html; charset=utf-8",
+        title: baseName,
+        headings: [],
+        readable,
+        diagnostics: readable
+          ? []
+          : [
+              {
+                code: "FILE_TOO_LARGE",
+                severity: "warning",
+                path,
+                message: `HTML 文件体积 (${size} B) 超过代理读取上限 (${MAX_TRAIL_FILE_BYTES} B)。`,
+              },
+            ],
+        source,
+      },
+    };
+  }
+
+  if (kind === "unsupported") {
+    return {
+      document: {
+        id,
+        branch,
+        commit,
+        path,
+        blob: sha,
+        bytes: size,
+        kind: "unsupported",
+        title: baseName,
+        headings: [],
+        readable: false,
+        diagnostics: [],
+        source,
+      },
+    };
+  }
+
+  const maxForKind =
+    kind === "markdown"
+      ? limits.markdownBytes
+      : kind === "json"
+        ? limits.jsonBytes
+        : limits.imageBytes;
+
+  if (size > maxForKind) {
+    return {
+      document: {
+        id,
+        branch,
+        commit,
+        path,
+        blob: sha,
+        bytes: size,
+        kind,
+        title: baseName,
+        headings: [],
+        readable: false,
+        diagnostics: [
+          {
+            code: "FILE_TOO_LARGE",
+            severity: "warning",
+            path,
+            message: `文件体积 (${size} B) 超过限制 (${maxForKind} B)。`,
+          },
+        ],
+        source,
+      },
+    };
+  }
+
+  if (!content) {
+    return {
+      document: {
+        id,
+        branch,
+        commit,
+        path,
+        blob: sha,
+        bytes: size,
+        kind,
+        title: baseName,
+        headings: [],
+        readable: false,
+        diagnostics: [],
+        source,
+      },
+    };
+  }
+
+  if (kind === "image") {
+    const mime = imageMime(content);
+    if (!mime) {
+      return {
+        document: {
+          id,
+          branch,
+          commit,
+          path,
+          blob: sha,
+          bytes: size,
+          kind: "unsupported",
+          title: baseName,
+          headings: [],
+          readable: false,
+          diagnostics: [
+            {
+              code: "IMAGE_INVALID",
+              severity: "warning",
+              path,
+              message: "图片格式校验未通过，已跳过预览。",
+            },
+          ],
+          source,
+        },
+      };
+    }
+    return {
+      document: {
+        id,
+        branch,
+        commit,
+        path,
+        blob: sha,
+        bytes: size,
+        kind: "image",
+        mime,
+        title: baseName,
+        headings: [],
+        readable: true,
+        diagnostics: [],
+        source,
+      },
+    };
+  }
+
+  if (kind === "json") {
+    return {
+      document: {
+        id,
+        branch,
+        commit,
+        path,
+        blob: sha,
+        bytes: size,
+        kind: "json",
+        title: baseName,
+        headings: [],
+        readable: true,
+        diagnostics: [],
+        source,
+      },
+    };
+  }
+
+  // Markdown
+  let text: string;
+  try {
+    text = new TextDecoder("utf-8", { fatal: true }).decode(content);
+  } catch {
+    return {
+      document: {
+        id,
+        branch,
+        commit,
+        path,
+        blob: sha,
+        bytes: size,
+        kind: "markdown",
+        title: baseName,
+        headings: [],
+        readable: false,
+        diagnostics: [
+          {
+            code: "INVALID_UTF8",
+            severity: "warning",
+            path,
+            message: "文档不是有效的 UTF-8 文本。",
+          },
+        ],
+        source,
+      },
+    };
+  }
+
+  const inspected = fastInspectMarkdown(text);
+  return {
+    document: {
+      id,
+      branch,
+      commit,
+      path,
+      blob: sha,
+      bytes: size,
+      kind: "markdown",
+      title: inspected.title || baseName,
+      headings: inspected.headings,
+      readable: true,
+      diagnostics: [],
+      source,
+    },
+    links: inspected.links,
+  };
+}
 
 function readOnlyBareGitEnv(): NodeJS.ProcessEnv {
   return {
@@ -272,7 +533,7 @@ export function parseGitAuthor(name: string, email: string): TrailAuthor {
   return { name: trimmedName };
 }
 
-function authorKeyOf(author: TrailAuthor): string {
+export function authorKeyOf(author: TrailAuthor): string {
   return author.subjectId
     ? `id:${author.subjectId}`
     : author.login
@@ -280,7 +541,7 @@ function authorKeyOf(author: TrailAuthor): string {
       : `name:${author.name.toLowerCase()}`;
 }
 
-function sortCollaborators(
+export function sortCollaborators(
   authors: Iterable<TrailAuthor>,
   creator?: TrailAuthor,
 ): TrailAuthor[] {
@@ -298,7 +559,7 @@ function sortCollaborators(
   return list;
 }
 
-function trailBucketFromDocPath(path: string): string | null {
+export function trailBucketFromDocPath(path: string): string | null {
   const parts = path.split("/");
   if (parts.length >= 3 && ["topics", "changes", "spikes"].includes(parts[0])) {
     return `${parts[0]}/${parts[1]}`;
@@ -552,14 +813,28 @@ export class GitReader {
       const r = await command;
       return r.stdout;
     } catch (e) {
-      if ((e as { code?: string }).code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER") {
+      const errObj = e as { code?: string; stderr?: Buffer | string; message?: string; killed?: boolean; signal?: string };
+      if (errObj.code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER") {
         throw new AppError(
           "GIT_LIMIT_EXCEEDED",
           "仓库读取内容超过限制，请检查资源限额配置。",
           503,
         );
       }
-      throw new AppError("GIT_READ_FAILED", "Git 读取失败，请重试。", 503);
+      const rawStderr =
+        Buffer.isBuffer(errObj.stderr)
+          ? errObj.stderr.toString("utf8")
+          : typeof errObj.stderr === "string"
+            ? errObj.stderr
+            : errObj.killed || errObj.signal
+              ? `killed (${errObj.signal ?? "timeout"})`
+              : errObj.message;
+      throw new AppError(
+        "GIT_READ_FAILED",
+        "Git 读取失败，请重试。",
+        503,
+        sanitizeLogDetail(rawStderr),
+      );
     } finally {
       await rm(inv.isolated, { recursive: true, force: true }).catch(() => {});
     }
@@ -620,14 +895,26 @@ export class GitReader {
           }
         });
 
-        // Drain stderr so child never blocks on a full stderr pipe.
-        child.stderr.resume();
+        // Capture a bounded stderr snippet for server-side diagnostics while draining pipe.
+        const errChunks: Buffer[] = [];
+        let errBytes = 0;
+        child.stderr.on("data", (chunk: Buffer) => {
+          if (errBytes < 4096) {
+            errChunks.push(chunk);
+            errBytes += chunk.length;
+          }
+        });
 
         child.on("error", (err) => {
           fail(
             err instanceof AppError
               ? err
-              : new AppError("GIT_READ_FAILED", "Git 读取失败，请重试。", 503),
+              : new AppError(
+                  "GIT_READ_FAILED",
+                  "Git 读取失败，请重试。",
+                  503,
+                  sanitizeLogDetail(err.message),
+                ),
           );
         });
 
@@ -645,11 +932,13 @@ export class GitReader {
             settled = true;
             resolve();
           } else {
+            const stderrText = Buffer.concat(errChunks).toString("utf8");
             fail(
               new AppError(
                 "GIT_READ_FAILED",
                 combined.aborted ? "Git 读取已取消或超时。" : "Git 读取失败，请重试。",
                 503,
+                sanitizeLogDetail(stderrText || (sig ? `signal ${sig}` : `exit ${code}`)),
               ),
             );
           }
@@ -832,6 +1121,7 @@ export class GitReader {
     blobs: Map<string, Buffer>;
     allBlobPaths: Set<string>;
     diagnostics: Diagnostic[];
+    markdownLinks: Map<string, { url: string; line: number }[]>;
   }> {
     const args = ["ls-tree", "-r", "-l", "--full-tree", "-z", commit];
     if (prefixes.length) args.push("--", ...prefixes);
@@ -852,32 +1142,8 @@ export class GitReader {
       }
       allBlobPaths.add(entry.path);
 
-      const ext = fileExtension(entry.path);
-      let kind: DocumentRef["kind"] | null = null;
-
-      if (source === "code") {
-        if (ext === ".md") kind = "markdown";
-        else if (ext === ".json") kind = "json";
-        else if (IMAGE_EXTS.has(ext)) kind = "image";
-        else continue;
-      } else if (entry.path === "prototypes.json") {
-        kind = "json";
-      } else {
-        const trailParsed = parseTrailDocPath(entry.path);
-        if (!trailParsed) continue;
-        const isFirstLevel = !trailParsed.relPath.includes("/");
-        if (isFirstLevel) {
-          if (ext === ".md") kind = "markdown";
-          else if (ext === ".json") kind = "json";
-          else if (IMAGE_EXTS.has(ext)) kind = "image";
-          else if (HTML_EXTS.has(ext)) kind = "html";
-          else kind = "unsupported";
-        } else if (IMAGE_EXTS.has(ext)) {
-          kind = "image";
-        } else {
-          continue;
-        }
-      }
+      const kind = classifyDocumentPath(source, entry.path);
+      if (!kind) continue;
 
       if (++tracker.count > limits.documents) {
         throw new AppError("LIMIT_EXCEEDED", "仓库文档数量超过读取上限。", 422);
@@ -917,202 +1183,183 @@ export class GitReader {
 
     const blobs = await readBlobs(this, blobSizes, signal);
     const documents: DocumentRef[] = [];
+    const markdownLinks = new Map<string, { url: string; line: number }[]>();
 
     for (const { entry, kind } of selected) {
-      const id = documentId(source, branch, entry.path);
-      const baseName = entry.path.slice(entry.path.lastIndexOf("/") + 1);
-
-      if (kind === "html") {
-        const readable = entry.size <= MAX_TRAIL_FILE_BYTES;
-        documents.push({
-          id,
-          branch,
-          commit,
-          path: entry.path,
-          blob: entry.sha,
-          bytes: entry.size,
-          kind: "html",
-          mime: "text/html; charset=utf-8",
-          title: baseName,
-          headings: [],
-          readable,
-          diagnostics: readable
-            ? []
-            : [
-                {
-                  code: "FILE_TOO_LARGE",
-                  severity: "warning",
-                  path: entry.path,
-                  message: `HTML 文件体积 (${entry.size} B) 超过代理读取上限 (${MAX_TRAIL_FILE_BYTES} B)。`,
-                },
-              ],
-          source,
-        });
-        continue;
-      }
-
-      if (kind === "unsupported") {
-        documents.push({
-          id,
-          branch,
-          commit,
-          path: entry.path,
-          blob: entry.sha,
-          bytes: entry.size,
-          kind: "unsupported",
-          title: baseName,
-          headings: [],
-          readable: false,
-          diagnostics: [],
-          source,
-        });
-        continue;
-      }
-
-      const maxForKind =
-        kind === "markdown"
-          ? limits.markdownBytes
-          : kind === "json"
-            ? limits.jsonBytes
-            : limits.imageBytes;
-
-      if (entry.size > maxForKind) {
-        documents.push({
-          id,
-          branch,
-          commit,
-          path: entry.path,
-          blob: entry.sha,
-          bytes: entry.size,
-          kind,
-          title: baseName,
-          headings: [],
-          readable: false,
-          diagnostics: [
-            {
-              code: "FILE_TOO_LARGE",
-              severity: "warning",
-              path: entry.path,
-              message: `文件体积 (${entry.size} B) 超过限制 (${maxForKind} B)。`,
-            },
-          ],
-          source,
-        });
-        continue;
-      }
-
-      const content = blobs.get(entry.sha);
-      if (!content) continue;
-
-      if (kind === "image") {
-        const mime = imageMime(content);
-        if (!mime) {
-          documents.push({
-            id,
-            branch,
-            commit,
-            path: entry.path,
-            blob: entry.sha,
-            bytes: entry.size,
-            kind: "unsupported",
-            title: baseName,
-            headings: [],
-            readable: false,
-            diagnostics: [
-              {
-                code: "IMAGE_INVALID",
-                severity: "warning",
-                path: entry.path,
-                message: "图片格式校验未通过，已跳过预览。",
-              },
-            ],
-            source,
-          });
-          continue;
-        }
-        documents.push({
-          id,
-          branch,
-          commit,
-          path: entry.path,
-          blob: entry.sha,
-          bytes: entry.size,
-          kind: "image",
-          mime,
-          title: baseName,
-          headings: [],
-          readable: true,
-          diagnostics: [],
-          source,
-        });
-        continue;
-      }
-
-      if (kind === "json") {
-        documents.push({
-          id,
-          branch,
-          commit,
-          path: entry.path,
-          blob: entry.sha,
-          bytes: entry.size,
-          kind: "json",
-          title: baseName,
-          headings: [],
-          readable: true,
-          diagnostics: [],
-          source,
-        });
-        continue;
-      }
-
-      // Markdown
-      let text: string;
-      try {
-        text = new TextDecoder("utf-8", { fatal: true }).decode(content);
-      } catch {
-        documents.push({
-          id,
-          branch,
-          commit,
-          path: entry.path,
-          blob: entry.sha,
-          bytes: entry.size,
-          kind: "markdown",
-          title: baseName,
-          headings: [],
-          readable: false,
-          diagnostics: [
-            {
-              code: "INVALID_UTF8",
-              severity: "warning",
-              path: entry.path,
-              message: "文档不是有效的 UTF-8 文本。",
-            },
-          ],
-          source,
-        });
-        continue;
-      }
-
-      const inspected = inspectMarkdown(text);
-      documents.push({
-        id,
+      const built = buildDocumentRefFromBlob({
+        source,
         branch,
         commit,
         path: entry.path,
-        blob: entry.sha,
-        bytes: entry.size,
-        kind: "markdown",
-        title: inspected.title || baseName,
-        headings: inspected.headings,
-        readable: true,
-        diagnostics: [],
-        source,
+        sha: entry.sha,
+        size: entry.size,
+        kind,
+        limits,
+        content: blobs.get(entry.sha),
       });
+      documents.push(built.document);
+      if (built.links) markdownLinks.set(entry.sha, built.links);
     }
 
-    return { documents, blobs, allBlobPaths, diagnostics };
+    return { documents, blobs, allBlobPaths, diagnostics, markdownLinks };
+  }
+
+  /**
+   * Lists all regular blob paths in `commit` under `prefixes` (used to lazily seed `allDocBlobPaths`).
+   */
+  async listBlobPaths(
+    commit: string,
+    prefixes: string[],
+    signal?: AbortSignal,
+  ): Promise<Set<string>> {
+    const args = ["ls-tree", "-r", "--full-tree", "-z", commit];
+    if (prefixes.length) args.push("--", ...prefixes);
+    const out = await this.run(args, signal).catch(() => Buffer.alloc(0));
+    const paths = new Set<string>();
+    let start = 0;
+    while (start < out.length) {
+      const nul = out.indexOf(0, start);
+      if (nul < 0) break;
+      const record = out.subarray(start, nul).toString("utf8");
+      start = nul + 1;
+      const tab = record.indexOf("\t");
+      if (tab < 0) continue;
+      const meta = record.slice(0, tab).trim().split(/\s+/);
+      const path = record.slice(tab + 1);
+      if (
+        meta.length >= 3 &&
+        meta[1] === "blob" &&
+        ["100644", "100755"].includes(meta[0]!) &&
+        safeRelativePath(path)
+      ) {
+        paths.add(path);
+      }
+    }
+    return paths;
+  }
+
+  /**
+   * Computes exact changed file entries between two commits (`--no-renames` emits clean A/M/D/T entries).
+   */
+  async diffTree(
+    baseCommit: string,
+    headCommit: string,
+    prefixes: string[],
+    signal?: AbortSignal,
+  ): Promise<
+    Array<{
+      status: "A" | "M" | "D" | "T";
+      mode: string;
+      sha: string;
+      path: string;
+    }>
+  > {
+    const args = ["diff-tree", "-r", "--raw", "--no-renames", "-z", baseCommit, headCommit];
+    if (prefixes.length) args.push("--", ...prefixes);
+    const out = await this.run(args, signal);
+    const entries: Array<{
+      status: "A" | "M" | "D" | "T";
+      mode: string;
+      sha: string;
+      path: string;
+    }> = [];
+    let offset = 0;
+    while (offset < out.length) {
+      const nul1 = out.indexOf(0, offset);
+      if (nul1 < 0) break;
+      const header = out.subarray(offset, nul1).toString("utf8");
+      offset = nul1 + 1;
+      const nul2 = out.indexOf(0, offset);
+      if (nul2 < 0) break;
+      const path = out.subarray(offset, nul2).toString("utf8");
+      offset = nul2 + 1;
+
+      if (!header.startsWith(":")) continue;
+      const parts = header.slice(1).trim().split(/\s+/);
+      if (parts.length < 5) continue;
+      const newMode = parts[1]!;
+      const newSha = parts[3]!;
+      const statusRaw = parts[4]![0];
+      if (!["A", "M", "D", "T"].includes(statusRaw ?? "")) continue;
+      if (!safeRelativePath(path)) continue;
+      entries.push({
+        status: statusRaw as "A" | "M" | "D" | "T",
+        mode: newMode,
+        sha: newSha,
+        path,
+      });
+    }
+    return entries;
+  }
+
+  /**
+   * Reads exact blob byte sizes for a list of object SHAs via a single `git cat-file --batch-check`.
+   */
+  async readBlobSizes(
+    shas: readonly string[],
+    signal?: AbortSignal,
+  ): Promise<Map<string, number>> {
+    const unique = [...new Set(shas.filter((s) => /^[a-f0-9]{40,64}$/.test(s)))];
+    const sizes = new Map<string, number>();
+    if (!unique.length) return sizes;
+    const out = await this.run(
+      ["cat-file", "--batch-check=%(objectname) %(objecttype) %(objectsize)"],
+      signal,
+      Math.max(64 * 1024, unique.length * 128),
+      `${unique.join("\n")}\n`,
+    );
+    for (const line of out.toString("utf8").split("\n")) {
+      if (!line) continue;
+      const parts = line.trim().split(" ");
+      if (parts.length !== 3 || parts[1] !== "blob") continue;
+      const size = Number(parts[2]);
+      if (Number.isFinite(size) && size >= 0) sizes.set(parts[0]!, size);
+    }
+    return sizes;
+  }
+
+  async hasCommit(commit: string, signal?: AbortSignal): Promise<boolean> {
+    if (!/^[a-f0-9]{40,64}$/.test(commit)) return false;
+    try {
+      await access(join(this.directory, "HEAD"));
+    } catch {
+      return false;
+    }
+    try {
+      const res = await spawnReadOnlyGit(
+        this.directory,
+        ["cat-file", "-e", `${commit}^{commit}`],
+        1024,
+        signal,
+      );
+      return res.status === 0;
+    } catch {
+      return false;
+    }
+  }
+
+  async runAutoGc(signal?: AbortSignal): Promise<void> {
+    try {
+      await access(join(this.directory, "HEAD"));
+    } catch {
+      return;
+    }
+    const inv = await this.prepareGitInvocation(["gc", "--auto"], signal);
+    // Replace `-c gc.auto=0` so `git gc --auto` can actually compact loose objects.
+    const args = inv.fullArgs.map((a) => (a === "gc.auto=0" ? "gc.auto=256" : a));
+    try {
+      await exec("git", args, {
+        env: inv.env,
+        encoding: "buffer",
+        maxBuffer: 4 * 1024 * 1024,
+        timeout: GIT_TIMEOUT_MS,
+        signal: inv.signal,
+      });
+    } catch {
+      // Best-effort maintenance only; never fail caller operations.
+    } finally {
+      await rm(inv.isolated, { recursive: true, force: true }).catch(() => {});
+    }
   }
 
   async readTrailHistory(

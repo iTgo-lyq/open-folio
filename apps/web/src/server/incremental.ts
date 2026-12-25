@@ -1,0 +1,354 @@
+import "server-only";
+import { readFile } from "node:fs/promises";
+import { join } from "node:path";
+import {
+  parseTrailDocPath,
+  trailKey,
+  type ChangeRecord,
+  type DocumentRef,
+  type Limits,
+  type PrototypesIndex,
+  type PullRequestInfo,
+  type Snapshot,
+  type SpecRef,
+  type SpikeRecord,
+  type TopicRecord,
+} from "../lib/model.ts";
+import { AppError } from "./errors.ts";
+import {
+  buildDocumentRefFromBlob,
+  classifyDocumentPath,
+  type TrailHistoryInfo,
+} from "./git.ts";
+import { indexPrototypes } from "./prototypes.ts";
+import {
+  buildSpecRelatedTrails,
+  buildTrailRecordFromBucket,
+  type RawTrailBucket,
+} from "./trails.ts";
+
+export interface IncrementalDocChange {
+  path: string;
+  status: "added" | "modified" | "removed";
+  sha?: string;
+  size?: number;
+  content?: Buffer;
+}
+
+function isBlobCachedDoc(doc: DocumentRef): boolean {
+  return (
+    doc.readable &&
+    (doc.kind === "markdown" || doc.kind === "json" || doc.kind === "image")
+  );
+}
+
+/**
+ * Applies O(changed files) incremental document updates onto `previous` snapshot's doc entries,
+ * enforcing unified `limits`, aligning `commit` across surviving document refs (so frontend
+ * relative image & internal link `d.commit === document.commit` assertions hold), and rebuilding
+ * only touched Trail buckets (or all Trail specRefs when `specsChanged` is true).
+ */
+export async function applyIncrementalDocChanges(input: {
+  previous: Snapshot;
+  codeDocuments: DocumentRef[];
+  docBranch: string;
+  nextDocCommit: string;
+  changes: readonly IncrementalDocChange[];
+  limits: Limits;
+  specs: SpecRef[];
+  specsPath: string;
+  specsChanged: boolean;
+  trailHistory: ReadonlyMap<string, TrailHistoryInfo>;
+  pullRequests: ReadonlyMap<string, PullRequestInfo>;
+  blobsDir: string;
+  allDocBlobPaths: Set<string>;
+  extraTouchedTrailKeys?: ReadonlySet<string>;
+}): Promise<{
+  documents: DocumentRef[];
+  newBlobs: Map<string, Buffer>;
+  topics: TopicRecord[];
+  changes: ChangeRecord[];
+  spikes: SpikeRecord[];
+  specRelatedTrails: Record<string, string[]>;
+  prototypes: PrototypesIndex | undefined;
+}> {
+  const {
+    previous,
+    codeDocuments,
+    docBranch,
+    nextDocCommit,
+    changes,
+    limits,
+    specs,
+    specsPath,
+    specsChanged,
+    trailHistory,
+    pullRequests,
+    blobsDir,
+    allDocBlobPaths,
+    extraTouchedTrailKeys,
+  } = input;
+
+  const docByPath = new Map<string, DocumentRef>();
+  for (const d of previous.documents) {
+    if (d.source === "documents") {
+      // Stamp nextDocCommit on surviving document refs so relative links & images match commit.
+      docByPath.set(d.path, d.commit === nextDocCommit ? d : { ...d, commit: nextDocCommit });
+    }
+  }
+
+  const newBlobs = new Map<string, Buffer>();
+  const parsedLinks = new Map<string, { url: string; line: number }[]>();
+  const touchedTrailKeys = new Set<string>(extraTouchedTrailKeys);
+
+  for (const ch of changes) {
+    const parsedTrail = parseTrailDocPath(ch.path);
+    if (parsedTrail) {
+      touchedTrailKeys.add(
+        trailKey(parsedTrail.kind, parsedTrail.archived, parsedTrail.dirName),
+      );
+    }
+
+    if (ch.status === "removed") {
+      docByPath.delete(ch.path);
+      allDocBlobPaths.delete(ch.path);
+      continue;
+    }
+
+    allDocBlobPaths.add(ch.path);
+    const kind = classifyDocumentPath("documents", ch.path);
+    if (!kind) {
+      docByPath.delete(ch.path);
+      continue;
+    }
+
+    const sha = ch.sha!;
+    const size = ch.size ?? ch.content?.length ?? 0;
+    const built = buildDocumentRefFromBlob({
+      source: "documents",
+      branch: docBranch,
+      commit: nextDocCommit,
+      path: ch.path,
+      sha,
+      size,
+      kind,
+      limits,
+      content: ch.content,
+    });
+    docByPath.set(ch.path, built.document);
+    if (built.links) parsedLinks.set(sha, built.links);
+    if (ch.content && isBlobCachedDoc(built.document)) {
+      newBlobs.set(sha, ch.content);
+    }
+  }
+
+  const docDocuments = [...docByPath.values()];
+  const allDocuments = [...codeDocuments, ...docDocuments];
+
+  // Enforce unified document count & deduplicated blob totalBytes budget identically to scanTree.
+  if (allDocuments.length > limits.documents) {
+    throw new AppError("LIMIT_EXCEEDED", "仓库文档数量超过读取上限。", 422);
+  }
+  const seenBlobs = new Set<string>();
+  let totalBytes = 0;
+  for (const doc of allDocuments) {
+    if (isBlobCachedDoc(doc) && !seenBlobs.has(doc.blob)) {
+      totalBytes += doc.bytes;
+      if (totalBytes > limits.totalBytes) {
+        throw new AppError("LIMIT_EXCEEDED", "仓库文档总体积超过读取上限。", 422);
+      }
+      seenBlobs.add(doc.blob);
+    }
+  }
+
+  // If specs list changed or any Trail's PR status could differ, mark affected trails for rebuild.
+  // Also mark any trail whose history entry changed (e.g., author list updated) or PR changed.
+  const prevTopicsMap = new Map(previous.topics.map((t) => [t.key, t]));
+  const prevChangesMap = new Map(previous.changes.map((c) => [c.key, c]));
+  const prevSpikesMap = new Map(previous.spikes.map((s) => [s.key, s]));
+
+  if (specsChanged) {
+    for (const k of prevTopicsMap.keys()) touchedTrailKeys.add(k);
+    for (const k of prevChangesMap.keys()) touchedTrailKeys.add(k);
+    for (const k of prevSpikesMap.keys()) touchedTrailKeys.add(k);
+  }
+
+function samePrInfo(a: PullRequestInfo | undefined, b: PullRequestInfo | undefined): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  return (
+    a.url === b.url &&
+    a.state === b.state &&
+    a.title === b.title &&
+    a.updatedAt === b.updatedAt &&
+    a.mergedAt === b.mergedAt &&
+    a.additions === b.additions &&
+    a.deletions === b.deletions &&
+    a.changedFiles === b.changedFiles &&
+    a.error === b.error &&
+    a.embedUrl === b.embedUrl
+  );
+}
+
+  // Also refresh any trail whose registered PR metadata actually changed compared to `previous`.
+  for (const t of previous.topics) {
+    const statePrs = t.state?.prs ?? [];
+    let prDiff = false;
+    for (let i = 0; i < statePrs.length; i++) {
+      const nextPr = pullRequests.get(statePrs[i]!);
+      if (nextPr && !samePrInfo(t.prs[i], nextPr)) {
+        prDiff = true;
+        break;
+      }
+    }
+    if (!prDiff && t.state?.submodulePrs) {
+      for (const [subPath, urls] of Object.entries(t.state.submodulePrs)) {
+        const prevList = t.submodulePrs?.[subPath] ?? [];
+        for (let i = 0; i < urls.length; i++) {
+          const nextPr = pullRequests.get(urls[i]!);
+          if (nextPr && !samePrInfo(prevList[i], nextPr)) {
+            prDiff = true;
+            break;
+          }
+        }
+        if (prDiff) break;
+      }
+    }
+    if (prDiff) touchedTrailKeys.add(t.key);
+  }
+  for (const c of previous.changes) {
+    let prDiff = false;
+    if (c.state?.pr) {
+      const nextPr = pullRequests.get(c.state.pr);
+      if (nextPr && !samePrInfo(c.pr, nextPr)) prDiff = true;
+    }
+    if (!prDiff && c.state?.previousPrs) {
+      for (let i = 0; i < c.state.previousPrs.length; i++) {
+        const nextPr = pullRequests.get(c.state.previousPrs[i]!);
+        if (nextPr && !samePrInfo(c.previousPrs[i], nextPr)) {
+          prDiff = true;
+          break;
+        }
+      }
+    }
+    if (!prDiff && c.state?.submodulePrs) {
+      for (const [subPath, entry] of Object.entries(c.state.submodulePrs)) {
+        const prevSub = c.submodulePrs?.[subPath];
+        const nextMain = pullRequests.get(entry.pr);
+        if (nextMain && !samePrInfo(prevSub?.pr, nextMain)) {
+          prDiff = true;
+          break;
+        }
+        for (let i = 0; i < (entry.previousPrs ?? []).length; i++) {
+          const nextPrev = pullRequests.get(entry.previousPrs![i]!);
+          if (nextPrev && !samePrInfo(prevSub?.previousPrs[i], nextPrev)) {
+            prDiff = true;
+            break;
+          }
+        }
+        if (prDiff) break;
+      }
+    }
+    if (prDiff) touchedTrailKeys.add(c.key);
+  }
+
+  // Group docs ONLY for touched trail buckets, and hydrate only their needed text blobs.
+  const buckets = new Map<string, RawTrailBucket>();
+  for (const doc of docDocuments) {
+    const parsed = parseTrailDocPath(doc.path);
+    if (!parsed) continue;
+    const key = trailKey(parsed.kind, parsed.archived, parsed.dirName);
+    if (!touchedTrailKeys.has(key)) continue;
+    let bucket = buckets.get(key);
+    if (!bucket) {
+      bucket = {
+        kind: parsed.kind,
+        archived: parsed.archived,
+        dirName: parsed.dirName,
+        id: parsed.id,
+        archiveDate: parsed.archiveDate,
+        relDir: parsed.relDir,
+        docs: [],
+      };
+      buckets.set(key, bucket);
+    }
+    bucket.docs.push(doc);
+  }
+
+  const indexingBlobs = new Map<string, Buffer>(newBlobs);
+  const hydratePromises: Promise<void>[] = [];
+  const hydrateSeen = new Set<string>();
+  const ensureBlob = (sha: string) => {
+    if (indexingBlobs.has(sha) || hydrateSeen.has(sha)) return;
+    hydrateSeen.add(sha);
+    hydratePromises.push(
+      readFile(join(blobsDir, sha)).then((buf) => {
+        indexingBlobs.set(sha, buf);
+      }),
+    );
+  };
+
+  for (const bucket of buckets.values()) {
+    for (const doc of bucket.docs) {
+      if (doc.readable && (doc.kind === "markdown" || doc.kind === "json")) {
+        ensureBlob(doc.blob);
+      }
+    }
+  }
+  const protoDoc = docByPath.get("prototypes.json");
+  if (protoDoc?.readable) {
+    ensureBlob(protoDoc.blob);
+  }
+  if (hydratePromises.length) {
+    await Promise.all(hydratePromises);
+  }
+
+  const specPathMap = new Map(specs.map((s) => [s.path, s.id]));
+  for (const key of touchedTrailKeys) {
+    const bucket = buckets.get(key);
+    if (!bucket) {
+      prevTopicsMap.delete(key);
+      prevChangesMap.delete(key);
+      prevSpikesMap.delete(key);
+      continue;
+    }
+    const record = buildTrailRecordFromBucket({
+      key,
+      bucket,
+      blobs: indexingBlobs,
+      specsPath,
+      specPathMap,
+      trailHistory,
+      pullRequests,
+      parsedLinks,
+    });
+    if (record.kind === "topic") prevTopicsMap.set(key, record);
+    else if (record.kind === "change") prevChangesMap.set(key, record);
+    else prevSpikesMap.set(key, record);
+  }
+
+  const topics = [...prevTopicsMap.values()];
+  const changesList = [...prevChangesMap.values()];
+  const spikes = [...prevSpikesMap.values()];
+  const specRelatedTrails = buildSpecRelatedTrails(topics, changesList, spikes);
+
+  const prototypes = protoDoc
+    ? indexPrototypes({
+        documents: allDocuments,
+        blobs: indexingBlobs,
+        allDocBlobPaths,
+        changes: changesList,
+        spikes,
+      })
+    : undefined;
+
+  return {
+    documents: allDocuments,
+    newBlobs,
+    topics,
+    changes: changesList,
+    spikes,
+    specRelatedTrails,
+    prototypes,
+  };
+}
