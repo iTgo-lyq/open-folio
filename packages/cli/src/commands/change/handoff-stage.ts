@@ -543,6 +543,11 @@ async function unarchiveChange(
       { repoRoot: ctx.repoRoot, docDir: ctx.docDir, workflow: ctx.workflow },
       [{ kind: "change", target: id }],
     ),
+    notifyOpenfolio: {
+      repoRoot: ctx.repoRoot,
+      workflowOpenfolioUrl: ctx.workflow.openfolioUrl,
+      integrationBranch: ctx.workflow.integrationBranch,
+    },
   });
 
   const finalRestored = reloadJsonIfExists(join(ctx.docDir, toRelDir, "change.json"), restored);
@@ -758,6 +763,11 @@ export async function changeStage(argv: string[], runtime: CliRuntime): Promise<
             { repoRoot: ctx.repoRoot, docDir: ctx.docDir, workflow: ctx.workflow },
             id,
           ),
+          notifyOpenfolio: {
+            repoRoot: ctx.repoRoot,
+            workflowOpenfolioUrl: ctx.workflow.openfolioUrl,
+            integrationBranch: ctx.workflow.integrationBranch,
+          },
         });
         published = pubRes.pushed;
         pubBranch = pubRes.branch;

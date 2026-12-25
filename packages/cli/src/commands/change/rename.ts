@@ -284,6 +284,11 @@ export async function changeRename(argv: string[], runtime: CliRuntime): Promise
           { repoRoot: ctx.repoRoot, docDir: ctx.docDir, workflow: ctx.workflow },
           [{ kind: "change", target: newId, syncBindingProperty: true }],
         ),
+        notifyOpenfolio: {
+          repoRoot: ctx.repoRoot,
+          workflowOpenfolioUrl: ctx.workflow.openfolioUrl,
+          integrationBranch: ctx.workflow.integrationBranch,
+        },
       });
       pubWarnings = pubRes.warnings;
     } catch (docErr: unknown) {

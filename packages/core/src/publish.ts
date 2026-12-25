@@ -15,6 +15,7 @@ import {
 } from "./git.ts";
 import { withDocLock } from "./lock.ts";
 import { isManagedMediaPath } from "./media.ts";
+import { notifyOpenfolioSync, type NotifyOpenfolioOptions } from "./notify.ts";
 import { MULTICA_CONFIG_FILENAME, validateMulticaConfig } from "./multica/config.ts";
 import {
   DEFAULT_MAX_TRAIL_SIZE_MB,
@@ -425,6 +426,8 @@ export interface PublishDocOptions {
   allowMedia?: boolean;
   /** Runs inside doc lock after local validation passes and before `git add`/`git commit`. */
   beforeCommit?: BeforeCommitHook;
+  /** Optional OpenFolio sync notification triggered silently AFTER doc lock releases on successful push. */
+  notifyOpenfolio?: NotifyOpenfolioOptions;
 }
 
 export interface PublishDocResult {
@@ -450,9 +453,10 @@ export async function publishDocScopes(options: PublishDocOptions): Promise<Publ
     mediaGate,
     allowMedia = false,
     beforeCommit,
+    notifyOpenfolio,
   } = options;
 
-  return withDocLock(docDir, async () => {
+  const result = await withDocLock(docDir, async () => {
     assertDocCheckoutHealthy(docDir, docBranch, docRepository);
 
     const dirtyPaths = getDirtyEntries(docDir).map((e) => e.path);
@@ -585,6 +589,11 @@ export async function publishDocScopes(options: PublishDocOptions): Promise<Publ
       message: "文档仓并发推送重试次数已耗尽，请稍后重试 `cli doc publish`。",
     });
   });
+
+  if (result.pushed && notifyOpenfolio) {
+    await notifyOpenfolioSync(notifyOpenfolio);
+  }
+  return result;
 }
 
 export async function autoCommitAndPush(
@@ -596,6 +605,7 @@ export async function autoCommitAndPush(
   docRepository?: string,
   maxTrailSizeMb?: number,
   beforeCommit?: BeforeCommitHook,
+  notifyOpenfolio?: NotifyOpenfolioOptions,
 ): Promise<PublishDocResult> {
   return publishDocScopes({
     docDir,
@@ -606,6 +616,7 @@ export async function autoCommitAndPush(
     explicitPathPrefixes,
     maxTrailSizeMb,
     beforeCommit,
+    notifyOpenfolio,
   });
 }
 
@@ -650,6 +661,7 @@ export async function moveAndPublishTrail<T extends object>(options: {
   extraFileRewrites?: ExtraFileRewrite[];
   mediaGate?: PublishMediaGateOptions;
   beforeCommit?: BeforeCommitHook;
+  notifyOpenfolio?: NotifyOpenfolioOptions;
 }): Promise<PublishDocResult> {
   const {
     docDir,
@@ -667,6 +679,7 @@ export async function moveAndPublishTrail<T extends object>(options: {
     extraFileRewrites = [],
     mediaGate,
     beforeCommit,
+    notifyOpenfolio,
   } = options;
 
   const extraPaths = extraFileRewrites.map((r) => r.relPath);
@@ -727,6 +740,7 @@ export async function moveAndPublishTrail<T extends object>(options: {
       maxTrailSizeMb,
       mediaGate,
       beforeCommit,
+      notifyOpenfolio,
     });
   } catch (err: unknown) {
     const committedLocally = getLocalRefSha(docDir, "HEAD") !== headBefore;
@@ -772,6 +786,7 @@ export async function deleteAndPublishTrail(options: {
   commitMessage: string;
   maxTrailSizeMb?: number;
   extraFileRewrites?: ExtraFileRewrite[];
+  notifyOpenfolio?: NotifyOpenfolioOptions;
 }): Promise<PublishDocResult> {
   const {
     docDir,
@@ -782,6 +797,7 @@ export async function deleteAndPublishTrail(options: {
     commitMessage,
     maxTrailSizeMb,
     extraFileRewrites = [],
+    notifyOpenfolio,
   } = options;
 
   assertDocCheckoutHealthy(docDir, docBranch, docRepository);
@@ -844,6 +860,7 @@ export async function deleteAndPublishTrail(options: {
       message: commitMessage,
       explicitPathPrefixes: explicitPrefixes,
       maxTrailSizeMb,
+      notifyOpenfolio,
     });
   } catch (err: unknown) {
     const committedLocally = getLocalRefSha(docDir, "HEAD") !== headBefore;

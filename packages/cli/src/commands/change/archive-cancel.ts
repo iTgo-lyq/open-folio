@@ -267,6 +267,11 @@ export async function changeArchive(argv: string[], runtime: CliRuntime): Promis
         { repoRoot: ctx.repoRoot, docDir: ctx.docDir, workflow: ctx.workflow },
         [{ kind: "change", target: archiveDirName }],
       ),
+      notifyOpenfolio: {
+        repoRoot: ctx.repoRoot,
+        workflowOpenfolioUrl: ctx.workflow.openfolioUrl,
+        integrationBranch: ctx.workflow.integrationBranch,
+      },
     });
 
     const finalArchivedState = reloadJsonIfExists(join(ctx.docDir, archiveRelDir, "change.json"), archivedState);
@@ -474,6 +479,11 @@ export async function changeCancel(argv: string[], runtime: CliRuntime): Promise
                 commitMessage: `${id}: cancel and delete Change`,
                 maxTrailSizeMb: ctx.workflow.maxTrailSizeMb,
                 extraFileRewrites,
+                notifyOpenfolio: {
+                  repoRoot: ctx.repoRoot,
+                  workflowOpenfolioUrl: ctx.workflow.openfolioUrl,
+                  integrationBranch: ctx.workflow.integrationBranch,
+                },
               });
             } catch (docErr: unknown) {
               const committedLocally = getLocalRefSha(ctx.docDir, "HEAD") !== docHeadBefore;

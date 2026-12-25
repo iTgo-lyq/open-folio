@@ -254,6 +254,11 @@ async function spikeStart(argv: string[], runtime: CliRuntime): Promise<CommandO
           { repoRoot: ctx.repoRoot, docDir: ctx.docDir, workflow: ctx.workflow },
           [{ kind: "spike", target: id }],
         ),
+        {
+          repoRoot: ctx.repoRoot,
+          workflowOpenfolioUrl: ctx.workflow.openfolioUrl,
+          integrationBranch: ctx.workflow.integrationBranch,
+        },
       );
       pubWarnings = pubRes.warnings;
     } catch (err: unknown) {

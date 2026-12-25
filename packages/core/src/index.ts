@@ -10,6 +10,7 @@ export * from "./store.ts";
 export * from "./scope.ts";
 export * from "./sync.ts";
 export * from "./publish.ts";
+export * from "./notify.ts";
 export * from "./share.ts";
 export * from "./media.ts";
 export * from "./multica/index.ts";

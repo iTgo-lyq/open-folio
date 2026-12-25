@@ -570,6 +570,11 @@ export async function changeUpdate(argv: string[], runtime: CliRuntime): Promise
             message: commitMessage,
             explicitPathPrefixes: touchedRelPaths,
             maxTrailSizeMb: ctx.workflow.maxTrailSizeMb,
+            notifyOpenfolio: {
+              repoRoot: ctx.repoRoot,
+              workflowOpenfolioUrl: ctx.workflow.openfolioUrl,
+              integrationBranch: ctx.workflow.integrationBranch,
+            },
             beforeCommit: () => {
               if (resetPlan) {
                 resetRemoteBranchCas(ctx.repoRoot, activeRec.state.branch, resetPlan.fromSha, resetPlan.toSha);
