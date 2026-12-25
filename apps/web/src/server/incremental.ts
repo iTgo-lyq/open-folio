@@ -29,6 +29,7 @@ import {
   type TrailHistoryInfo,
 } from "./git.ts";
 import type { BranchCompareResult } from "./providers/types.ts";
+import type { SnapshotDeltaPayload } from "../lib/snapshot-delta.ts";
 import { indexPrototypes } from "./prototypes.ts";
 import {
   buildSpecRelatedTrails,
@@ -599,5 +600,159 @@ function samePrInfo(a: PullRequestInfo | undefined, b: PullRequestInfo | undefin
     spikes,
     specRelatedTrails,
     prototypes,
+  };
+}
+
+const DEFAULT_MAX_INLINE_DOC_BYTES = 512 * 1024;
+
+function docEqualIgnoringDocCommit(a: DocumentRef, b: DocumentRef): boolean {
+  if (a === b) return true;
+  if (
+    a.id !== b.id ||
+    a.source !== b.source ||
+    a.branch !== b.branch ||
+    a.path !== b.path ||
+    a.blob !== b.blob ||
+    a.bytes !== b.bytes ||
+    a.kind !== b.kind ||
+    a.mime !== b.mime ||
+    a.title !== b.title ||
+    a.readable !== b.readable ||
+    a.headings.length !== b.headings.length ||
+    a.diagnostics.length !== b.diagnostics.length
+  ) {
+    return false;
+  }
+  if (a.source !== "documents" && a.commit !== b.commit) return false;
+  return (
+    JSON.stringify(a.headings) === JSON.stringify(b.headings) &&
+    JSON.stringify(a.diagnostics) === JSON.stringify(b.diagnostics)
+  );
+}
+
+function diffByKey<T extends { key: string }>(
+  base: readonly T[],
+  next: readonly T[],
+): { upserted: T[]; removedKeys: string[] } {
+  const baseMap = new Map(base.map((item) => [item.key, item]));
+  const nextKeys = new Set<string>();
+  const upserted: T[] = [];
+  for (const item of next) {
+    nextKeys.add(item.key);
+    const prev = baseMap.get(item.key);
+    if (!prev || (prev !== item && JSON.stringify(prev) !== JSON.stringify(item))) {
+      upserted.push(item);
+    }
+  }
+  const removedKeys: string[] = [];
+  for (const item of base) {
+    if (!nextKeys.has(item.key)) removedKeys.push(item.key);
+  }
+  return { upserted, removedKeys };
+}
+
+/**
+ * Pure stateless diff between two `Snapshot` instances (handles multi-hop S0 -> S2 gaps,
+ * Compare 1-RTT updates, Git incremental updates, and PR-only refreshes).
+ */
+export async function diffSnapshots(
+  base: Snapshot,
+  next: Snapshot,
+  options?: {
+    activeDocIds?: readonly string[];
+    readBlob?: (sha: string) => Promise<Buffer | null>;
+    maxInlineBytes?: number;
+  },
+): Promise<SnapshotDeltaPayload> {
+  if (
+    base.codeCommit !== next.codeCommit ||
+    base.specsPath !== next.specsPath ||
+    base.releaseBranch !== next.releaseBranch ||
+    base.openfolioUrl !== next.openfolioUrl ||
+    base.documentStorage.repository !== next.documentStorage.repository ||
+    base.documentStorage.branch !== next.documentStorage.branch ||
+    base.documentStorage.message !== next.documentStorage.message ||
+    Boolean(next.documentStorage.message)
+  ) {
+    return { type: "full" };
+  }
+
+  if (base.id === next.id) {
+    return { type: "unchanged", checkedAt: next.checkedAt ?? next.capturedAt };
+  }
+
+  const baseDocs = new Map(base.documents.map((d) => [d.id, d]));
+  const nextDocIds = new Set<string>();
+  const upsertedDocuments: DocumentRef[] = [];
+  for (const d of next.documents) {
+    nextDocIds.add(d.id);
+    const prev = baseDocs.get(d.id);
+    if (!prev || !docEqualIgnoringDocCommit(prev, d)) {
+      upsertedDocuments.push(d);
+    }
+  }
+  const removedDocumentIds: string[] = [];
+  for (const d of base.documents) {
+    if (!nextDocIds.has(d.id)) removedDocumentIds.push(d.id);
+  }
+
+  const topicDiff = diffByKey(base.topics, next.topics);
+  const changeDiff = diffByKey(base.changes, next.changes);
+  const spikeDiff = diffByKey(base.spikes, next.spikes);
+
+  const specRelatedChanged =
+    JSON.stringify(base.specRelatedTrails) !==
+    JSON.stringify(next.specRelatedTrails);
+  const prototypesChanged =
+    JSON.stringify(base.prototypes ?? null) !==
+    JSON.stringify(next.prototypes ?? null);
+  const diagnosticsChanged =
+    JSON.stringify(base.diagnostics) !== JSON.stringify(next.diagnostics);
+
+  let inlineDocuments: Record<string, string> | undefined;
+  const activeIds = options?.activeDocIds;
+  const readBlob = options?.readBlob;
+  const maxInlineBytes = options?.maxInlineBytes ?? DEFAULT_MAX_INLINE_DOC_BYTES;
+  if (activeIds?.length && readBlob && upsertedDocuments.length) {
+    const activeSet = new Set(activeIds);
+    let inlineBytes = 0;
+    for (const d of upsertedDocuments) {
+      if (
+        !activeSet.has(d.id) ||
+        !d.readable ||
+        (d.kind !== "markdown" && d.kind !== "json")
+      ) {
+        continue;
+      }
+      if (inlineBytes + d.bytes > maxInlineBytes) continue;
+      const buf = await readBlob(d.blob);
+      if (!buf || inlineBytes + buf.length > maxInlineBytes) continue;
+      inlineBytes += buf.length;
+      (inlineDocuments ??= {})[d.id] = buf.toString("utf8");
+    }
+  }
+
+  return {
+    type: "delta",
+    baseSnapshotId: base.id,
+    snapshotId: next.id,
+    capturedAt: next.capturedAt,
+    checkedAt: next.checkedAt ?? next.capturedAt,
+    codeCommit: next.codeCommit,
+    ...(next.documentStorage.commit
+      ? { docCommit: next.documentStorage.commit }
+      : {}),
+    upsertedDocuments,
+    removedDocumentIds,
+    upsertedTopics: topicDiff.upserted,
+    removedTopicKeys: topicDiff.removedKeys,
+    upsertedChanges: changeDiff.upserted,
+    removedChangeKeys: changeDiff.removedKeys,
+    upsertedSpikes: spikeDiff.upserted,
+    removedSpikeKeys: spikeDiff.removedKeys,
+    ...(specRelatedChanged ? { specRelatedTrails: next.specRelatedTrails } : {}),
+    ...(prototypesChanged ? { prototypes: next.prototypes ?? null } : {}),
+    ...(diagnosticsChanged ? { diagnostics: next.diagnostics } : {}),
+    ...(inlineDocuments ? { inlineDocuments } : {}),
   };
 }

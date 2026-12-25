@@ -1,8 +1,12 @@
 import "server-only";
+import { readFile } from "node:fs/promises";
+import { join } from "node:path";
 import { z } from "zod";
 import { repositories, type Repositories } from "./repositories.ts";
 import { readConfig, limitsFor } from "./config.ts";
 import { AppError } from "./errors.ts";
+import { diffSnapshots } from "./incremental.ts";
+import type { SnapshotDeltaPayload } from "../lib/snapshot-delta.ts";
 import {
   sessionCookie,
   requirePersonalOrigin,
@@ -191,9 +195,56 @@ export async function repositoryResponse(
             limits ?? limitsFor(await readConfig()),
             q.get("automatic") === "1",
           );
+          const sinceSnapshot = q.get("sinceSnapshot");
+          if (!sinceSnapshot) {
+            return personalJson({
+              snapshotId: refreshed.id,
+              capturedAt: refreshed.capturedAt,
+            });
+          }
+
+          let delta: SnapshotDeltaPayload = { type: "full" };
+          let hasDocAccess = false;
+          try {
+            await store.assertDocumentsAccess(refreshed);
+            hasDocAccess = true;
+          } catch (e) {
+            if (
+              e instanceof AppError &&
+              ["TOKEN_INVALID", "IDENTITY_CHANGED"].includes(e.code)
+            ) {
+              throw e;
+            }
+          }
+
+          if (hasDocAccess && z.string().uuid().safeParse(sinceSnapshot).success) {
+            try {
+              const baseSnap = await store.loadSnapshot(sinceSnapshot);
+              if (baseSnap) {
+                const rawActive = q.get("activeDocIds") ?? "";
+                const activeDocIds = rawActive
+                  .split(",")
+                  .map((s) => s.trim())
+                  .filter((s) => /^[a-f0-9]{32}$/.test(s))
+                  .slice(0, 16);
+                const blobsDir = join(store.directory(), "blobs");
+                delta = await diffSnapshots(baseSnap, refreshed, {
+                  activeDocIds,
+                  readBlob: (sha) =>
+                    readFile(join(blobsDir, sha)).catch(() => null),
+                });
+              }
+            } catch {
+              // Expired/missing base snapshot degrades gracefully to full refresh.
+              delta = { type: "full" };
+            }
+          }
+
           return personalJson({
             snapshotId: refreshed.id,
             capturedAt: refreshed.capturedAt,
+            checkedAt: refreshed.checkedAt ?? refreshed.capturedAt,
+            delta,
           });
         }
 

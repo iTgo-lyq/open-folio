@@ -18,7 +18,8 @@ import {
   type ProviderContext,
   type RepositoryIdentity,
 } from "../src/server/providers/types.ts";
-import { gitBlobSha1 } from "../src/server/incremental.ts";
+import { diffSnapshots, gitBlobSha1 } from "../src/server/incremental.ts";
+import { applySnapshotDelta } from "../src/lib/snapshot-delta.ts";
 import { DEFAULT_LIMITS } from "../src/lib/model.ts";
 
 const exec = promisify(execFile);
@@ -404,6 +405,51 @@ describe("SnapshotStore 1-RTT Compare fast path, SHA-1 fallback, and readTrailFi
         "changes/fast-sync/preview.html",
       );
       assert.equal(htmlV3.body.toString("utf8"), "<html>v3</html>");
+
+      // 5. Stateless multi-hop diffSnapshots (r1 -> r3) + inline active doc + applySnapshotDelta parity
+      const reqDoc = r3.snapshot.documents.find((d) =>
+        d.path.endsWith("requirement.md"),
+      )!;
+      const deltaMulti = await diffSnapshots(r1.snapshot, r3.snapshot, {
+        activeDocIds: [reqDoc.id],
+        readBlob: async (sha) => {
+          try {
+            return await (await import("node:fs/promises")).readFile(
+              join(store.directory(), "blobs", sha),
+            );
+          } catch {
+            return null;
+          }
+        },
+      });
+      assert.equal(deltaMulti.type, "delta");
+      if (deltaMulti.type === "delta") {
+        // Unmodified change.json MUST NOT be sent in upsertedDocuments (commit-only change ignored)
+        assert.equal(
+          deltaMulti.upsertedDocuments.some((d) => d.path.endsWith("change.json")),
+          false,
+        );
+        assert.equal(deltaMulti.inlineDocuments?.[reqDoc.id], nextReq);
+        const merged = applySnapshotDelta(r1.snapshot, deltaMulti);
+        assert.ok(merged);
+        // Surviving change.json MUST still have commit aligned to r3's docCommit
+        assert.equal(
+          merged.documents.find((d) => d.path.endsWith("change.json"))?.commit,
+          docC3,
+        );
+        assert.deepEqual(merged.changes, r3.snapshot.changes);
+        assert.ok(JSON.stringify(deltaMulti).length < 10_000);
+      }
+
+      // Unchanged & codeCommit change -> unchanged / full
+      const deltaSame = await diffSnapshots(r3.snapshot, r3.snapshot);
+      assert.equal(deltaSame.type, "unchanged");
+      const deltaCodeChanged = await diffSnapshots(r3.snapshot, {
+        ...r3.snapshot,
+        id: "11111111-1111-4111-8111-111111111111",
+        codeCommit: "9".repeat(40),
+      });
+      assert.equal(deltaCodeChanged.type, "full");
     } finally {
       await rm(root, { recursive: true, force: true });
     }
