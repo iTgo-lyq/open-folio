@@ -79,6 +79,40 @@ export type ProbeResult =
   | { kind: "empty-repository" }
   | { kind: "unavailable"; reason: string; retryAfter?: string };
 
+export type BranchHeadResult =
+  | { status: "not-modified"; etag?: string }
+  | { status: "ok"; commit: string; etag?: string };
+
+export type CompareCommitInfo = {
+  sha: string;
+  isMerge: boolean;
+  authorName: string;
+  authorEmail: string;
+  authorDate: string;
+};
+
+export type CompareFileEntry = {
+  filename: string;
+  previousFilename?: string;
+  status: "added" | "modified" | "removed" | "renamed" | "copied" | "changed";
+  sha: string;
+  patch?: string;
+};
+
+export type BranchCompareResult =
+  | { status: "identical"; commit: string; etag?: string }
+  | {
+      status: "ahead";
+      commit: string;
+      truncated: boolean;
+      commits: CompareCommitInfo[];
+      files: CompareFileEntry[];
+    }
+  | {
+      status: "fallback";
+      reason: "diverged" | "behind" | "not-found" | "unsupported";
+    };
+
 export interface RepositoryProvider {
   id: string;
   describeConnection(): ConnectionDescriptor;
@@ -113,6 +147,25 @@ export interface RepositoryProvider {
     context: ProviderContext,
     repo: RepositoryIdentity,
   ): Promise<GitTransport>;
+  /**
+   * Optional 1-RTT branch HEAD check with conditional ETag (`304 Not Modified`).
+   */
+  checkBranchHead?(
+    context: ProviderContext,
+    repo: RepositoryIdentity,
+    branch: string,
+    ifNoneMatch?: string,
+  ): Promise<BranchHeadResult>;
+  /**
+   * Optional 1-RTT incremental branch comparison (`baseCommit...branch`) with conditional ETag.
+   */
+  compareBranch?(
+    context: ProviderContext,
+    repo: RepositoryIdentity,
+    baseCommit: string,
+    branch: string,
+    ifNoneMatch?: string,
+  ): Promise<BranchCompareResult>;
   /**
    * Resolve PR metadata & optional embeddable iframe URL for registered PR URLs.
    * Adapters for platforms allowing iframe embedding should populate `embedUrl`.

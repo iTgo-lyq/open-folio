@@ -35,7 +35,15 @@ import {
   type TrailHistoryInfo,
 } from "./git.ts";
 import { readBlobs } from "./git-objects.ts";
-import { applyIncrementalDocChanges, type IncrementalDocChange } from "./incremental.ts";
+import {
+  applyIncrementalDocChanges,
+  reconstructCompareDocUpdate,
+  type IncrementalDocChange,
+} from "./incremental.ts";
+import type {
+  BranchCompareResult,
+  BranchHeadResult,
+} from "./providers/types.ts";
 import { indexPrototypes } from "./prototypes.ts";
 import {
   logSyncEvent,
@@ -56,11 +64,28 @@ export type DocRefreshStatus = "refreshed" | "preserved-denied" | "unavailable";
 export type RefreshOutcome = {
   snapshot: Snapshot;
   docStatus: DocRefreshStatus;
+  executedByWorkspaceId?: string;
 };
 
 type SettledRefresh =
   | { ok: true; outcome: RefreshOutcome }
   | { ok: false; error: unknown };
+
+export type FastCompareHooks = {
+  checkCodeHead: (
+    prevCommit: string,
+    ifNoneMatch?: string,
+  ) => Promise<BranchHeadResult>;
+  compareDocs: (
+    prevDocCommit: string,
+    docBranch: string,
+    ifNoneMatch?: string,
+  ) => Promise<BranchCompareResult>;
+  onCodeVerified?: () => void;
+  onDocVerified?: () => void;
+  onDocDenied?: (error: unknown) => void;
+  scheduleBackgroundDocsSync?: (targetCommit: string) => void;
+};
 
 type RefreshContext = {
   signal: AbortSignal;
@@ -68,6 +93,8 @@ type RefreshContext = {
   resolvePullRequests?: (urls: string[]) => Promise<Map<string, PullRequestInfo>>;
   trigger?: SyncTrigger;
   permMs?: number;
+  workspaceId?: string;
+  fastCompare?: FastCompareHooks;
 };
 
 const trailAuthorSchema = z
@@ -241,6 +268,103 @@ async function resolvePullRequestsIncremental(
   return result;
 }
 
+function applyPrMapToSnapshot(
+  previous: Snapshot,
+  prMap: Map<string, PullRequestInfo>,
+): { topics: Snapshot["topics"]; changes: Snapshot["changes"]; changed: boolean } {
+  const updatedTopics = previous.topics.map((t) => {
+    const nextSubPrs =
+      t.state?.submodulePrs && Object.keys(t.state.submodulePrs).length > 0
+        ? Object.fromEntries(
+            Object.entries(t.state.submodulePrs)
+              .sort(([a], [b]) => a.localeCompare(b))
+              .map(([subPath, urls]) => [
+                subPath,
+                urls.map(
+                  (url) =>
+                    prMap.get(url) ??
+                    t.submodulePrs?.[subPath]?.find((p) => p.url === url) ?? {
+                      url,
+                      diffUrl: defaultPullDiffUrl(url),
+                      state: "unknown" as const,
+                    },
+                ),
+              ]),
+          )
+        : undefined;
+    return {
+      ...t,
+      prs: (t.state?.prs ?? []).map(
+        (url) =>
+          prMap.get(url) ??
+          t.prs.find((p) => p.url === url) ?? {
+            url,
+            diffUrl: defaultPullDiffUrl(url),
+            state: "unknown" as const,
+          },
+      ),
+      ...(nextSubPrs ? { submodulePrs: nextSubPrs } : {}),
+    };
+  });
+  const updatedChanges = previous.changes.map((c) => {
+    const nextSubPrs =
+      c.state?.submodulePrs && Object.keys(c.state.submodulePrs).length > 0
+        ? Object.fromEntries(
+            Object.entries(c.state.submodulePrs)
+              .sort(([a], [b]) => a.localeCompare(b))
+              .map(([subPath, entry]) => [
+                subPath,
+                {
+                  pr:
+                    prMap.get(entry.pr) ??
+                    c.submodulePrs?.[subPath]?.pr ?? {
+                      url: entry.pr,
+                      diffUrl: defaultPullDiffUrl(entry.pr),
+                      state: "unknown" as const,
+                    },
+                  previousPrs: (entry.previousPrs ?? []).map(
+                    (url) =>
+                      prMap.get(url) ??
+                      c.submodulePrs?.[subPath]?.previousPrs.find(
+                        (p) => p.url === url,
+                      ) ?? {
+                        url,
+                        diffUrl: defaultPullDiffUrl(url),
+                        state: "unknown" as const,
+                      },
+                  ),
+                },
+              ]),
+          )
+        : undefined;
+    return {
+      ...c,
+      pr: c.state?.pr
+        ? (prMap.get(c.state.pr) ??
+          c.pr ?? {
+            url: c.state.pr,
+            diffUrl: `${c.state.pr}/files`,
+            state: "unknown" as const,
+          })
+        : undefined,
+      previousPrs: (c.state?.previousPrs ?? []).map(
+        (url) =>
+          prMap.get(url) ??
+          c.previousPrs.find((p) => p.url === url) ?? {
+            url,
+            diffUrl: `${url}/files`,
+            state: "unknown" as const,
+          },
+      ),
+      ...(nextSubPrs ? { submodulePrs: nextSubPrs } : {}),
+    };
+  });
+  const changed =
+    hash(JSON.stringify([updatedTopics, updatedChanges])) !==
+    hash(JSON.stringify([previous.topics, previous.changes]));
+  return { topics: updatedTopics, changes: updatedChanges, changed };
+}
+
 function withoutDocuments(
   snapshot: Snapshot,
   storage: DocumentStorageSource,
@@ -322,9 +446,86 @@ const storeGlobals = globalThis as typeof globalThis & {
   folioCurrentSnapshotIdV3?: Map<string, string>;
   folioDocsGitLockV3?: Map<string, Promise<void>>;
   folioDocsGitSyncedCommitV3?: Map<string, string>;
+  folioDocsBgSyncV3?: Map<
+    string,
+    { running: Promise<void>; pendingCommit?: string }
+  >;
   folioAllDocBlobPathsV3?: Map<string, { commit: string; paths: Set<string> }>;
   folioLastDocsGcAtV3?: Map<string, number>;
+  folioEtagCacheV3?: Map<string, string>;
 };
+
+export function getStoreDocsSyncedCommit(storeKey: string): string | undefined {
+  return storeGlobals.folioDocsGitSyncedCommitV3?.get(storeKey);
+}
+
+export function setStoreDocsSyncedCommit(storeKey: string, commit: string): void {
+  (storeGlobals.folioDocsGitSyncedCommitV3 ??= new Map()).set(storeKey, commit);
+}
+
+export function scheduleCoalescedDocsBgSync(
+  storeKey: string,
+  targetCommit: string,
+  runner: (commit: string) => Promise<string | undefined>,
+): void {
+  if (getStoreDocsSyncedCommit(storeKey) === targetCommit) return;
+  const map = (storeGlobals.folioDocsBgSyncV3 ??= new Map());
+  const existing = map.get(storeKey);
+  if (existing) {
+    existing.pendingCommit = targetCommit;
+    return;
+  }
+
+  const entry: { running: Promise<void>; pendingCommit?: string } = {
+    running: Promise.resolve(),
+    pendingCommit: targetCommit,
+  };
+  const drain = async () => {
+    try {
+      while (entry.pendingCommit) {
+        const nextTarget = entry.pendingCommit;
+        entry.pendingCommit = undefined;
+        if (getStoreDocsSyncedCommit(storeKey) === nextTarget) continue;
+        try {
+          const synced = await withStoreDocsGitLock(storeKey, () =>
+            runner(nextTarget),
+          );
+          if (synced) setStoreDocsSyncedCommit(storeKey, synced);
+        } catch {
+          // Best-effort background catch-up; `readTrailFile` will sync on demand if needed.
+        }
+      }
+    } finally {
+      if (map.get(storeKey) === entry) map.delete(storeKey);
+    }
+  };
+  entry.running = drain();
+  map.set(storeKey, entry);
+}
+
+async function awaitStoreDocsBgSync(
+  storeKey: string,
+  signal?: AbortSignal,
+): Promise<void> {
+  const active = storeGlobals.folioDocsBgSyncV3?.get(storeKey)?.running;
+  if (!active) return;
+  if (!signal) {
+    await active;
+    return;
+  }
+  if (signal.aborted) {
+    throw new AppError("GIT_READ_FAILED", "读取文件已取消。", 503);
+  }
+  await new Promise<void>((resolve, reject) => {
+    const onAbort = () =>
+      reject(new AppError("GIT_READ_FAILED", "读取文件已取消。", 503));
+    signal.addEventListener("abort", onAbort, { once: true });
+    active.finally(() => {
+      signal.removeEventListener("abort", onAbort);
+      resolve();
+    });
+  });
+}
 
 export async function withStoreDocsGitLock<T>(
   storeKey: string,
@@ -354,6 +555,10 @@ export class SnapshotStore {
   readonly cacheIdentity: string;
   private readerFactory: (directory: string, project: ProjectConfig) => GitReader;
   private authorizeDocuments?: (source: DocumentStorageSource) => Promise<void>;
+  private ensureDocsCommit?: (
+    source: DocumentStorageSource,
+    signal?: AbortSignal,
+  ) => Promise<void>;
   private lock?: Promise<void>;
 
   constructor(
@@ -361,11 +566,16 @@ export class SnapshotStore {
     readerFactory: (directory: string, project: ProjectConfig) => GitReader,
     cacheIdentity: string,
     authorizeDocuments?: (source: DocumentStorageSource) => Promise<void>,
+    ensureDocsCommit?: (
+      source: DocumentStorageSource,
+      signal?: AbortSignal,
+    ) => Promise<void>,
   ) {
     this.root = root;
     this.readerFactory = readerFactory;
     this.cacheIdentity = cacheIdentity;
     this.authorizeDocuments = authorizeDocuments;
+    this.ensureDocsCommit = ensureDocsCommit;
   }
 
   private storeKey() {
@@ -416,6 +626,10 @@ export class SnapshotStore {
 
   protected lastDocsGcAtMap() {
     return (storeGlobals.folioLastDocsGcAtV3 ??= new Map());
+  }
+
+  protected etagCacheMap() {
+    return (storeGlobals.folioEtagCacheV3 ??= new Map());
   }
 
   private scheduleDocsAutoGc(docReader: GitReader) {
@@ -677,14 +891,53 @@ export class SnapshotStore {
         throw new AppError("FORBIDDEN", "当前身份无权读取文档仓库文件。", 403);
       }
     }
-    return readBareBlob(
-      join(this.directory(), "docs.git"),
-      raw.documentStorage.commit,
-      fullDocPath,
-      MAX_TRAIL_FILE_BYTES,
-      signal,
-      options,
-    );
+    const docsGitDir = join(this.directory(), "docs.git");
+    const targetCommit = raw.documentStorage.commit;
+    const key = this.storeKey();
+
+    // Hot path: if docs.git already synced this commit, skip background-sync checks entirely.
+    if (this.syncedDocsCommitMap().get(key) === targetCommit) {
+      return readBareBlob(
+        docsGitDir,
+        targetCommit,
+        fullDocPath,
+        MAX_TRAIL_FILE_BYTES,
+        signal,
+        options,
+      );
+    }
+
+    // Wait for any active background docs.git sync before attempting to read.
+    await awaitStoreDocsBgSync(key, signal);
+    try {
+      const result = await readBareBlob(
+        docsGitDir,
+        targetCommit,
+        fullDocPath,
+        MAX_TRAIL_FILE_BYTES,
+        signal,
+        options,
+      );
+      this.syncedDocsCommitMap().set(key, targetCommit);
+      return result;
+    } catch (e) {
+      if (
+        !(e instanceof AppError) ||
+        e.code !== "NOT_FOUND" ||
+        !this.ensureDocsCommit
+      ) {
+        throw e;
+      }
+      await this.ensureDocsCommit(raw.documentStorage, signal);
+      return readBareBlob(
+        docsGitDir,
+        targetCommit,
+        fullDocPath,
+        MAX_TRAIL_FILE_BYTES,
+        signal,
+        options,
+      );
+    }
   }
 
   async refresh(
@@ -821,6 +1074,385 @@ export class SnapshotStore {
     const previousHistory = await this.loadTrailHistoryCache();
     const codeReader = this.readerFactory(gitDir, project);
     const fp = scanFingerprint(limits);
+    const executedByWorkspaceId = context.workspaceId;
+
+    const previousCodeDocs = previous
+      ? previous.documents.filter((d) => d.source === "code")
+      : [];
+    const previousDocDocs = previous
+      ? previous.documents.filter((d) => d.source === "documents")
+      : [];
+
+    // 0. Optional 1-RTT Compare fast path (when provider supports checkBranchHead + compareBranch)
+    if (
+      context.fastCompare &&
+      previous &&
+      !previous.documentStorage.message &&
+      previous.documentStorage.commit &&
+      previous.scanFingerprint === fp &&
+      previousHistory &&
+      previousHistory.repository === previous.documentStorage.repository &&
+      previousHistory.branch === previous.documentStorage.branch &&
+      previousHistory.commit === previous.documentStorage.commit &&
+      (await hasReadableBlobs(blobsDir, previousCodeDocs)) &&
+      (await hasReadableBlobs(blobsDir, previousDocDocs))
+    ) {
+      const fast = context.fastCompare;
+      const prevDocCommit = previous.documentStorage.commit;
+      const prevDocBranch = previous.documentStorage.branch;
+      const codeEtagKey = `${key}:code:${previous.codeCommit}:${project.integrationBranch}`;
+      const docEtagKey = `${key}:doc:${prevDocCommit}:${prevDocBranch}`;
+      const prevCodeEtag = this.etagCacheMap().get(codeEtagKey);
+      const prevDocEtag = this.etagCacheMap().get(docEtagKey);
+
+      const prevPrUrls = new Set<string>();
+      for (const c of previous.changes) {
+        if (c.state?.pr) prevPrUrls.add(c.state.pr);
+        for (const u of c.state?.previousPrs ?? []) prevPrUrls.add(u);
+        for (const sub of Object.values(c.state?.submodulePrs ?? {})) {
+          prevPrUrls.add(sub.pr);
+          for (const u of sub.previousPrs ?? []) prevPrUrls.add(u);
+        }
+      }
+      for (const t of previous.topics) {
+        for (const u of t.state?.prs ?? []) prevPrUrls.add(u);
+        for (const list of Object.values(t.state?.submodulePrs ?? {})) {
+          for (const u of list) prevPrUrls.add(u);
+        }
+      }
+
+      let codeHeadRes: BranchHeadResult | undefined;
+      let docCompareRes: BranchCompareResult | undefined;
+      let docCompareDenied = false;
+      let parallelPrMap: Map<string, PullRequestInfo> | undefined;
+
+      const codePromise = (async () => {
+        const t0 = performance.now();
+        try {
+          codeHeadRes = await fast.checkCodeHead(previous.codeCommit, prevCodeEtag);
+        } finally {
+          stages.codeNetMs = performance.now() - t0;
+        }
+      })();
+
+      const docPromise = (async () => {
+        const t0 = performance.now();
+        try {
+          docCompareRes = await fast.compareDocs(
+            prevDocCommit,
+            prevDocBranch,
+            prevDocEtag,
+          );
+        } catch (err) {
+          if (context.signal.aborted) throw err;
+          if (
+            err instanceof AppError &&
+            ["TOKEN_INVALID", "IDENTITY_CHANGED", "RATE_LIMITED"].includes(err.code)
+          ) {
+            throw err;
+          }
+          if (err instanceof AppError && err.code === "READ_DENIED") {
+            fast.onDocDenied?.(err);
+            docCompareDenied = true;
+            return;
+          }
+          docCompareRes = { status: "fallback", reason: "unsupported" };
+        } finally {
+          stages.docNetMs = performance.now() - t0;
+        }
+      })();
+
+      const prPromise = (async () => {
+        if (prevPrUrls.size === 0 || !context.resolvePullRequests) return;
+        const t0 = performance.now();
+        try {
+          parallelPrMap = await resolvePullRequestsIncremental(
+            [...prevPrUrls],
+            previous,
+            context.resolvePullRequests,
+          );
+        } catch (err) {
+          if (context.signal.aborted) throw err;
+          if (
+            err instanceof AppError &&
+            ["TOKEN_INVALID", "OPERATION_CANCELLED"].includes(err.code)
+          ) {
+            throw err;
+          }
+          parallelPrMap = pullRequestsFromSnapshot(previous);
+        } finally {
+          stages.prMs = performance.now() - t0;
+        }
+      })();
+
+      await Promise.all([codePromise, docPromise, prPromise]);
+
+      if (codeHeadRes) {
+        const nextCodeCommit =
+          codeHeadRes.status === "not-modified"
+            ? previous.codeCommit
+            : codeHeadRes.commit;
+        if (codeHeadRes.etag) {
+          this.etagCacheMap().set(
+            `${key}:code:${nextCodeCommit}:${project.integrationBranch}`,
+            codeHeadRes.etag,
+          );
+        }
+        fast.onCodeVerified?.();
+        const codeIsUnchanged =
+          codeHeadRes.status === "not-modified" ||
+          codeHeadRes.commit === previous.codeCommit;
+
+        if (codeIsUnchanged) {
+          const fastNow = new Date().toISOString();
+          if (docCompareDenied) {
+            setMeta("unchanged", 0);
+            return {
+              snapshot: previous,
+              docStatus: "preserved-denied",
+              executedByWorkspaceId,
+            };
+          }
+
+          if (docCompareRes?.status === "identical") {
+            if (docCompareRes.etag) {
+              this.etagCacheMap().set(docEtagKey, docCompareRes.etag);
+            }
+            fast.onDocVerified?.();
+            setMeta("unchanged", 0);
+            if (parallelPrMap && prevPrUrls.size > 0) {
+              const updated = applyPrMapToSnapshot(previous, parallelPrMap);
+              if (updated.changed) {
+                await context.beforePublish();
+                const tDisk0 = performance.now();
+                const nextSnap: Snapshot = {
+                  ...previous,
+                  id: randomUUID(),
+                  capturedAt: fastNow,
+                  checkedAt: fastNow,
+                  topics: updated.topics,
+                  changes: updated.changes,
+                };
+                await this.publishSnapshot(dir, snapshotsDir, nextSnap);
+                stages.diskMs = performance.now() - tDisk0;
+                return {
+                  snapshot: nextSnap,
+                  docStatus: "refreshed",
+                  executedByWorkspaceId,
+                };
+              }
+            }
+            const tDisk0 = performance.now();
+            const checked: Snapshot = { ...previous, checkedAt: fastNow };
+            await atomic(
+              join(snapshotsDir, `${previous.id}.json`),
+              JSON.stringify(checked),
+            );
+            this.rememberSnapshot(checked);
+            stages.diskMs = performance.now() - tDisk0;
+            return {
+              snapshot: checked,
+              docStatus: "refreshed",
+              executedByWorkspaceId,
+            };
+          }
+
+          if (docCompareRes?.status === "ahead") {
+            fast.onDocVerified?.();
+            const tScanFast0 = performance.now();
+            const reconstructed = await reconstructCompareDocUpdate({
+              previous,
+              previousHistory,
+              blobsDir,
+              compare: docCompareRes,
+            });
+            if (reconstructed) {
+              const needsAllPaths =
+                Boolean(previous.prototypes) ||
+                reconstructed.changes.some((c) => c.path === "prototypes.json");
+              let allDocBlobPaths: Set<string> | null = null;
+              const cachedPaths = this.allDocBlobPathsMap().get(key);
+              if (cachedPaths && cachedPaths.commit === prevDocCommit) {
+                allDocBlobPaths = new Set(cachedPaths.paths);
+              } else if (!needsAllPaths) {
+                allDocBlobPaths = new Set(previousDocDocs.map((d) => d.path));
+              } else {
+                const localDocsReader = new GitReader(
+                  join(dir, "docs.git"),
+                  `file://${join(dir, "docs.git")}`,
+                  context.signal,
+                );
+                if (await localDocsReader.hasCommit(prevDocCommit, context.signal)) {
+                  allDocBlobPaths = await localDocsReader.listBlobPaths(
+                    prevDocCommit,
+                    DOC_SCAN_PREFIXES,
+                    context.signal,
+                  );
+                }
+              }
+
+              if (allDocBlobPaths) {
+                stages.scanMs = performance.now() - tScanFast0;
+
+                const prMap = new Map<string, PullRequestInfo>(
+                  parallelPrMap ?? pullRequestsFromSnapshot(previous),
+                );
+                const newPrUrls: string[] = [];
+                for (const ch of reconstructed.changes) {
+                  if (
+                    ch.status !== "removed" &&
+                    ch.content &&
+                    (ch.path.endsWith("/change.json") ||
+                      ch.path.endsWith("/topic.json"))
+                  ) {
+                    try {
+                      const raw = JSON.parse(ch.content.toString("utf8")) as Record<
+                        string,
+                        unknown
+                      >;
+                      const candidates: string[] = [];
+                      if (typeof raw.pr === "string") candidates.push(raw.pr);
+                      if (Array.isArray(raw.previousPrs)) {
+                        for (const u of raw.previousPrs) {
+                          if (typeof u === "string") candidates.push(u);
+                        }
+                      }
+                      if (Array.isArray(raw.prs)) {
+                        for (const u of raw.prs) {
+                          if (typeof u === "string") candidates.push(u);
+                        }
+                      }
+                      if (
+                        raw.submodulePrs &&
+                        typeof raw.submodulePrs === "object" &&
+                        !Array.isArray(raw.submodulePrs)
+                      ) {
+                        for (const sub of Object.values(
+                          raw.submodulePrs as Record<string, unknown>,
+                        )) {
+                          if (Array.isArray(sub)) {
+                            for (const u of sub) {
+                              if (typeof u === "string") candidates.push(u);
+                            }
+                          } else if (sub && typeof sub === "object") {
+                            const sObj = sub as Record<string, unknown>;
+                            if (typeof sObj.pr === "string") candidates.push(sObj.pr);
+                            if (Array.isArray(sObj.previousPrs)) {
+                              for (const u of sObj.previousPrs) {
+                                if (typeof u === "string") candidates.push(u);
+                              }
+                            }
+                          }
+                        }
+                      }
+                      for (const u of candidates) {
+                        if (!prevPrUrls.has(u) && !newPrUrls.includes(u)) {
+                          newPrUrls.push(u);
+                        }
+                      }
+                    } catch {
+                      // Malformed JSON handled by Trail diagnostics.
+                    }
+                  }
+                }
+                if (newPrUrls.length > 0 && context.resolvePullRequests) {
+                  const tPrExtra = performance.now();
+                  try {
+                    const extraPrs = sanitizePullMap(
+                      await context.resolvePullRequests(newPrUrls),
+                    );
+                    for (const [u, info] of extraPrs) prMap.set(u, info);
+                  } catch (err) {
+                    if (context.signal.aborted) throw err;
+                    if (
+                      err instanceof AppError &&
+                      ["TOKEN_INVALID", "OPERATION_CANCELLED"].includes(err.code)
+                    ) {
+                      throw err;
+                    }
+                  } finally {
+                    stages.prMs = (stages.prMs ?? 0) + (performance.now() - tPrExtra);
+                  }
+                }
+
+                const tIdxFast0 = performance.now();
+                const incResult = await applyIncrementalDocChanges({
+                  previous,
+                  codeDocuments: previousCodeDocs,
+                  docBranch: prevDocBranch,
+                  nextDocCommit: docCompareRes.commit,
+                  changes: reconstructed.changes,
+                  limits,
+                  specs: previous.specs,
+                  specsPath: previous.specsPath,
+                  specsChanged: false,
+                  trailHistory: new Map(
+                    Object.entries(reconstructed.nextHistory.entries),
+                  ),
+                  pullRequests: prMap,
+                  blobsDir,
+                  allDocBlobPaths,
+                });
+                stages.indexMs = performance.now() - tIdxFast0;
+
+                await context.beforePublish();
+
+                const tDiskFast0 = performance.now();
+                for (const [sha, buf] of incResult.newBlobs) {
+                  const target = join(blobsDir, sha);
+                  try {
+                    await writeFile(target, buf, { flag: "wx", mode: 0o600 });
+                  } catch (e) {
+                    if ((e as NodeJS.ErrnoException).code !== "EEXIST") throw e;
+                  }
+                }
+                await atomic(
+                  join(dir, "trail-history.json"),
+                  JSON.stringify(reconstructed.nextHistory),
+                );
+                const nextSnap: Snapshot = {
+                  ...previous,
+                  id: randomUUID(),
+                  capturedAt: fastNow,
+                  checkedAt: fastNow,
+                  documentStorage: {
+                    ...previous.documentStorage,
+                    commit: docCompareRes.commit,
+                  },
+                  documents: incResult.documents,
+                  topics: incResult.topics,
+                  changes: incResult.changes,
+                  spikes: incResult.spikes,
+                  specRelatedTrails: incResult.specRelatedTrails,
+                  ...(incResult.prototypes
+                    ? { prototypes: incResult.prototypes }
+                    : {}),
+                  diagnostics: previous.diagnostics.filter(
+                    (d) => d.code !== "DOCUMENT_STORAGE",
+                  ),
+                };
+                if (!incResult.prototypes) delete nextSnap.prototypes;
+                await this.publishSnapshot(dir, snapshotsDir, nextSnap);
+                if (needsAllPaths || cachedPaths) {
+                  this.allDocBlobPathsMap().set(key, {
+                    commit: docCompareRes.commit,
+                    paths: allDocBlobPaths,
+                  });
+                }
+                stages.diskMs = performance.now() - tDiskFast0;
+                fast.scheduleBackgroundDocsSync?.(docCompareRes.commit);
+                setMeta("compare-fast", reconstructed.changes.length);
+                return {
+                  snapshot: nextSnap,
+                  docStatus: "refreshed",
+                  executedByWorkspaceId,
+                };
+              }
+            }
+          }
+        }
+      }
+    }
 
     // 1. Shallow fetch code repo & read workflow.json
     const tCode0 = performance.now();
@@ -835,13 +1467,6 @@ export class SnapshotStore {
       context.signal,
     );
     stages.codeNetMs = performance.now() - tCode0;
-
-    const previousCodeDocs = previous
-      ? previous.documents.filter((d) => d.source === "code")
-      : [];
-    const previousDocDocs = previous
-      ? previous.documents.filter((d) => d.source === "documents")
-      : [];
 
     const codeUnchanged =
       previous !== null &&
@@ -944,7 +1569,7 @@ export class SnapshotStore {
     if (codeUnchanged && docUnchanged && previous) {
       setMeta("unchanged", 0);
       if (docStatus === "preserved-denied") {
-        return { snapshot: previous, docStatus };
+        return { snapshot: previous, docStatus, executedByWorkspaceId };
       }
 
       const prUrls = new Set<string>();
@@ -971,95 +1596,8 @@ export class SnapshotStore {
           context.resolvePullRequests,
         );
         stages.prMs = performance.now() - tPr0;
-        const updatedTopics = previous.topics.map((t) => {
-          const nextSubPrs =
-            t.state?.submodulePrs && Object.keys(t.state.submodulePrs).length > 0
-              ? Object.fromEntries(
-                  Object.entries(t.state.submodulePrs)
-                    .sort(([a], [b]) => a.localeCompare(b))
-                    .map(([subPath, urls]) => [
-                      subPath,
-                      urls.map(
-                        (url) =>
-                          prMap.get(url) ??
-                          t.submodulePrs?.[subPath]?.find((p) => p.url === url) ?? {
-                            url,
-                            diffUrl: defaultPullDiffUrl(url),
-                            state: "unknown" as const,
-                          },
-                      ),
-                    ]),
-                )
-              : undefined;
-          return {
-            ...t,
-            prs: (t.state?.prs ?? []).map(
-              (url) =>
-                prMap.get(url) ??
-                t.prs.find((p) => p.url === url) ?? {
-                  url,
-                  diffUrl: defaultPullDiffUrl(url),
-                  state: "unknown" as const,
-                },
-            ),
-            ...(nextSubPrs ? { submodulePrs: nextSubPrs } : {}),
-          };
-        });
-        const updatedChanges = previous.changes.map((c) => {
-          const nextSubPrs =
-            c.state?.submodulePrs && Object.keys(c.state.submodulePrs).length > 0
-              ? Object.fromEntries(
-                  Object.entries(c.state.submodulePrs)
-                    .sort(([a], [b]) => a.localeCompare(b))
-                    .map(([subPath, entry]) => [
-                      subPath,
-                      {
-                        pr:
-                          prMap.get(entry.pr) ??
-                          c.submodulePrs?.[subPath]?.pr ?? {
-                            url: entry.pr,
-                            diffUrl: defaultPullDiffUrl(entry.pr),
-                            state: "unknown" as const,
-                          },
-                        previousPrs: (entry.previousPrs ?? []).map(
-                          (url) =>
-                            prMap.get(url) ??
-                            c.submodulePrs?.[subPath]?.previousPrs.find((p) => p.url === url) ?? {
-                              url,
-                              diffUrl: defaultPullDiffUrl(url),
-                              state: "unknown" as const,
-                            },
-                        ),
-                      },
-                    ]),
-                )
-              : undefined;
-          return {
-            ...c,
-            pr: c.state?.pr
-              ? (prMap.get(c.state.pr) ??
-                c.pr ?? {
-                  url: c.state.pr,
-                  diffUrl: `${c.state.pr}/files`,
-                  state: "unknown" as const,
-                })
-              : undefined,
-            previousPrs: (c.state?.previousPrs ?? []).map(
-              (url) =>
-                prMap.get(url) ??
-                c.previousPrs.find((p) => p.url === url) ?? {
-                  url,
-                  diffUrl: `${url}/files`,
-                  state: "unknown" as const,
-                },
-            ),
-            ...(nextSubPrs ? { submodulePrs: nextSubPrs } : {}),
-          };
-        });
-        const prChanged =
-          hash(JSON.stringify([updatedTopics, updatedChanges])) !==
-          hash(JSON.stringify([previous.topics, previous.changes]));
-        if (prChanged) {
+        const updated = applyPrMapToSnapshot(previous, prMap);
+        if (updated.changed) {
           await context.beforePublish();
           const tDisk0 = performance.now();
           const nextSnap: Snapshot = {
@@ -1067,12 +1605,16 @@ export class SnapshotStore {
             id: randomUUID(),
             capturedAt: now,
             checkedAt: now,
-            topics: updatedTopics,
-            changes: updatedChanges,
+            topics: updated.topics,
+            changes: updated.changes,
           };
           await this.publishSnapshot(dir, snapshotsDir, nextSnap);
           stages.diskMs = performance.now() - tDisk0;
-          return { snapshot: nextSnap, docStatus: "refreshed" };
+          return {
+            snapshot: nextSnap,
+            docStatus: "refreshed",
+            executedByWorkspaceId,
+          };
         }
       }
 
@@ -1084,7 +1626,11 @@ export class SnapshotStore {
       );
       this.rememberSnapshot(checked);
       stages.diskMs = performance.now() - tDisk0;
-      return { snapshot: checked, docStatus: "refreshed" };
+      return {
+        snapshot: checked,
+        docStatus: "refreshed",
+        executedByWorkspaceId,
+      };
     }
 
     // Also avoid publishing duplicate snapshots when code is unchanged and doc remains identically unavailable.
@@ -1106,7 +1652,11 @@ export class SnapshotStore {
       );
       this.rememberSnapshot(checked);
       stages.diskMs = performance.now() - tDisk0;
-      return { snapshot: checked, docStatus: "unavailable" };
+      return {
+        snapshot: checked,
+        docStatus: "unavailable",
+        executedByWorkspaceId,
+      };
     }
 
     // 4. Decoupled repo scanning with unified limits budget
@@ -1370,7 +1920,7 @@ export class SnapshotStore {
       this.allDocBlobPathsMap().set(key, { commit: docCommit, paths: allDocBlobPaths });
       stages.diskMs = performance.now() - tDisk0;
       setMeta("git-incremental", incChanges.length);
-      return { snapshot, docStatus };
+      return { snapshot, docStatus, executedByWorkspaceId };
     }
 
     // 4c. Full scan path (cold start, force-push, docUnchanged with code change, or doc unavailable)
@@ -1546,7 +2096,7 @@ export class SnapshotStore {
     diskMs += performance.now() - tDiskPost;
     stages.diskMs = diskMs;
     setMeta("git-full", allDocuments.length);
-    return { snapshot, docStatus };
+    return { snapshot, docStatus, executedByWorkspaceId };
   }
 
   private async publishSnapshot(

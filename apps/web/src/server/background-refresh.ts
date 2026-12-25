@@ -186,8 +186,9 @@ export class RepositoryRefresher {
                 repository.key,
                 repository.repository,
                 repository.integrationBranch,
-                (ctx) => ctx.refresh(limits, true),
+                (ctx) => ctx.refresh(limits, true, { trigger: "background" }),
                 this.controller.signal,
+                { deferPermissionCheckForRefresh: true },
               );
               succeededWithCode = true;
               if (outcome.docStatus === "refreshed") {

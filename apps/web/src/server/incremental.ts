@@ -1,4 +1,5 @@
 import "server-only";
+import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import {
@@ -13,13 +14,21 @@ import {
   type SpecRef,
   type SpikeRecord,
   type TopicRecord,
+  type TrailAuthor,
 } from "../lib/model.ts";
 import { AppError } from "./errors.ts";
 import {
+  authorKeyOf,
   buildDocumentRefFromBlob,
   classifyDocumentPath,
+  parseGitAuthor,
+  safeRelativePath,
+  sortCollaborators,
+  trailBucketFromDocPath,
+  type TrailHistoryCache,
   type TrailHistoryInfo,
 } from "./git.ts";
+import type { BranchCompareResult } from "./providers/types.ts";
 import { indexPrototypes } from "./prototypes.ts";
 import {
   buildSpecRelatedTrails,
@@ -33,6 +42,246 @@ export interface IncrementalDocChange {
   sha?: string;
   size?: number;
   content?: Buffer;
+}
+
+export function gitBlobSha1(buf: Buffer): string {
+  return createHash("sha1")
+    .update(`blob ${buf.length}\0`)
+    .update(buf)
+    .digest("hex");
+}
+
+/**
+ * Reconstructs file bytes from a GitHub Compare API unified diff `patch` + previous bytes.
+ * Returns `null` if the patch cannot be unambiguously reconstructed (caller falls back to Git).
+ */
+export function applyUnifiedPatch(
+  oldBuf: Buffer | null,
+  patch: string | undefined,
+  status: string,
+): Buffer | null {
+  if (status === "removed") return null;
+  if (status === "renamed" && !patch) return oldBuf;
+  if (!patch) return null;
+
+  const lines = patch.split("\n");
+  if (status === "added") {
+    if (!lines[0]?.startsWith("@@ -0,0 ")) return null;
+    const out: string[] = [];
+    let noTrailingNewline = false;
+    for (let i = 1; i < lines.length; i++) {
+      const l = lines[i]!;
+      if (l === "\\ No newline at end of file") {
+        noTrailingNewline = true;
+      } else if (l.startsWith("+")) {
+        out.push(l.slice(1));
+      } else {
+        return null;
+      }
+    }
+    const text = out.join("\n") + (noTrailingNewline ? "" : "\n");
+    return Buffer.from(text, "utf8");
+  }
+
+  if (oldBuf === null) return null;
+  const oldText = oldBuf.toString("utf8");
+  const oldHadTrailingNl = oldText.endsWith("\n");
+  const oldLines = oldHadTrailingNl
+    ? oldText.slice(0, -1).split("\n")
+    : oldText.length
+      ? oldText.split("\n")
+      : [];
+
+  const result: string[] = [];
+  let oldIdx = 0;
+  let newNoTrailingNl = !oldHadTrailingNl;
+  let i = 0;
+  while (i < lines.length) {
+    const header = lines[i]!;
+    const m = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/.exec(header);
+    if (!m) return null;
+    const oldStart = Number(m[1]) - 1;
+    while (oldIdx < oldStart) {
+      if (oldIdx >= oldLines.length) return null;
+      result.push(oldLines[oldIdx++]!);
+    }
+    i++;
+    let lastOp = "";
+    while (i < lines.length && !lines[i]!.startsWith("@@ ")) {
+      const l = lines[i]!;
+      if (l === "\\ No newline at end of file") {
+        if (lastOp === "+" || lastOp === " ") newNoTrailingNl = true;
+        else if (lastOp === "-") newNoTrailingNl = false;
+      } else if (l.startsWith(" ")) {
+        if (oldLines[oldIdx] !== l.slice(1)) return null;
+        result.push(oldLines[oldIdx++]!);
+        lastOp = " ";
+      } else if (l.startsWith("-")) {
+        if (oldLines[oldIdx] !== l.slice(1)) return null;
+        oldIdx++;
+        lastOp = "-";
+      } else if (l.startsWith("+")) {
+        result.push(l.slice(1));
+        lastOp = "+";
+      } else {
+        return null;
+      }
+      i++;
+    }
+  }
+  while (oldIdx < oldLines.length) {
+    result.push(oldLines[oldIdx++]!);
+  }
+  const finalText =
+    result.length === 0 ? "" : result.join("\n") + (newNoTrailingNl ? "" : "\n");
+  return Buffer.from(finalText, "utf8");
+}
+
+/**
+ * Reconstructs `IncrementalDocChange[]` and next `TrailHistoryCache` from a single non-merge
+ * GitHub Compare response, verifying every added/modified/renamed file's Git blob SHA-1.
+ * Returns `null` if any guard fails (truncated, multi-commit, merge, binary/large without patch,
+ * previously unreadable file, or SHA-1 mismatch) so caller falls back cleanly to Git incremental scan.
+ */
+export async function reconstructCompareDocUpdate(input: {
+  previous: Snapshot;
+  previousHistory: TrailHistoryCache;
+  blobsDir: string;
+  compare: Extract<BranchCompareResult, { status: "ahead" }>;
+}): Promise<{
+  changes: IncrementalDocChange[];
+  nextHistory: TrailHistoryCache;
+} | null> {
+  const { previous, previousHistory, blobsDir, compare } = input;
+  // Strict single non-merge commit guard so `trailHistory` per-bucket attribution is 100% exact.
+  if (
+    compare.truncated ||
+    compare.commits.length !== 1 ||
+    compare.commits[0]!.isMerge
+  ) {
+    return null;
+  }
+
+  const prevDocByPath = new Map<string, DocumentRef>();
+  for (const d of previous.documents) {
+    if (d.source === "documents") prevDocByPath.set(d.path, d);
+  }
+
+  const changes: IncrementalDocChange[] = [];
+  const touchedHistoryBuckets = new Set<string>();
+
+  for (const f of compare.files) {
+    if (!safeRelativePath(f.filename)) return null;
+    if (f.previousFilename && !safeRelativePath(f.previousFilename)) return null;
+
+    const bucketNew = trailBucketFromDocPath(f.filename);
+    if (bucketNew) touchedHistoryBuckets.add(bucketNew);
+    if (f.previousFilename) {
+      const bucketOld = trailBucketFromDocPath(f.previousFilename);
+      if (bucketOld) touchedHistoryBuckets.add(bucketOld);
+    }
+
+    if (f.status === "removed") {
+      changes.push({ path: f.filename, status: "removed" });
+      continue;
+    }
+
+    if (f.status === "renamed" && f.previousFilename) {
+      changes.push({ path: f.previousFilename, status: "removed" });
+    }
+
+    const kind = classifyDocumentPath("documents", f.filename);
+    if (!kind) {
+      // Untracked path (e.g., nested HTML/JS asset for prototypes):
+      // still record path existence so `allDocBlobPaths` stays accurate.
+      changes.push({
+        path: f.filename,
+        status: f.status === "modified" ? "modified" : "added",
+        sha: f.sha,
+        size: 0,
+      });
+      continue;
+    }
+
+    // Tracked document (including html/image/unsupported): MUST reconstruct exact bytes & match SHA-1
+    // so byte size limits and content are cryptographically verified (never fabricate sizes).
+    let oldBuf: Buffer | null = null;
+    if (f.status !== "added") {
+      const oldPath = f.status === "renamed" ? (f.previousFilename ?? f.filename) : f.filename;
+      const oldDoc = prevDocByPath.get(oldPath);
+      if (!oldDoc) return null;
+      if (!oldDoc.readable || oldDoc.kind === "html" || oldDoc.kind === "unsupported") {
+        // Previous version was not cached in blobsDir -> fall back to Git
+        return null;
+      }
+      if (f.status === "renamed" && !f.patch) {
+        if (oldDoc.blob !== f.sha) return null;
+      }
+      try {
+        oldBuf = await readFile(join(blobsDir, oldDoc.blob));
+      } catch {
+        return null;
+      }
+    }
+
+    const reconstructed = applyUnifiedPatch(oldBuf, f.patch, f.status);
+    if (!reconstructed) return null;
+    if (gitBlobSha1(reconstructed) !== f.sha) return null;
+
+    changes.push({
+      path: f.filename,
+      status: f.status === "modified" ? "modified" : "added",
+      sha: f.sha,
+      size: reconstructed.length,
+      content: reconstructed,
+    });
+  }
+
+  // Merge single non-merge commit author into `trailHistory` matching `git.ts` recency ordering.
+  const commitInfo = compare.commits[0]!;
+  const author = parseGitAuthor(commitInfo.authorName, commitInfo.authorEmail);
+  const authorKey = authorKeyOf(author);
+  const nextEntries: Record<string, TrailHistoryInfo> = {};
+  for (const [b, info] of Object.entries(previousHistory.entries)) {
+    nextEntries[b] = {
+      createdAt: info.createdAt,
+      creator: info.creator,
+      collaborators: [...info.collaborators],
+    };
+  }
+  for (const bucket of touchedHistoryBuckets) {
+    const existing = nextEntries[bucket];
+    if (existing) {
+      const merged = new Map<string, TrailAuthor>();
+      merged.set(authorKey, author);
+      for (const prevAuthor of existing.collaborators) {
+        const k = authorKeyOf(prevAuthor);
+        if (!merged.has(k)) merged.set(k, prevAuthor);
+      }
+      nextEntries[bucket] = {
+        createdAt: existing.createdAt,
+        creator: existing.creator,
+        collaborators: sortCollaborators(merged.values(), existing.creator),
+      };
+    } else {
+      nextEntries[bucket] = {
+        createdAt: commitInfo.authorDate.trim() || undefined,
+        creator: author,
+        collaborators: [author],
+      };
+    }
+  }
+
+  return {
+    changes,
+    nextHistory: {
+      schemaVersion: 1,
+      repository: previousHistory.repository,
+      branch: previousHistory.branch,
+      commit: compare.commit,
+      entries: nextEntries,
+    },
+  };
 }
 
 function isBlobCachedDoc(doc: DocumentRef): boolean {

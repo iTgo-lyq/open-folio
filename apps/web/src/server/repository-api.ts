@@ -265,6 +265,12 @@ export async function repositoryResponse(
       selector,
       request.signal,
       q.get("integrationBranch") ?? undefined,
+      {
+        deferPermissionCheckForRefresh:
+          segments.length === 1 &&
+          segments[0] === "refresh" &&
+          request.method === "POST",
+      },
     );
 
     await renewPersonalResponse(request, response, service.sessions, selection);
