@@ -516,3 +516,23 @@ export function removeMulticaIssueLabel(
     cwd,
   );
 }
+
+/**
+ * Live read-only project probe used by `cli multica verify`.
+ * Uses `project get` (not `issue list`) so nonexistent or inaccessible project IDs reliably fail.
+ */
+export function probeMulticaProject(
+  config: MulticaConfig,
+  projectId: string,
+  cwd?: string,
+): void {
+  const res = runMulticaJson<unknown>(config, ["project", "get", projectId, "--output", "json"], cwd);
+  const id = res && typeof res === "object" && !Array.isArray(res) ? (res as { id?: unknown }).id : undefined;
+  if (id !== projectId) {
+    throw new MulticaCliError({
+      notInstalled: false,
+      notFound: false,
+      message: `multica project get 未返回匹配项目（期望 id="${projectId}"，实际返回：${typeof id === "string" && id ? id : "空"}）`,
+    });
+  }
+}

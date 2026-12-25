@@ -46,7 +46,7 @@ SpecTrail 使用**独立文档仓库**存放过程档案，需 Git、Node.js 20+
 
 ## 4. 可选：接入 Multica 任务自动同步（`.spectrail/docs/multica.json`）
 
-当文档仓存在 `.spectrail/docs/multica.json` 且本机 `multica` CLI 已登录时，SpecTrail 会在发布与终态检查点自动同步 `Topic`、`Change`、`Spike` 的状态、`Change.urgency` ↔ 原生 `priority`（`urgent`/`high`/`medium`/`low`/`none`；常规写/发布点以 Multica 为准静默回写，`cli change update --urgency` 实时核对冲突并支持 `--force` 覆盖推送）、跨项目父子与 `dependsOn` 关系、受管摘要区块（`## SpecTrail` … `*Managed by SpecTrail*`）、PR 关联与 `acceptance.html` 附件（零新增 CLI 子命令）。未配置时静默跳过，调用异常仅告警不阻断交付。
+当文档仓存在 `.spectrail/docs/multica.json` 且本机 `multica` CLI 已登录时，SpecTrail 会在发布与终态检查点自动同步 `Topic`、`Change`、`Spike` 的状态、`Change.urgency` ↔ 原生 `priority`（`urgent`/`high`/`medium`/`low`/`none`；常规写/发布点以 Multica 为准静默回写，`cli change update --urgency` 实时核对冲突并支持 `--force` 覆盖推送）、跨项目父子与 `dependsOn` 关系、受管摘要区块（`## SpecTrail` … `*Managed by SpecTrail*`）、PR 关联与 `acceptance.html` 附件。未配置 `multica.json` 时静默跳过；一旦启用，任意 Multica 配置或 CLI/接口故障均严格阻断后续操作并在主工作区写入 `.spectrail/multica-sync-failed.json` 锁文件，阻止后续 CLI 动作直至修复环境并运行 `cli multica verify` 实测通过解锁。
 
 1. **创建唯一绑定自定义属性**（工作区管理员）：
 

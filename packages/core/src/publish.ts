@@ -17,6 +17,7 @@ import { withDocLock } from "./lock.ts";
 import { isManagedMediaPath } from "./media.ts";
 import { notifyOpenfolioSync, type NotifyOpenfolioOptions } from "./notify.ts";
 import { MULTICA_CONFIG_FILENAME, validateMulticaConfig } from "./multica/config.ts";
+import { isMulticaSyncError } from "./multica/lock.ts";
 import {
   DEFAULT_MAX_TRAIL_SIZE_MB,
   PROTOTYPES_FILENAME,
@@ -786,6 +787,7 @@ export async function deleteAndPublishTrail(options: {
   commitMessage: string;
   maxTrailSizeMb?: number;
   extraFileRewrites?: ExtraFileRewrite[];
+  beforeCommit?: BeforeCommitHook;
   notifyOpenfolio?: NotifyOpenfolioOptions;
 }): Promise<PublishDocResult> {
   const {
@@ -797,6 +799,7 @@ export async function deleteAndPublishTrail(options: {
     commitMessage,
     maxTrailSizeMb,
     extraFileRewrites = [],
+    beforeCommit,
     notifyOpenfolio,
   } = options;
 
@@ -860,6 +863,7 @@ export async function deleteAndPublishTrail(options: {
       message: commitMessage,
       explicitPathPrefixes: explicitPrefixes,
       maxTrailSizeMb,
+      beforeCommit,
       notifyOpenfolio,
     });
   } catch (err: unknown) {
@@ -919,6 +923,7 @@ export async function commitAndPushSingleArchiveMerge(
   expectedPr: string,
   commitMessage: string,
   expectedSubmodulePrs?: Record<string, string>,
+  beforeCommit?: (freshState: ChangeState) => void,
 ): Promise<SingleArchiveMergeResult> {
   try {
     return await withDocLock(docDir, () => {
@@ -960,6 +965,8 @@ export async function commitAndPushSingleArchiveMerge(
       ) {
         return { outcome: "skipped_changed" };
       }
+
+      beforeCommit?.(freshState);
 
       writeJsonClean(absJsonPath, { ...freshState, status: "merged" as const });
       const commitRes = runGit(docDir, ["commit", "--only", "-m", commitMessage, "--", relJsonPath], {
@@ -1004,6 +1011,7 @@ export async function commitAndPushSingleArchiveMerge(
       return { outcome: "local_only", warning: `已将 ${expectedId} 标记为 merged（本地提交），但推送远端失败。` };
     });
   } catch (err: unknown) {
+    if (isMulticaSyncError(err)) throw err;
     return { outcome: "failed", warning: `自动更新 ${expectedId} 为 merged 失败：${(err as Error).message}` };
   }
 }

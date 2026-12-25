@@ -11,6 +11,7 @@ export const TOP_HELP = `用法: cli <命令> [子命令] [选项]
   doc      publish
   media    upload | update | list | info
   share    link
+  multica  verify
 
 其他:
   plugin   status | install | disable | ignore-upstream
@@ -84,6 +85,26 @@ export const HELP_TEXT: Record<string, string> = {
 示例:
   cli share link
   cli share link --id token-rotate --kind change --doc requirement.md`,
+
+  multica: `检查与解除 Multica 协作同步失败锁定状态。
+
+用法:
+  cli multica <子命令> [选项]
+
+子命令:
+  verify               实时校验 .spectrail/docs/multica.json 与全部已配置项目连通性，通过后自动解除锁文件`,
+
+  "multica verify": `校验 .spectrail/docs/multica.json 并对所有已配置项目执行只读 multica CLI 实时探测（project get）；仅全部实测通过后自动删除主工作区及当前工作区的 .spectrail/multica-sync-failed.json 锁文件（不提供任何跳过或强制参数）。
+
+用法:
+  cli multica verify [选项]
+
+选项:
+  --json               以 JSON 格式输出
+  -h, --help           显示帮助
+
+示例:
+  cli multica verify`,
 
   topic: `管理长周期 Topic（默认沿用集成分支，可选启用独立分支 topic/<id> 与批次 PR 追溯、归档里程碑）。
 

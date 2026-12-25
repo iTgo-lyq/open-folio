@@ -92,6 +92,7 @@ Change 归档、更新代码仓 Specs（`<specsPath>/`）或处理合码冲突�
   doc      publish
   media    upload | update | list | info
   share    link
+  multica  verify
 
 其他:
   plugin   status | install | disable | ignore-upstream
