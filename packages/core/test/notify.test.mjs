@@ -61,6 +61,8 @@ test("publishDocScopes notifies OpenFolio after pushing doc repo and silently ig
 
     git(docRemote, ["init", "--bare"]);
     git(docDir, ["init", "-b", "main"]);
+    git(docDir, ["config", "user.name", "Tester"]);
+    git(docDir, ["config", "user.email", "tester@example.com"]);
     git(docDir, ["remote", "add", "origin", docRemote]);
     mkdirSync(join(docDir, "changes/demo"), { recursive: true });
     writeFileSync(
