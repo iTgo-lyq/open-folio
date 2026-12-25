@@ -470,7 +470,12 @@ export async function changeUpdate(argv: string[], runtime: CliRuntime): Promise
       });
     }
 
-    const multicaCtx = { repoRoot: ctx.repoRoot, docDir: ctx.docDir, workflow: ctx.workflow };
+    const multicaCtx = {
+      repoRoot: ctx.repoRoot,
+      docDir: ctx.docDir,
+      workflow: ctx.workflow,
+      action: "change update --urgency",
+    };
     const inspection =
       inputs.urgencyRaw !== undefined
         ? inspectMulticaChangeUrgencyBeforeUpdate(multicaCtx, store, activeRec)
@@ -576,25 +581,27 @@ export async function changeUpdate(argv: string[], runtime: CliRuntime): Promise
               integrationBranch: ctx.workflow.integrationBranch,
             },
             beforeCommit: () => {
-              if (resetPlan) {
-                resetRemoteBranchCas(ctx.repoRoot, activeRec.state.branch, resetPlan.fromSha, resetPlan.toSha);
-                branchResetDone = true;
-              }
               applyMulticaChangePriority(
                 inspection.config,
                 inspection.remote.id,
                 targetPriority,
                 inspection.remote.priority,
                 ctx.repoRoot,
+                { target: `change/${activeRec.id}`, action: "change update --urgency" },
               );
+              let hookResult: { modifiedPaths: string[]; warnings: string[] } | undefined;
               if (hasOtherMulticaFields || hadPreExistingDirtyJson) {
                 const syncRes = syncMulticaEntities(multicaCtx, affectedSyncTargets);
-                return {
+                hookResult = {
                   modifiedPaths: syncRes.modifiedPaths,
                   warnings: syncRes.warnings,
                 };
               }
-              return undefined;
+              if (resetPlan) {
+                resetRemoteBranchCas(ctx.repoRoot, activeRec.state.branch, resetPlan.fromSha, resetPlan.toSha);
+                branchResetDone = true;
+              }
+              return hookResult;
             },
           });
           published = pubRes.pushed;
@@ -602,17 +609,18 @@ export async function changeUpdate(argv: string[], runtime: CliRuntime): Promise
           pubCommitSha = pubRes.commitSha;
           syncWarnings.push(...pubRes.warnings);
         } else {
-          if (resetPlan) {
-            resetRemoteBranchCas(ctx.repoRoot, activeRec.state.branch, resetPlan.fromSha, resetPlan.toSha);
-            branchResetDone = true;
-          }
           applyMulticaChangePriority(
             inspection.config,
             inspection.remote.id,
             targetPriority,
             inspection.remote.priority,
             ctx.repoRoot,
+            { target: `change/${activeRec.id}`, action: "change update --urgency" },
           );
+          if (resetPlan) {
+            resetRemoteBranchCas(ctx.repoRoot, activeRec.state.branch, resetPlan.fromSha, resetPlan.toSha);
+            branchResetDone = true;
+          }
         }
         multicaPriority = targetPriority;
       } catch (err: unknown) {

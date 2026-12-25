@@ -540,7 +540,7 @@ async function unarchiveChange(
     maxTrailSizeMb: ctx.workflow.maxTrailSizeMb,
     extraFileRewrites,
     beforeCommit: buildMulticaTargetsBeforeCommit(
-      { repoRoot: ctx.repoRoot, docDir: ctx.docDir, workflow: ctx.workflow },
+      { repoRoot: ctx.repoRoot, docDir: ctx.docDir, workflow: ctx.workflow, action: "change stage (unarchive)" },
       [{ kind: "change", target: id }],
     ),
     notifyOpenfolio: {
@@ -760,7 +760,7 @@ export async function changeStage(argv: string[], runtime: CliRuntime): Promise<
           explicitPathPrefixes: [activeRec.relJsonPath],
           maxTrailSizeMb: ctx.workflow.maxTrailSizeMb,
           beforeCommit: buildMulticaStageFastBeforeCommit(
-            { repoRoot: ctx.repoRoot, docDir: ctx.docDir, workflow: ctx.workflow },
+            { repoRoot: ctx.repoRoot, docDir: ctx.docDir, workflow: ctx.workflow, action: "change stage" },
             id,
           ),
           notifyOpenfolio: {

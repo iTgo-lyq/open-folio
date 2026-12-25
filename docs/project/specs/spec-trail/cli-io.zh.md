@@ -17,7 +17,7 @@
 {
   "ok": false,
   "error": {
-    "code": "DOC_REMOTE_TRAIL_UPDATED", // 稳定错误码，如 INVALID_ARGS | DOC_DIRTY | DOC_CONFLICT | DOC_REMOTE_TRAIL_UPDATED | NETWORK_ERROR | AUTH_ERROR | GATE_FAILED | ROLLBACK_FAILED
+    "code": "DOC_REMOTE_TRAIL_UPDATED", // 稳定错误码，如 INVALID_ARGS | DOC_DIRTY | DOC_CONFLICT | DOC_REMOTE_TRAIL_UPDATED | NETWORK_ERROR | AUTH_ERROR | GATE_FAILED | MULTICA_BLOCKED | PLATFORM_ERROR | CONFIG_ERROR | ROLLBACK_FAILED
     "message": "远端文档仓已更新当前目标 Trail，请先查阅核对后再重试",
     "retryable": false,                 // 程序/Agent 可据此判断是否适合直接重试（如临时网络抖动为 true）
     "completedSteps": [],               // 可选：多步操作中已完成的步骤
@@ -26,9 +26,11 @@
 }
 ```
 
-## 全局前置：自动同步远端文档仓
+## 全局前置：Multica 熔断锁检查与自动同步远端文档仓
 
-除 `version`、`--help`、`share link`、`plugin`、`hook pre-commit`、`ci check-pr`（纯离线命令）以及 `hook pre-push` 仅推 `spike/*` 或纯删除远端分支外，**所有命令执行前都会加本地目录锁（串行化同一 `.spectrail/docs` 的同步与写操作）自动 `fetch` 并尝试快进同步 `.spectrail/docs/`**。目标 Trail 检测范围包括当前工作区分支对应项、命令显式传入的 `--id`/`--scope` 及其上游父项（`parent` / `topic`）：
+除 `--help`、`version` 与 `multica verify` 外，**所有 CLI 动作执行前都会最先检查主工作区、当前工作区及嵌套宿主仓是否存在 `.spectrail/multica-sync-failed.json` 熔断锁文件**（任意 Multica 同步/配置/接口故障或按属性回退命中多条未认领 Issue 时自动落盘至主工作区 `.spectrail/`）。若锁文件存在，立即以 `MULTICA_BLOCKED`（退出码 `1`）严厉拒绝执行，并要求用户先解决 Multica 环境/配置问题后执行无跳过参数的 `cli multica verify` 实测解锁（`nextCommand: "cli multica verify"`）。
+
+通过熔断锁检查后，除 `version`、`--help`、`share link`、`multica verify`、`plugin`、`hook pre-commit`、`ci check-pr`（纯离线命令）以及 `hook pre-push` 仅推 `spike/*` 或纯删除远端分支外，**所有命令执行前都会加本地目录锁（串行化同一 `.spectrail/docs` 的同步与写操作）自动 `fetch` 并尝试快进同步 `.spectrail/docs/`**。目标 Trail 检测范围包括当前工作区分支对应项、命令显式传入的 `--id`/`--scope` 及其上游父项（`parent` / `topic`）：
 
 ```bash
 # 情况 A：远端无更新，或可干净快进且未触及当前目标 Trail（含上游父项）-> 静默快进后继续执行命令
@@ -65,7 +67,7 @@
 #   - 文档仓同步仅检查当前工作区的 `.spectrail/docs`。无法快进时，纯文本首行输出「阻塞：当前工作区的文档仓 `.spectrail/docs` 无法快进同步。请暂停当前任务，询问用户是否要先处理，并等待答复。」；--json 将对应消息置于 actions 首位。
 #   - 每次检查 archive/changes/ 下 status === "archived" 的 Change 对应 PR 状态：
 #       * 仍 OPEN：在「已归档待合入」区块展示（无待合入项时省略该区块）
-#       * 已 MERGED：先核对平台返回的 PR 源分支（若有）匹配 change.branch 且文档仓在线未分叉，再带锁重读文件校验未并发变更后定向翻为 status: "merged" 并推送远端（不碰其他未提交改动，工作区脏遇竞态直接降级不跑 --autostash；推送完成后刷新本地文档仓同步态；离线或推送失败时降级提示不阻断 status）
+#       * 已 MERGED：先核对平台返回的 PR 源分支（若有）匹配 change.branch 且文档仓在线未分叉，再带锁重读文件校验未并发变更后：若启用了 Multica 先同步对应 Issue 为 done 并清理受管标签（失败则不改文档仓、写熔断锁并以退出码 1 中止当次 status），再定向翻为 status: "merged" 并推送远端（不碰其他未提交改动，工作区脏遇竞态直接降级不跑 --autostash；推送完成后刷新本地文档仓同步态；离线或推送失败时降级提示不阻断 status）
 #       * 已 CLOSED 未合入：在「待办」中提醒重登记 PR、解归档或取消
 #   - 若文档仓存在损坏或目录与状态不一致的 JSON 文件，在「待办」中明确提示修复（写命令与 CI 遇到此类异常直接报错阻断）
 #   - 默认不输出「近期已合入」列表（避免反复调用刷屏）；仅在显式传 --recent 时展示「近期已合入（最近 20 条）」（按北京时间归档日期倒序取最多 20 条 status === "merged" 归档 Change，排除聚焦项自身，默认仅含顶层 Change（无 parent），有 parent 的子 Change 仅在按实际父链与当前聚焦 Change 相关——为其后代或同属同一父 Change——时纳入），并在末尾附归档目录提示供查更早历史时自查
@@ -495,7 +497,7 @@ $ cli change create \
 #       * 存在 parent 时 topic 由 parent 推导，禁止单独传冲突的 --topic
 #       * 变更 parent 或顶层 topic 时自动递归同步子树 Change 与活跃关联 Spike 的 topic，并维护新旧父项 children
 #       * 改挂导致目标分支变化时，仅在无已登记 pr 且无相对旧基线的独有代码提交时直接放行（自动对齐空远端分支基线）；否则默认拒绝，须先手动处理分支与 PR 后带 --force 执行（挂入无独立分支的 Topic 不改目标分支，直接放行）
-#       * 已绑定 Multica 且显式传 --urgency（含 "" 清空）时，实时核对远端 priority 与修改前本地旧值：不一致且无 --force 时返回 GATE_FAILED 警告中止（不改本地与远端，空值命令显式带引号 --urgency ""）；一致或带 --force 时即时带 --no-start 更新 Multica（混合参数或既有脏 change.json 复用 syncMulticaEntities）并定向提交推送（本地无 diff 强刷远端不造空提交）；已知绑定遇 Multica 不可达 fail-closed 中止（CONFIG_ERROR/PLATFORM_ERROR），未配置或未绑定时仅更新本地
+#       * 启用 Multica 且显式传 --urgency（含 "" 清空）时，实时核对远端 priority 与修改前本地旧值：不一致且无 --force 时返回 GATE_FAILED 业务拦截（不改本地与远端、不落锁，空值命令显式带引号 --urgency ""）；一致或带 --force 时先带 --no-start 更新 Multica（混合参数或既有脏 change.json 复用 syncMulticaEntities），再执行分支 CAS 重置并定向提交推送（本地无 diff 强刷远端不造空提交）；配置异常、CLI/接口报错或按属性匹配多条未认领 Issue 均 fail-closed 落锁中止（CONFIG_ERROR/PLATFORM_ERROR/GATE_FAILED），未配置或未绑定时仅更新本地
 #   - 已归档 Change（--id 支持传 <id> 或归档目录名 YYYY-MM-DD-<id> 消歧）：
 #       * 仅允许补关联/解除 --topic（禁止修改其余历史字段）
 #       * status === "merged" / "cancelled" 始终允许；status === "archived"（待合入）仅在不改变其递归目标分支时允许（如目标 Topic 无独立分支）
@@ -793,6 +795,37 @@ $ cli share link --id token-rotate --kind change --doc requirement.md --json
   "webUrl": "https://folio.example.com/share?repository=https%3A%2F%2Fgithub.com%2Forg%2Frepo&kind=change&trail=token-rotate&integrationBranch=develop&tdoc=requirement.md",
   "agentUrl": "https://folio.example.com/share/agent?repository=https%3A%2F%2Fgithub.com%2Forg%2Frepo&kind=change&trail=token-rotate&integrationBranch=develop&document=requirement.md",
   "document": "requirement.md"
+}
+```
+
+---
+
+## 5.4. `multica` 命令组（实测环境校验与熔断解锁）
+
+```bash
+# 校验 .spectrail/docs/multica.json 并对全部已配置项目执行只读 multica project get 实时探测；
+# 仅当全部实测通过时自动删除主工作区及当前工作区的 .spectrail/multica-sync-failed.json 锁文件（不接受任何 --force / --skip 参数）。
+$ cli multica verify
+
+Multica 环境实时校验通过，已自动解除仓库锁定
+- 服务地址：https://multica.example.com
+- 工作空间：`ws-1`
+- 已校验项目：topic(proj-topic)、change(proj-change)、spike(proj-spike)
+- 已清理锁文件：`.spectrail/multica-sync-failed.json`
+
+# JSON 输出：
+$ cli multica verify --json
+{
+  "verified": true,
+  "unlocked": true,
+  "removedLocks": [".spectrail/multica-sync-failed.json"],
+  "checkedProjects": [
+    { "kind": "topic", "projectId": "proj-topic" },
+    { "kind": "change", "projectId": "proj-change" },
+    { "kind": "spike", "projectId": "proj-spike" }
+  ],
+  "serverUrl": "https://multica.example.com",
+  "workspaceId": "ws-1"
 }
 ```
 

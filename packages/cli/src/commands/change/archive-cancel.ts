@@ -264,7 +264,7 @@ export async function changeArchive(argv: string[], runtime: CliRuntime): Promis
       maxTrailSizeMb: ctx.workflow.maxTrailSizeMb,
       extraFileRewrites,
       beforeCommit: buildMulticaTargetsBeforeCommit(
-        { repoRoot: ctx.repoRoot, docDir: ctx.docDir, workflow: ctx.workflow },
+        { repoRoot: ctx.repoRoot, docDir: ctx.docDir, workflow: ctx.workflow, action: "change archive" },
         [{ kind: "change", target: archiveDirName }],
       ),
       notifyOpenfolio: {
@@ -446,7 +446,17 @@ export async function changeCancel(argv: string[], runtime: CliRuntime): Promise
           let pubCommitSha = "";
 
           if (!trackedInHead) {
-            // Purely local unpublished draft: no doc-repo commit/push needed; detach locally even if parent is unpublished or has sibling drafts.
+            // Purely local unpublished draft: delete bound Multica Issue (if any) BEFORE deleting local Trail/branch.
+            deleteMulticaEntityIssue(
+              { repoRoot: ctx.repoRoot, docDir: ctx.docDir, workflow: ctx.workflow, action: "change cancel --mode delete" },
+              {
+                kind: "change",
+                id,
+                multica: rec.state.multica,
+                archived: rec.archived,
+                allowPropertyFallback: false,
+              },
+            );
             detachFromParent();
             removeDir(rec.absDir);
           } else {
@@ -479,6 +489,23 @@ export async function changeCancel(argv: string[], runtime: CliRuntime): Promise
                 commitMessage: `${id}: cancel and delete Change`,
                 maxTrailSizeMb: ctx.workflow.maxTrailSizeMb,
                 extraFileRewrites,
+                beforeCommit: () => {
+                  deleteMulticaEntityIssue(
+                    {
+                      repoRoot: ctx.repoRoot,
+                      docDir: ctx.docDir,
+                      workflow: ctx.workflow,
+                      action: "change cancel --mode delete",
+                    },
+                    {
+                      kind: "change",
+                      id,
+                      multica: rec.state.multica,
+                      archived: rec.archived,
+                      allowPropertyFallback: true,
+                    },
+                  );
+                },
                 notifyOpenfolio: {
                   repoRoot: ctx.repoRoot,
                   workflowOpenfolioUrl: ctx.workflow.openfolioUrl,
@@ -524,22 +551,11 @@ export async function changeCancel(argv: string[], runtime: CliRuntime): Promise
             }
           }
 
-          const delMultica = deleteMulticaEntityIssue(
-            { repoRoot: ctx.repoRoot, docDir: ctx.docDir, workflow: ctx.workflow },
-            {
-              kind: "change",
-              id,
-              multica: rec.state.multica,
-              archived: rec.archived,
-              allowPropertyFallback: trackedInHead,
-            },
-          );
           const outLines = [
             `已删除取消 Change \`${id}\``,
             `- 文档仓：已删除 \`${DOCS_REL_DIR}/${rec.relDir}\`${published ? ` 并推送至 \`${pubBranch}@${pubCommitSha}\`` : "（纯本地未发布草稿，无需推送）"}`,
             `- 分支：已自动清理未变更空分支 \`${rec.state.branch}\`${branchCheck.remoteBranchSha ? `（含远端 \`origin/${rec.state.branch}\`）` : ""}`,
           ];
-          appendMulticaWarnings(outLines, delMultica.warnings);
 
           return {
             text: outLines.join("\n"),
@@ -549,17 +565,14 @@ export async function changeCancel(argv: string[], runtime: CliRuntime): Promise
               branch: rec.state.branch,
               branchDeleted: true,
               published,
-              ...(delMultica.warnings.length > 0 ? { warnings: delMultica.warnings } : {}),
             },
           };
         }
       }
 
-      // Path B: Branch has commits/worktree/PR or record is archived -> delete local Trail only and remind manual branch cleanup.
-      detachFromParent();
-      removeDir(rec.absDir);
-      const delMultica = deleteMulticaEntityIssue(
-        { repoRoot: ctx.repoRoot, docDir: ctx.docDir, workflow: ctx.workflow },
+      // Path B: Branch has commits/worktree/PR or record is archived -> delete Multica Issue FIRST, then local Trail.
+      deleteMulticaEntityIssue(
+        { repoRoot: ctx.repoRoot, docDir: ctx.docDir, workflow: ctx.workflow, action: "change cancel --mode delete" },
         {
           kind: "change",
           id,
@@ -568,11 +581,12 @@ export async function changeCancel(argv: string[], runtime: CliRuntime): Promise
           allowPropertyFallback: true,
         },
       );
+      detachFromParent();
+      removeDir(rec.absDir);
       const outLines = [
         `已删除取消 Change \`${id}\``,
         `- 待清理分支：\`${rec.state.branch}\`（含远端 \`origin/${rec.state.branch}\`，请在发布文档仓并经用户确认后清理）`,
       ];
-      appendMulticaWarnings(outLines, delMultica.warnings);
       return {
         text: outLines.join("\n"),
         json: {
@@ -581,7 +595,6 @@ export async function changeCancel(argv: string[], runtime: CliRuntime): Promise
           branch: rec.state.branch,
           branchDeleted: false,
           published: false,
-          ...(delMultica.warnings.length > 0 ? { warnings: delMultica.warnings } : {}),
         },
       };
     }

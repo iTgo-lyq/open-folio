@@ -92,6 +92,7 @@ State & Git/PR:
   doc      publish
   media    upload | update | list | info
   share    link
+  multica  verify
 
 Other:
   plugin   status | install | disable | ignore-upstream
