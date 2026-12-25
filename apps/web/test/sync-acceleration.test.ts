@@ -18,6 +18,15 @@ import {
   type ProviderContext,
   type RepositoryIdentity,
 } from "../src/server/providers/types.ts";
+import {
+  NotifyRateLimiter,
+  syncNotifyResponse,
+} from "../src/server/sync-notify.ts";
+import { PersonalSessions } from "../src/server/personal-sessions.ts";
+import { Discovery } from "../src/server/discovery.ts";
+import { ProviderRegistry } from "../src/server/providers/registry.ts";
+import { Repositories } from "../src/server/repositories.ts";
+import { repositoryKey } from "../src/server/providers/types.ts";
 import { diffSnapshots, gitBlobSha1 } from "../src/server/incremental.ts";
 import { applySnapshotDelta } from "../src/lib/snapshot-delta.ts";
 import { DEFAULT_LIMITS } from "../src/lib/model.ts";
@@ -450,6 +459,184 @@ describe("SnapshotStore 1-RTT Compare fast path, SHA-1 fallback, and readTrailFi
         codeCommit: "9".repeat(40),
       });
       assert.equal(deltaCodeChanged.type, "full");
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("Unauthenticated POST /api/sync/notify with 1-QPS silent rate limiting", () => {
+  it("rejects non-JSON/invalid input, silently accepts untracked repos, and enforces canonical 1-QPS per target", async () => {
+    const root = await mkdtemp(join(tmpdir(), "openfolio-t4-"));
+    try {
+      const appRepo: RepositoryIdentity = {
+        providerId: "github",
+        instanceId: "github.com",
+        repositoryId: "501",
+        fullName: "org/app",
+        displayName: "app",
+        webUrl: "https://github.com/org/app",
+        cloneUrl: "https://github.com/org/app.git",
+        defaultBranch: "develop",
+      };
+      const fakeProvider = {
+        id: "github",
+        describeConnection: () => ({
+          id: "github",
+          name: "GitHub",
+          instance: "github.com",
+          tokenUrl: "https://github.com/settings/tokens",
+          permissions: [],
+        }),
+        parseRepositoryUrl: (input: string) => {
+          const u = new URL(input);
+          if (u.hostname !== "github.com") throw new Error("bad host");
+          return {
+            fullName: u.pathname.replace(/^\/|\/$/g, "").replace(/\.git$/, ""),
+          };
+        },
+        authenticate: async () => ({
+          providerId: "github",
+          instanceId: "github.com",
+          subjectId: "1",
+          login: "alice",
+          displayName: "Alice",
+        }),
+        listRepositories: async () => ({ items: [appRepo], nextCursor: null }),
+        resolveRepository: async () => appRepo,
+        assertRead: async () => {},
+        probeWorkflow: async () => ({
+          kind: "file" as const,
+          commit: "a".repeat(40),
+          bytes: Buffer.from(
+            JSON.stringify({
+              schemaVersion: 2,
+              integrationBranch: "develop",
+              releaseBranch: "master",
+              openfolioUrl: "http://127.0.0.1:11117",
+              specsPath: "docs/specs",
+              documentRepo: {
+                repository: "https://github.com/org/app-docs.git",
+                branch: "main",
+              },
+            }),
+          ),
+        }),
+        gitTransport: async () => ({
+          url: appRepo.cloneUrl,
+          username: "alice",
+          secret: new SecretHandle("ghp_dummy123456"),
+        }),
+      };
+
+      const registry = new ProviderRegistry([fakeProvider]);
+      const sessions = new PersonalSessions(join(root, "personal"), registry);
+      const discoveries = new Discovery(join(root, "discovery"), sessions);
+      const repos = new Repositories(
+        join(root, "repositories-v3"),
+        sessions,
+        discoveries,
+      );
+
+      // Register account, bind workspace, and discover `org/app` on `develop`
+      const sig = new AbortController().signal;
+      const reg = await sessions.register("", "alice", "Password1234!", sig, "Dev");
+      const bound = await sessions.bind(
+        reg.cookie,
+        "github",
+        "ghp_alice_token_1234",
+        "Alice",
+        sig,
+        reg.session.browserRevision,
+      );
+      await discoveries.check(
+        reg.cookie,
+        bound.connection.id,
+        "https://github.com/org/app",
+        "develop",
+      );
+
+      let fakeNow = 10_000;
+      const limiter = new NotifyRateLimiter(() => fakeNow);
+      const triggered: Array<{ repoKey: string; branch: string }> = [];
+      const trigger = async (repoKey: string, branch: string) => {
+        triggered.push({ repoKey, branch });
+      };
+
+      // 1. Non-JSON Content-Type rejected (415)
+      const resText = await syncNotifyResponse(
+        new Request("http://127.0.0.1:11117/api/sync/notify", {
+          method: "POST",
+          headers: { "content-type": "text/plain" },
+          body: JSON.stringify({ repository: "https://github.com/org/app" }),
+        }),
+        { repos, limiter, trigger },
+      );
+      assert.equal(resText.status, 415);
+
+      // 2. Invalid repository URL rejected (400)
+      const resBad = await syncNotifyResponse(
+        new Request("http://127.0.0.1:11117/api/sync/notify", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ repository: "http://evil.local/foo" }),
+        }),
+        { repos, limiter, trigger },
+      );
+      assert.equal(resBad.status, 400);
+
+      // 3. Untracked repo -> silent 202 with 0 triggers
+      const resUntracked = await syncNotifyResponse(
+        new Request("http://127.0.0.1:11117/api/sync/notify", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({
+            repository: "https://github.com/other/unknown",
+            integrationBranch: "develop",
+          }),
+        }),
+        { repos, limiter, trigger },
+      );
+      assert.equal(resUntracked.status, 202);
+      assert.deepEqual(await resUntracked.json(), { ok: true });
+      assert.equal(triggered.length, 0);
+
+      // 4. Tracked repo: 3 rapid calls within 1s (mixed casing + .git) -> all 202, only 1 trigger!
+      for (const repoUrl of [
+        "https://github.com/org/app",
+        "https://github.com/Org/App.git",
+        "https://github.com/org/app",
+      ]) {
+        const res = await syncNotifyResponse(
+          new Request("http://127.0.0.1:11117/api/sync/notify", {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({
+              repository: repoUrl,
+              integrationBranch: "develop",
+            }),
+          }),
+          { repos, limiter, trigger },
+        );
+        assert.equal(res.status, 202);
+        assert.deepEqual(await res.json(), { ok: true });
+      }
+      assert.equal(triggered.length, 1);
+      assert.equal(triggered[0]?.repoKey, repositoryKey(appRepo));
+      assert.equal(triggered[0]?.branch, "develop");
+
+      // 5. After 1001 ms, omitting integrationBranch triggers tracked branch again
+      fakeNow += 1001;
+      const resAfter = await syncNotifyResponse(
+        new Request("http://127.0.0.1:11117/api/sync/notify", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ repository: "https://github.com/org/app" }),
+        }),
+        { repos, limiter, trigger },
+      );
+      assert.equal(resAfter.status, 202);
+      assert.equal(triggered.length, 2);
     } finally {
       await rm(root, { recursive: true, force: true });
     }

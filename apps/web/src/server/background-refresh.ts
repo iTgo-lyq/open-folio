@@ -4,6 +4,12 @@ import { limitsFor, readConfig } from "./config.ts";
 import { AppError, isCallerScopedError, publicError } from "./errors.ts";
 import { repositories, type Repositories } from "./repositories.ts";
 import type { DiscoveredRepository } from "./discovery.ts";
+import type { SyncTrigger } from "./sync-log.ts";
+
+export type RefreshCandidate = {
+  binding: Awaited<ReturnType<Repositories["sessions"]["repositoryBindings"]>>[number];
+  repository: DiscoveredRepository;
+};
 
 export const IDLE_REFRESH_MS = 5 * AUTO_REFRESH_MS;
 const ACTIVE_GRACE_MS = 2 * AUTO_REFRESH_MS;
@@ -99,13 +105,128 @@ export class RepositoryRefresher {
     return this.running;
   }
 
+  /**
+   * Immediately refreshes a specific `(repoKey, branch)` target (used by `POST /api/sync/notify`),
+   * reusing `SnapshotStore.pendingMap` deduplication and `preferredWorkspace` failover.
+   */
+  async triggerNow(
+    repoKey: string,
+    branch: string,
+    preloadedCandidates?: readonly RefreshCandidate[],
+  ): Promise<void> {
+    if (this.controller.signal.aborted) return;
+    let candidates: RefreshCandidate[];
+    if (preloadedCandidates) {
+      candidates = [...preloadedCandidates];
+    } else {
+      const bindings = await this.repos.sessions.repositoryBindings();
+      const seen = new Set<string>();
+      candidates = [];
+      for (const binding of bindings) {
+        if (this.controller.signal.aborted) return;
+        try {
+          const found = await this.repos.discoveries.knownRepositories(
+            binding.workspaceId,
+          );
+          for (const repository of found) {
+            if (
+              repository.repository.archived ||
+              binding.untrackedRepositories?.[repository.key] ||
+              repository.key !== repoKey ||
+              repository.integrationBranch !== branch
+            ) {
+              continue;
+            }
+            if (!seen.has(binding.workspaceId)) {
+              seen.add(binding.workspaceId);
+              candidates.push({ binding, repository });
+            }
+          }
+        } catch (error) {
+          this.report(error);
+        }
+      }
+    }
+    if (!candidates.length || this.controller.signal.aborted) return;
+    const limits = await (this.options.limits?.() ??
+      readConfig().then(limitsFor));
+    const id = targetKey(repoKey, branch);
+    await this.refreshTarget(id, candidates, limits, "notify");
+  }
+
+  private async refreshTarget(
+    id: string,
+    candidates: readonly RefreshCandidate[],
+    limits: Limits,
+    trigger: SyncTrigger,
+  ): Promise<void> {
+    const preferred = this.preferredWorkspace.get(id);
+    const ordered = preferred
+      ? [
+          ...candidates.filter((c) => c.binding.workspaceId === preferred),
+          ...candidates.filter((c) => c.binding.workspaceId !== preferred),
+        ]
+      : candidates;
+
+    let lastError: unknown;
+    let succeededWithCode = false;
+
+    try {
+      for (const { binding, repository } of ordered) {
+        if (this.controller.signal.aborted) break;
+        try {
+          const outcome = await this.repos.readShared(
+            binding.accountId,
+            binding.workspaceId,
+            repository.key,
+            repository.repository,
+            repository.integrationBranch,
+            (ctx) => ctx.refresh(limits, true, { trigger }),
+            this.controller.signal,
+            { deferPermissionCheckForRefresh: true },
+          );
+          succeededWithCode = true;
+          if (outcome.docStatus === "refreshed") {
+            this.preferredWorkspace.set(id, binding.workspaceId);
+            lastError = undefined;
+            break;
+          }
+          // Clear stale preference if this binding could not refresh documents
+          if (this.preferredWorkspace.get(id) === binding.workspaceId) {
+            this.preferredWorkspace.delete(id);
+          }
+        } catch (error) {
+          if (this.preferredWorkspace.get(id) === binding.workspaceId) {
+            this.preferredWorkspace.delete(id);
+          }
+          if (isCallerScopedError(error)) {
+            if (
+              !(
+                error instanceof AppError &&
+                error.code === "REPOSITORY_NOT_TRACKED"
+              )
+            ) {
+              lastError = error;
+            }
+            continue;
+          }
+          lastError = error;
+          break;
+        }
+      }
+      if (!succeededWithCode && lastError !== undefined) {
+        this.report(lastError);
+      }
+    } finally {
+      this.completed.set(id, this.now());
+    }
+  }
+
   private async collect() {
     const bindings = await this.repos.sessions.repositoryBindings();
-    type Binding = (typeof bindings)[number];
-    type Candidate = { binding: Binding; repository: DiscoveredRepository };
     const grouped = new Map<
       string,
-      { id: string; candidates: Candidate[]; seenWorkspaces: Set<string> }
+      { id: string; candidates: RefreshCandidate[]; seenWorkspaces: Set<string> }
     >();
     const activity = activityFor(this.repos.root);
 
@@ -164,67 +285,7 @@ export class RepositoryRefresher {
         ) {
           continue;
         }
-
-        const preferred = this.preferredWorkspace.get(id);
-        const ordered = preferred
-          ? [
-              ...candidates.filter((c) => c.binding.workspaceId === preferred),
-              ...candidates.filter((c) => c.binding.workspaceId !== preferred),
-            ]
-          : candidates;
-
-        let lastError: unknown;
-        let succeededWithCode = false;
-
-        try {
-          for (const { binding, repository } of ordered) {
-            if (this.controller.signal.aborted) break;
-            try {
-              const outcome = await this.repos.readShared(
-                binding.accountId,
-                binding.workspaceId,
-                repository.key,
-                repository.repository,
-                repository.integrationBranch,
-                (ctx) => ctx.refresh(limits, true, { trigger: "background" }),
-                this.controller.signal,
-                { deferPermissionCheckForRefresh: true },
-              );
-              succeededWithCode = true;
-              if (outcome.docStatus === "refreshed") {
-                this.preferredWorkspace.set(id, binding.workspaceId);
-                lastError = undefined;
-                break;
-              }
-              // Clear stale preference if this binding could not refresh documents
-              if (this.preferredWorkspace.get(id) === binding.workspaceId) {
-                this.preferredWorkspace.delete(id);
-              }
-            } catch (error) {
-              if (this.preferredWorkspace.get(id) === binding.workspaceId) {
-                this.preferredWorkspace.delete(id);
-              }
-              if (isCallerScopedError(error)) {
-                if (
-                  !(
-                    error instanceof AppError &&
-                    error.code === "REPOSITORY_NOT_TRACKED"
-                  )
-                ) {
-                  lastError = error;
-                }
-                continue;
-              }
-              lastError = error;
-              break;
-            }
-          }
-          if (!succeededWithCode && lastError !== undefined) {
-            this.report(lastError);
-          }
-        } finally {
-          this.completed.set(id, this.now());
-        }
+        await this.refreshTarget(id, candidates, limits, "background");
       }
     };
 
