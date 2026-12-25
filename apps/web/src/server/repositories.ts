@@ -136,13 +136,13 @@ export class Repositories {
   ): GitReader {
     const reader = this.readerFactory(directory, codeTransport);
     reader.signal = owner.context.signal;
-    reader.openDocuments = async (docConfig, signal) => {
+    reader.openDocuments = async (docConfig, signal, options) => {
       const { identity: docIdentity, docKey } = await this.resolveDocRepo(
         provider,
         owner,
         docConfig.repository,
         docConfig.branch,
-        { workspaceOwned: true },
+        { workspaceOwned: true, force: options?.forceAuth },
       );
       const docTransport = await provider.gitTransport(
         owner.context,
@@ -502,6 +502,7 @@ export class Repositories {
           permMs,
           workspaceId: owner.workspaceId,
           fastCompare,
+          ensureCodeAuth: canDeferPerm ? () => assertRead() : undefined,
           beforePublish: async () => {
             await permissions.checkWorkspace(owner, key, repository, {
               integrationBranch,

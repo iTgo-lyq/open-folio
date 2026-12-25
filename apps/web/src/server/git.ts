@@ -503,6 +503,127 @@ export async function readBareBlob(
   return { size: cat.stdout.length, body: cat.stdout };
 }
 
+/**
+ * Pure read-only check for whether a bare Git repository contains `commit`.
+ * Never reads or writes `config` and never creates temp directories.
+ */
+export async function hasBareCommit(
+  gitDir: string,
+  commit: string,
+  signal?: AbortSignal,
+): Promise<boolean> {
+  if (!/^[a-f0-9]{40,64}$/.test(commit)) return false;
+  try {
+    await access(join(gitDir, "HEAD"));
+  } catch {
+    return false;
+  }
+  try {
+    const res = await spawnReadOnlyGit(
+      gitDir,
+      ["cat-file", "-e", `${commit}^{commit}`],
+      1024,
+      signal,
+    );
+    return res.status === 0;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Pure read-only listing of regular blob paths in `commit` under `prefixes`.
+ * Never modifies `config`, never swallows errors, and propagates aborts/failures cleanly.
+ */
+export async function listBareBlobPaths(
+  gitDir: string,
+  commit: string,
+  prefixes: string[],
+  signal?: AbortSignal,
+): Promise<Set<string>> {
+  if (!/^[a-f0-9]{40,64}$/.test(commit)) {
+    throw new AppError("INVALID_PARAMETER", "提交参数不合法。", 400);
+  }
+  try {
+    await access(join(gitDir, "HEAD"));
+  } catch {
+    throw new AppError("GIT_READ_FAILED", "文档仓库缓存尚未就绪。", 503);
+  }
+  const args = ["ls-tree", "-r", "--full-tree", "-z", commit];
+  if (prefixes.length) args.push("--", ...prefixes);
+  const res = await spawnReadOnlyGit(gitDir, args, 32 * 1024 * 1024, signal);
+  if (res.status !== 0) {
+    throw new AppError(
+      "GIT_READ_FAILED",
+      "读取文档仓文件列表失败。",
+      503,
+      sanitizeLogDetail(res.stderr || `exit ${res.status}`),
+    );
+  }
+  const paths = new Set<string>();
+  let start = 0;
+  while (start < res.stdout.length) {
+    const nul = res.stdout.indexOf(0, start);
+    if (nul < 0) break;
+    const record = res.stdout.subarray(start, nul).toString("utf8");
+    start = nul + 1;
+    const tab = record.indexOf("\t");
+    if (tab < 0) continue;
+    const meta = record.slice(0, tab).trim().split(/\s+/);
+    const path = record.slice(tab + 1);
+    if (
+      meta.length >= 3 &&
+      meta[1] === "blob" &&
+      ["100644", "100755"].includes(meta[0]!) &&
+      safeRelativePath(path)
+    ) {
+      paths.add(path);
+    }
+  }
+  return paths;
+}
+
+/**
+ * Credential-free best-effort `git gc --auto` on a bare repository directory.
+ * Never rewrites `config`, never uses network/credentials, and never throws.
+ */
+export async function runBareAutoGc(
+  gitDir: string,
+  signal?: AbortSignal,
+): Promise<void> {
+  try {
+    await access(join(gitDir, "HEAD"));
+  } catch {
+    return;
+  }
+  const args = [
+    "-c",
+    "protocol.allow=never",
+    "-c",
+    "core.hooksPath=/dev/null",
+    "-c",
+    "gc.auto=256",
+    "-c",
+    "maintenance.auto=false",
+    "--literal-pathspecs",
+    "-C",
+    gitDir,
+    "gc",
+    "--auto",
+  ];
+  try {
+    await exec("git", args, {
+      env: readOnlyBareGitEnv(),
+      encoding: "buffer",
+      maxBuffer: 4 * 1024 * 1024,
+      timeout: GIT_TIMEOUT_MS,
+      signal,
+    });
+  } catch {
+    // Best-effort maintenance only; never fail caller operations.
+  }
+}
+
 export type TrailHistoryInfo = {
   createdAt?: string;
   creator?: TrailAuthor;
@@ -621,6 +742,7 @@ export class GitReader {
   openDocuments?: (
     config: WorkflowConfig["documentRepo"],
     signal: AbortSignal,
+    options?: { forceAuth?: boolean },
   ) => Promise<{
     reader: GitReader;
     repositoryKey: string;
@@ -1205,37 +1327,19 @@ export class GitReader {
   }
 
   /**
-   * Lists all regular blob paths in `commit` under `prefixes` (used to lazily seed `allDocBlobPaths`).
+   * Lists all regular blob paths in `commit` under `prefixes` (pure read-only bare git).
    */
   async listBlobPaths(
     commit: string,
     prefixes: string[],
     signal?: AbortSignal,
   ): Promise<Set<string>> {
-    const args = ["ls-tree", "-r", "--full-tree", "-z", commit];
-    if (prefixes.length) args.push("--", ...prefixes);
-    const out = await this.run(args, signal).catch(() => Buffer.alloc(0));
-    const paths = new Set<string>();
-    let start = 0;
-    while (start < out.length) {
-      const nul = out.indexOf(0, start);
-      if (nul < 0) break;
-      const record = out.subarray(start, nul).toString("utf8");
-      start = nul + 1;
-      const tab = record.indexOf("\t");
-      if (tab < 0) continue;
-      const meta = record.slice(0, tab).trim().split(/\s+/);
-      const path = record.slice(tab + 1);
-      if (
-        meta.length >= 3 &&
-        meta[1] === "blob" &&
-        ["100644", "100755"].includes(meta[0]!) &&
-        safeRelativePath(path)
-      ) {
-        paths.add(path);
-      }
-    }
-    return paths;
+    return listBareBlobPaths(
+      this.directory,
+      commit,
+      prefixes,
+      signal ?? this.signal,
+    );
   }
 
   /**
@@ -1319,47 +1423,11 @@ export class GitReader {
   }
 
   async hasCommit(commit: string, signal?: AbortSignal): Promise<boolean> {
-    if (!/^[a-f0-9]{40,64}$/.test(commit)) return false;
-    try {
-      await access(join(this.directory, "HEAD"));
-    } catch {
-      return false;
-    }
-    try {
-      const res = await spawnReadOnlyGit(
-        this.directory,
-        ["cat-file", "-e", `${commit}^{commit}`],
-        1024,
-        signal,
-      );
-      return res.status === 0;
-    } catch {
-      return false;
-    }
+    return hasBareCommit(this.directory, commit, signal ?? this.signal);
   }
 
   async runAutoGc(signal?: AbortSignal): Promise<void> {
-    try {
-      await access(join(this.directory, "HEAD"));
-    } catch {
-      return;
-    }
-    const inv = await this.prepareGitInvocation(["gc", "--auto"], signal);
-    // Replace `-c gc.auto=0` so `git gc --auto` can actually compact loose objects.
-    const args = inv.fullArgs.map((a) => (a === "gc.auto=0" ? "gc.auto=256" : a));
-    try {
-      await exec("git", args, {
-        env: inv.env,
-        encoding: "buffer",
-        maxBuffer: 4 * 1024 * 1024,
-        timeout: GIT_TIMEOUT_MS,
-        signal: inv.signal,
-      });
-    } catch {
-      // Best-effort maintenance only; never fail caller operations.
-    } finally {
-      await rm(inv.isolated, { recursive: true, force: true }).catch(() => {});
-    }
+    return runBareAutoGc(this.directory, signal ?? this.signal);
   }
 
   async readTrailHistory(

@@ -841,9 +841,10 @@ export class GitHubProvider implements RepositoryProvider {
         responseMode: "text",
       },
     );
-    const etag = res.headers.get("etag") ?? ifNoneMatch;
+    const etag = res.headers.get("etag") ?? undefined;
     if (res.notModified) {
-      return { status: "not-modified", ...(etag ? { etag } : {}) };
+      const kept = etag ?? ifNoneMatch;
+      return { status: "not-modified", ...(kept ? { etag: kept } : {}) };
     }
     const commit = typeof res.value === "string" ? res.value.trim() : "";
     if (!/^[a-f0-9]{40,64}$/.test(commit)) {

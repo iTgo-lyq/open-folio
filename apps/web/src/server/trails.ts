@@ -8,6 +8,7 @@ import {
   type DocumentRef,
   type EntityKind,
   type PullRequestInfo,
+  type Snapshot,
   type SpecRef,
   type SpikeRecord,
   type TopicRecord,
@@ -487,6 +488,67 @@ export function indexTrails(input: {
   };
 }
 
+/**
+ * Extracts all registered PR URLs from a raw parsed `change.json` or `topic.json` payload.
+ */
+export function extractPrUrlsFromStateJson(
+  raw: unknown,
+  out: Set<string>,
+): void {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return;
+  const obj = raw as Record<string, unknown>;
+  if (typeof obj.pr === "string") out.add(obj.pr);
+  if (Array.isArray(obj.previousPrs)) {
+    for (const u of obj.previousPrs) if (typeof u === "string") out.add(u);
+  }
+  if (Array.isArray(obj.prs)) {
+    for (const u of obj.prs) if (typeof u === "string") out.add(u);
+  }
+  if (
+    obj.submodulePrs &&
+    typeof obj.submodulePrs === "object" &&
+    !Array.isArray(obj.submodulePrs)
+  ) {
+    for (const entry of Object.values(
+      obj.submodulePrs as Record<string, unknown>,
+    )) {
+      if (Array.isArray(entry)) {
+        for (const u of entry) if (typeof u === "string") out.add(u);
+      } else if (entry && typeof entry === "object") {
+        const sub = entry as Record<string, unknown>;
+        if (typeof sub.pr === "string") out.add(sub.pr);
+        if (Array.isArray(sub.previousPrs)) {
+          for (const u of sub.previousPrs) {
+            if (typeof u === "string") out.add(u);
+          }
+        }
+      }
+    }
+  }
+}
+
+/**
+ * Collects all registered PR URLs already indexed in a `Snapshot`.
+ */
+export function collectSnapshotPrUrls(snapshot: Snapshot): Set<string> {
+  const urls = new Set<string>();
+  for (const c of snapshot.changes) {
+    if (c.state?.pr) urls.add(c.state.pr);
+    for (const u of c.state?.previousPrs ?? []) urls.add(u);
+    for (const sub of Object.values(c.state?.submodulePrs ?? {})) {
+      urls.add(sub.pr);
+      for (const u of sub.previousPrs ?? []) urls.add(u);
+    }
+  }
+  for (const t of snapshot.topics) {
+    for (const u of t.state?.prs ?? []) urls.add(u);
+    for (const list of Object.values(t.state?.submodulePrs ?? {})) {
+      for (const u of list) urls.add(u);
+    }
+  }
+  return urls;
+}
+
 export function collectRegisteredPrUrls(
   documents: DocumentRef[],
   blobs: Map<string, Buffer>,
@@ -502,27 +564,7 @@ export function collectRegisteredPrUrls(
     const buf = blobs.get(doc.blob);
     if (!buf) continue;
     try {
-      const raw = JSON.parse(buf.toString("utf8")) as Record<string, unknown>;
-      if (typeof raw.pr === "string") urls.add(raw.pr);
-      if (Array.isArray(raw.previousPrs)) {
-        for (const u of raw.previousPrs) if (typeof u === "string") urls.add(u);
-      }
-      if (Array.isArray(raw.prs)) {
-        for (const u of raw.prs) if (typeof u === "string") urls.add(u);
-      }
-      if (raw.submodulePrs && typeof raw.submodulePrs === "object" && !Array.isArray(raw.submodulePrs)) {
-        for (const entry of Object.values(raw.submodulePrs as Record<string, unknown>)) {
-          if (Array.isArray(entry)) {
-            for (const u of entry) if (typeof u === "string") urls.add(u);
-          } else if (entry && typeof entry === "object") {
-            const sub = entry as Record<string, unknown>;
-            if (typeof sub.pr === "string") urls.add(sub.pr);
-            if (Array.isArray(sub.previousPrs)) {
-              for (const u of sub.previousPrs) if (typeof u === "string") urls.add(u);
-            }
-          }
-        }
-      }
+      extractPrUrlsFromStateJson(JSON.parse(buf.toString("utf8")), urls);
     } catch {
       // Ignore malformed JSON here; indexTrails records full diagnostics.
     }

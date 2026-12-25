@@ -191,7 +191,7 @@ export async function repositoryResponse(
             key,
             ctx.project.integrationBranch,
           );
-          const { snapshot: refreshed } = await ctx.refresh(
+          const { snapshot: refreshed, docStatus } = await ctx.refresh(
             limits ?? limitsFor(await readConfig()),
             q.get("automatic") === "1",
           );
@@ -205,19 +205,25 @@ export async function repositoryResponse(
 
           let delta: SnapshotDeltaPayload = { type: "full" };
           let hasDocAccess = false;
-          try {
-            await store.assertDocumentsAccess(refreshed);
-            hasDocAccess = true;
-          } catch (e) {
-            if (
-              e instanceof AppError &&
-              ["TOKEN_INVALID", "IDENTITY_CHANGED"].includes(e.code)
-            ) {
-              throw e;
+          if (docStatus !== "preserved-denied") {
+            try {
+              await store.assertDocumentsAccess(refreshed);
+              hasDocAccess = true;
+            } catch (e) {
+              if (
+                e instanceof AppError &&
+                ["TOKEN_INVALID", "IDENTITY_CHANGED"].includes(e.code)
+              ) {
+                throw e;
+              }
             }
           }
 
-          if (hasDocAccess && z.string().uuid().safeParse(sinceSnapshot).success) {
+          if (
+            docStatus !== "preserved-denied" &&
+            hasDocAccess &&
+            z.string().uuid().safeParse(sinceSnapshot).success
+          ) {
             try {
               const baseSnap = await store.loadSnapshot(sinceSnapshot);
               if (baseSnap) {

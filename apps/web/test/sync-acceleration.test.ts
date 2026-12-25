@@ -2,15 +2,17 @@ import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { GitReader } from "../src/server/git.ts";
+import { GitReader, listBareBlobPaths } from "../src/server/git.ts";
 import {
   SnapshotStore,
   setStoreDocsSyncedCommit,
   type FastCompareHooks,
 } from "../src/server/store.ts";
+import { repositoryResponse } from "../src/server/repository-api.ts";
+import { sessionCookieName } from "../src/server/personal-http.ts";
 import { GitHubProvider } from "../src/server/providers/github.ts";
 import {
   ProviderError,
@@ -145,6 +147,11 @@ describe("GitHubProvider 1-RTT checkBranchHead & compareBranch", () => {
 
     const h2 = await provider.checkBranchHead(ctx, repo, "develop", h1.etag);
     assert.deepEqual(h2, { status: "not-modified", etag: '"etag-code-1"' });
+
+    // CR-004: 200 OK without ETag header MUST NOT echo stale ifNoneMatch back as new ETag
+    const noEtagProvider = new GitHubProvider(async () => new Response(`${sha2}\n`, { status: 200 }));
+    const hNoEtag = await noEtagProvider.checkBranchHead(ctx, repo, "develop", '"stale-etag"');
+    assert.deepEqual(hNoEtag, { status: "ok", commit: sha2 });
 
     const c1 = await provider.compareBranch(ctx, repo, sha1, "main");
     assert.deepEqual(c1, { status: "identical", commit: sha1, etag: '"etag-doc-id"' });
@@ -637,6 +644,493 @@ describe("Unauthenticated POST /api/sync/notify with 1-QPS silent rate limiting"
       );
       assert.equal(resAfter.status, 202);
       assert.equal(triggered.length, 2);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("Review regression guards: read-only listBareBlobPaths, empty-diff collaborator history, Repositories + repositoryResponse auth & delta", () => {
+  it("keeps docs.git/config untouched on listBareBlobPaths, fails closed on missing commit, and updates collaborators on multi-commit empty-diff", async () => {
+    const root = await mkdtemp(join(tmpdir(), "openfolio-cr-git-"));
+    try {
+      const codeRemote = join(root, "code-remote.git");
+      const codeWork = join(root, "code-work");
+      const docRemote = join(root, "doc-remote.git");
+      const docWork = join(root, "doc-work");
+      await mkdir(codeRemote, { recursive: true });
+      await mkdir(codeWork, { recursive: true });
+      await mkdir(docRemote, { recursive: true });
+      await mkdir(docWork, { recursive: true });
+      await git(codeRemote, ["init", "--bare"]);
+      await git(docRemote, ["init", "--bare"]);
+
+      await git(codeWork, ["init", "-b", "develop"]);
+      await mkdir(join(codeWork, ".spectrail"), { recursive: true });
+      await mkdir(join(codeWork, "docs/specs/core"), { recursive: true });
+      await writeFile(
+        join(codeWork, ".spectrail/workflow.json"),
+        JSON.stringify({
+          schemaVersion: 2,
+          integrationBranch: "develop",
+          releaseBranch: "master",
+          openfolioUrl: "http://127.0.0.1:11117",
+          specsPath: "docs/specs",
+          documentRepo: {
+            repository: "https://github.com/org/app-docs.git",
+            branch: "main",
+          },
+        }),
+      );
+      await writeFile(join(codeWork, "docs/specs/core/spec.md"), "# Core Spec\n");
+      await git(codeWork, ["add", "."]);
+      await git(codeWork, ["commit", "-m", "code c1"]);
+      await git(codeWork, ["remote", "add", "origin", `file://${codeRemote}`]);
+      await git(codeWork, ["push", "-u", "origin", "develop"]);
+
+      await git(docWork, ["init", "-b", "main"]);
+      await mkdir(join(docWork, "changes/collab-test"), { recursive: true });
+      await writeFile(
+        join(docWork, "changes/collab-test/change.json"),
+        JSON.stringify({
+          schemaVersion: 2,
+          id: "collab-test",
+          title: "协作者同步",
+          branch: "change/collab-test",
+          stage: "execute",
+          status: "active",
+        }),
+      );
+      await writeFile(join(docWork, "changes/collab-test/requirement.md"), "# 需求\n\n初始\n");
+      await git(docWork, ["add", "."]);
+      await git(docWork, ["commit", "-m", "doc c1"]);
+      await git(docWork, ["remote", "add", "origin", `file://${docRemote}`]);
+      await git(docWork, ["push", "-u", "origin", "main"]);
+
+      const cacheRoot = join(root, "repositories-v3");
+      const storeId = "cr-git-repo";
+      const project = {
+        id: "repo-cr-1",
+        name: "org/app",
+        repositoryUrl: "https://github.com/org/app",
+        integrationBranch: "develop",
+      };
+      const store = new SnapshotStore(
+        cacheRoot,
+        (dir) => {
+          const reader = new GitReader(dir, `file://${codeRemote}`);
+          reader.openDocuments = async (_cfg, sig) => ({
+            reader: new GitReader(join(dir, "..", "docs.git"), `file://${docRemote}`, sig),
+            repositoryKey: "doc-key",
+          });
+          return reader;
+        },
+        storeId,
+      );
+
+      const r1 = await store.refresh(project, DEFAULT_LIMITS, {
+        signal: new AbortController().signal,
+        beforePublish: async () => {},
+      });
+      const docsGitDir = join(cacheRoot, storeId, "docs.git");
+      const configBefore = await readFile(join(docsGitDir, "config"), "utf8");
+      const paths = await listBareBlobPaths(
+        docsGitDir,
+        r1.snapshot.documentStorage.commit!,
+        ["changes"],
+      );
+      assert.ok(paths.has("changes/collab-test/requirement.md"));
+      assert.equal(await readFile(join(docsGitDir, "config"), "utf8"), configBefore);
+
+      // Missing commit MUST reject instead of returning an empty Set
+      await assert.rejects(
+        () => listBareBlobPaths(docsGitDir, "f".repeat(40), ["changes"]),
+        (err: unknown) => err instanceof Error && err.message.includes("失败"),
+      );
+
+      // Multi-commit empty net tree diff where Bob edits & reverts requirement.md:
+      // git-incremental must still pick up Bob in collaborators via extraTouchedTrailKeys.
+      await writeFile(join(docWork, "changes/collab-test/requirement.md"), "# 需求\n\nBob 临时修改\n");
+      await git(docWork, ["add", "."]);
+      await git(docWork, ["commit", "-m", "bob edit"], {
+        GIT_AUTHOR_NAME: "Bob",
+        GIT_AUTHOR_EMAIL: "2002+bob@users.noreply.github.com",
+      });
+      await writeFile(join(docWork, "changes/collab-test/requirement.md"), "# 需求\n\n初始\n");
+      await git(docWork, ["add", "."]);
+      await git(docWork, ["commit", "-m", "bob revert"], {
+        GIT_AUTHOR_NAME: "Bob",
+        GIT_AUTHOR_EMAIL: "2002+bob@users.noreply.github.com",
+      });
+      await git(docWork, ["push", "origin", "main"]);
+
+      const r2 = await store.refresh(project, DEFAULT_LIMITS, {
+        signal: new AbortController().signal,
+        beforePublish: async () => {},
+      });
+      const logins = (r2.snapshot.changes[0]?.collaborators ?? []).map((c) => c.login);
+      assert.ok(logins.includes("alice"));
+      assert.ok(logins.includes("bob"), `expected bob in collaborators, got ${JSON.stringify(logins)}`);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it("enforces forced doc re-auth on compareBranch 404 under warm 5-min cache, degrades expired sinceSnapshot to full, and isolates coalesced waiters", async () => {
+    const root = await mkdtemp(join(tmpdir(), "openfolio-cr-repo-api-"));
+    try {
+      const codeRemote = join(root, "code-remote.git");
+      const codeWork = join(root, "code-work");
+      const docRemote = join(root, "doc-remote.git");
+      const docWork = join(root, "doc-work");
+      await mkdir(codeRemote, { recursive: true });
+      await mkdir(codeWork, { recursive: true });
+      await mkdir(docRemote, { recursive: true });
+      await mkdir(docWork, { recursive: true });
+      await git(codeRemote, ["init", "--bare"]);
+      await git(docRemote, ["init", "--bare"]);
+
+      await git(codeWork, ["init", "-b", "develop"]);
+      await mkdir(join(codeWork, ".spectrail"), { recursive: true });
+      await mkdir(join(codeWork, "docs/specs/core"), { recursive: true });
+      await writeFile(
+        join(codeWork, ".spectrail/workflow.json"),
+        JSON.stringify({
+          schemaVersion: 2,
+          integrationBranch: "develop",
+          releaseBranch: "master",
+          openfolioUrl: "http://127.0.0.1:11117",
+          specsPath: "docs/specs",
+          documentRepo: {
+            repository: "https://github.com/org/app-docs.git",
+            branch: "main",
+          },
+        }),
+      );
+      await writeFile(join(codeWork, "docs/specs/core/spec.md"), "# Core Spec\n");
+      await git(codeWork, ["add", "."]);
+      await git(codeWork, ["commit", "-m", "code c1"]);
+      const codeC1 = await git(codeWork, ["rev-parse", "HEAD"]);
+      await git(codeWork, ["remote", "add", "origin", `file://${codeRemote}`]);
+      await git(codeWork, ["push", "-u", "origin", "develop"]);
+
+      await git(docWork, ["init", "-b", "main"]);
+      await mkdir(join(docWork, "changes/secret-change"), { recursive: true });
+      await writeFile(
+        join(docWork, "changes/secret-change/change.json"),
+        JSON.stringify({
+          schemaVersion: 2,
+          id: "secret-change",
+          title: "机密变更",
+          branch: "change/secret-change",
+          stage: "execute",
+          status: "active",
+        }),
+      );
+      await writeFile(join(docWork, "changes/secret-change/requirement.md"), "# Secret\n");
+      await git(docWork, ["add", "."]);
+      await git(docWork, ["commit", "-m", "doc c1"]);
+      const docC1 = await git(docWork, ["rev-parse", "HEAD"]);
+      await git(docWork, ["remote", "add", "origin", `file://${docRemote}`]);
+      await git(docWork, ["push", "-u", "origin", "main"]);
+
+      const appRepo: RepositoryIdentity = {
+        providerId: "github",
+        instanceId: "github.com",
+        repositoryId: "801",
+        fullName: "org/app",
+        displayName: "app",
+        webUrl: "https://github.com/org/app",
+        cloneUrl: "https://github.com/org/app.git",
+        defaultBranch: "develop",
+      };
+      const docRepo: RepositoryIdentity = {
+        providerId: "github",
+        instanceId: "github.com",
+        repositoryId: "802",
+        fullName: "org/app-docs",
+        displayName: "app-docs",
+        webUrl: "https://github.com/org/app-docs",
+        cloneUrl: "https://github.com/org/app-docs.git",
+        defaultBranch: "main",
+      };
+
+      let docRevokedForAlice = false;
+      let codeRevokedForBob = false;
+      let holdAliceCompare = () => {};
+      let aliceInCompare: (() => void) | null = null;
+
+      const fakeProvider = {
+        id: "github",
+        describeConnection: () => ({
+          id: "github",
+          name: "GitHub",
+          instance: "github.com",
+          tokenUrl: "https://github.com/settings/tokens",
+          permissions: [],
+        }),
+        parseRepositoryUrl: (input: string) => {
+          const clean = input.replace(/\.git$/i, "").replace(/\/+$/, "");
+          const fullName = clean.endsWith("app-docs") ? "org/app-docs" : "org/app";
+          return { fullName };
+        },
+        authenticate: async (secret: SecretHandle) => {
+          const tok = secret.use((t) => t);
+          if (tok.includes("bob")) {
+            return {
+              providerId: "github",
+              instanceId: "github.com",
+              subjectId: "2",
+              login: "bob",
+              displayName: "Bob",
+            };
+          }
+          return {
+            providerId: "github",
+            instanceId: "github.com",
+            subjectId: "1",
+            login: "alice",
+            displayName: "Alice",
+          };
+        },
+        listRepositories: async () => ({ items: [appRepo], nextCursor: null }),
+        resolveRepository: async (_ctx: ProviderContext, sel: { fullName?: string }) =>
+          sel.fullName === "org/app-docs" ? docRepo : appRepo,
+        assertRead: async (ctx: ProviderContext, repo: RepositoryIdentity) => {
+          if (ctx.identity.login === "bob" && codeRevokedForBob && repo.fullName === "org/app") {
+            throw new ProviderError("READ_DENIED", "Bob 无权读取代码仓库。", 403);
+          }
+          if (ctx.identity.login === "alice" && docRevokedForAlice && repo.fullName === "org/app-docs") {
+            throw new ProviderError("READ_DENIED", "Alice 无权读取文档仓库。", 403);
+          }
+        },
+        probeWorkflow: async () => ({
+          kind: "file" as const,
+          commit: codeC1,
+          bytes: Buffer.from(
+            JSON.stringify({
+              schemaVersion: 2,
+              integrationBranch: "develop",
+              releaseBranch: "master",
+              openfolioUrl: "http://127.0.0.1:11117",
+              specsPath: "docs/specs",
+              documentRepo: {
+                repository: "https://github.com/org/app-docs.git",
+                branch: "main",
+              },
+            }),
+          ),
+        }),
+        gitTransport: async (_ctx: ProviderContext, repo: RepositoryIdentity) => ({
+          url: repo.cloneUrl,
+          username: "git",
+          secret: new SecretHandle("ghp_dummy123456"),
+        }),
+        checkBranchHead: async () => ({
+          status: "ok" as const,
+          commit: codeC1,
+          etag: '"etag-code"',
+        }),
+        compareBranch: async (ctx: ProviderContext, _repo: RepositoryIdentity, baseCommit: string) => {
+          if (ctx.identity.login === "alice" && aliceInCompare) {
+            const notify = aliceInCompare;
+            aliceInCompare = null;
+            notify();
+            await new Promise<void>((resolve) => {
+              holdAliceCompare = resolve;
+            });
+          }
+          if (ctx.identity.login === "alice" && docRevokedForAlice) {
+            // Simulates GitHub returning 404 when private doc repo access is revoked
+            return { status: "fallback" as const, reason: "not-found" as const };
+          }
+          return {
+            status: "identical" as const,
+            commit: baseCommit,
+            etag: '"etag-doc"',
+          };
+        },
+      };
+
+      const registry = new ProviderRegistry([fakeProvider]);
+      const sessions = new PersonalSessions(join(root, "personal"), registry);
+      const discoveries = new Discovery(join(root, "discovery"), sessions);
+      const repos = new Repositories(
+        join(root, "repositories-v3"),
+        sessions,
+        discoveries,
+        (dir, transport) => {
+          const localRemote = transport.url.includes("app-docs")
+            ? `file://${docRemote}`
+            : `file://${codeRemote}`;
+          return new GitReader(dir, localRemote);
+        },
+      );
+
+      const sig = new AbortController().signal;
+      const regAlice = await sessions.register("", "alice", "Password1234!", sig, "DevA");
+      const boundAlice = await sessions.bind(
+        regAlice.cookie,
+        "github",
+        "ghp_alice_token_1234",
+        "Alice",
+        sig,
+        regAlice.session.browserRevision,
+      );
+      await discoveries.check(
+        regAlice.cookie,
+        boundAlice.connection.id,
+        "https://github.com/org/app",
+        "develop",
+      );
+
+      const repoKey = repositoryKey(appRepo);
+      const baseOrigin = "http://127.0.0.1:11117";
+      const aliceCookieHeader = `${sessionCookieName}=${regAlice.cookie}`;
+
+      // 1. Initial refresh warms both code & doc 5-min permission caches
+      const initRes = await repositoryResponse(
+        new Request(
+          `${baseOrigin}/api/repositories/${repoKey}/refresh?connectionId=${boundAlice.connection.id}`,
+          {
+            method: "POST",
+            headers: { origin: baseOrigin, cookie: aliceCookieHeader },
+          },
+        ),
+        repoKey,
+        ["refresh"],
+        repos,
+        DEFAULT_LIMITS,
+      );
+      assert.equal(initRes.status, 200);
+      const initBody = (await initRes.json()) as { snapshotId: string };
+      assert.ok(initBody.snapshotId);
+
+      // 2. Expired sinceSnapshot gracefully degrades to delta.type === "full"
+      const expiredRes = await repositoryResponse(
+        new Request(
+          `${baseOrigin}/api/repositories/${repoKey}/refresh?connectionId=${boundAlice.connection.id}&sinceSnapshot=00000000-0000-4000-8000-000000000000`,
+          {
+            method: "POST",
+            headers: { origin: baseOrigin, cookie: aliceCookieHeader },
+          },
+        ),
+        repoKey,
+        ["refresh"],
+        repos,
+        DEFAULT_LIMITS,
+      );
+      assert.equal(expiredRes.status, 200);
+      const expiredBody = (await expiredRes.json()) as { delta: { type: string } };
+      assert.equal(expiredBody.delta.type, "full");
+
+      // 3. CR-001: Revoke private doc repo access WHILE 5-min permission cache is warm.
+      //    compareBranch returns 404 fallback -> forced doc auth recheck detects READ_DENIED ->
+      //    refresh MUST return delta.type === "full" (NOT "unchanged") and /workbench MUST strip docs.
+      docRevokedForAlice = true;
+      const revokedRes = await repositoryResponse(
+        new Request(
+          `${baseOrigin}/api/repositories/${repoKey}/refresh?connectionId=${boundAlice.connection.id}&sinceSnapshot=${initBody.snapshotId}`,
+          {
+            method: "POST",
+            headers: { origin: baseOrigin, cookie: aliceCookieHeader },
+          },
+        ),
+        repoKey,
+        ["refresh"],
+        repos,
+        DEFAULT_LIMITS,
+      );
+      assert.equal(revokedRes.status, 200);
+      const revokedBody = (await revokedRes.json()) as { delta: { type: string } };
+      assert.equal(revokedBody.delta.type, "full");
+
+      const wbAfterRevoke = await repositoryResponse(
+        new Request(
+          `${baseOrigin}/api/repositories/${repoKey}/workbench?connectionId=${boundAlice.connection.id}`,
+          {
+            method: "GET",
+            headers: { cookie: aliceCookieHeader },
+          },
+        ),
+        repoKey,
+        ["workbench"],
+        repos,
+        DEFAULT_LIMITS,
+      );
+      assert.equal(wbAfterRevoke.status, 200);
+      const wbBody = (await wbAfterRevoke.json()) as {
+        snapshot: { changes: unknown[]; documentStorage: { message?: string } };
+      };
+      assert.equal(wbBody.snapshot.changes.length, 0);
+      assert.ok(wbBody.snapshot.documentStorage.message);
+
+      // 4. CR-007: Coalesced waiter isolation across workspaces (Bob cannot piggyback on Alice's refresh)
+      docRevokedForAlice = false;
+      const regBob = await sessions.register("", "bob", "Password1234!", sig, "DevB");
+      const boundBob = await sessions.bind(
+        regBob.cookie,
+        "github",
+        "ghp_bob_token_5678",
+        "Bob",
+        sig,
+        regBob.session.browserRevision,
+      );
+      await discoveries.check(
+        regBob.cookie,
+        boundBob.connection.id,
+        "https://github.com/org/app",
+        "develop",
+      );
+      // Warm Alice's doc cache again via a quick refresh, then hold Alice inside compareBranch
+      await repos.read(
+        regAlice.cookie,
+        boundAlice.connection.id,
+        repoKey,
+        (ctx) => ctx.refresh(DEFAULT_LIMITS),
+      );
+
+      let aliceEntered!: () => void;
+      const aliceEnteredPromise = new Promise<void>((r) => {
+        aliceEntered = r;
+      });
+      aliceInCompare = aliceEntered;
+
+      const aliceRefresh = repos.read(
+        regAlice.cookie,
+        boundAlice.connection.id,
+        repoKey,
+        (ctx) => ctx.refresh(DEFAULT_LIMITS),
+        undefined,
+        sig,
+        "develop",
+        { deferPermissionCheckForRefresh: true },
+      );
+      await aliceEnteredPromise;
+
+      // Now revoke Bob's code repo access and have Bob join while Alice's refresh is in flight
+      codeRevokedForBob = true;
+      const bobRefresh = repos.read(
+        regBob.cookie,
+        boundBob.connection.id,
+        repoKey,
+        (ctx) => ctx.refresh(DEFAULT_LIMITS),
+        undefined,
+        sig,
+        "develop",
+        { deferPermissionCheckForRefresh: true },
+      );
+
+      // Release Alice's in-flight refresh
+      holdAliceCompare();
+
+      const aliceOut = await aliceRefresh;
+      assert.equal(aliceOut.docStatus, "refreshed");
+      assert.equal(aliceOut.snapshot.documentStorage.commit, docC1);
+      await assert.rejects(
+        () => bobRefresh,
+        (err: unknown) => err instanceof Error && err.message.includes("无权"),
+      );
     } finally {
       await rm(root, { recursive: true, force: true });
     }
