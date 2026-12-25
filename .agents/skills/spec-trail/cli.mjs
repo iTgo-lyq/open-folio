@@ -3769,6 +3769,51 @@ function parseTrailFileFromDocDir(docDir, absFilePath) {
   return null;
 }
 
+// packages/core/src/notify.ts
+var DEFAULT_NOTIFY_TIMEOUT_MS = 1500;
+function isReservedExampleHost(hostname) {
+  const lower = hostname.toLowerCase();
+  return lower === "example.com" || lower === "example.org" || lower === "example.net" || lower.endsWith(".example.com") || lower.endsWith(".example.org") || lower.endsWith(".example.net") || lower.endsWith(".invalid");
+}
+async function notifyOpenfolioSync(options) {
+  const {
+    repoRoot,
+    workflowOpenfolioUrl,
+    integrationBranch,
+    timeoutMs = DEFAULT_NOTIFY_TIMEOUT_MS,
+    processEnv = process.env
+  } = options;
+  try {
+    const effective = resolveEffectiveOpenfolioUrl(repoRoot, workflowOpenfolioUrl, processEnv);
+    if (!effective.url || !isValidHttpUrlNoCredentials(effective.url)) return;
+    const baseUrl = new URL(effective.url);
+    if (baseUrl.search || baseUrl.hash || isReservedExampleHost(baseUrl.hostname)) return;
+    const originRes = runGit(repoRoot, ["remote", "get-url", "origin"], { allowNonZero: true });
+    if (originRes.status !== 0 || !originRes.stdout.trim()) return;
+    const repository = normalizeCodeRepoWebUrl(originRes.stdout.trim());
+    if (!repository) return;
+    const basePath = baseUrl.pathname.replace(/\/+$/, "");
+    const endpoint = new URL(baseUrl.href);
+    endpoint.pathname = `${basePath}/api/sync/notify`;
+    const res = await fetch(endpoint, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "User-Agent": "SpecTrail-CLI"
+      },
+      body: JSON.stringify({
+        repository,
+        integrationBranch
+      }),
+      redirect: "manual",
+      signal: AbortSignal.timeout(timeoutMs)
+    });
+    await res.body?.cancel().catch(() => {
+    });
+  } catch {
+  }
+}
+
 // packages/core/src/publish.ts
 var MAX_REBASE_RETRIES = 3;
 function trailRelDirFromDocPath(relPath) {
@@ -4075,9 +4120,10 @@ async function publishDocScopes(options) {
     maxTrailSizeMb = DEFAULT_MAX_TRAIL_SIZE_MB,
     mediaGate,
     allowMedia = false,
-    beforeCommit
+    beforeCommit,
+    notifyOpenfolio
   } = options;
-  return withDocLock(docDir, async () => {
+  const result = await withDocLock(docDir, async () => {
     assertDocCheckoutHealthy(docDir, docBranch, docRepository);
     const dirtyPaths = getDirtyEntries(docDir).map((e) => e.path);
     const isMatched = (p) => explicitPathPrefixes ? explicitPathPrefixes.some((prefix) => p === prefix || p.startsWith(`${prefix}/`)) : scopes.some((s) => scopeMatchesPath(s, p, docDir));
@@ -4196,8 +4242,12 @@ ${recheckErrors.map((e) => `  - ${e}`).join("\n")}`
       message: "文档仓并发推送重试次数已耗尽，请稍后重试 `cli doc publish`。"
     });
   });
+  if (result.pushed && notifyOpenfolio) {
+    await notifyOpenfolioSync(notifyOpenfolio);
+  }
+  return result;
 }
-async function autoCommitAndPush(docDir, docBranch, scopes, message, explicitPathPrefixes, docRepository, maxTrailSizeMb, beforeCommit) {
+async function autoCommitAndPush(docDir, docBranch, scopes, message, explicitPathPrefixes, docRepository, maxTrailSizeMb, beforeCommit, notifyOpenfolio) {
   return publishDocScopes({
     docDir,
     docBranch,
@@ -4206,7 +4256,8 @@ async function autoCommitAndPush(docDir, docBranch, scopes, message, explicitPat
     message,
     explicitPathPrefixes,
     maxTrailSizeMb,
-    beforeCommit
+    beforeCommit,
+    notifyOpenfolio
   });
 }
 function dedupeDocScopes(scopes) {
@@ -4236,7 +4287,8 @@ async function moveAndPublishTrail(options) {
     maxTrailSizeMb,
     extraFileRewrites = [],
     mediaGate,
-    beforeCommit
+    beforeCommit,
+    notifyOpenfolio
   } = options;
   const extraPaths = extraFileRewrites.map((r) => r.relPath);
   const preDirty = new Set(getDirtyEntries(docDir).map((e) => e.path));
@@ -4290,7 +4342,8 @@ async function moveAndPublishTrail(options) {
       explicitPathPrefixes: explicitPrefixes,
       maxTrailSizeMb,
       mediaGate,
-      beforeCommit
+      beforeCommit,
+      notifyOpenfolio
     });
   } catch (err) {
     const committedLocally = getLocalRefSha(docDir, "HEAD") !== headBefore;
@@ -4327,7 +4380,8 @@ async function deleteAndPublishTrail(options) {
     targetRelDir,
     commitMessage,
     maxTrailSizeMb,
-    extraFileRewrites = []
+    extraFileRewrites = [],
+    notifyOpenfolio
   } = options;
   assertDocCheckoutHealthy(docDir, docBranch, docRepository);
   const extraPaths = extraFileRewrites.map((r) => r.relPath);
@@ -4379,7 +4433,8 @@ async function deleteAndPublishTrail(options) {
       scopes,
       message: commitMessage,
       explicitPathPrefixes: explicitPrefixes,
-      maxTrailSizeMb
+      maxTrailSizeMb,
+      notifyOpenfolio
     });
   } catch (err) {
     const committedLocally = getLocalRefSha(docDir, "HEAD") !== headBefore;
@@ -8350,7 +8405,12 @@ async function changeArchive(argv, runtime) {
       beforeCommit: buildMulticaTargetsBeforeCommit(
         { repoRoot: ctx.repoRoot, docDir: ctx.docDir, workflow: ctx.workflow },
         [{ kind: "change", target: archiveDirName }]
-      )
+      ),
+      notifyOpenfolio: {
+        repoRoot: ctx.repoRoot,
+        workflowOpenfolioUrl: ctx.workflow.openfolioUrl,
+        integrationBranch: ctx.workflow.integrationBranch
+      }
     });
     const finalArchivedState = reloadJsonIfExists(join19(ctx.docDir, archiveRelDir, "change.json"), archivedState);
     const archiveTrail = `${DOCS_REL_DIR}/${archiveRelDir}`;
@@ -8535,7 +8595,12 @@ async function changeCancel(argv, runtime) {
                 targetRelDir: rec.relDir,
                 commitMessage: `${id}: cancel and delete Change`,
                 maxTrailSizeMb: ctx.workflow.maxTrailSizeMb,
-                extraFileRewrites
+                extraFileRewrites,
+                notifyOpenfolio: {
+                  repoRoot: ctx.repoRoot,
+                  workflowOpenfolioUrl: ctx.workflow.openfolioUrl,
+                  integrationBranch: ctx.workflow.integrationBranch
+                }
               });
             } catch (docErr) {
               const committedLocally = getLocalRefSha(ctx.docDir, "HEAD") !== docHeadBefore;
@@ -9230,7 +9295,12 @@ ${fileIssues.map((e) => `  - ${e}`).join("\n")}`
     beforeCommit: buildMulticaTargetsBeforeCommit(
       { repoRoot: ctx.repoRoot, docDir: ctx.docDir, workflow: ctx.workflow },
       [{ kind: "change", target: id }]
-    )
+    ),
+    notifyOpenfolio: {
+      repoRoot: ctx.repoRoot,
+      workflowOpenfolioUrl: ctx.workflow.openfolioUrl,
+      integrationBranch: ctx.workflow.integrationBranch
+    }
   });
   const finalRestored = reloadJsonIfExists(join21(ctx.docDir, toRelDir, "change.json"), restored);
   const trailDir = `${DOCS_REL_DIR}/${toRelDir}`;
@@ -9422,7 +9492,12 @@ async function changeStage(argv, runtime) {
           beforeCommit: buildMulticaStageFastBeforeCommit(
             { repoRoot: ctx.repoRoot, docDir: ctx.docDir, workflow: ctx.workflow },
             id
-          )
+          ),
+          notifyOpenfolio: {
+            repoRoot: ctx.repoRoot,
+            workflowOpenfolioUrl: ctx.workflow.openfolioUrl,
+            integrationBranch: ctx.workflow.integrationBranch
+          }
         });
         published = pubRes.pushed;
         pubBranch = pubRes.branch;
@@ -9877,7 +9952,12 @@ async function changeRename(argv, runtime) {
         beforeCommit: buildMulticaTargetsBeforeCommit(
           { repoRoot: ctx.repoRoot, docDir: ctx.docDir, workflow: ctx.workflow },
           [{ kind: "change", target: newId, syncBindingProperty: true }]
-        )
+        ),
+        notifyOpenfolio: {
+          repoRoot: ctx.repoRoot,
+          workflowOpenfolioUrl: ctx.workflow.openfolioUrl,
+          integrationBranch: ctx.workflow.integrationBranch
+        }
       });
       pubWarnings = pubRes.warnings;
     } catch (docErr) {
@@ -10598,6 +10678,11 @@ async function changeUpdate(argv, runtime) {
             message: commitMessage,
             explicitPathPrefixes: touchedRelPaths,
             maxTrailSizeMb: ctx.workflow.maxTrailSizeMb,
+            notifyOpenfolio: {
+              repoRoot: ctx.repoRoot,
+              workflowOpenfolioUrl: ctx.workflow.openfolioUrl,
+              integrationBranch: ctx.workflow.integrationBranch
+            },
             beforeCommit: () => {
               if (resetPlan) {
                 resetRemoteBranchCas(ctx.repoRoot, activeRec.state.branch, resetPlan.fromSha, resetPlan.toSha);
@@ -10951,7 +11036,12 @@ async function runDoc(subcommand, argv, runtime) {
           repoRoot: ctx.repoRoot,
           docDir: ctx.docDir,
           workflow: ctx.workflow
-        })
+        }),
+        notifyOpenfolio: {
+          repoRoot: ctx.repoRoot,
+          workflowOpenfolioUrl: ctx.workflow.openfolioUrl,
+          integrationBranch: ctx.workflow.integrationBranch
+        }
       });
       if (!result.committed && !result.pushed) {
         return {
@@ -12191,7 +12281,12 @@ async function spikeStart(argv, runtime) {
         buildMulticaTargetsBeforeCommit(
           { repoRoot: ctx.repoRoot, docDir: ctx.docDir, workflow: ctx.workflow },
           [{ kind: "spike", target: id }]
-        )
+        ),
+        {
+          repoRoot: ctx.repoRoot,
+          workflowOpenfolioUrl: ctx.workflow.openfolioUrl,
+          integrationBranch: ctx.workflow.integrationBranch
+        }
       );
       pubWarnings = pubRes.warnings;
     } catch (err) {
@@ -13026,6 +13121,13 @@ async function reconcileArchivedPrs(repoRoot, docDir, workflow, store, docSync, 
     }
   }
   let nextStore = store;
+  if (autoMerged.length > 0) {
+    await notifyOpenfolioSync({
+      repoRoot,
+      workflowOpenfolioUrl: workflow.openfolioUrl,
+      integrationBranch: workflow.integrationBranch
+    });
+  }
   if (docMutated) {
     nextStore = loadStore(docDir);
     const refreshedDirty = getDirtyEntries(docDir).length;

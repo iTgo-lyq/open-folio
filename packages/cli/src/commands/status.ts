@@ -6,6 +6,7 @@ import {
   checkForUpdates,
   commitAndPushSingleArchiveMerge,
   detectModifiedManagedSubmodules,
+  notifyOpenfolioSync,
   docPathToScope,
   extractSubmodulePrUrlMap,
   fetchBranch,
@@ -277,6 +278,14 @@ async function reconcileArchivedPrs(
   }
 
   let nextStore = store;
+  // Notify OpenFolio once after the auto-merge loop finishes if any archived Change was pushed.
+  if (autoMerged.length > 0) {
+    await notifyOpenfolioSync({
+      repoRoot,
+      workflowOpenfolioUrl: workflow.openfolioUrl,
+      integrationBranch: workflow.integrationBranch,
+    });
+  }
   // P1-12: Refresh local docSync counters and store after any auto-merge commit so reported state stays accurate.
   if (docMutated) {
     nextStore = loadStore(docDir);
