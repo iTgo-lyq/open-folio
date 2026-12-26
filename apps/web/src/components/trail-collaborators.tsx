@@ -1,7 +1,10 @@
 "use client";
 import { useId } from "react";
 import { X } from "lucide-react";
-import { AvatarGroup } from "@open-folio/ui/components/ui/avatar";
+import {
+  AvatarGroup,
+  AvatarGroupCount,
+} from "@open-folio/ui/components/ui/avatar";
 import { Button } from "@open-folio/ui/components/ui/button";
 import {
   Popover,
@@ -9,6 +12,7 @@ import {
   PopoverContent,
   PopoverTrigger,
 } from "@open-folio/ui/components/ui/popover";
+import { cn } from "@open-folio/ui/lib/utils";
 import type { TrailRecord } from "@/lib/model";
 import { NamedAvatar } from "./named-avatar";
 
@@ -25,9 +29,20 @@ export function TrailCollaborators({
     : trail.creator
       ? [trail.creator]
       : [];
+  const compact = variant === "avatars";
   if (!members.length) {
-    return <span className="text-muted-foreground">—</span>;
+    return (
+      <span
+        className={cn("text-muted-foreground", compact && "w-5 text-center")}
+      >
+        —
+      </span>
+    );
   }
+
+  // A compact stack never exceeds three circles, so one large team cannot widen the column.
+  const shown = compact && members.length > 3 ? 2 : 3;
+  const hidden = members.length - shown;
 
   return (
     <Popover>
@@ -36,27 +51,35 @@ export function TrailCollaborators({
           <Button
             variant="ghost"
             size="sm"
-            className="h-auto min-h-8 max-w-full gap-1.5 px-1.5 py-0.5"
+            className={cn(
+              "h-auto min-h-8 max-w-full gap-1.5 px-1.5 py-0.5",
+              compact && "-m-[7px] max-w-none",
+            )}
             aria-label={`查看 ${members.length} 位协作者：${trail.title}`}
             onClick={(e) => e.stopPropagation()}
           />
         }
       >
-        <AvatarGroup className="shrink-0">
-          {members.slice(0, 3).map((member, i) => (
+        <AvatarGroup className={cn("shrink-0", compact && "-space-x-1")}>
+          {members.slice(0, shown).map((member, i) => (
             <NamedAvatar
               key={i}
               name={member.name}
-              title={variant === "avatars" ? member.name : undefined}
+              title={compact ? member.name : undefined}
               size="xs"
             />
           ))}
+          {compact && hidden > 0 && (
+            <AvatarGroupCount className="size-5 text-[10px]">
+              +{hidden}
+            </AvatarGroupCount>
+          )}
         </AvatarGroup>
-        {members.length > 3 ? (
+        {compact ? null : hidden > 0 ? (
           <span className="min-w-[22px] text-[11px] font-semibold">
-            +{members.length - 3}
+            +{hidden}
           </span>
-        ) : variant === "default" && members.length === 1 ? (
+        ) : members.length === 1 ? (
           <span className="truncate text-xs leading-normal">
             {members[0].name}
           </span>
