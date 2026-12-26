@@ -12,7 +12,8 @@ Trails 统一追踪在[OpenFolio 工作台](../spec.md)中将独立文档仓内�
 
 - **2 个固定系统 Tab**：
   - `进行中`（默认）：涵盖 `active` Topic、`active` 及 `archived`（突出「待合入」徽标）Change、`active` Spike。
-  - `历史归档`：涵盖 `merged` / `cancelled` Change、`archived` / `cancelled` Topic、`settled` / `dropped` Spike，按归档/创建时间倒序展示并保留 `summary` 或 `cancelReason`。
+  - `历史归档`：涵盖 `merged` / `cancelled` Change、`archived` / `cancelled` Topic、`settled` / `dropped` Spike。默认按归档或创建时间倒序，在筛选结果内按归档日分隔，紧急度排序时逐行显示日期。归档日以目录中的北京时间为准，当年省略年份，缺失时标为「日期未知」。
+  - 归档行仅在 Change 与主仓 PR 均为 `merged` 时合并两处状态，用合并图标和 PR 链接表示。紧急、高、低优先级用图标区分。桌面端 ID 可截断，移动端隐藏，协作者以头像组展示并可查看名单。探索结论、取消原因或里程碑最多预览两行，详情保留完整内容。
 - **关联视图与 4 阶段看板**：
   - `进行中` 默认使用**关联视图**：Topic 分组卡片（里程碑、可选分支/批次 PR、进度计数，内嵌 Change 父子树与关联 Spike，支持展开该 Topic 下已结束 Change）+ 独立 Change 父子树（行内紧邻关联 Spike 胶囊）+ 独立 Spike 区。同 ID 活跃与待合入 Change 并存时按完整 `key` 隔离父子与 Spike 挂载。
   - 桌面端可切至 **4 阶段看板**（`discuss 讨论` / `execute 执行` / `accept 验收` / `archive 待合入` 四列），顶栏附活跃 Topic 快捷聚焦条与未挂载到当前活跃 Change 的 Spike 快捷入口。
