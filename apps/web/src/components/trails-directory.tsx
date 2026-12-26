@@ -133,10 +133,19 @@ function PrPill({
           : "secondary";
 
   return (
-    <span className="inline-flex max-w-full flex-wrap items-center gap-1.5">
+    <span
+      className={cn(
+        "inline-flex max-w-full flex-wrap items-center gap-1.5",
+        compact &&
+          "@3xl:col-span-4 @3xl:grid @3xl:grid-cols-subgrid @3xl:gap-0 @3xl:pl-3",
+      )}
+    >
       <Badge
         variant={variant}
-        className="font-mono leading-none"
+        className={cn(
+          "font-mono leading-none",
+          compact && "@3xl:justify-self-end",
+        )}
         render={
           <a
             href={pr.url}
@@ -163,7 +172,7 @@ function PrPill({
           </>
         )}
       </Badge>
-      <PrDiffStats pr={pr} />
+      <PrDiffStats pr={pr} variant={compact ? "archive" : "compact"} />
     </span>
   );
 }
@@ -1285,7 +1294,7 @@ function ArchivePriority({ urgency }: { urgency?: Urgency }) {
       aria-label={label}
       title={label}
       className={cn(
-        "relative inline-flex h-5 shrink-0 items-center",
+        "relative col-start-2 row-start-1 mt-1.5 ml-1.5 inline-flex h-5 items-center",
         urgency === "urgent" && "text-destructive",
         urgency === "high" && "text-warning",
         urgency === "low" && "text-foreground-secondary",
@@ -1317,7 +1326,7 @@ function ArchiveSummary({ trail }: { trail: TrailRecord }) {
   const topic = trail.kind === "change" && trail.state?.topic;
   if (!topic && !summary) return null;
   return (
-    <div className="flex flex-wrap gap-x-2 gap-y-1 text-xs wrap-anywhere text-muted-foreground">
+    <div className="col-start-3 -col-end-1 row-start-2 flex min-w-0 flex-col gap-1 pb-1.5 pl-2 text-xs wrap-anywhere text-muted-foreground">
       {topic && <span>Topic：{topic}</span>}
       {summary && <span className="line-clamp-2">{summary}</span>}
     </div>
@@ -1339,80 +1348,90 @@ function ArchiveRow({
     trail.kind !== "spike" && trail.submodulePrs
       ? Object.keys(trail.submodulePrs).length
       : 0;
+  const hasMetadata = Boolean(change?.pr || date || submodules);
 
   return (
-    <div className="-mx-2.5 flex flex-wrap items-center gap-x-3 gap-y-1 rounded-[10px] px-2.5 py-2 transition-colors duration-120 hover:bg-accent">
-      <div className="flex min-w-[min(100%,12rem)] flex-1 flex-col gap-1">
-        <div className="flex min-w-0 items-start gap-1.5">
-          <Badge variant="secondary">
-            {trail.kind === "spike" && (
-              <FlaskConical data-icon="inline-start" aria-hidden="true" />
-            )}
-            {trail.kind === "topic" && (
-              <Layers data-icon="inline-start" aria-hidden="true" />
-            )}
-            {KIND_LABELS[trail.kind]}
-          </Badge>
-          <ArchivePriority urgency={change?.state?.urgency} />
-          <div className="flex min-w-0 flex-1 items-baseline gap-1.5">
-            <div className="max-w-full shrink-0 text-[13.5px] leading-5 wrap-anywhere [@media(max-width:760px)]:text-pretty">
-              <a
-                href={trailHref(q, trail.key)}
-                onClick={(e) => handleTrailClick(e, trail.key, openTrail)}
-                className="font-medium text-foreground no-underline hover:text-primary-text"
-              >
-                {trail.title}
-              </a>
-              {!merged && (
-                <Badge
-                  variant={statusVariant(trail)}
-                  className="ml-1.5 align-middle"
-                >
-                  {trailStatusLabel(trail)}
-                </Badge>
-              )}
-              {change?.state?.types?.map((type) => (
-                <Badge
-                  key={type}
-                  variant="secondary"
-                  className="ml-1.5 max-w-[calc(100%-0.375rem)] align-middle"
-                >
-                  <span className="truncate" title={type}>
-                    {type}
-                  </span>
-                </Badge>
-              ))}
-            </div>
-            <span
-              className="hidden truncate font-mono text-[11.5px] text-muted-foreground min-[761px]:block"
-              title={trail.id}
-            >
-              {trail.id}
-            </span>
-          </div>
-        </div>
-        <ArchiveSummary trail={trail} />
-      </div>
+    <article className="col-span-full -mx-2.5 grid grid-cols-subgrid items-start rounded-[10px] px-2.5 py-2 transition-colors duration-120 hover:bg-accent">
+      <Badge
+        variant="secondary"
+        className="col-start-1 row-start-1 mt-1.5 w-full"
+      >
+        {trail.kind === "spike" && (
+          <FlaskConical data-icon="inline-start" aria-hidden="true" />
+        )}
+        {trail.kind === "topic" && (
+          <Layers data-icon="inline-start" aria-hidden="true" />
+        )}
+        {KIND_LABELS[trail.kind]}
+      </Badge>
+      <ArchivePriority urgency={change?.state?.urgency} />
       <div
         className={cn(
-          "ml-auto flex max-w-full shrink-0 flex-wrap items-center gap-x-2.5 gap-y-1",
-          (change?.pr || date || submodules > 0) && "w-full min-[761px]:w-auto",
+          "col-start-3 row-start-1 flex min-w-0 items-start gap-1.5 py-1.5 pl-2",
+          hasMetadata && "-col-end-1 @3xl:col-end-4",
+        )}
+      >
+        <div className="max-w-full shrink-0 text-[13.5px] leading-5 wrap-anywhere [@media(max-width:760px)]:text-pretty">
+          <a
+            href={trailHref(q, trail.key)}
+            onClick={(e) => handleTrailClick(e, trail.key, openTrail)}
+            className="font-medium text-foreground no-underline hover:text-primary-text"
+          >
+            {trail.title}
+          </a>
+          {!merged && (
+            <Badge variant={statusVariant(trail)} className="ml-1.5 align-top">
+              {trailStatusLabel(trail)}
+            </Badge>
+          )}
+          {change?.state?.types?.map((type) => (
+            <Badge
+              key={type}
+              variant="secondary"
+              className="ml-1.5 max-w-[calc(100%-0.375rem)] align-top"
+            >
+              <span className="truncate" title={type}>
+                {type}
+              </span>
+            </Badge>
+          ))}
+        </div>
+        <span className="@container/id hidden min-w-0 flex-1 min-[761px]:block">
+          <span
+            className="hidden truncate font-mono text-[11.5px] leading-5 text-muted-foreground @[40px]/id:block"
+            title={trail.id}
+          >
+            {trail.id}
+          </span>
+        </span>
+      </div>
+      <ArchiveSummary trail={trail} />
+      <div
+        className={cn(
+          "flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-1 @3xl:grid @3xl:grid-cols-subgrid @3xl:gap-0",
+          hasMetadata
+            ? "col-span-full row-start-3 @3xl:col-start-4 @3xl:-col-end-1 @3xl:row-start-1"
+            : "col-start-4 -col-end-1 row-start-1",
         )}
       >
         {change?.pr && <PrPill pr={change.pr} compact />}
         {submodules > 0 && (
-          <Badge variant="secondary">+{submodules} 子仓</Badge>
+          <Badge variant="secondary" className="@3xl:col-start-5 @3xl:ml-2">
+            +{submodules} 子仓
+          </Badge>
         )}
-        {date && (
-          <span className="font-mono text-[11.5px] text-muted-foreground">
-            {date}
-          </span>
-        )}
-        <div className="ml-auto">
-          <TrailCollaborators trail={trail} variant="avatars" />
+        <div className="ml-auto flex items-center gap-2 @3xl:col-span-2 @3xl:col-start-6 @3xl:ml-0 @3xl:grid @3xl:grid-cols-subgrid @3xl:gap-0">
+          {date && (
+            <span className="text-right font-mono text-[11.5px] text-muted-foreground @3xl:pl-3">
+              {date}
+            </span>
+          )}
+          <div className="flex min-h-8 items-center @3xl:col-start-2 @3xl:justify-end @3xl:pl-2">
+            <TrailCollaborators trail={trail} variant="avatars" />
+          </div>
         </div>
       </div>
-    </div>
+    </article>
   );
 }
 
@@ -1435,25 +1454,32 @@ function ArchiveList({
 
   const inline = sort === "urgency";
   return (
-    <div className="flex flex-col">
-      {items.map((trail, index) => {
-        const newDay =
-          index === 0 || trail.archiveDate !== items[index - 1].archiveDate;
-        const date = (
-          <ArchiveDate date={trail.archiveDate} today={today} inline={inline} />
-        );
-        return (
-          <Fragment key={trail.key}>
-            {!inline && newDay && (
-              <h2 className="mt-5 mb-1 flex items-center gap-3 text-xs font-semibold text-foreground-secondary first:mt-0">
-                <span className="shrink-0">{date}</span>
-                <Separator className="min-w-0 flex-1" />
-              </h2>
-            )}
-            <ArchiveRow trail={trail} date={inline ? date : undefined} />
-          </Fragment>
-        );
-      })}
+    <div className="@container">
+      {/* Kind, signal and title, then PR, files, additions, deletions, submodules, date and collaborators. */}
+      <div className="grid grid-cols-[max-content_max-content_minmax(0,1fr)_max-content] @3xl:grid-cols-[max-content_max-content_minmax(0,1fr)_repeat(7,max-content)]">
+        {items.map((trail, index) => {
+          const newDay =
+            index === 0 || trail.archiveDate !== items[index - 1].archiveDate;
+          const date = (
+            <ArchiveDate
+              date={trail.archiveDate}
+              today={today}
+              inline={inline}
+            />
+          );
+          return (
+            <Fragment key={trail.key}>
+              {!inline && newDay && (
+                <h2 className="col-span-full mt-5 mb-1 flex items-center gap-3 text-xs font-semibold text-foreground-secondary first:mt-0">
+                  <span className="shrink-0">{date}</span>
+                  <Separator className="min-w-0 flex-1" />
+                </h2>
+              )}
+              <ArchiveRow trail={trail} date={inline ? date : undefined} />
+            </Fragment>
+          );
+        })}
+      </div>
     </div>
   );
 }

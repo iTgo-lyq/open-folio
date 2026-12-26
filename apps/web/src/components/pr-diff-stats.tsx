@@ -26,7 +26,7 @@ export function PrDiffStats({
   className,
 }: {
   pr: Pick<PullRequestInfo, "additions" | "deletions" | "changedFiles">;
-  variant?: "compact" | "detailed";
+  variant?: "compact" | "detailed" | "archive";
   className?: string;
 }) {
   const hasFiles = pr.changedFiles !== undefined;
@@ -47,6 +47,8 @@ export function PrDiffStats({
         variant === "detailed"
           ? "items-baseline gap-2.5"
           : "items-center gap-1.5",
+        variant === "archive" &&
+          "@3xl:col-span-3 @3xl:grid @3xl:grid-cols-subgrid @3xl:gap-0",
         className,
       )}
       title={label}
@@ -58,7 +60,13 @@ export function PrDiffStats({
             {pr.changedFiles} 个文件
           </span>
         ) : (
-          <span className="inline-flex items-center gap-[3px] font-mono tabular-nums text-muted-foreground">
+          <span
+            className={cn(
+              "inline-flex items-center gap-[3px] font-mono tabular-nums text-muted-foreground",
+              variant === "archive" &&
+                "@3xl:col-start-1 @3xl:justify-between @3xl:pl-2",
+            )}
+          >
             <Files className="size-3 shrink-0" aria-hidden="true" />
             <span className="[text-box:trim-both_cap_alphabetic]">
               {pr.changedFiles}
@@ -66,12 +74,19 @@ export function PrDiffStats({
           </span>
         ))}
       {hasLines && (
-        <span className="inline-flex items-center gap-1 font-mono tabular-nums">
+        <span
+          className={cn(
+            "inline-flex items-center gap-1 font-mono tabular-nums",
+            variant === "archive" &&
+              "@3xl:col-span-2 @3xl:col-start-2 @3xl:grid @3xl:grid-cols-subgrid @3xl:gap-0 @3xl:text-right",
+          )}
+        >
           {hasAdditions && (
             <span
               className={cn(
                 "text-success",
-                variant === "compact" && "[text-box:trim-both_cap_alphabetic]",
+                variant !== "detailed" && "[text-box:trim-both_cap_alphabetic]",
+                variant === "archive" && "@3xl:col-start-1 @3xl:pl-2",
               )}
             >
               +{pr.additions}
@@ -81,7 +96,8 @@ export function PrDiffStats({
             <span
               className={cn(
                 "text-destructive",
-                variant === "compact" && "[text-box:trim-both_cap_alphabetic]",
+                variant !== "detailed" && "[text-box:trim-both_cap_alphabetic]",
+                variant === "archive" && "@3xl:col-start-2 @3xl:pl-1.5",
               )}
             >
               -{pr.deletions}
