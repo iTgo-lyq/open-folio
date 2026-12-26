@@ -12,7 +12,13 @@ import {
 import type { TrailRecord } from "@/lib/model";
 import { NamedAvatar } from "./named-avatar";
 
-export function TrailCollaborators({ trail }: { trail: TrailRecord }) {
+export function TrailCollaborators({
+  trail,
+  variant = "default",
+}: {
+  trail: TrailRecord;
+  variant?: "default" | "avatars";
+}) {
   const heading = useId();
   const members = trail.collaborators.length
     ? trail.collaborators
@@ -38,14 +44,19 @@ export function TrailCollaborators({ trail }: { trail: TrailRecord }) {
       >
         <AvatarGroup className="shrink-0">
           {members.slice(0, 3).map((member, i) => (
-            <NamedAvatar key={i} name={member.name} size="xs" />
+            <NamedAvatar
+              key={i}
+              name={member.name}
+              title={variant === "avatars" ? member.name : undefined}
+              size="xs"
+            />
           ))}
         </AvatarGroup>
         {members.length > 3 ? (
           <span className="min-w-[22px] text-[11px] font-semibold">
             +{members.length - 3}
           </span>
-        ) : members.length === 1 ? (
+        ) : variant === "default" && members.length === 1 ? (
           <span className="truncate text-xs leading-normal">
             {members[0].name}
           </span>

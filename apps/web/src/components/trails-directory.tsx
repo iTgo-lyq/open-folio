@@ -1,18 +1,22 @@
 "use client";
-import { useMemo, useState } from "react";
+import { Fragment, useEffect, useMemo, useState } from "react";
 import {
   ArrowUpRight,
   Bot,
   ChevronDown,
   ChevronRight,
+  ChevronsUp,
+  CircleAlert,
   Compass,
   CornerDownRight,
   Filter,
   FlaskConical,
   GitBranch,
+  GitMerge,
   GitPullRequest,
   Images,
   Kanban,
+  Layers,
   LayoutList,
   TriangleAlert,
   User,
@@ -32,6 +36,7 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@open-folio/ui/components/ui/dropdown-menu";
+import { Separator } from "@open-folio/ui/components/ui/separator";
 import { Tabs, TabsList, TabsTrigger } from "@open-folio/ui/components/ui/tabs";
 import { Toggle } from "@open-folio/ui/components/ui/toggle";
 import {
@@ -67,6 +72,7 @@ import {
   resolveLatestById,
   type ChangeTreeNode,
   type TopicGroup,
+  type TrailsSort,
 } from "@/lib/trails-view";
 import { usePersonal } from "./personal-context";
 import { useWorkspace } from "./context";
@@ -106,7 +112,16 @@ function statusVariant(trail: TrailRecord): BadgeVariant {
   return "destructive";
 }
 
-function PrPill({ pr }: { pr: PullRequestInfo }) {
+function PrPill({
+  pr,
+  compact = false,
+}: {
+  pr: PullRequestInfo;
+  compact?: boolean;
+}) {
+  const compactMerge = compact && pr.state === "merged";
+  const title = pr.title || pr.url;
+  const number = pr.number ? `#${pr.number}` : "PR";
   const variant: BadgeVariant =
     pr.state === "merged"
       ? "success"
@@ -126,19 +141,26 @@ function PrPill({ pr }: { pr: PullRequestInfo }) {
             href={pr.url}
             target="_blank"
             rel="noopener noreferrer"
-            title={pr.title || pr.url}
+            title={compactMerge ? `已合入 · ${title}` : title}
+            aria-label={compactMerge ? `${number} 已合入` : undefined}
             onClick={(e) => e.stopPropagation()}
           />
         }
       >
-        <GitPullRequest aria-hidden="true" />
-        <span className="[text-box:trim-both_cap_alphabetic]">
-          {pr.number ? `#${pr.number}` : "PR"}
-        </span>
-        <span className="[text-box:trim-both_cap_alphabetic]">
-          {prStateLabel(pr.state)}
-        </span>
-        <ArrowUpRight aria-hidden="true" />
+        {compactMerge ? (
+          <GitMerge aria-hidden="true" />
+        ) : (
+          <GitPullRequest aria-hidden="true" />
+        )}
+        <span className="[text-box:trim-both_cap_alphabetic]">{number}</span>
+        {!compactMerge && (
+          <>
+            <span className="[text-box:trim-both_cap_alphabetic]">
+              {prStateLabel(pr.state)}
+            </span>
+            <ArrowUpRight aria-hidden="true" />
+          </>
+        )}
       </Badge>
       <PrDiffStats pr={pr} />
     </span>
@@ -574,23 +596,16 @@ export function TrailsDirectory() {
       .filter((t): t is NonNullable<typeof t> => !!t);
   }, [data]);
 
-  const grouped = useMemo(
-    () => (data ? buildGroupedActiveTrails(data, filter, identity) : null),
-    [data, filter, identity],
-  );
-
-  const board = useMemo(
-    () => (data ? buildKanbanBoard(data, filter, identity) : null),
-    [data, filter, identity],
-  );
-
-  const archiveList = useMemo(
-    () => (data ? buildArchiveList(data, filter, identity) : []),
-    [data, filter, identity],
-  );
-
-  const effectiveView =
-    filter.tab === "active" && desktop ? filter.view : "grouped";
+  const view = useMemo(() => {
+    if (!data) return null;
+    if (filter.tab === "archive") {
+      return { archiveList: buildArchiveList(data, filter, identity) };
+    }
+    if (desktop && filter.view === "board") {
+      return { board: buildKanbanBoard(data, filter, identity) };
+    }
+    return { grouped: buildGroupedActiveTrails(data, filter, identity) };
+  }, [data, filter, identity, desktop]);
 
   const toggleType = (tag: string) => {
     const next = filter.types.includes(tag)
@@ -617,7 +632,7 @@ export function TrailsDirectory() {
     (filter.urgency ? 1 : 0) +
     (filter.statusFilter ? 1 : 0);
 
-  if (!data) {
+  if (!data || !view) {
     return (
       <div className="min-h-0 flex-1 overflow-auto overscroll-contain pt-[var(--bar-h)] text-foreground">
         <Empty
@@ -627,17 +642,11 @@ export function TrailsDirectory() {
     );
   }
 
+  const { grouped, board, archiveList } = view;
   return (
     <div className="min-h-0 flex-1 overflow-auto overscroll-contain pt-[var(--bar-h)] text-foreground">
       <div className="mx-auto flex max-w-[1280px] flex-col gap-5 px-10 pt-4.5 pb-24 min-[1600px]:max-w-[1480px] max-[760px]:px-5 max-[760px]:pt-4 max-[760px]:pb-[calc(96px+env(safe-area-inset-bottom))] max-[360px]:px-4">
-        <header className="mt-2 flex flex-wrap items-end justify-between gap-3">
-          <div>
-            <h1 className="type-page-title m-0 text-foreground">Trails</h1>
-            <p className="mt-1 mb-0 text-[13px] text-muted-foreground tabular-nums">
-              {activeCount} 进行中 · {archiveCount} 历史归档
-            </p>
-          </div>
-        </header>
+        <h1 className="type-page-title mt-2 mb-0 text-foreground">Trails</h1>
 
         {data.documentStorage.message && (
           <Alert variant="warning">
@@ -960,7 +969,7 @@ export function TrailsDirectory() {
           </div>
         )}
 
-        {filter.tab === "active" && effectiveView === "board" && board ? (
+        {board ? (
           <>
             {(board.activeTopics.length > 0 ||
               board.unattachedSpikes.length > 0) && (
@@ -1138,7 +1147,7 @@ export function TrailsDirectory() {
               ))}
             </div>
           </>
-        ) : filter.tab === "active" && grouped ? (
+        ) : grouped ? (
           grouped.topicGroups.length === 0 &&
           grouped.standaloneChanges.length === 0 &&
           grouped.standaloneSpikes.length === 0 ? (
@@ -1231,85 +1240,215 @@ export function TrailsDirectory() {
             )}
           </Empty>
         ) : (
-          <div className="flex flex-col">
-            {archiveList.map((trail) => (
-              <div
-                key={trail.key}
-                className="-mx-2.5 flex flex-wrap items-center gap-3 rounded-[10px] border-b-[0.5px] border-border px-2.5 py-2.5 transition-colors duration-120 last:border-b-0 hover:bg-accent"
-              >
-                <div className="flex min-w-[min(100%,15rem)] flex-1 flex-col gap-1">
-                  <div className="flex min-w-0 flex-wrap items-center gap-1.5">
-                    <Badge variant="secondary">
-                      {KIND_LABELS[trail.kind]}
-                    </Badge>
-                    <a
-                      href={trailHref(q, trail.key)}
-                      onClick={(e) =>
-                        handleTrailClick(e, trail.key, openTrail)
-                      }
-                      className="text-[13.5px] leading-snug font-medium text-foreground no-underline hover:text-primary-text"
-                    >
-                      {trail.title}
-                    </a>
-                    <span className="font-mono text-[11.5px] text-muted-foreground">
-                      {trail.id}
-                    </span>
-                    <Badge variant={statusVariant(trail)}>
-                      {trailStatusLabel(trail)}
-                    </Badge>
-                    {trail.kind === "change" &&
-                      (trail.state?.types ?? []).map((t) => (
-                        <Badge key={t} variant="secondary">
-                          {t}
-                        </Badge>
-                      ))}
-                  </div>
-                  <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-                    {trail.kind === "change" && trail.state?.topic && (
-                      <span>Topic：{trail.state.topic}</span>
-                    )}
-                    {trail.kind === "spike" && trail.state?.summary && (
-                      <span>{trail.state.summary}</span>
-                    )}
-                    {trail.kind === "change" && trail.state?.cancelReason && (
-                      <span>取消原因：{trail.state.cancelReason}</span>
-                    )}
-                    {trail.kind === "topic" && trail.state?.cancelReason && (
-                      <span>取消原因：{trail.state.cancelReason}</span>
-                    )}
-                    {trail.kind === "topic" &&
-                      !trail.state?.cancelReason &&
-                      trail.state?.milestone && (
-                        <span>里程碑：{trail.state.milestone}</span>
-                      )}
-                  </div>
-                </div>
-                <div className="flex max-w-full shrink-0 flex-wrap items-center gap-x-3 gap-y-1.5">
-                  {trail.kind === "topic" &&
-                    trail.submodulePrs &&
-                    Object.keys(trail.submodulePrs).length > 0 && (
-                      <Badge variant="secondary">+{Object.keys(trail.submodulePrs).length} 子仓</Badge>
-                    )}
-                  {trail.kind === "change" && trail.pr && (
-                    <PrPill pr={trail.pr} />
-                  )}
-                  {trail.kind === "change" &&
-                    trail.submodulePrs &&
-                    Object.keys(trail.submodulePrs).length > 0 && (
-                      <Badge variant="secondary">+{Object.keys(trail.submodulePrs).length} 子仓</Badge>
-                    )}
-                  {trail.archiveDate && (
-                    <span className="font-mono text-[11.5px] text-muted-foreground">
-                      {trail.archiveDate}
-                    </span>
-                  )}
-                  <TrailCollaborators trail={trail} />
-                </div>
-              </div>
-            ))}
-          </div>
+          <ArchiveList items={archiveList} sort={filter.sort} />
         )}
       </div>
+    </div>
+  );
+}
+
+function beijingToday() {
+  // Archive directory dates are calendar days in UTC+8.
+  return new Date(Date.now() + 8 * 60 * 60 * 1000).toISOString().slice(0, 10);
+}
+
+function ArchiveDate({
+  date,
+  today,
+  inline,
+}: {
+  date?: string;
+  today: string;
+  inline: boolean;
+}) {
+  if (!date) return <>日期未知</>;
+  const [year, month, day] = date.split("-");
+  const sameYear = year === today.slice(0, 4);
+  const short = sameYear ? date.slice(5) : date;
+  const heading = `${sameYear ? "" : year + " 年 "}${Number(month)} 月 ${Number(day)} 日`;
+  return (
+    <time dateTime={date} title={date}>
+      {inline ? short : date === today ? `今天 · ${heading}` : heading}
+    </time>
+  );
+}
+
+function ArchivePriority({ urgency }: { urgency?: Urgency }) {
+  if (!urgency || urgency === "normal") return null;
+  const Icon =
+    urgency === "urgent"
+      ? CircleAlert
+      : urgency === "high"
+        ? ChevronsUp
+        : ChevronDown;
+  const label = `优先级：${URGENCY_LABELS[urgency]}`;
+  return (
+    <span
+      role="img"
+      aria-label={label}
+      title={label}
+      className={cn(
+        "inline-flex h-5 shrink-0 items-center",
+        urgency === "urgent" && "text-destructive",
+        urgency === "high" && "text-warning",
+        urgency === "low" && "text-muted-foreground",
+      )}
+    >
+      <Icon size={15} strokeWidth={2.25} aria-hidden="true" />
+    </span>
+  );
+}
+
+function archiveSummary(trail: TrailRecord) {
+  if (trail.kind === "spike") return trail.state?.summary;
+  if (trail.state?.cancelReason) return `取消原因：${trail.state.cancelReason}`;
+  if (trail.kind === "topic" && trail.state?.milestone) {
+    return `里程碑：${trail.state.milestone}`;
+  }
+}
+
+function ArchiveSummary({ trail }: { trail: TrailRecord }) {
+  const summary = archiveSummary(trail);
+  const topic = trail.kind === "change" && trail.state?.topic;
+  if (!topic && !summary) return null;
+  return (
+    <div className="flex flex-wrap gap-x-2 gap-y-1 text-xs wrap-anywhere text-muted-foreground">
+      {topic && <span>Topic：{topic}</span>}
+      {summary && <span className="line-clamp-2">{summary}</span>}
+    </div>
+  );
+}
+
+function ArchiveRow({
+  trail,
+  date,
+}: {
+  trail: TrailRecord;
+  date?: React.ReactNode;
+}) {
+  const { q, openTrail } = useWorkspace();
+  const change = trail.kind === "change" ? trail : undefined;
+  const merged =
+    change?.state?.status === "merged" && change.pr?.state === "merged";
+  const submodules =
+    trail.kind !== "spike" && trail.submodulePrs
+      ? Object.keys(trail.submodulePrs).length
+      : 0;
+
+  return (
+    <div className="-mx-2.5 flex flex-wrap items-center gap-x-3 gap-y-1 rounded-[10px] px-2.5 py-2 transition-colors duration-120 hover:bg-accent">
+      <div className="flex min-w-[min(100%,12rem)] flex-1 flex-col gap-1">
+        <div className="flex min-w-0 items-start gap-1.5">
+          <Badge variant="secondary">
+            {trail.kind === "spike" && (
+              <FlaskConical data-icon="inline-start" aria-hidden="true" />
+            )}
+            {trail.kind === "topic" && (
+              <Layers data-icon="inline-start" aria-hidden="true" />
+            )}
+            {KIND_LABELS[trail.kind]}
+          </Badge>
+          <ArchivePriority urgency={change?.state?.urgency} />
+          <div className="flex min-w-0 flex-1 items-baseline gap-1.5">
+            <div className="max-w-full shrink-0 text-[13.5px] leading-5 wrap-anywhere [@media(max-width:760px)]:text-pretty">
+              <a
+                href={trailHref(q, trail.key)}
+                onClick={(e) => handleTrailClick(e, trail.key, openTrail)}
+                className="font-medium text-foreground no-underline hover:text-primary-text"
+              >
+                {trail.title}
+              </a>
+              {!merged && (
+                <Badge
+                  variant={statusVariant(trail)}
+                  className="ml-1.5 align-middle"
+                >
+                  {trailStatusLabel(trail)}
+                </Badge>
+              )}
+              {change?.state?.types?.map((type) => (
+                <Badge
+                  key={type}
+                  variant="secondary"
+                  className="ml-1.5 max-w-[calc(100%-0.375rem)] align-middle"
+                >
+                  <span className="truncate" title={type}>
+                    {type}
+                  </span>
+                </Badge>
+              ))}
+            </div>
+            <span
+              className="hidden truncate font-mono text-[11.5px] text-muted-foreground min-[761px]:block"
+              title={trail.id}
+            >
+              {trail.id}
+            </span>
+          </div>
+        </div>
+        <ArchiveSummary trail={trail} />
+      </div>
+      <div
+        className={cn(
+          "ml-auto flex max-w-full shrink-0 flex-wrap items-center gap-x-2.5 gap-y-1",
+          (change?.pr || date || submodules > 0) && "w-full min-[761px]:w-auto",
+        )}
+      >
+        {change?.pr && <PrPill pr={change.pr} compact />}
+        {submodules > 0 && (
+          <Badge variant="secondary">+{submodules} 子仓</Badge>
+        )}
+        {date && (
+          <span className="font-mono text-[11.5px] text-muted-foreground">
+            {date}
+          </span>
+        )}
+        <div className="ml-auto">
+          <TrailCollaborators trail={trail} variant="avatars" />
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function ArchiveList({
+  items,
+  sort,
+}: {
+  items: TrailRecord[];
+  sort: TrailsSort;
+}) {
+  const [today, setToday] = useState(beijingToday);
+  useEffect(() => {
+    const nextDay = Date.parse(`${today}T00:00:00+08:00`) + 86_400_000;
+    const timer = window.setTimeout(
+      () => setToday(beijingToday()),
+      nextDay - Date.now(),
+    );
+    return () => window.clearTimeout(timer);
+  }, [today]);
+
+  const inline = sort === "urgency";
+  return (
+    <div className="flex flex-col">
+      {items.map((trail, index) => {
+        const newDay =
+          index === 0 || trail.archiveDate !== items[index - 1].archiveDate;
+        const date = (
+          <ArchiveDate date={trail.archiveDate} today={today} inline={inline} />
+        );
+        return (
+          <Fragment key={trail.key}>
+            {!inline && newDay && (
+              <h2 className="mt-5 mb-1 flex items-center gap-3 text-xs font-semibold text-foreground-secondary first:mt-0">
+                <span className="shrink-0">{date}</span>
+                <Separator className="min-w-0 flex-1" />
+              </h2>
+            )}
+            <ArchiveRow trail={trail} date={inline ? date : undefined} />
+          </Fragment>
+        );
+      })}
     </div>
   );
 }
