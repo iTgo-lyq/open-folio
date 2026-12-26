@@ -5,8 +5,6 @@ import {
   Bot,
   ChevronDown,
   ChevronRight,
-  ChevronsUp,
-  CircleAlert,
   Compass,
   CornerDownRight,
   Filter,
@@ -18,6 +16,9 @@ import {
   Kanban,
   Layers,
   LayoutList,
+  Signal,
+  SignalHigh,
+  SignalLow,
   TriangleAlert,
   User,
   X,
@@ -1276,11 +1277,7 @@ function ArchiveDate({
 function ArchivePriority({ urgency }: { urgency?: Urgency }) {
   if (!urgency || urgency === "normal") return null;
   const Icon =
-    urgency === "urgent"
-      ? CircleAlert
-      : urgency === "high"
-        ? ChevronsUp
-        : ChevronDown;
+    urgency === "urgent" ? Signal : urgency === "high" ? SignalHigh : SignalLow;
   const label = `优先级：${URGENCY_LABELS[urgency]}`;
   return (
     <span
@@ -1288,13 +1285,21 @@ function ArchivePriority({ urgency }: { urgency?: Urgency }) {
       aria-label={label}
       title={label}
       className={cn(
-        "inline-flex h-5 shrink-0 items-center",
+        "relative inline-flex h-5 shrink-0 items-center",
         urgency === "urgent" && "text-destructive",
         urgency === "high" && "text-warning",
-        urgency === "low" && "text-muted-foreground",
+        urgency === "low" && "text-foreground-secondary",
       )}
     >
-      <Icon size={15} strokeWidth={2.25} aria-hidden="true" />
+      {urgency !== "urgent" && (
+        <Signal
+          size={16}
+          strokeWidth={3}
+          className="absolute text-muted-foreground opacity-30"
+          aria-hidden="true"
+        />
+      )}
+      <Icon size={16} strokeWidth={3} className="relative" aria-hidden="true" />
     </span>
   );
 }
