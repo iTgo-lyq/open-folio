@@ -1,6 +1,6 @@
 # SpecTrail CLI 帮助输出设计（`--help`）
 
-本文件定义顶层、各命令组与全部 33 个子命令的 `--help` 输出文本，与 [cli-io.zh.md](./cli-io.zh.md) 及 [SKILL.zh.md](../../../../skills-src/spec-trail/SKILL.zh.md) 保持逐字一致。
+本文件定义顶层、各命令组与全部 34 个子命令的 `--help` 输出文本，与 [cli-io.zh.md](./cli-io.zh.md) 及 [SKILL.zh.md](../../../../skills-src/spec-trail/SKILL.zh.md) 保持逐字一致。
 
 ---
 
@@ -22,6 +22,7 @@ $ cli --help
   doc      publish
   media    upload | update | list | info
   share    link
+  multica  verify
 
 其他:
   plugin   status | install | disable | ignore-upstream
@@ -614,6 +615,38 @@ $ cli share link --help
 示例:
   cli share link
   cli share link --id token-rotate --kind change --doc requirement.md
+```
+
+---
+
+## 5.4. `multica` 命令组
+
+```text
+$ cli multica --help
+
+检查与解除 Multica 协作同步失败锁定状态。
+
+用法:
+  cli multica <子命令> [选项]
+
+子命令:
+  verify               实时校验 .spectrail/docs/multica.json 与全部已配置项目连通性，通过后自动解除锁文件
+```
+
+```text
+$ cli multica verify --help
+
+校验 .spectrail/docs/multica.json 并对所有已配置项目执行只读 multica CLI 实时探测（project get）；仅全部实测通过后自动删除主工作区及当前工作区的 .spectrail/multica-sync-failed.json 锁文件（不提供任何跳过或强制参数）。
+
+用法:
+  cli multica verify [选项]
+
+选项:
+  --json               以 JSON 格式输出
+  -h, --help           显示帮助
+
+示例:
+  cli multica verify
 ```
 
 ---

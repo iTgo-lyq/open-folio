@@ -394,6 +394,10 @@ var THEME_KEY_SET = new Set(THEME_KEYS);
 // packages/core/src/multica/client.ts
 var MAX_BUFFER_BYTES = 8 * 1024 * 1024;
 
+// packages/core/src/multica/lock.ts
+var MULTICA_LOCK_FILENAME = "multica-sync-failed.json";
+var MULTICA_LOCK_REL_PATH = `.spectrail/${MULTICA_LOCK_FILENAME}`;
+
 // packages/core/src/user-config.ts
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
@@ -2745,7 +2749,7 @@ ${item.inspectPrompt}`
 }
 
 // packages/plugin/src/entry.ts
-var PLUGIN_VERSION = true ? "1.14.0" : "0.0.0";
+var PLUGIN_VERSION = true ? "1.15.0" : "0.0.0";
 function parseHostArg(argv) {
   let host2;
   for (let i = 0; i < argv.length; i++) {

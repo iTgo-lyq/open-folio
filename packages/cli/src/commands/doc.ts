@@ -72,7 +72,13 @@ export async function runDoc(subcommand: string | undefined, argv: string[], run
           repoRoot: ctx.repoRoot,
           docDir: ctx.docDir,
           workflow: ctx.workflow,
+          action: "doc publish",
         }),
+        notifyOpenfolio: {
+          repoRoot: ctx.repoRoot,
+          workflowOpenfolioUrl: ctx.workflow.openfolioUrl,
+          integrationBranch: ctx.workflow.integrationBranch,
+        },
       });
 
       if (!result.committed && !result.pushed) {

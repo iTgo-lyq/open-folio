@@ -195,7 +195,7 @@ async function loadAuthorizedSnapshot(
   options: { snapshotId?: string; forceRefresh?: boolean },
 ): Promise<{ snapshot: Snapshot; refreshed: boolean }> {
   if (options.forceRefresh) {
-    const outcome = await ctx.refresh(limits, true);
+    const outcome = await ctx.refresh(limits, true, { trigger: "share" });
     if (outcome.docStatus !== "refreshed") {
       throw new AppError("READ_DENIED", "当前工作台无权读取文档仓库。", 403);
     }
@@ -222,7 +222,7 @@ async function loadAuthorizedSnapshot(
     return { snapshot: cached, refreshed: false };
   }
 
-  const outcome = await ctx.refresh(limits, true);
+  const outcome = await ctx.refresh(limits, true, { trigger: "share" });
   if (outcome.docStatus !== "refreshed") {
     throw new AppError("READ_DENIED", "当前工作台无权读取文档仓库。", 403);
   }

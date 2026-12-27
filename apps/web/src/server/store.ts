@@ -1,16 +1,8 @@
 import "server-only";
-import {
-  access,
-  mkdir,
-  open,
-  readdir,
-  readFile,
-  rename,
-  unlink,
-  writeFile,
-} from "node:fs/promises";
+import { mkdir, open, readdir, readFile, unlink } from "node:fs/promises";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
+import { performance } from "node:perf_hooks";
 import { z } from "zod";
 import {
   MAX_TRAIL_FILE_BYTES,
@@ -19,40 +11,98 @@ import {
   type DocumentStorageSource,
   type Limits,
   type ProjectConfig,
-  type PrototypesIndex,
   type PullRequestInfo,
   type Snapshot,
 } from "../lib/model.ts";
 import { AppError, isCallerScopedError, publicError } from "./errors.ts";
 import {
   GitReader,
-  hash,
   readBareBlob,
+  runBareAutoGc,
   scanFingerprint,
   type TrailHistoryCache,
   type TrailHistoryInfo,
 } from "./git.ts";
-import { indexPrototypes } from "./prototypes.ts";
-import { collectRegisteredPrUrls, indexSpecs, indexTrails } from "./trails.ts";
+import type {
+  BranchCompareResult,
+  BranchHeadResult,
+} from "./providers/types.ts";
+import {
+  logSyncEvent,
+  type SyncMode,
+  type SyncStageTimings,
+  type SyncTrigger,
+} from "./sync-log.ts";
+import { collectSnapshotPrUrls, indexSpecs } from "./trails.ts";
+import {
+  accountReusedBudget,
+  applyPrMapToSnapshot,
+  atomicWrite,
+  hasReadableBlobsInSet,
+  loadPresentBlobs,
+  resolvePullRequestsIncremental,
+  runGitFullRefresh,
+  runGitIncrementalRefresh,
+  sanitizeEmbedUrl,
+  tryCompareFastRefresh,
+  type EtagCacheEntry,
+  type RefreshStoreCallbacks,
+} from "./store-refresh.ts";
+
+export { sanitizeEmbedUrl };
 
 const snapshotPattern = /^[a-f0-9-]{36}$/;
 const MAX_CACHED_SNAPSHOTS_PER_STORE = 3;
+const MAX_MEMORY_SNAPSHOTS_PER_STORE = 8;
+const DOCS_GC_INTERVAL_MS = 24 * 60 * 60 * 1000;
 
 export type DocRefreshStatus = "refreshed" | "preserved-denied" | "unavailable";
 
 export type RefreshOutcome = {
   snapshot: Snapshot;
   docStatus: DocRefreshStatus;
+  executedByWorkspaceId?: string;
 };
 
 type SettledRefresh =
   | { ok: true; outcome: RefreshOutcome }
   | { ok: false; error: unknown };
 
-type RefreshContext = {
+export type FastCompareHooks = {
+  checkCodeHead: (
+    prevCommit: string,
+    ifNoneMatch?: string,
+  ) => Promise<BranchHeadResult>;
+  compareDocs: (
+    prevDocCommit: string,
+    docBranch: string,
+    ifNoneMatch?: string,
+  ) => Promise<BranchCompareResult>;
+  onCodeVerified?: () => void;
+  onDocVerified?: () => void;
+  onDocDenied?: (error: unknown) => void;
+  scheduleBackgroundDocsSync?: (targetCommit: string) => void;
+};
+
+export type RefreshContext = {
   signal: AbortSignal;
   beforePublish: () => Promise<void>;
   resolvePullRequests?: (urls: string[]) => Promise<Map<string, PullRequestInfo>>;
+  trigger?: SyncTrigger;
+  permMs?: number;
+  workspaceId?: string;
+  fastCompare?: FastCompareHooks;
+  ensureCodeAuth?: () => Promise<void>;
+};
+
+type DocsBgSyncRunner = (commit: string) => Promise<string | undefined>;
+
+type DocsBgSyncEntry = {
+  running: Promise<void>;
+  pending?: {
+    commit: string;
+    runner: DocsBgSyncRunner;
+  };
 };
 
 const trailAuthorSchema = z
@@ -90,142 +140,6 @@ const alive = (pid: number) => {
   }
 };
 
-async function atomic(path: string, data: string | Buffer) {
-  const tmp = `${path}.${randomUUID()}.tmp`;
-  try {
-    await writeFile(tmp, data, { mode: 0o600 });
-    await rename(tmp, path);
-  } finally {
-    await unlink(tmp).catch(() => {});
-  }
-}
-
-export function sanitizeEmbedUrl(input: string | undefined): string | undefined {
-  if (!input) return undefined;
-  try {
-    const u = new URL(input);
-    if (u.username || u.password) return undefined;
-    if (u.protocol === "https:") return u.href;
-    if (
-      u.protocol === "http:" &&
-      ["localhost", "127.0.0.1", "[::1]"].includes(u.hostname)
-    ) {
-      return u.href;
-    }
-    return undefined;
-  } catch {
-    return undefined;
-  }
-}
-
-function sanitizePullMap(
-  raw: Map<string, PullRequestInfo>,
-): Map<string, PullRequestInfo> {
-  const clean = new Map<string, PullRequestInfo>();
-  for (const [k, pr] of raw) {
-    const embedUrl = sanitizeEmbedUrl(pr.embedUrl);
-    clean.set(k, {
-      ...pr,
-      embedUrl,
-    });
-  }
-  return clean;
-}
-
-function isImmutableMergedPr(pr: PullRequestInfo): boolean {
-  return (
-    pr.state === "merged" &&
-    pr.additions !== undefined &&
-    pr.deletions !== undefined &&
-    pr.changedFiles !== undefined
-  );
-}
-
-function defaultPullDiffUrl(url: string): string {
-  return `${url.replace(/\/+$/, "")}/files`;
-}
-
-function pullRequestsFromSnapshot(snapshot: Snapshot): Map<string, PullRequestInfo> {
-  const map = new Map<string, PullRequestInfo>();
-  for (const t of snapshot.topics) {
-    const statePrs = t.state?.prs ?? [];
-    for (let i = 0; i < t.prs.length; i++) {
-      const pr = t.prs[i]!;
-      map.set(pr.url, pr);
-      const rawUrl = statePrs[i];
-      if (rawUrl) map.set(rawUrl, pr);
-    }
-    if (t.submodulePrs) {
-      for (const [subPath, list] of Object.entries(t.submodulePrs)) {
-        const rawList = t.state?.submodulePrs?.[subPath] ?? [];
-        for (let i = 0; i < list.length; i++) {
-          const pr = list[i]!;
-          map.set(pr.url, pr);
-          const rawUrl = rawList[i];
-          if (rawUrl) map.set(rawUrl, pr);
-        }
-      }
-    }
-  }
-  for (const c of snapshot.changes) {
-    if (c.pr) {
-      map.set(c.pr.url, c.pr);
-      if (c.state?.pr) map.set(c.state.pr, c.pr);
-    }
-    const statePrev = c.state?.previousPrs ?? [];
-    for (let i = 0; i < c.previousPrs.length; i++) {
-      const pr = c.previousPrs[i]!;
-      map.set(pr.url, pr);
-      const rawUrl = statePrev[i];
-      if (rawUrl) map.set(rawUrl, pr);
-    }
-    if (c.submodulePrs) {
-      for (const [subPath, subRec] of Object.entries(c.submodulePrs)) {
-        const rawSub = c.state?.submodulePrs?.[subPath];
-        map.set(subRec.pr.url, subRec.pr);
-        if (rawSub?.pr) map.set(rawSub.pr, subRec.pr);
-        const rawPrev = rawSub?.previousPrs ?? [];
-        for (let i = 0; i < subRec.previousPrs.length; i++) {
-          const pr = subRec.previousPrs[i]!;
-          map.set(pr.url, pr);
-          const rawUrl = rawPrev[i];
-          if (rawUrl) map.set(rawUrl, pr);
-        }
-      }
-    }
-  }
-  return map;
-}
-
-async function resolvePullRequestsIncremental(
-  urls: string[],
-  previous: Snapshot | null,
-  resolvePullRequests: (urls: string[]) => Promise<Map<string, PullRequestInfo>>,
-): Promise<Map<string, PullRequestInfo>> {
-  const uniqueUrls = [...new Set(urls.filter(Boolean))];
-  const result = new Map<string, PullRequestInfo>();
-  if (!uniqueUrls.length) return result;
-
-  const previousPrs = previous ? pullRequestsFromSnapshot(previous) : null;
-  const toFetch: string[] = [];
-  for (const url of uniqueUrls) {
-    const cached = previousPrs?.get(url);
-    if (cached && isImmutableMergedPr(cached)) {
-      result.set(url, cached);
-    } else {
-      toFetch.push(url);
-    }
-  }
-
-  if (toFetch.length > 0) {
-    const fetched = sanitizePullMap(await resolvePullRequests(toFetch));
-    for (const [url, pr] of fetched) {
-      result.set(url, pr);
-    }
-  }
-  return result;
-}
-
 function withoutDocuments(
   snapshot: Snapshot,
   storage: DocumentStorageSource,
@@ -256,62 +170,123 @@ function withoutDocuments(
   };
 }
 
-function isBlobCachedDoc(doc: DocumentRef): boolean {
-  return (
-    doc.readable &&
-    (doc.kind === "markdown" || doc.kind === "json" || doc.kind === "image")
-  );
-}
-
-async function hasReadableBlobs(
-  blobsDir: string,
-  docs: readonly DocumentRef[],
-): Promise<boolean> {
-  const shas = new Set<string>();
-  for (const doc of docs) {
-    if (isBlobCachedDoc(doc)) shas.add(doc.blob);
-  }
-  for (const sha of shas) {
-    try {
-      await access(join(blobsDir, sha));
-    } catch {
-      return false;
-    }
-  }
-  return true;
-}
-
-function accountReusedBudget(
-  docs: readonly DocumentRef[],
-  limits: Limits,
-  budget: { count: number; totalBytes: number; seenBlobs: Set<string> },
-) {
-  for (const doc of docs) {
-    if (++budget.count > limits.documents) {
-      throw new AppError("LIMIT_EXCEEDED", "仓库文档数量超过读取上限。", 422);
-    }
-    if (isBlobCachedDoc(doc) && !budget.seenBlobs.has(doc.blob)) {
-      budget.totalBytes += doc.bytes;
-      if (budget.totalBytes > limits.totalBytes) {
-        throw new AppError("LIMIT_EXCEEDED", "仓库文档总体积超过读取上限。", 422);
-      }
-      budget.seenBlobs.add(doc.blob);
-    }
-  }
-}
-
 const storeGlobals = globalThis as typeof globalThis & {
   folioStorePendingV3?: Map<string, Promise<SettledRefresh>>;
   folioStoreErrorsV3?: Map<string, { code: string; message: string; at: string }>;
   folioSnapshotCacheV3?: Map<string, Map<string, Snapshot>>;
   folioCurrentSnapshotIdV3?: Map<string, string>;
+  folioDocsGitLockV3?: Map<string, Promise<void>>;
+  folioDocsGitSyncedCommitV3?: Map<string, string>;
+  folioDocsBgSyncV3?: Map<string, DocsBgSyncEntry>;
+  folioAllDocBlobPathsV3?: Map<string, { commit: string; paths: Set<string> }>;
+  folioLastDocsGcAtV3?: Map<string, number>;
+  folioEtagCacheV3?: Map<string, EtagCacheEntry>;
 };
+
+export function getStoreDocsSyncedCommit(storeKey: string): string | undefined {
+  return storeGlobals.folioDocsGitSyncedCommitV3?.get(storeKey);
+}
+
+export function setStoreDocsSyncedCommit(storeKey: string, commit: string): void {
+  (storeGlobals.folioDocsGitSyncedCommitV3 ??= new Map()).set(storeKey, commit);
+}
+
+export function scheduleCoalescedDocsBgSync(
+  storeKey: string,
+  targetCommit: string,
+  runner: DocsBgSyncRunner,
+): void {
+  if (getStoreDocsSyncedCommit(storeKey) === targetCommit) return;
+  const map = (storeGlobals.folioDocsBgSyncV3 ??= new Map());
+  const existing = map.get(storeKey);
+  if (existing) {
+    existing.pending = { commit: targetCommit, runner };
+    return;
+  }
+
+  const entry: DocsBgSyncEntry = {
+    running: Promise.resolve(),
+    pending: { commit: targetCommit, runner },
+  };
+  const drain = async () => {
+    try {
+      while (entry.pending) {
+        const next = entry.pending;
+        entry.pending = undefined;
+        if (getStoreDocsSyncedCommit(storeKey) === next.commit) continue;
+        try {
+          const synced = await withStoreDocsGitLock(storeKey, () =>
+            next.runner(next.commit),
+          );
+          if (synced) setStoreDocsSyncedCommit(storeKey, synced);
+        } catch {
+          // Best-effort background catch-up; `readTrailFile` will sync on demand if needed.
+        }
+      }
+    } finally {
+      if (map.get(storeKey) === entry) map.delete(storeKey);
+    }
+  };
+  entry.running = drain();
+  map.set(storeKey, entry);
+}
+
+async function awaitStoreDocsBgSync(
+  storeKey: string,
+  signal?: AbortSignal,
+): Promise<void> {
+  const active = storeGlobals.folioDocsBgSyncV3?.get(storeKey)?.running;
+  if (!active) return;
+  if (!signal) {
+    await active;
+    return;
+  }
+  if (signal.aborted) {
+    throw new AppError("GIT_READ_FAILED", "读取文件已取消。", 503);
+  }
+  await new Promise<void>((resolve, reject) => {
+    const onAbort = () =>
+      reject(new AppError("GIT_READ_FAILED", "读取文件已取消。", 503));
+    signal.addEventListener("abort", onAbort, { once: true });
+    active.finally(() => {
+      signal.removeEventListener("abort", onAbort);
+      resolve();
+    });
+  });
+}
+
+export async function withStoreDocsGitLock<T>(
+  storeKey: string,
+  task: () => Promise<T>,
+): Promise<T> {
+  const locks = (storeGlobals.folioDocsGitLockV3 ??= new Map());
+  const prev = locks.get(storeKey) ?? Promise.resolve();
+  let release!: () => void;
+  const current = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const chained = prev.then(() => current);
+  locks.set(storeKey, chained);
+  await prev;
+  try {
+    return await task();
+  } finally {
+    release();
+    if (locks.get(storeKey) === chained) {
+      locks.delete(storeKey);
+    }
+  }
+}
 
 export class SnapshotStore {
   readonly root: string;
   readonly cacheIdentity: string;
   private readerFactory: (directory: string, project: ProjectConfig) => GitReader;
   private authorizeDocuments?: (source: DocumentStorageSource) => Promise<void>;
+  private ensureDocsCommit?: (
+    source: DocumentStorageSource,
+    signal?: AbortSignal,
+  ) => Promise<void>;
   private lock?: Promise<void>;
 
   constructor(
@@ -319,11 +294,16 @@ export class SnapshotStore {
     readerFactory: (directory: string, project: ProjectConfig) => GitReader,
     cacheIdentity: string,
     authorizeDocuments?: (source: DocumentStorageSource) => Promise<void>,
+    ensureDocsCommit?: (
+      source: DocumentStorageSource,
+      signal?: AbortSignal,
+    ) => Promise<void>,
   ) {
     this.root = root;
     this.readerFactory = readerFactory;
     this.cacheIdentity = cacheIdentity;
     this.authorizeDocuments = authorizeDocuments;
+    this.ensureDocsCommit = ensureDocsCommit;
   }
 
   private storeKey() {
@@ -357,11 +337,38 @@ export class SnapshotStore {
     const cache = this.snapshotCache();
     cache.delete(snapshot.id);
     cache.set(snapshot.id, snapshot);
-    while (cache.size > MAX_CACHED_SNAPSHOTS_PER_STORE) {
+    while (cache.size > MAX_MEMORY_SNAPSHOTS_PER_STORE) {
       const oldestKey = cache.keys().next().value;
       if (oldestKey === undefined) break;
       cache.delete(oldestKey);
     }
+  }
+
+  protected syncedDocsCommitMap() {
+    return (storeGlobals.folioDocsGitSyncedCommitV3 ??= new Map());
+  }
+
+  protected allDocBlobPathsMap() {
+    return (storeGlobals.folioAllDocBlobPathsV3 ??= new Map());
+  }
+
+  protected lastDocsGcAtMap() {
+    return (storeGlobals.folioLastDocsGcAtV3 ??= new Map());
+  }
+
+  protected etagCacheMap() {
+    return (storeGlobals.folioEtagCacheV3 ??= new Map());
+  }
+
+  private scheduleDocsAutoGc(docsGitDir: string) {
+    const key = this.storeKey();
+    const now = Date.now();
+    const last = this.lastDocsGcAtMap().get(key) ?? 0;
+    if (now - last < DOCS_GC_INTERVAL_MS) return;
+    this.lastDocsGcAtMap().set(key, now);
+    void withStoreDocsGitLock(key, async () => {
+      await runBareAutoGc(docsGitDir);
+    }).catch(() => {});
   }
 
   directory() {
@@ -422,8 +429,7 @@ export class SnapshotStore {
 
   async loadSnapshot(snapshotId?: string): Promise<Snapshot | null> {
     const key = this.storeKey();
-    const hadCachedCurrent =
-      !snapshotId && this.currentIdCache().has(key);
+    const hadCachedCurrent = !snapshotId && this.currentIdCache().has(key);
     let id = snapshotId ?? (await this.currentId());
     if (!id) return null;
     if (!snapshotPattern.test(id)) {
@@ -433,7 +439,6 @@ export class SnapshotStore {
     const cache = this.snapshotCache();
     const hit = cache.get(id);
     if (hit) {
-      // Touch for LRU ordering
       cache.delete(id);
       cache.set(id, hit);
       return hit;
@@ -612,14 +617,57 @@ export class SnapshotStore {
         throw new AppError("FORBIDDEN", "当前身份无权读取文档仓库文件。", 403);
       }
     }
-    return readBareBlob(
-      join(this.directory(), "docs.git"),
-      raw.documentStorage.commit,
-      fullDocPath,
-      MAX_TRAIL_FILE_BYTES,
-      signal,
-      options,
-    );
+    const docsGitDir = join(this.directory(), "docs.git");
+    const targetCommit = raw.documentStorage.commit;
+    const key = this.storeKey();
+
+    if (this.syncedDocsCommitMap().get(key) === targetCommit) {
+      return readBareBlob(
+        docsGitDir,
+        targetCommit,
+        fullDocPath,
+        MAX_TRAIL_FILE_BYTES,
+        signal,
+        options,
+      );
+    }
+
+    await awaitStoreDocsBgSync(key, signal);
+    try {
+      const result = await readBareBlob(
+        docsGitDir,
+        targetCommit,
+        fullDocPath,
+        MAX_TRAIL_FILE_BYTES,
+        signal,
+        options,
+      );
+      const currentSnapshotId = await this.currentId();
+      if (
+        !this.syncedDocsCommitMap().has(key) ||
+        raw.id === currentSnapshotId
+      ) {
+        this.syncedDocsCommitMap().set(key, targetCommit);
+      }
+      return result;
+    } catch (e) {
+      if (
+        !(e instanceof AppError) ||
+        e.code !== "NOT_FOUND" ||
+        !this.ensureDocsCommit
+      ) {
+        throw e;
+      }
+      await this.ensureDocsCommit(raw.documentStorage, signal);
+      return readBareBlob(
+        docsGitDir,
+        targetCommit,
+        fullDocPath,
+        MAX_TRAIL_FILE_BYTES,
+        signal,
+        options,
+      );
+    }
   }
 
   async refresh(
@@ -686,7 +734,79 @@ export class SnapshotStore {
     limits: Limits,
     context: RefreshContext,
   ): Promise<RefreshOutcome> {
+    const startedAt = performance.now();
+    const trigger: SyncTrigger = context.trigger ?? "manual";
+    const stages: SyncStageTimings =
+      context.permMs !== undefined ? { permMs: context.permMs } : {};
+    let mode: SyncMode = "git-full";
+    let changedFiles: number | undefined;
+
+    try {
+      const outcome = await this.doRefreshInner(
+        project,
+        limits,
+        context,
+        stages,
+        (nextMode, nextChanged) => {
+          mode = nextMode;
+          if (nextChanged !== undefined) changedFiles = nextChanged;
+        },
+      );
+      logSyncEvent({
+        trigger,
+        repo: project.name,
+        branch: project.integrationBranch,
+        mode,
+        docStatus: outcome.docStatus,
+        totalMs: performance.now() - startedAt,
+        stages,
+        changedFiles,
+      });
+      return outcome;
+    } catch (error) {
+      const pub = publicError(error);
+      logSyncEvent({
+        trigger,
+        repo: project.name,
+        branch: project.integrationBranch,
+        mode: "failed",
+        totalMs: performance.now() - startedAt,
+        stages,
+        errorCode: pub.code,
+        detail:
+          error instanceof AppError
+            ? error.causeDetail ?? error.message
+            : error instanceof Error
+              ? error.message
+              : undefined,
+      });
+      throw error;
+    }
+  }
+
+  private async touchSnapshotCheckedAt(
+    snapshotsDir: string,
+    snapshot: Snapshot,
+    checkedAt: string,
+  ): Promise<Snapshot> {
+    const checked: Snapshot = { ...snapshot, checkedAt };
+    await atomicWrite(
+      join(snapshotsDir, `${snapshot.id}.json`),
+      JSON.stringify(checked),
+    );
+    this.rememberSnapshot(checked);
+    return checked;
+  }
+
+  private async doRefreshInner(
+    project: ProjectConfig,
+    limits: Limits,
+    context: RefreshContext,
+    stages: SyncStageTimings,
+    setMeta: (mode: SyncMode, changedFiles?: number) => void,
+  ): Promise<RefreshOutcome> {
     await this.acquire();
+    const key = this.storeKey();
     const dir = this.directory();
     const gitDir = join(dir, "repo.git");
     const blobsDir = join(dir, "blobs");
@@ -698,8 +818,75 @@ export class SnapshotStore {
     const previousHistory = await this.loadTrailHistoryCache();
     const codeReader = this.readerFactory(gitDir, project);
     const fp = scanFingerprint(limits);
+    const executedByWorkspaceId = context.workspaceId;
+
+    const previousCodeDocs = previous
+      ? previous.documents.filter((d) => d.source === "code")
+      : [];
+    const previousDocDocs = previous
+      ? previous.documents.filter((d) => d.source === "documents")
+      : [];
+    const presentBlobs = previous ? await loadPresentBlobs(blobsDir) : new Set<string>();
+    const hasPrevCodeBlobs = previous
+      ? hasReadableBlobsInSet(presentBlobs, previousCodeDocs)
+      : false;
+    const hasPrevDocBlobs = previous
+      ? hasReadableBlobsInSet(presentBlobs, previousDocDocs)
+      : false;
+
+    const callbacks: RefreshStoreCallbacks = {
+      publishSnapshot: (snapshot) =>
+        this.publishSnapshot(dir, snapshotsDir, snapshot),
+      touchCheckedAt: (snapshot, checkedAt) =>
+        this.touchSnapshotCheckedAt(snapshotsDir, snapshot, checkedAt),
+      etagCacheMap: () => this.etagCacheMap(),
+      allDocBlobPathsMap: () => this.allDocBlobPathsMap(),
+    };
+
+    // 0. Optional 1-RTT Compare fast path
+    let codeVerifiedByFastCompare = false;
+    let forceDocAuthOnFallback = false;
+    if (
+      context.fastCompare &&
+      previous &&
+      !previous.documentStorage.message &&
+      previous.documentStorage.commit &&
+      previous.scanFingerprint === fp &&
+      previousHistory &&
+      previousHistory.repository === previous.documentStorage.repository &&
+      previousHistory.branch === previous.documentStorage.branch &&
+      previousHistory.commit === previous.documentStorage.commit &&
+      hasPrevCodeBlobs &&
+      hasPrevDocBlobs
+    ) {
+      const fastRes = await tryCompareFastRefresh({
+        storeKey: key,
+        dir,
+        blobsDir,
+        project,
+        limits,
+        context,
+        fast: context.fastCompare,
+        previous,
+        previousHistory,
+        previousCodeDocs,
+        previousDocDocs,
+        stages,
+        setMeta,
+        callbacks,
+      });
+      if (fastRes.handled) return fastRes.outcome;
+      codeVerifiedByFastCompare = fastRes.codeVerified;
+      forceDocAuthOnFallback = fastRes.forceDocAuthOnFallback;
+    }
+
+    // If caller deferred code permission check expecting fastCompare, verify before Git fetch.
+    if (!codeVerifiedByFastCompare && context.ensureCodeAuth) {
+      await context.ensureCodeAuth();
+    }
 
     // 1. Shallow fetch code repo & read workflow.json
+    const tCode0 = performance.now();
     const codeCommit = await codeReader.fetchBranch(project.integrationBranch, {
       shallow: true,
       signal: context.signal,
@@ -710,20 +897,14 @@ export class SnapshotStore {
       limits.jsonBytes,
       context.signal,
     );
-
-    const previousCodeDocs = previous
-      ? previous.documents.filter((d) => d.source === "code")
-      : [];
-    const previousDocDocs = previous
-      ? previous.documents.filter((d) => d.source === "documents")
-      : [];
+    stages.codeNetMs = performance.now() - tCode0;
 
     const codeUnchanged =
       previous !== null &&
       previous.scanFingerprint === fp &&
       previous.codeCommit === codeCommit &&
       previous.specsPath === workflow.specsPath &&
-      (await hasReadableBlobs(blobsDir, previousCodeDocs));
+      hasPrevCodeBlobs;
 
     // 2. Open and fetch document repo with low-privilege preservation
     const diagnostics: Diagnostic[] = [];
@@ -733,7 +914,7 @@ export class SnapshotStore {
     let docReader: GitReader | undefined;
     let docStatus: DocRefreshStatus = "unavailable";
 
-    const canPreservePreviousDoc = async () =>
+    const canPreservePreviousDoc =
       previous !== null &&
       !previous.documentStorage.message &&
       Boolean(previous.documentStorage.commit) &&
@@ -743,32 +924,36 @@ export class SnapshotStore {
       previousHistory.repository === workflow.documentRepo.repository &&
       previousHistory.branch === workflow.documentRepo.branch &&
       previousHistory.commit === previous.documentStorage.commit &&
-      (await hasReadableBlobs(blobsDir, previousDocDocs));
+      hasPrevDocBlobs;
 
     if (codeReader.openDocuments) {
+      const tDoc0 = performance.now();
       try {
         const opened = await codeReader.openDocuments(
           workflow.documentRepo,
           context.signal,
+          forceDocAuthOnFallback ? { forceAuth: true } : undefined,
         );
         docReader = opened.reader;
         docRepoKey = opened.repositoryKey;
-        docCommit = await docReader.fetchBranch(workflow.documentRepo.branch, {
-          shallow: false,
-          signal: context.signal,
-        });
+        docCommit = await withStoreDocsGitLock(key, () =>
+          docReader!.fetchBranch(workflow.documentRepo.branch, {
+            shallow: false,
+            signal: context.signal,
+          }),
+        );
+        this.syncedDocsCommitMap().set(key, docCommit);
+        this.scheduleDocsAutoGc(join(dir, "docs.git"));
         docStatus = "refreshed";
       } catch (e) {
-        if (context.signal.aborted) {
-          throw e;
-        }
+        if (context.signal.aborted) throw e;
         if (
           e instanceof AppError &&
           ["TOKEN_INVALID", "IDENTITY_CHANGED"].includes(e.code)
         ) {
           throw e;
         }
-        if (await canPreservePreviousDoc()) {
+        if (canPreservePreviousDoc) {
           docStatus = "preserved-denied";
           docCommit = previous!.documentStorage.commit;
           docRepoKey = previous!.documentStorage.repositoryKey;
@@ -784,8 +969,10 @@ export class SnapshotStore {
             message: docError,
           });
         }
+      } finally {
+        stages.docNetMs = performance.now() - tDoc0;
       }
-    } else if (await canPreservePreviousDoc()) {
+    } else if (canPreservePreviousDoc) {
       docStatus = "preserved-denied";
       docCommit = previous!.documentStorage.commit;
       docRepoKey = previous!.documentStorage.repositoryKey;
@@ -804,151 +991,57 @@ export class SnapshotStore {
         previousHistory.repository === workflow.documentRepo.repository &&
         previousHistory.branch === workflow.documentRepo.branch &&
         previousHistory.commit === docCommit &&
-        (await hasReadableBlobs(blobsDir, previousDocDocs)));
+        hasPrevDocBlobs);
 
     const now = new Date().toISOString();
 
     // 3. Fast path when neither repo changed
     if (codeUnchanged && docUnchanged && previous) {
+      setMeta("unchanged", 0);
       if (docStatus === "preserved-denied") {
-        return { snapshot: previous, docStatus };
+        return { snapshot: previous, docStatus, executedByWorkspaceId };
       }
-
-      const prUrls = new Set<string>();
-      for (const c of previous.changes) {
-        if (c.state?.pr) prUrls.add(c.state.pr);
-        for (const u of c.state?.previousPrs ?? []) prUrls.add(u);
-        for (const sub of Object.values(c.state?.submodulePrs ?? {})) {
-          prUrls.add(sub.pr);
-          for (const u of sub.previousPrs ?? []) prUrls.add(u);
-        }
-      }
-      for (const t of previous.topics) {
-        for (const u of t.state?.prs ?? []) prUrls.add(u);
-        for (const list of Object.values(t.state?.submodulePrs ?? {})) {
-          for (const u of list) prUrls.add(u);
-        }
-      }
-
+      const prUrls = collectSnapshotPrUrls(previous);
       if (prUrls.size > 0 && context.resolvePullRequests) {
+        const tPr0 = performance.now();
         const prMap = await resolvePullRequestsIncremental(
           [...prUrls],
           previous,
           context.resolvePullRequests,
         );
-        const updatedTopics = previous.topics.map((t) => {
-          const nextSubPrs =
-            t.state?.submodulePrs && Object.keys(t.state.submodulePrs).length > 0
-              ? Object.fromEntries(
-                  Object.entries(t.state.submodulePrs)
-                    .sort(([a], [b]) => a.localeCompare(b))
-                    .map(([subPath, urls]) => [
-                      subPath,
-                      urls.map(
-                        (url) =>
-                          prMap.get(url) ??
-                          t.submodulePrs?.[subPath]?.find((p) => p.url === url) ?? {
-                            url,
-                            diffUrl: defaultPullDiffUrl(url),
-                            state: "unknown" as const,
-                          },
-                      ),
-                    ]),
-                )
-              : undefined;
-          return {
-            ...t,
-            prs: (t.state?.prs ?? []).map(
-              (url) =>
-                prMap.get(url) ??
-                t.prs.find((p) => p.url === url) ?? {
-                  url,
-                  diffUrl: defaultPullDiffUrl(url),
-                  state: "unknown" as const,
-                },
-            ),
-            ...(nextSubPrs ? { submodulePrs: nextSubPrs } : {}),
-          };
-        });
-        const updatedChanges = previous.changes.map((c) => {
-          const nextSubPrs =
-            c.state?.submodulePrs && Object.keys(c.state.submodulePrs).length > 0
-              ? Object.fromEntries(
-                  Object.entries(c.state.submodulePrs)
-                    .sort(([a], [b]) => a.localeCompare(b))
-                    .map(([subPath, entry]) => [
-                      subPath,
-                      {
-                        pr:
-                          prMap.get(entry.pr) ??
-                          c.submodulePrs?.[subPath]?.pr ?? {
-                            url: entry.pr,
-                            diffUrl: defaultPullDiffUrl(entry.pr),
-                            state: "unknown" as const,
-                          },
-                        previousPrs: (entry.previousPrs ?? []).map(
-                          (url) =>
-                            prMap.get(url) ??
-                            c.submodulePrs?.[subPath]?.previousPrs.find((p) => p.url === url) ?? {
-                              url,
-                              diffUrl: defaultPullDiffUrl(url),
-                              state: "unknown" as const,
-                            },
-                        ),
-                      },
-                    ]),
-                )
-              : undefined;
-          return {
-            ...c,
-            pr: c.state?.pr
-              ? (prMap.get(c.state.pr) ??
-                c.pr ?? {
-                  url: c.state.pr,
-                  diffUrl: `${c.state.pr}/files`,
-                  state: "unknown" as const,
-                })
-              : undefined,
-            previousPrs: (c.state?.previousPrs ?? []).map(
-              (url) =>
-                prMap.get(url) ??
-                c.previousPrs.find((p) => p.url === url) ?? {
-                  url,
-                  diffUrl: `${url}/files`,
-                  state: "unknown" as const,
-                },
-            ),
-            ...(nextSubPrs ? { submodulePrs: nextSubPrs } : {}),
-          };
-        });
-        const prChanged =
-          hash(JSON.stringify([updatedTopics, updatedChanges])) !==
-          hash(JSON.stringify([previous.topics, previous.changes]));
-        if (prChanged) {
+        stages.prMs = performance.now() - tPr0;
+        const updated = applyPrMapToSnapshot(previous, prMap);
+        if (updated.changed) {
           await context.beforePublish();
+          const tDisk0 = performance.now();
           const nextSnap: Snapshot = {
             ...previous,
             id: randomUUID(),
             capturedAt: now,
             checkedAt: now,
-            topics: updatedTopics,
-            changes: updatedChanges,
+            topics: updated.topics,
+            changes: updated.changes,
           };
           await this.publishSnapshot(dir, snapshotsDir, nextSnap);
-          return { snapshot: nextSnap, docStatus: "refreshed" };
+          stages.diskMs = performance.now() - tDisk0;
+          return {
+            snapshot: nextSnap,
+            docStatus: "refreshed",
+            executedByWorkspaceId,
+          };
         }
       }
-
-      const checked: Snapshot = { ...previous, checkedAt: now };
-      await atomic(
-        join(snapshotsDir, `${previous.id}.json`),
-        JSON.stringify(checked),
-      );
-      this.rememberSnapshot(checked);
-      return { snapshot: checked, docStatus: "refreshed" };
+      const tDisk0 = performance.now();
+      const checked = await this.touchSnapshotCheckedAt(snapshotsDir, previous, now);
+      stages.diskMs = performance.now() - tDisk0;
+      return {
+        snapshot: checked,
+        docStatus: "refreshed",
+        executedByWorkspaceId,
+      };
     }
 
-    // Also avoid publishing duplicate snapshots when code is unchanged and doc remains identically unavailable.
+    // Avoid publishing duplicate snapshots when code is unchanged and doc remains identically unavailable.
     if (
       codeUnchanged &&
       docStatus === "unavailable" &&
@@ -958,23 +1051,26 @@ export class SnapshotStore {
       previous.documentStorage.message === docError &&
       !previous.documentStorage.commit
     ) {
-      const checked: Snapshot = { ...previous, checkedAt: now };
-      await atomic(
-        join(snapshotsDir, `${previous.id}.json`),
-        JSON.stringify(checked),
-      );
-      this.rememberSnapshot(checked);
-      return { snapshot: checked, docStatus: "unavailable" };
+      setMeta("unchanged", 0);
+      const tDisk0 = performance.now();
+      const checked = await this.touchSnapshotCheckedAt(snapshotsDir, previous, now);
+      stages.diskMs = performance.now() - tDisk0;
+      return {
+        snapshot: checked,
+        docStatus: "unavailable",
+        executedByWorkspaceId,
+      };
     }
 
-    // 4. Decoupled repo scanning with unified limits budget
+    // 4. Scan/reuse code repo with unified limits budget
+    const tScan0 = performance.now();
     const budget = { count: 0, totalBytes: 0, seenBlobs: new Set<string>() };
     const newBlobs = new Map<string, Buffer>();
-    const allDocuments: DocumentRef[] = [];
+    const codeDocuments: DocumentRef[] = [];
 
     if (codeUnchanged) {
       accountReusedBudget(previousCodeDocs, limits, budget);
-      allDocuments.push(...previousCodeDocs);
+      codeDocuments.push(...previousCodeDocs);
     } else {
       const codeScan = await codeReader.scanTree(
         "code",
@@ -985,155 +1081,109 @@ export class SnapshotStore {
         context.signal,
         budget,
       );
-      allDocuments.push(...codeScan.documents);
+      codeDocuments.push(...codeScan.documents);
       for (const [sha, buf] of codeScan.blobs) newBlobs.set(sha, buf);
       diagnostics.push(...codeScan.diagnostics);
     }
 
-    let nextHistoryCache: TrailHistoryCache | null = null;
-    let trailHistoryMap = new Map<string, TrailHistoryInfo>();
-    let docBlobPaths: Set<string> | null = null;
+    const specs = indexSpecs(codeDocuments, workflow.specsPath);
+    const specsChanged =
+      !previous ||
+      previous.specsPath !== workflow.specsPath ||
+      previous.specs.length !== specs.length ||
+      previous.specs.some(
+        (s, idx) => s.id !== specs[idx]?.id || s.path !== specs[idx]?.path,
+      );
 
-    if (docUnchanged && previousHistory) {
-      accountReusedBudget(previousDocDocs, limits, budget);
-      allDocuments.push(...previousDocDocs);
-      trailHistoryMap = new Map(Object.entries(previousHistory.entries));
-    } else if (docStatus === "refreshed" && docReader && docCommit) {
-      const docScan = await docReader.scanTree(
-        "documents",
-        workflow.documentRepo.branch,
-        docCommit,
-        ["topics", "changes", "spikes", "archive", "prototypes.json"],
+    // 4b. O(changed files) Git incremental diff-tree when docs repo fast-forwarded
+    const prevDocCommit = previous?.documentStorage.commit;
+    const canTryGitIncremental =
+      !docUnchanged &&
+      docStatus === "refreshed" &&
+      Boolean(docReader) &&
+      Boolean(docCommit) &&
+      previous !== null &&
+      !previous.documentStorage.message &&
+      Boolean(prevDocCommit) &&
+      previous.scanFingerprint === fp &&
+      previous.documentStorage.repository === workflow.documentRepo.repository &&
+      previous.documentStorage.branch === workflow.documentRepo.branch &&
+      previousHistory !== null &&
+      previousHistory.repository === workflow.documentRepo.repository &&
+      previousHistory.branch === workflow.documentRepo.branch &&
+      previousHistory.commit === prevDocCommit &&
+      hasPrevDocBlobs &&
+      (await docReader!.isAncestor(prevDocCommit!, docCommit!, context.signal));
+
+    if (
+      canTryGitIncremental &&
+      previous &&
+      previousHistory &&
+      docReader &&
+      docCommit &&
+      prevDocCommit
+    ) {
+      return runGitIncrementalRefresh({
+        storeKey: key,
+        dir,
+        blobsDir,
+        project,
+        workflow,
         limits,
-        context.signal,
-        budget,
-      );
-      allDocuments.push(...docScan.documents);
-      docBlobPaths = docScan.allBlobPaths;
-      for (const [sha, buf] of docScan.blobs) newBlobs.set(sha, buf);
-      diagnostics.push(...docScan.diagnostics);
-
-      nextHistoryCache = await docReader.readTrailHistory(
+        fp,
+        now,
+        codeCommit,
+        codeDocuments,
+        specs,
+        specsChanged,
+        docReader,
         docCommit,
+        docRepoKey,
+        docStatus,
+        previous,
         previousHistory,
-        {
-          repository: workflow.documentRepo.repository,
-          branch: workflow.documentRepo.branch,
-          signal: context.signal,
-        },
-      );
-      trailHistoryMap = new Map(Object.entries(nextHistoryCache.entries));
+        prevDocCommit,
+        newBlobs,
+        diagnostics,
+        context,
+        tScan0,
+        stages,
+        setMeta,
+        callbacks,
+      });
     }
 
-    // 5. Write only newly scanned blobs to disk
-    for (const [sha, buf] of newBlobs) {
-      const target = join(blobsDir, sha);
-      try {
-        await writeFile(target, buf, { flag: "wx", mode: 0o600 });
-      } catch (e) {
-        if ((e as NodeJS.ErrnoException).code !== "EEXIST") throw e;
-      }
-    }
-
-    // 6. Hydrate reused doc text blobs from disk for in-memory Trail/Spec linking
-    const indexingBlobs = new Map(newBlobs);
-    for (const doc of allDocuments) {
-      if (
-        doc.source === "documents" &&
-        doc.readable &&
-        (doc.kind === "markdown" || doc.kind === "json") &&
-        !indexingBlobs.has(doc.blob)
-      ) {
-        const buf = await readFile(join(blobsDir, doc.blob));
-        indexingBlobs.set(doc.blob, buf);
-      }
-    }
-
-    // 7. Resolve registered PR URLs (or reuse previous PR metadata when preserved-denied)
-    let pullRequests: Map<string, PullRequestInfo>;
-    if (docStatus === "preserved-denied" && previous) {
-      pullRequests = pullRequestsFromSnapshot(previous);
-    } else {
-      const prUrls = collectRegisteredPrUrls(allDocuments, indexingBlobs);
-      pullRequests =
-        prUrls.length > 0 && context.resolvePullRequests
-          ? await resolvePullRequestsIncremental(
-              prUrls,
-              previous,
-              context.resolvePullRequests,
-            )
-          : new Map<string, PullRequestInfo>();
-    }
-
-    const specs = indexSpecs(allDocuments, workflow.specsPath);
-    const indexed = indexTrails({
-      documents: allDocuments,
-      blobs: indexingBlobs,
-      specs,
-      specsPath: workflow.specsPath,
-      trailHistory: trailHistoryMap,
-      pullRequests,
-    });
-    const prototypes: PrototypesIndex | undefined =
-      docUnchanged && previous
-        ? previous.prototypes
-        : docBlobPaths
-          ? indexPrototypes({
-              documents: allDocuments,
-              blobs: indexingBlobs,
-              allDocBlobPaths: docBlobPaths,
-              changes: indexed.changes,
-              spikes: indexed.spikes,
-            })
-          : undefined;
-
-    await context.beforePublish();
-
-    if (nextHistoryCache) {
-      await atomic(
-        join(dir, "trail-history.json"),
-        JSON.stringify(nextHistoryCache),
-      );
-    }
-
-    const documentStorage: DocumentStorageSource =
-      docStatus === "preserved-denied" && previous
-        ? previous.documentStorage
-        : {
-            repository: workflow.documentRepo.repository,
-            branch: workflow.documentRepo.branch,
-            repositoryKey: docRepoKey,
-            commit: docCommit,
-            ...(docError ? { message: docError } : {}),
-          };
-
-    const snapshot: Snapshot = {
-      id: randomUUID(),
-      schemaVersion: 2,
-      projectId: project.id,
-      projectName: project.name,
-      repositoryUrl: project.repositoryUrl,
-      integrationBranch: workflow.integrationBranch,
-      releaseBranch: workflow.releaseBranch,
-      specsPath: workflow.specsPath,
-      openfolioUrl: workflow.openfolioUrl,
+    // 4c. Full scan path (cold start, force-push, docUnchanged with code change, or doc unavailable)
+    return runGitFullRefresh({
+      storeKey: key,
+      dir,
+      blobsDir,
+      project,
+      workflow,
+      limits,
+      fp,
+      now,
       codeCommit,
-      documentStorage,
-      capturedAt: now,
-      checkedAt: now,
-      scanFingerprint: fp,
-      documents: allDocuments,
+      codeDocuments,
       specs,
-      topics: indexed.topics,
-      changes: indexed.changes,
-      spikes: indexed.spikes,
-      specRelatedTrails: indexed.specRelatedTrails,
-      ...(prototypes ? { prototypes } : {}),
+      docReader,
+      docCommit,
+      docRepoKey,
+      docError,
+      docStatus,
+      docUnchanged,
+      previous,
+      previousHistory,
+      previousDocDocs,
+      budget,
+      newBlobs,
       diagnostics,
-    };
-
-    await this.publishSnapshot(dir, snapshotsDir, snapshot);
-    return { snapshot, docStatus };
+      context,
+      tScan0,
+      stages,
+      setMeta,
+      callbacks,
+    });
   }
 
   private async publishSnapshot(
@@ -1141,14 +1191,18 @@ export class SnapshotStore {
     snapshotsDir: string,
     snapshot: Snapshot,
   ) {
-    await atomic(
+    await atomicWrite(
       join(snapshotsDir, `${snapshot.id}.json`),
       JSON.stringify(snapshot),
     );
-    await atomic(join(dir, "current.json"), JSON.stringify({ id: snapshot.id }));
+    await atomicWrite(
+      join(dir, "current.json"),
+      JSON.stringify({ id: snapshot.id }),
+    );
     this.rememberSnapshot(snapshot);
     this.currentIdCache().set(this.storeKey(), snapshot.id);
-    await this.pruneSnapshots(snapshotsDir, snapshot.id);
+    // Prune older disk snapshots asynchronously so response latency is not delayed.
+    void this.pruneSnapshots(snapshotsDir, snapshot.id);
   }
 
   private async pruneSnapshots(snapshotsDir: string, keepCurrentId: string) {
@@ -1175,10 +1229,8 @@ export class SnapshotStore {
         if (keep.size >= MAX_CACHED_SNAPSHOTS_PER_STORE) break;
         keep.add(e.id);
       }
-      const cache = this.snapshotCache();
       for (const e of entries) {
         if (!keep.has(e.id)) {
-          cache.delete(e.id);
           await unlink(join(snapshotsDir, e.file)).catch(() => {});
         }
       }

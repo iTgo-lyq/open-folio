@@ -55,6 +55,15 @@ export class ReadingCache {
     return body === undefined ? undefined : { document, body };
   }
 
+  seedDocument(document: DocumentRef, readUrl: ReadUrl, body: string) {
+    this.set(this.documentKey(document, readUrl), body);
+  }
+
+  watchedIds(readUrl: ReadUrl): string[] {
+    const readers = this.readers.get(readUrl("workbench"));
+    return readers ? [...readers.keys()] : [];
+  }
+
   async readDocument(
     document: DocumentRef,
     snapshotId: string,

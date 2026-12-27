@@ -15,7 +15,9 @@ import {
 } from "./git.ts";
 import { withDocLock } from "./lock.ts";
 import { isManagedMediaPath } from "./media.ts";
+import { notifyOpenfolioSync, type NotifyOpenfolioOptions } from "./notify.ts";
 import { MULTICA_CONFIG_FILENAME, validateMulticaConfig } from "./multica/config.ts";
+import { isMulticaSyncError } from "./multica/lock.ts";
 import {
   DEFAULT_MAX_TRAIL_SIZE_MB,
   PROTOTYPES_FILENAME,
@@ -425,6 +427,8 @@ export interface PublishDocOptions {
   allowMedia?: boolean;
   /** Runs inside doc lock after local validation passes and before `git add`/`git commit`. */
   beforeCommit?: BeforeCommitHook;
+  /** Optional OpenFolio sync notification triggered silently AFTER doc lock releases on successful push. */
+  notifyOpenfolio?: NotifyOpenfolioOptions;
 }
 
 export interface PublishDocResult {
@@ -450,9 +454,10 @@ export async function publishDocScopes(options: PublishDocOptions): Promise<Publ
     mediaGate,
     allowMedia = false,
     beforeCommit,
+    notifyOpenfolio,
   } = options;
 
-  return withDocLock(docDir, async () => {
+  const result = await withDocLock(docDir, async () => {
     assertDocCheckoutHealthy(docDir, docBranch, docRepository);
 
     const dirtyPaths = getDirtyEntries(docDir).map((e) => e.path);
@@ -585,6 +590,11 @@ export async function publishDocScopes(options: PublishDocOptions): Promise<Publ
       message: "文档仓并发推送重试次数已耗尽，请稍后重试 `cli doc publish`。",
     });
   });
+
+  if (result.pushed && notifyOpenfolio) {
+    await notifyOpenfolioSync(notifyOpenfolio);
+  }
+  return result;
 }
 
 export async function autoCommitAndPush(
@@ -596,6 +606,7 @@ export async function autoCommitAndPush(
   docRepository?: string,
   maxTrailSizeMb?: number,
   beforeCommit?: BeforeCommitHook,
+  notifyOpenfolio?: NotifyOpenfolioOptions,
 ): Promise<PublishDocResult> {
   return publishDocScopes({
     docDir,
@@ -606,6 +617,7 @@ export async function autoCommitAndPush(
     explicitPathPrefixes,
     maxTrailSizeMb,
     beforeCommit,
+    notifyOpenfolio,
   });
 }
 
@@ -650,6 +662,7 @@ export async function moveAndPublishTrail<T extends object>(options: {
   extraFileRewrites?: ExtraFileRewrite[];
   mediaGate?: PublishMediaGateOptions;
   beforeCommit?: BeforeCommitHook;
+  notifyOpenfolio?: NotifyOpenfolioOptions;
 }): Promise<PublishDocResult> {
   const {
     docDir,
@@ -667,6 +680,7 @@ export async function moveAndPublishTrail<T extends object>(options: {
     extraFileRewrites = [],
     mediaGate,
     beforeCommit,
+    notifyOpenfolio,
   } = options;
 
   const extraPaths = extraFileRewrites.map((r) => r.relPath);
@@ -727,6 +741,7 @@ export async function moveAndPublishTrail<T extends object>(options: {
       maxTrailSizeMb,
       mediaGate,
       beforeCommit,
+      notifyOpenfolio,
     });
   } catch (err: unknown) {
     const committedLocally = getLocalRefSha(docDir, "HEAD") !== headBefore;
@@ -772,6 +787,8 @@ export async function deleteAndPublishTrail(options: {
   commitMessage: string;
   maxTrailSizeMb?: number;
   extraFileRewrites?: ExtraFileRewrite[];
+  beforeCommit?: BeforeCommitHook;
+  notifyOpenfolio?: NotifyOpenfolioOptions;
 }): Promise<PublishDocResult> {
   const {
     docDir,
@@ -782,6 +799,8 @@ export async function deleteAndPublishTrail(options: {
     commitMessage,
     maxTrailSizeMb,
     extraFileRewrites = [],
+    beforeCommit,
+    notifyOpenfolio,
   } = options;
 
   assertDocCheckoutHealthy(docDir, docBranch, docRepository);
@@ -844,6 +863,8 @@ export async function deleteAndPublishTrail(options: {
       message: commitMessage,
       explicitPathPrefixes: explicitPrefixes,
       maxTrailSizeMb,
+      beforeCommit,
+      notifyOpenfolio,
     });
   } catch (err: unknown) {
     const committedLocally = getLocalRefSha(docDir, "HEAD") !== headBefore;
@@ -902,6 +923,7 @@ export async function commitAndPushSingleArchiveMerge(
   expectedPr: string,
   commitMessage: string,
   expectedSubmodulePrs?: Record<string, string>,
+  beforeCommit?: (freshState: ChangeState) => void,
 ): Promise<SingleArchiveMergeResult> {
   try {
     return await withDocLock(docDir, () => {
@@ -943,6 +965,8 @@ export async function commitAndPushSingleArchiveMerge(
       ) {
         return { outcome: "skipped_changed" };
       }
+
+      beforeCommit?.(freshState);
 
       writeJsonClean(absJsonPath, { ...freshState, status: "merged" as const });
       const commitRes = runGit(docDir, ["commit", "--only", "-m", commitMessage, "--", relJsonPath], {
@@ -987,6 +1011,7 @@ export async function commitAndPushSingleArchiveMerge(
       return { outcome: "local_only", warning: `已将 ${expectedId} 标记为 merged（本地提交），但推送远端失败。` };
     });
   } catch (err: unknown) {
+    if (isMulticaSyncError(err)) throw err;
     return { outcome: "failed", warning: `自动更新 ${expectedId} 为 merged 失败：${(err as Error).message}` };
   }
 }

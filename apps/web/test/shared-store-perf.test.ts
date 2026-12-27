@@ -25,6 +25,8 @@ import {
   requirePersonalOrigin,
 } from "../src/server/personal-http.ts";
 import { AppError } from "../src/server/errors.ts";
+import { formatSyncLogLine, sanitizeLogDetail } from "../src/server/sync-log.ts";
+import { fastInspectMarkdown, inspectMarkdown } from "../src/lib/markdown.ts";
 import { DEFAULT_LIMITS, type PullRequestInfo } from "../src/lib/model.ts";
 
 const exec = promisify(execFile);
@@ -50,6 +52,7 @@ async function git(
 
 class CountingGitReader extends GitReader {
   scanTreeCalls = 0;
+  diffTreeCalls = 0;
   readTrailHistoryCalls = 0;
 
   override async scanTree(
@@ -57,6 +60,13 @@ class CountingGitReader extends GitReader {
   ): ReturnType<GitReader["scanTree"]> {
     this.scanTreeCalls++;
     return super.scanTree(...args);
+  }
+
+  override async diffTree(
+    ...args: Parameters<GitReader["diffTree"]>
+  ): ReturnType<GitReader["diffTree"]> {
+    this.diffTreeCalls++;
+    return super.diffTree(...args);
   }
 
   override async readTrailHistory(
@@ -262,7 +272,8 @@ describe("Shared SnapshotStore & decoupled Git performance", () => {
       });
       assert.equal(r3.docStatus, "refreshed");
       assert.equal(lastCodeReader.scanTreeCalls, 0);
-      assert.equal(lastDocReader.scanTreeCalls, 1);
+      assert.equal(lastDocReader.scanTreeCalls, 0);
+      assert.equal(lastDocReader.diffTreeCalls, 1);
       assert.equal(lastDocReader.readTrailHistoryCalls, 1);
       const change3 = r3.snapshot.changes[0]!;
       assert.equal(change3.creator?.name, "张三");
@@ -331,6 +342,7 @@ describe("Shared SnapshotStore & decoupled Git performance", () => {
         resolvePullRequests: async () => prMap,
       });
       assert.equal(r4.docStatus, "refreshed");
+      assert.equal(lastDocReader.scanTreeCalls, 1);
       assert.equal(r4.snapshot.changes[0]?.creator?.name, "王五");
       assert.deepEqual(
         r4.snapshot.changes[0]?.collaborators.map((a) => a.login),
@@ -896,5 +908,56 @@ describe("Shared SnapshotStore & decoupled Git performance", () => {
     assert.doesNotThrow(() => requirePersonalOrigin(req));
     const header = cookieHeader(req, "tok123", Date.now() + 60_000);
     assert.ok(header.includes("; Secure"));
+  });
+
+  it("redacts secrets in sync logs and preserves heading.id parity in fastInspectMarkdown", () => {
+    const redacted = sanitizeLogDetail(
+      "fatal: unable to access https://user:ghp_SuperSecretToken123456@github.com/org/repo.git Authorization: Basic YWJjZGVmZ2hpamts",
+    );
+    assert.ok(redacted);
+    assert.ok(!redacted.includes("ghp_SuperSecretToken123456"));
+    assert.ok(!redacted.includes("YWJjZGVmZ2hpamts"));
+    assert.ok(!redacted.includes("user:"));
+
+    const line = formatSyncLogLine({
+      trigger: "manual",
+      repo: "org/app",
+      branch: "develop",
+      mode: "git-incremental",
+      docStatus: "refreshed",
+      totalMs: 12.34,
+      stages: { docNetMs: 5.1, indexMs: 1.2 },
+      changedFiles: 1,
+    });
+    assert.ok(line.includes("[openfolio-sync]"));
+    assert.ok(line.includes("mode=git-incremental"));
+
+    const sampleMd = [
+      "---",
+      "title: front",
+      "---",
+      "# **Bold** `code_var` and [Link](docs/specs/auth/spec.md)",
+      "",
+      "## Section with \\*escaped\\* & foo_bar_baz",
+      "",
+      "```md",
+      "# Not a heading inside fence",
+      "```",
+      "",
+      "Setext Title",
+      "------------",
+      "",
+      "See [ref link][SPEC-REF].",
+      "",
+      "[spec-ref]: docs/specs/billing/spec.md",
+    ].join("\n");
+    const remarkRes = inspectMarkdown(sampleMd);
+    const fastRes = fastInspectMarkdown(sampleMd);
+    assert.equal(fastRes.title, remarkRes.title);
+    assert.deepEqual(fastRes.headings, remarkRes.headings);
+    assert.deepEqual(
+      fastRes.links.map((l) => l.url),
+      remarkRes.links.map((l) => l.url),
+    );
   });
 });

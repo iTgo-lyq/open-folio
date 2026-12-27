@@ -10,6 +10,10 @@ import {
   SecretHandle,
   ProviderError,
   assertProviderContext,
+  type BranchCompareResult,
+  type BranchHeadResult,
+  type CompareCommitInfo,
+  type CompareFileEntry,
   type ProviderContext,
   type RepositoryIdentity,
   type RepositorySelector,
@@ -95,6 +99,36 @@ const graphqlResponseSchema = z.object({
     .nullable()
     .optional(),
   errors: z.array(graphqlErrorSchema).optional(),
+});
+
+const compareCommitSchema = z.object({
+  sha,
+  parents: z.array(z.object({ sha: z.string() })).optional(),
+  commit: z.object({
+    author: z
+      .object({
+        name: z.string().nullable().optional(),
+        email: z.string().nullable().optional(),
+        date: z.string().nullable().optional(),
+      })
+      .nullable()
+      .optional(),
+  }),
+});
+
+const compareFileSchema = z.object({
+  filename: z.string(),
+  previous_filename: z.string().optional(),
+  status: z.enum(["added", "modified", "removed", "renamed", "copied", "changed"]),
+  sha: z.string().regex(/^[a-f0-9]{40,64}$/),
+  patch: z.string().optional(),
+});
+
+const compareResponseSchema = z.object({
+  status: z.enum(["identical", "ahead", "behind", "diverged"]),
+  total_commits: z.number().int().nonnegative().optional(),
+  commits: z.array(compareCommitSchema).default([]),
+  files: z.array(compareFileSchema).optional(),
 });
 
 const dataError = () =>
@@ -287,8 +321,20 @@ export class GitHubProvider implements RepositoryProvider {
       identity?: ProviderIdentity;
     },
     purpose = "read",
-    options?: { method?: "GET" | "POST"; body?: string },
-  ) {
+    options?: {
+      method?: "GET" | "POST";
+      body?: string;
+      accept?: string;
+      ifNoneMatch?: string;
+      responseMode?: "json" | "text";
+      allowNotFound?: boolean;
+    },
+  ): Promise<{
+    value: unknown;
+    headers: Headers;
+    notModified?: boolean;
+    notFound?: boolean;
+  }> {
     const { secret, signal, identity } = ctx;
     const url = new URL(path, api);
     if (url.origin !== api || url.username || url.password || url.hash) {
@@ -306,10 +352,11 @@ export class GitHubProvider implements RepositoryProvider {
           cache: "no-store",
           signal: AbortSignal.any([signal, AbortSignal.timeout(20_000)]),
           headers: {
-            Accept: "application/vnd.github+json",
+            Accept: options?.accept ?? "application/vnd.github+json",
             Authorization: `Bearer ${token}`,
             "X-GitHub-Api-Version": githubApiVersion,
             "User-Agent": "OpenFolio",
+            ...(options?.ifNoneMatch ? { "If-None-Match": options.ifNoneMatch } : {}),
             ...(method === "POST" ? { "Content-Type": "application/json" } : {}),
           },
         }),
@@ -319,6 +366,14 @@ export class GitHubProvider implements RepositoryProvider {
         signal.aborted ? "OPERATION_CANCELLED" : "PROVIDER_UNAVAILABLE",
         signal.aborted ? "操作已取消。" : "暂时无法连接 GitHub，请重试。",
       );
+    }
+    if (response.status === 304) {
+      await response.body?.cancel().catch(() => {});
+      return { value: null, headers: response.headers, notModified: true };
+    }
+    if (options?.allowNotFound && response.status === 404) {
+      await response.body?.cancel().catch(() => {});
+      return { value: null, headers: response.headers, notFound: true };
     }
     if (!response.ok) {
       await this.#cooldown.reject(response, identity);
@@ -364,8 +419,12 @@ export class GitHubProvider implements RepositoryProvider {
         if (length > 8 * 1024 * 1024) throw dataError();
         chunks.push(value);
       }
+      const text = Buffer.concat(chunks).toString("utf8");
       return {
-        value: JSON.parse(Buffer.concat(chunks).toString("utf8")) as unknown,
+        value:
+          options?.responseMode === "text"
+            ? text
+            : (JSON.parse(text) as unknown),
         headers: response.headers,
       };
     } catch {
@@ -758,6 +817,117 @@ export class GitHubProvider implements RepositoryProvider {
       url,
       username: ctx.gitUsername ?? ctx.identity.login,
       secret: ctx.secret,
+    };
+  }
+
+  async checkBranchHead(
+    ctx: ProviderContext,
+    repo: RepositoryIdentity,
+    branch: string,
+    ifNoneMatch?: string,
+  ): Promise<BranchHeadResult> {
+    this.#context(ctx, repo);
+    if (!validBranchName(branch)) {
+      throw new ProviderError("INVALID_PARAMETER", "集成分支名称不合法。", 400);
+    }
+    const encodedBranch = branch.split("/").map(encodeURIComponent).join("/");
+    const res = await this.#request(
+      `/repos/${repo.fullName}/commits/${encodedBranch}`,
+      ctx,
+      "read",
+      {
+        accept: "application/vnd.github.sha",
+        ifNoneMatch,
+        responseMode: "text",
+      },
+    );
+    const etag = res.headers.get("etag") ?? undefined;
+    if (res.notModified) {
+      const kept = etag ?? ifNoneMatch;
+      return { status: "not-modified", ...(kept ? { etag: kept } : {}) };
+    }
+    const commit = typeof res.value === "string" ? res.value.trim() : "";
+    if (!/^[a-f0-9]{40,64}$/.test(commit)) {
+      throw dataError();
+    }
+    return { status: "ok", commit, ...(etag ? { etag } : {}) };
+  }
+
+  async compareBranch(
+    ctx: ProviderContext,
+    repo: RepositoryIdentity,
+    baseCommit: string,
+    branch: string,
+    ifNoneMatch?: string,
+  ): Promise<BranchCompareResult> {
+    this.#context(ctx, repo);
+    if (!/^[a-f0-9]{40,64}$/.test(baseCommit) || !validBranchName(branch)) {
+      return { status: "fallback", reason: "unsupported" };
+    }
+    const encodedBranch = branch.split("/").map(encodeURIComponent).join("/");
+    const res = await this.#request(
+      `/repos/${repo.fullName}/compare/${encodeURIComponent(baseCommit)}...${encodedBranch}`,
+      ctx,
+      "read",
+      {
+        ifNoneMatch,
+        allowNotFound: true,
+      },
+    );
+    const etag = res.headers.get("etag") ?? undefined;
+    if (res.notModified) {
+      return {
+        status: "identical",
+        commit: baseCommit,
+        ...(etag || ifNoneMatch ? { etag: etag ?? ifNoneMatch } : {}),
+      };
+    }
+    if (res.notFound) {
+      // Could be force-pushed GC'd baseCommit or private repo denial; fallback runs checkWorkspace.
+      return { status: "fallback", reason: "not-found" };
+    }
+    const body = parsed(compareResponseSchema, res.value);
+    if (body.status === "identical") {
+      return {
+        status: "identical",
+        commit: baseCommit,
+        ...(etag ? { etag } : {}),
+      };
+    }
+    if (body.status !== "ahead") {
+      return {
+        status: "fallback",
+        reason: body.status === "diverged" ? "diverged" : "behind",
+      };
+    }
+    const commits: CompareCommitInfo[] = body.commits.map((c) => ({
+      sha: c.sha,
+      isMerge: (c.parents?.length ?? 1) > 1,
+      authorName: c.commit.author?.name ?? "Unknown",
+      authorEmail: c.commit.author?.email ?? "",
+      authorDate: c.commit.author?.date ?? "",
+    }));
+    const headCommit = commits[commits.length - 1]?.sha;
+    if (!headCommit) {
+      return { status: "fallback", reason: "unsupported" };
+    }
+    const files: CompareFileEntry[] = (body.files ?? []).map((f) => ({
+      filename: f.filename,
+      ...(f.previous_filename ? { previousFilename: f.previous_filename } : {}),
+      status: f.status,
+      sha: f.sha,
+      ...(f.patch !== undefined ? { patch: f.patch } : {}),
+    }));
+    const truncated =
+      files.length >= 250 ||
+      commits.length >= 250 ||
+      (body.total_commits !== undefined && body.total_commits !== commits.length);
+    return {
+      status: "ahead",
+      commit: headCommit,
+      truncated,
+      commits,
+      files,
     };
   }
 }

@@ -6,6 +6,7 @@ import {
   checkForUpdates,
   commitAndPushSingleArchiveMerge,
   detectModifiedManagedSubmodules,
+  notifyOpenfolioSync,
   docPathToScope,
   extractSubmodulePrUrlMap,
   fetchBranch,
@@ -20,6 +21,7 @@ import {
   inspectCodeRepo,
   isArchivedRecordRelevantToFocus,
   isCommitReachableInSubmodule,
+  isMulticaSyncError,
   isSubmoduleInitialized,
   isSubmoduleWorkflowEnabled,
   listWorktrees,
@@ -247,16 +249,17 @@ async function reconcileArchivedPrs(
           prUrl,
           `${rec.id}: mark merged after PR merge`,
           extractSubmodulePrUrlMap(rec.state.submodulePrs),
+          (freshState) => {
+            syncMulticaChangeMergedReadOnly(
+              { repoRoot, docDir, workflow, action: "status (auto-merge)" },
+              freshState,
+              rec.relJsonPath,
+            );
+          },
         );
         if (pushOutcome.outcome === "merged") {
           autoMerged.push(rec.id);
           docMutated = true;
-          const multicaMerged = syncMulticaChangeMergedReadOnly(
-            { repoRoot, docDir, workflow },
-            rec.state,
-            rec.relJsonPath,
-          );
-          actions.push(...multicaMerged.warnings);
         } else if (pushOutcome.outcome === "local_only") {
           docMutated = true;
           if (pushOutcome.warning) actions.push(pushOutcome.warning);
@@ -271,12 +274,21 @@ async function reconcileArchivedPrs(
         );
       }
     } catch (err: unknown) {
+      if (isMulticaSyncError(err)) throw err;
       pendingMerge.push({ id: rec.id, dirName: rec.dirName, pr: prUrl, prState: "UNKNOWN" });
       actions.push(`无法查询归档 Change \`${rec.id}\` 的 PR 状态（${(err as Error).message}）。`);
     }
   }
 
   let nextStore = store;
+  // Notify OpenFolio once after the auto-merge loop finishes if any archived Change was pushed.
+  if (autoMerged.length > 0) {
+    await notifyOpenfolioSync({
+      repoRoot,
+      workflowOpenfolioUrl: workflow.openfolioUrl,
+      integrationBranch: workflow.integrationBranch,
+    });
+  }
   // P1-12: Refresh local docSync counters and store after any auto-merge commit so reported state stays accurate.
   if (docMutated) {
     nextStore = loadStore(docDir);

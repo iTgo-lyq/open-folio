@@ -1,4 +1,3 @@
-import { SpecTrailError } from "../errors.ts";
 import { writeJsonClean, type LoadedStore } from "../store.ts";
 import type {
   ChangeState,
@@ -11,7 +10,6 @@ import type {
   WorkflowConfig,
 } from "../types.ts";
 import {
-  MulticaCliError,
   getMulticaIssue,
   listMulticaIssuesByProperty,
   updateMulticaIssueFields,
@@ -24,11 +22,13 @@ import {
   multicaPriorityToUrgency,
   readMulticaConfig,
 } from "./config.ts";
+import { recordAndThrowMulticaFailure } from "./lock.ts";
 
 export interface MulticaUrgencyContext {
   repoRoot: string;
   docDir: string;
   workflow: WorkflowConfig;
+  action?: string;
 }
 
 type AnyStoredRecord = StoredRecord<TopicState> | StoredRecord<ChangeState> | StoredRecord<SpikeState>;
@@ -86,49 +86,32 @@ export type MulticaUrgencyInspection =
       warnings: string[];
     };
 
-function toMulticaSpecTrailError(err: unknown, actionDesc: string): SpecTrailError {
-  if (err instanceof SpecTrailError) return err;
-  if (err instanceof MulticaCliError && err.notInstalled) {
-    return new SpecTrailError({
-      code: "CONFIG_ERROR",
-      retryable: false,
-      message: `${actionDesc}失败：${err.message}`,
-    });
-  }
-  const msg = err instanceof Error ? err.message : String(err);
-  return new SpecTrailError({
-    code: "PLATFORM_ERROR",
-    retryable: true,
-    message: `${actionDesc}失败：${msg}`,
-  });
-}
-
 /**
  * Checks the live Multica Issue priority before an explicit `cli change update --urgency`.
- * Fails closed for known bindings (`state.multica.id`) when Multica is unreachable so local edits
- * are never silently overwritten on the next publish.
+ * Fails closed and writes the primary circuit-breaker lock file on any Multica config or CLI/API error
+ * (including unbound property lookup failures and ambiguous multi-match results).
+ * Preserves 404 tolerance when a previously bound Issue was manually deleted on Multica.
  */
 export function inspectMulticaChangeUrgencyBeforeUpdate(
   ctx: MulticaUrgencyContext,
   store: LoadedStore,
   rec: StoredRecord<ChangeState>,
 ): MulticaUrgencyInspection {
+  const action = ctx.action ?? "change update --urgency";
+  const target = `change/${rec.id}`;
   const cfgRes = readMulticaConfig(ctx.docDir);
   if (!cfgRes.exists) {
     return { mode: "skip", warnings: [] };
   }
   if ("error" in cfgRes) {
-    if (rec.state.multica?.id) {
-      throw new SpecTrailError({
-        code: "CONFIG_ERROR",
-        retryable: false,
-        message: `Multica 配置异常，无法核对 change/${rec.id} 优先级：${cfgRes.error}`,
-      });
-    }
-    return {
-      mode: "skip",
-      warnings: [`Multica 配置异常，已跳过优先级核对：${cfgRes.error}`],
-    };
+    recordAndThrowMulticaFailure({
+      repoRoot: ctx.repoRoot,
+      action,
+      target,
+      err: new Error(cfgRes.error),
+      fallbackCode: "CONFIG_ERROR",
+      messagePrefix: `核对 ${target} 优先级失败（Multica 配置异常）`,
+    });
   }
   const config = cfgRes.config;
   const entityCfg = getMulticaEntityConfig(config, "change");
@@ -141,13 +124,19 @@ export function inspectMulticaChangeUrgencyBeforeUpdate(
     try {
       remote = getMulticaIssue(config, rec.state.multica.id, ctx.repoRoot);
     } catch (err: unknown) {
-      throw toMulticaSpecTrailError(err, `核对 Multica 优先级（change/${rec.id}）`);
+      recordAndThrowMulticaFailure({
+        repoRoot: ctx.repoRoot,
+        action,
+        target,
+        err,
+        messagePrefix: `核对 Multica 优先级（${target}）失败`,
+      });
     }
     if (!remote) {
       return {
         mode: "unbound",
         warnings: [
-          `Multica 同步提示：未找到 change/${rec.id} 已绑定的 Issue（${rec.state.multica.identifier}），本次仅更新本地。`,
+          `Multica 同步提示：未找到 ${target} 已绑定的 Issue（${rec.state.multica.identifier}），本次仅更新本地。`,
         ],
       };
     }
@@ -155,33 +144,43 @@ export function inspectMulticaChangeUrgencyBeforeUpdate(
     const claimed = collectClaimedIssueIds(store, rec.relJsonPath);
     let matches: MulticaIssueDto[];
     try {
-      matches = listMulticaIssuesByProperty(config, entityCfg.projectId, `change/${rec.id}`, {
+      matches = listMulticaIssuesByProperty(config, entityCfg.projectId, target, {
         includeClosed: false,
         cwd: ctx.repoRoot,
       }).filter((m) => !claimed.has(m.id));
     } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : String(err);
-      return {
-        mode: "unbound",
-        warnings: [`Multica 优先级核对提示（change/${rec.id}）：按属性查询失败（${msg}），本次仅更新本地。`],
-      };
+      recordAndThrowMulticaFailure({
+        repoRoot: ctx.repoRoot,
+        action,
+        target,
+        err,
+        messagePrefix: `按属性核对 Multica 优先级（${target}）失败`,
+      });
     }
     if (matches.length === 0) {
       return { mode: "unbound", warnings: [] };
     }
     if (matches.length > 1) {
-      return {
-        mode: "unbound",
-        warnings: [
-          `Multica 优先级核对提示（change/${rec.id}）：按属性匹配到 ${matches.length} 个未认领 Issue，已跳过远端核对，本次仅更新本地。`,
-        ],
-      };
+      recordAndThrowMulticaFailure({
+        repoRoot: ctx.repoRoot,
+        action,
+        target,
+        err: new Error(`按属性匹配到 ${matches.length} 个未认领 Issue，无法安全消歧`),
+        fallbackCode: "GATE_FAILED",
+        messagePrefix: `核对 Multica 优先级（${target}）失败`,
+      });
     }
     const candidate = matches[0]!;
     try {
       remote = getMulticaIssue(config, candidate.id, ctx.repoRoot) ?? candidate;
-    } catch {
-      remote = candidate;
+    } catch (err: unknown) {
+      recordAndThrowMulticaFailure({
+        repoRoot: ctx.repoRoot,
+        action,
+        target,
+        err,
+        messagePrefix: `核对 Multica 优先级（${target}）失败`,
+      });
     }
   }
 
@@ -206,6 +205,7 @@ export function inspectMulticaChangeUrgencyBeforeUpdate(
 /**
  * Updates only the Multica Issue native `priority` with `--no-start`.
  * Returns `false` (no-op) when the remote already matches `priority`.
+ * Writes the primary circuit-breaker lock file and throws `MulticaSyncError` on failure.
  */
 export function applyMulticaChangePriority(
   config: MulticaConfig,
@@ -213,12 +213,21 @@ export function applyMulticaChangePriority(
   priority: MulticaPriority,
   currentRemotePriority: MulticaPriority | undefined,
   repoRoot: string,
+  meta?: { target?: string; action?: string },
 ): boolean {
   if (currentRemotePriority === priority) return false;
+  const target = meta?.target;
+  const action = meta?.action ?? "change update --urgency";
   try {
     updateMulticaIssueFields(config, issueId, { priority, cwd: repoRoot });
     return true;
   } catch (err: unknown) {
-    throw toMulticaSpecTrailError(err, `更新 Multica 优先级（${issueId} -> ${priority}）`);
+    recordAndThrowMulticaFailure({
+      repoRoot,
+      action,
+      target,
+      err,
+      messagePrefix: `更新 Multica 优先级（${target ?? issueId} -> ${priority}）失败`,
+    });
   }
 }

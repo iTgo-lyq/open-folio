@@ -281,9 +281,14 @@ export async function changeRename(argv: string[], runtime: CliRuntime): Promise
         extraFileRewrites,
         mediaGate,
         beforeCommit: buildMulticaTargetsBeforeCommit(
-          { repoRoot: ctx.repoRoot, docDir: ctx.docDir, workflow: ctx.workflow },
+          { repoRoot: ctx.repoRoot, docDir: ctx.docDir, workflow: ctx.workflow, action: "change rename" },
           [{ kind: "change", target: newId, syncBindingProperty: true }],
         ),
+        notifyOpenfolio: {
+          repoRoot: ctx.repoRoot,
+          workflowOpenfolioUrl: ctx.workflow.openfolioUrl,
+          integrationBranch: ctx.workflow.integrationBranch,
+        },
       });
       pubWarnings = pubRes.warnings;
     } catch (docErr: unknown) {

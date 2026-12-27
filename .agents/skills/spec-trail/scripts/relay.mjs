@@ -1085,6 +1085,10 @@ function updateMulticaIssueDescription(config, issueId, description, options = {
   });
 }
 
+// packages/core/src/multica/lock.ts
+var MULTICA_LOCK_FILENAME = "multica-sync-failed.json";
+var MULTICA_LOCK_REL_PATH = `.spectrail/${MULTICA_LOCK_FILENAME}`;
+
 // packages/core/src/user-config.ts
 var PLUGIN_HOSTS = ["antigravity", "codex"];
 var HOST_SET = new Set(PLUGIN_HOSTS);

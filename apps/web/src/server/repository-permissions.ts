@@ -8,9 +8,11 @@ import {
 } from "./providers/types.ts";
 
 export const PERMISSION_CHECK_MS = 5 * 60_000;
+export const IDENTITY_CHECK_MS = 30 * 60_000;
 
 type Entry = {
   checkedAt: number;
+  identityCheckedAt: number;
   version: number;
   repository?: RepositoryIdentity;
   denied?: AppError;
@@ -33,6 +35,44 @@ export class RepositoryPermissions {
   assertAllowed(lease: WorkspaceLease, key: string) {
     const denied = this.entries.get(this.key(lease, key))?.denied;
     if (denied) throw denied;
+  }
+
+  cachedWithinIdentityWindow(
+    lease: WorkspaceLease,
+    key: string,
+  ): RepositoryIdentity | null {
+    const entry = this.entries.get(this.key(lease, key));
+    if (!entry || entry.denied || !entry.repository) return null;
+    const age = this.now() - entry.identityCheckedAt;
+    return age >= 0 && age < IDENTITY_CHECK_MS ? entry.repository : null;
+  }
+
+  isFresh(lease: WorkspaceLease, key: string): boolean {
+    const entry = this.entries.get(this.key(lease, key));
+    if (!entry || entry.denied || !entry.repository) return false;
+    const age = this.now() - entry.checkedAt;
+    return age >= 0 && age < PERMISSION_CHECK_MS;
+  }
+
+  /**
+   * Renews read-permission freshness strictly for the workspace whose own token
+   * received a 200/304 from the hosting provider, without extending `identityCheckedAt`.
+   */
+  markReadVerified(
+    lease: WorkspaceLease,
+    key: string,
+    repository: RepositoryIdentity,
+  ) {
+    const id = this.key(lease, key);
+    const now = this.now();
+    let entry = this.entries.get(id);
+    if (!entry) {
+      entry = { checkedAt: now, identityCheckedAt: 0, version: 0 };
+      this.entries.set(id, entry);
+    }
+    entry.repository = repository;
+    entry.checkedAt = now;
+    entry.denied = undefined;
   }
 
   reject(lease: WorkspaceLease, key: string | undefined, error: unknown) {
@@ -73,7 +113,7 @@ export class RepositoryPermissions {
     const id = this.key(lease, key);
     let entry = this.entries.get(id);
     if (!entry) {
-      entry = { checkedAt: 0, version: 0 };
+      entry = { checkedAt: 0, identityCheckedAt: 0, version: 0 };
       this.entries.set(id, entry);
     }
     const age = this.now() - entry.checkedAt;
@@ -114,7 +154,9 @@ export class RepositoryPermissions {
           await owner.assertCurrent();
           if (current.version !== version) throw current.denied;
           current.repository = repository;
-          current.checkedAt = this.now();
+          const now = this.now();
+          current.checkedAt = now;
+          current.identityCheckedAt = now;
           current.denied = undefined;
           return repository;
         } catch (error) {

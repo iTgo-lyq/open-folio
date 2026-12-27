@@ -251,9 +251,14 @@ async function spikeStart(argv: string[], runtime: CliRuntime): Promise<CommandO
         ctx.workflow.documentRepo.repository,
         ctx.workflow.maxTrailSizeMb,
         buildMulticaTargetsBeforeCommit(
-          { repoRoot: ctx.repoRoot, docDir: ctx.docDir, workflow: ctx.workflow },
+          { repoRoot: ctx.repoRoot, docDir: ctx.docDir, workflow: ctx.workflow, action: "spike start" },
           [{ kind: "spike", target: id }],
         ),
+        {
+          repoRoot: ctx.repoRoot,
+          workflowOpenfolioUrl: ctx.workflow.openfolioUrl,
+          integrationBranch: ctx.workflow.integrationBranch,
+        },
       );
       pubWarnings = pubRes.warnings;
     } catch (err: unknown) {

@@ -7,6 +7,7 @@ import {
   mkdtempSync,
   readFileSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -49,6 +50,7 @@ function createFakeBinaries(baseDir) {
       seq: 0,
       attachmentSeq: 0,
       failMode: null,
+      projects: ["proj-topic", "proj-change", "proj-spike"],
       issues: {},
       prs: {},
       calls: [],
@@ -114,6 +116,24 @@ function first(flags, k) {
   return flags[k] ? flags[k][0] : undefined;
 }
 
+if (args[0] === "project" && args[1] === "get") {
+  if (state.failMode === "project-error") {
+    save();
+    console.error("simulated multica project get error");
+    process.exit(1);
+  }
+  const { pos } = parseFlags(args.slice(2));
+  const projectId = pos[0];
+  const known = Array.isArray(state.projects) ? state.projects : [];
+  save();
+  if (!known.includes(projectId)) {
+    console.error("project not found (404): " + projectId);
+    process.exit(1);
+  }
+  console.log(JSON.stringify({ id: projectId, name: projectId }));
+  process.exit(0);
+}
+
 if (args[0] !== "issue") {
   save();
   console.error("unsupported command: " + args.join(" "));
@@ -123,6 +143,11 @@ if (args[0] !== "issue") {
 const sub = args[1];
 
 if (sub === "list") {
+  if (state.failMode === "list-error") {
+    save();
+    console.error("simulated multica issue list error");
+    process.exit(1);
+  }
   const { flags } = parseFlags(args.slice(2));
   const projectId = first(flags, "--project");
   const propRaw = first(flags, "--property");
@@ -230,6 +255,11 @@ if (sub === "create") {
 }
 
 if (sub === "status") {
+  if (state.failMode === "status-error") {
+    save();
+    console.error("simulated multica status error");
+    process.exit(1);
+  }
   const { pos, flags } = parseFlags(args.slice(2));
   const id = pos[0];
   const nextStatus = pos[1];
@@ -346,6 +376,11 @@ if (sub === "edit-description") {
 }
 
 if (sub === "property" && args[2] === "set") {
+  if (state.failMode === "property-error") {
+    save();
+    console.error("simulated multica property set error");
+    process.exit(1);
+  }
   const { pos, flags } = parseFlags(args.slice(3));
   const id = pos[0];
   const iss = state.issues[id];
@@ -361,6 +396,11 @@ if (sub === "property" && args[2] === "set") {
 }
 
 if (sub === "metadata" && args[2] === "set") {
+  if (state.failMode === "metadata-error") {
+    save();
+    console.error("simulated multica metadata set error");
+    process.exit(1);
+  }
   const { pos, flags } = parseFlags(args.slice(3));
   const id = pos[0];
   const iss = state.issues[id];
@@ -376,6 +416,16 @@ if (sub === "metadata" && args[2] === "set") {
 }
 
 if (sub === "label" && (args[2] === "add" || args[2] === "remove")) {
+  if (state.failMode === "label-error") {
+    save();
+    console.error("simulated multica label error");
+    process.exit(1);
+  }
+  if (state.failMode === "label-404") {
+    save();
+    console.error("label not found (404): " + args[4]);
+    process.exit(1);
+  }
   const { pos } = parseFlags(args.slice(3));
   const id = pos[0];
   const labelId = pos[1];
@@ -423,6 +473,11 @@ if (sub === "pull-requests") {
 }
 
 if (sub === "delete") {
+  if (state.failMode === "delete-error") {
+    save();
+    console.error("simulated multica delete error");
+    process.exit(1);
+  }
   const { pos, flags } = parseFlags(args.slice(2));
   if (!flags["--yes"]) {
     save();
@@ -616,11 +671,52 @@ test("Multica sync skips silently when multica.json is absent and validates dupl
     const badRes = fx.runCli(["doc", "publish", "--scope", "multica", "-m", "bad config"], { expectFail: true });
     assert.match(badRes.stderr + badRes.stdout, /重复|独立/);
 
-    // 3. Corrupted multica.json warns without blocking unrelated Trail publish
+    // 3. Corrupted multica.json fails closed, writes lock file, blocks unrelated publish & subsequent commands
     fx.runCli(["change", "create", "--id", "other-change", "--title", "Other Change"]);
     writeFileSync(join(fx.docDir, "changes/other-change/requirement.md"), "# Other\n", "utf8");
-    const okRes = fx.runCli(["doc", "publish", "--scope", "change/other-change", "-m", "unrelated trail"]);
-    assert.match(okRes.stdout, /Multica 配置异常/);
+    const docHeadBeforeCorrupt = git(fx.docDir, ["rev-parse", "HEAD"]);
+    const blockedRes = fx.runCli(["doc", "publish", "--scope", "change/other-change", "-m", "unrelated trail"], {
+      expectFail: true,
+    });
+    assert.match(blockedRes.stderr + blockedRes.stdout, /Multica 配置异常/);
+    assert.match(blockedRes.stderr + blockedRes.stdout, /严禁跳过/);
+    assert.equal(git(fx.docDir, ["rev-parse", "HEAD"]), docHeadBeforeCorrupt, "Doc repo must not commit on Multica config error");
+    const lockPath = join(fx.workDir, ".spectrail/multica-sync-failed.json");
+    assert.ok(existsSync(lockPath), "Circuit-breaker lock file must be created in primary .spectrail/");
+
+    // Subsequent CLI actions are blocked while lock file exists; multica verify refuses while config is still broken
+    const statusBlocked = fx.runCli(["status", "--json"], { expectFail: true });
+    assert.equal(JSON.parse(statusBlocked.stdout).error.code, "MULTICA_BLOCKED");
+    const verifyStillBad = fx.runCli(["multica", "verify"], { expectFail: true });
+    assert.match(verifyStillBad.stderr + verifyStillBad.stdout, /Multica 配置校验失败/);
+    assert.ok(existsSync(lockPath), "Lock file must remain after failed verify");
+
+    // Fix multica.json locally -> multica verify probes live projects and unlocks
+    writeFileSync(
+      join(fx.docDir, "multica.json"),
+      JSON.stringify(
+        {
+          schemaVersion: 2,
+          serverUrl: "https://multica.example.com",
+          workspaceId: "ws-1",
+          workspaceSlug: "demo",
+          bindingProperty: "SpecTrail",
+          projects: {
+            topic: { projectId: "proj-topic" },
+            change: { projectId: "proj-change" },
+          },
+        },
+        null,
+        2,
+      ),
+      "utf8",
+    );
+    const verifyOk = fx.runCli(["multica", "verify", "--json"]);
+    const verifyJson = JSON.parse(verifyOk.stdout);
+    assert.equal(verifyJson.verified, true);
+    assert.equal(verifyJson.unlocked, true);
+    assert.deepEqual(verifyJson.removedLocks, [".spectrail/multica-sync-failed.json"]);
+    assert.equal(existsSync(lockPath), false, "Lock file must be deleted once multica verify passes");
 
     // 4. Reject identical agentLabelId & blockedLabelId on change
     writeFileSync(
@@ -938,13 +1034,35 @@ test("Multica end-to-end lifecycle: cross-project hierarchy, atomic writeback, T
     assert.equal(dedupJson.multica?.id, "iss-existing-backlog");
     assert.equal(Object.keys(fx.fake.readState().issues).length, issueCountBeforeDedup);
 
-    // 9. Multica error degrades non-blockingly (exit 0 + warning)
+    // 9. Multica outage fails closed (exit 1 + lock file + zero doc commit), blocks subsequent commands until `multica verify` passes
     fx.fake.mutateState((s) => {
       s.failMode = "error";
     });
+    const docHeadBeforeOutage = git(fx.docDir, ["rev-parse", "HEAD"]);
     writeFileSync(join(fx.docDir, "changes/child-change/summary.md"), "Updated during outage.\n", "utf8");
-    const degraded = fx.runCli(["doc", "publish", "--scope", "change/child-change", "-m", "publish during outage"]);
-    assert.match(degraded.stdout, /Multica 同步警告/);
+    const failedOutage = fx.runCli(["doc", "publish", "--scope", "change/child-change", "-m", "publish during outage"], {
+      expectFail: true,
+    });
+    assert.match(failedOutage.stderr + failedOutage.stdout, /Multica 同步失败/);
+    assert.match(failedOutage.stderr + failedOutage.stdout, /严禁跳过/);
+    assert.equal(git(fx.docDir, ["rev-parse", "HEAD"]), docHeadBeforeOutage, "Doc repo must not commit during Multica outage");
+    const lockPath = join(fx.workDir, ".spectrail/multica-sync-failed.json");
+    assert.ok(existsSync(lockPath), "Lock file must exist after outage");
+
+    // Blocked while outage persists
+    const blockedStatus = fx.runCli(["status"], { expectFail: true });
+    assert.match(blockedStatus.stderr + blockedStatus.stdout, /锁文件/);
+    const verifyFailOutage = fx.runCli(["multica", "verify"], { expectFail: true });
+    assert.match(verifyFailOutage.stderr + verifyFailOutage.stdout, /Multica 实时探测失败/);
+    assert.ok(existsSync(lockPath));
+
+    // Recover outage -> verify unlocks -> retry publish succeeds
+    fx.fake.mutateState((s) => {
+      s.failMode = null;
+    });
+    fx.runCli(["multica", "verify"]);
+    assert.equal(existsSync(lockPath), false);
+    fx.runCli(["doc", "publish", "--scope", "change/child-change", "-m", "publish after recovery"]);
     assert.equal(git(fx.docDir, ["status", "--porcelain"]), "");
   } finally {
     fx.cleanup();
@@ -1201,13 +1319,24 @@ test("cli change update --urgency: instant push, conflict guard, --force overrid
     assert.deepEqual(JSON.parse(readFileSync(join(fx.docDir, "changes/parent-ch/change.json"), "utf8")).children, ["sync-ch"]);
     assert.equal(git(fx.docDir, ["status", "--porcelain", "--", "changes/sync-ch", "changes/parent-ch"]), "");
 
-    // 6. Failure rollback: get-error fails closed without touching local JSON; update-error rolls back child AND parent children!
+    // 6. Failure rollback + lock: get-error fails closed and locks; unlock via verify -> update-error rolls back child AND parent children!
+    const lockPath = join(fx.workDir, ".spectrail/multica-sync-failed.json");
     fx.fake.mutateState((s) => {
       s.failMode = "get-error";
     });
     const getFail = fx.runCli(["change", "update", "--id", "sync-ch", "--urgency", "urgent"], { expectFail: true });
     assert.match(getFail.stderr + getFail.stdout, /PLATFORM_ERROR|核对 Multica 优先级/);
     assert.equal(JSON.parse(readFileSync(join(fx.docDir, "changes/sync-ch/change.json"), "utf8")).urgency, "high");
+    assert.ok(existsSync(lockPath), "get-error must create Multica lock file");
+
+    // Verify locked until multica verify passes
+    const blockedAfterGet = fx.runCli(["change", "update", "--id", "sync-ch", "--urgency", "urgent", "--json"], { expectFail: true });
+    assert.equal(JSON.parse(blockedAfterGet.stdout).error.code, "MULTICA_BLOCKED");
+    fx.fake.mutateState((s) => {
+      s.failMode = null;
+    });
+    fx.runCli(["multica", "verify"]);
+    assert.equal(existsSync(lockPath), false);
 
     fx.fake.mutateState((s) => {
       s.failMode = "update-error";
@@ -1217,6 +1346,7 @@ test("cli change update --urgency: instant push, conflict guard, --force overrid
       { expectFail: true },
     );
     assert.match(updFail.stderr + updFail.stdout, /PLATFORM_ERROR|更新 Multica 优先级/);
+    assert.ok(existsSync(lockPath), "update-error must create Multica lock file");
     const rolledChild = JSON.parse(readFileSync(join(fx.docDir, "changes/sync-ch/change.json"), "utf8"));
     const rolledParent = JSON.parse(readFileSync(join(fx.docDir, "changes/parent-ch/change.json"), "utf8"));
     assert.equal(rolledChild.urgency, "high");
@@ -1224,10 +1354,11 @@ test("cli change update --urgency: instant push, conflict guard, --force overrid
     assert.deepEqual(rolledParent.children, ["sync-ch"]);
     assert.equal(git(fx.docDir, ["status", "--porcelain", "--", "changes/sync-ch", "changes/parent-ch"]), "");
 
-    // 6b. Reparent with target-branch reset + update-error rolls back remote branch CAS and preserves remote priority
+    // 6b. Reparent with target-branch reset + update-error fails BEFORE touching remote branch and locks
     fx.fake.mutateState((s) => {
       s.failMode = null;
     });
+    fx.runCli(["multica", "verify"]);
     git(fx.workDir, ["checkout", "-B", "tmp-parent-adv", "origin/change/parent-ch"]);
     writeFileSync(join(fx.workDir, "parent-adv.txt"), "adv\n", "utf8");
     git(fx.workDir, ["add", "parent-adv.txt"]);
@@ -1250,13 +1381,14 @@ test("cli change update --urgency: instant push, conflict guard, --force overrid
       { expectFail: true },
     );
     assert.match(reparentFail.stderr + reparentFail.stdout, /PLATFORM_ERROR|更新 Multica 优先级/);
+    assert.ok(existsSync(lockPath));
     const remoteBranchAfter = git(fx.workDir, ["ls-remote", "origin", "refs/heads/change/reparent-ch"]).split(/\s+/)[0];
-    assert.equal(remoteBranchAfter, remoteBranchBefore, "Remote branch CAS must roll back when priority update fails");
+    assert.equal(remoteBranchAfter, remoteBranchBefore, "Remote branch must not be reset when priority update fails");
     assert.equal(fx.fake.readState().issues[reparentJson0.multica.id].priority, "medium");
     assert.equal(JSON.parse(readFileSync(join(fx.docDir, "changes/reparent-ch/change.json"), "utf8")).urgency, "normal");
     assert.equal(JSON.parse(readFileSync(join(fx.docDir, "changes/reparent-ch/change.json"), "utf8")).parent, undefined);
 
-    // 7. Property-fallback binding (no change.json.multica): detects conflict, persists boundRef on --force
+    // 7. Property-fallback binding (no change.json.multica): detects conflict (does NOT lock!), persists boundRef on --force
     fx.fake.mutateState((s) => {
       s.failMode = null;
       s.issues["iss-fallback-prop"] = {
@@ -1278,9 +1410,11 @@ test("cli change update --urgency: instant push, conflict guard, --force overrid
         pr_auto_complete: "on",
       };
     });
+    fx.runCli(["multica", "verify"]);
     fx.runCli(["change", "create", "--id", "prop-fallback", "--title", "Fallback Prop"]);
     const fbConflict = fx.runCli(["change", "update", "--id", "prop-fallback", "--urgency", "low"], { expectFail: true });
     assert.match(fbConflict.stderr + fbConflict.stdout, /MUL-901/);
+    assert.equal(existsSync(lockPath), false, "Business priority conflict must NOT create a Multica failure lock file");
     fx.runCli(["change", "update", "--id", "prop-fallback", "--urgency", "low", "--force"]);
     const fbJson = JSON.parse(readFileSync(join(fx.docDir, "changes/prop-fallback/change.json"), "utf8"));
     assert.equal(fbJson.multica?.id, "iss-fallback-prop");
@@ -1335,23 +1469,420 @@ test("Multica sync links main PR before submodulePrs and keeps Change prAutoComp
     writeFileSync(chJsonPath, JSON.stringify(ch, null, 2) + "\n", "utf8");
     writeFileSync(join(fx.docDir, "changes/sub-mul/requirement.md"), "# Sub req\n", "utf8");
 
-    // 1. When main PR link fails, submodule PR must NOT be linked.
-    fx.runCli(["doc", "publish", "--scope", "change/sub-mul", "-m", "publish sub-mul fail main link"], {
+    // 1. When main PR link fails, doc publish fails closed, locks repo, does not commit, and does NOT link submodule PR.
+    const docHeadBeforeLinkFail = git(fx.docDir, ["rev-parse", "HEAD"]);
+    const linkFailRes = fx.runCli(["doc", "publish", "--scope", "change/sub-mul", "-m", "publish sub-mul fail main link"], {
+      expectFail: true,
       extraEnv: { FAKE_MULTICA_FAIL_LINK_URL: mainPrUrl },
     });
+    assert.match(linkFailRes.stderr + linkFailRes.stdout, /simulated link failure/);
+    assert.equal(git(fx.docDir, ["rev-parse", "HEAD"]), docHeadBeforeLinkFail, "Doc repo must not commit on PR link failure");
+    const lockPath = join(fx.workDir, ".spectrail/multica-sync-failed.json");
+    assert.ok(existsSync(lockPath), "PR link failure must create Multica lock file");
+
     const afterFail = JSON.parse(readFileSync(chJsonPath, "utf8"));
-    assert.ok(afterFail.multica?.id);
+    assert.ok(afterFail.multica?.id, "Created issue ref is retained locally for idempotent retry");
     const issue = fx.fake.readState().issues[afterFail.multica.id];
     assert.equal(issue.pr_auto_complete, "on");
     assert.match(issue.description, /packages\/sub-a/);
     assert.match(issue.description, /https:\/\/github\.com\/org\/sub-a\/pull\/12/);
     assert.deepEqual(fx.fake.readState().prs[afterFail.multica.id] ?? [], []);
 
-    // 2. Once main PR link succeeds on retry, both PRs are linked with main PR first.
-    writeFileSync(join(fx.docDir, "changes/sub-mul/requirement.md"), "# Sub req v2\n", "utf8");
+    // 2. Unlock via multica verify, then retry doc publish -> both PRs are linked with main PR first (reusing issue without duplicate).
+    const issueCountBeforeRetry = Object.keys(fx.fake.readState().issues).length;
+    fx.runCli(["multica", "verify"]);
+    assert.equal(existsSync(lockPath), false);
     fx.runCli(["doc", "publish", "--scope", "change/sub-mul", "-m", "retry sub-mul link"]);
+    assert.equal(Object.keys(fx.fake.readState().issues).length, issueCountBeforeRetry, "Retry must reuse existing issue");
     const linked = fx.fake.readState().prs[afterFail.multica.id] ?? [];
     assert.deepEqual(linked, [mainPrUrl, subPrUrl]);
+  } finally {
+    fx.cleanup();
+  }
+});
+
+test("Multica circuit-breaker lock: cross-worktree & hook blocking, strict multica verify, secondary API failures, and non-blocking hints", () => {
+  const fx = setupFixture();
+  try {
+    const AGENT_LABEL_ID = "lbl-agent";
+    const BLOCKED_LABEL_ID = "lbl-blocked";
+    // 1. Non-error business hints (unsynced dependsOn + local relative asset in acceptance.html + submodulePr without main PR) do NOT lock
+    fx.runCli(["change", "create", "--id", "unsynced-dep", "--title", "Unsynced Dep"]);
+    writeFileSync(join(fx.docDir, "changes/unsynced-dep/requirement.md"), "# Dep\n", "utf8");
+    // Publish unsynced-dep BEFORE configuring multica.json so it has no Multica issue yet
+    fx.runCli(["doc", "publish", "--scope", "change/unsynced-dep", "-m", "publish dep before multica"]);
+
+    writeFileSync(
+      join(fx.docDir, "multica.json"),
+      JSON.stringify(
+        {
+          schemaVersion: 2,
+          serverUrl: "https://multica.example.com",
+          workspaceId: "ws-1",
+          workspaceSlug: "demo",
+          bindingProperty: "SpecTrail",
+          projects: {
+            topic: { projectId: "proj-topic" },
+            change: {
+              projectId: "proj-change",
+              agentLabelId: AGENT_LABEL_ID,
+              blockedLabelId: BLOCKED_LABEL_ID,
+            },
+            spike: { projectId: "proj-spike" },
+          },
+        },
+        null,
+        2,
+      ) + "\n",
+      "utf8",
+    );
+    fx.runCli(["doc", "publish", "--scope", "multica", "-m", "configure multica"]);
+    const lockPath = join(fx.workDir, ".spectrail/multica-sync-failed.json");
+
+    fx.runCli(["change", "create", "--id", "hint-child", "--title", "Hint Child", "--depends-on", "unsynced-dep"]);
+    writeFileSync(join(fx.docDir, "changes/hint-child/requirement.md"), "# Hint Child\n", "utf8");
+    writeFileSync(
+      join(fx.docDir, "changes/hint-child/acceptance.html"),
+      '<html><body><img src="./assets/local.png" /></body></html>',
+      "utf8",
+    );
+    const hintChJsonPath = join(fx.docDir, "changes/hint-child/change.json");
+    const hintCh = JSON.parse(readFileSync(hintChJsonPath, "utf8"));
+    hintCh.submodulePrs = { "packages/sub": { pr: "https://github.com/org/sub/pull/1" } };
+    writeFileSync(hintChJsonPath, JSON.stringify(hintCh, null, 2) + "\n", "utf8");
+    const hintPub = fx.runCli(["doc", "publish", "--scope", "change/hint-child", "-m", "publish with business hints"]);
+    assert.match(hintPub.stdout, /尚未同步到 Multica/);
+    assert.match(hintPub.stdout, /本地相对路径资源/);
+    assert.match(hintPub.stdout, /主仓 PR 尚未登记/);
+    assert.equal(existsSync(lockPath), false, "Non-error business hints must NOT create lock file");
+
+    // 2. Sibling worktree failure writes lock file to PRIMARY .spectrail/ and blocks primary, worktree, and pre-push hook!
+    fx.runCli(["change", "handoff", "--id", "hint-child"]);
+    const childWt = join(dirname(fx.workDir), "repo-worktrees/change-hint-child");
+    fx.fake.mutateState((s) => {
+      s.failMode = "label-error";
+    });
+    const labelFail = fx.runCli(["change", "stage", "--substage", "agent"], { cwd: childWt, expectFail: true });
+    assert.match(labelFail.stderr + labelFail.stdout, /simulated multica label error/);
+    assert.ok(existsSync(lockPath), "Failure inside sibling worktree must write lock file to primary .spectrail/");
+    assert.equal(existsSync(join(childWt, ".spectrail/multica-sync-failed.json")), false, "Must not pollute sibling worktree .spectrail/");
+
+    // Primary workspace, sibling worktree, and hook pre-push are all blocked; --help and version stay exempt
+    for (const [args, cwd] of [
+      [["status", "--json"], fx.workDir],
+      [["status", "--json"], childWt],
+      [["doc", "publish", "--json"], childWt],
+      [["hook", "pre-push", "--json"], childWt],
+    ]) {
+      const res = fx.runCli(args, { cwd, expectFail: true });
+      const parsed = JSON.parse(res.stdout);
+      assert.equal(parsed.error.code, "MULTICA_BLOCKED", `Expected MULTICA_BLOCKED for ${args.join(" ")}`);
+      assert.match(parsed.error.message, /严禁跳过/);
+    }
+    fx.runCli(["version"], { cwd: childWt });
+    fx.runCli(["--help"], { cwd: childWt });
+
+    // 3. `cli multica verify` strictness: rejects --force/--skip, fails on nonexistent projectId or missing multica.json without removing lock
+    const forceVerify = fx.runCli(["multica", "verify", "--force"], { expectFail: true });
+    assert.match(forceVerify.stderr + forceVerify.stdout, /未知选项|--force/);
+    assert.ok(existsSync(lockPath));
+
+    fx.fake.mutateState((s) => {
+      s.failMode = null;
+      s.projects = ["proj-topic", "proj-change"]; // remove proj-spike so project get fails!
+    });
+    const badProjVerify = fx.runCli(["multica", "verify"], { expectFail: true });
+    assert.match(badProjVerify.stderr + badProjVerify.stdout, /proj-spike/);
+    assert.ok(existsSync(lockPath), "Nonexistent projectId must fail verify and keep lock");
+
+    // Removing multica.json must NOT trick verify into unlocking
+    const savedMultica = readFileSync(join(fx.docDir, "multica.json"), "utf8");
+    rmSync(join(fx.docDir, "multica.json"));
+    const missingCfgVerify = fx.runCli(["multica", "verify"], { expectFail: true });
+    assert.match(missingCfgVerify.stderr + missingCfgVerify.stdout, /未找到/);
+    assert.ok(existsSync(lockPath), "Missing multica.json must NOT unlock");
+    writeFileSync(join(fx.docDir, "multica.json"), savedMultica, "utf8");
+
+    // Also verify project-error fails verify and keeps lock
+    fx.fake.mutateState((s) => {
+      s.projects = ["proj-topic", "proj-change", "proj-spike"];
+      s.failMode = "project-error";
+    });
+    const projErrVerify = fx.runCli(["multica", "verify"], { expectFail: true });
+    assert.match(projErrVerify.stderr + projErrVerify.stdout, /simulated multica project get error/);
+    assert.ok(existsSync(lockPath), "project-error must keep lock");
+
+    // Restore valid project -> verify from symlinked sibling worktree outputs clean relative path (CR-002)
+    fx.fake.mutateState((s) => {
+      s.failMode = null;
+      s.projects = ["proj-topic", "proj-change", "proj-spike"];
+    });
+    const symlinkChildWt = join(dirname(fx.workDir), "symlink-child-wt");
+    symlinkSync(childWt, symlinkChildWt);
+    const wtVerify = fx.runCli(["multica", "verify", "--json"], { cwd: symlinkChildWt });
+    const wtVerifyJson = JSON.parse(wtVerify.stdout);
+    assert.equal(wtVerifyJson.verified, true);
+    assert.equal(wtVerifyJson.unlocked, true);
+    assert.equal(wtVerifyJson.removedLocks.length, 1);
+    assert.ok(!wtVerifyJson.removedLocks[0].startsWith("/"), "removedLocks must be relative paths");
+    assert.equal(wtVerifyJson.removedLocks[0], "../../repo/.spectrail/multica-sync-failed.json");
+    assert.equal(existsSync(lockPath), false);
+
+    // Regression CR-001: 404 on label add during fast-path `change stage --substage agent` fails closed immediately (no fallthrough to full sync)
+    writeFileSync(join(childWt, ".spectrail/docs/changes/hint-child/change.json"),
+      JSON.stringify({ ...JSON.parse(readFileSync(join(childWt, ".spectrail/docs/changes/hint-child/change.json"), "utf8")), title: "Uncommitted Local Title" }, null, 2) + "\n",
+      "utf8",
+    );
+    const callsBeforeLabel404 = fx.fake.readState().calls.length;
+    fx.fake.mutateState((s) => {
+      s.failMode = "label-404";
+    });
+    const label404Fail = fx.runCli(["change", "stage", "--substage", "agent"], { cwd: childWt, expectFail: true });
+    assert.match(label404Fail.stderr + label404Fail.stdout, /label not found \(404\)/);
+    assert.ok(existsSync(lockPath));
+    const callsAfterLabel404 = fx.fake.readState().calls.slice(callsBeforeLabel404);
+    assert.equal(
+      callsAfterLabel404.some((c) => c.includes("update")),
+      false,
+      "Fast-path label 404 must NOT fall through to full syncMulticaEntities/update",
+    );
+    fx.fake.mutateState((s) => {
+      s.failMode = null;
+    });
+    fx.runCli(["multica", "verify"]);
+
+    // 4. Secondary API failures (property set on rename, metadata set on acceptance.html, list error on parent lookup) all lock & roll back!
+    fx.runCli(["change", "create", "--id", "ren-a", "--title", "Ren A"]);
+    writeFileSync(join(fx.docDir, "changes/ren-a/requirement.md"), "# Ren A\n", "utf8");
+    fx.runCli(["doc", "publish", "--scope", "change/ren-a", "-m", "publish ren-a"]);
+    fx.fake.mutateState((s) => {
+      s.failMode = "property-error";
+    });
+    const renFail = fx.runCli(["change", "rename", "--id", "ren-a", "--to", "ren-b"], { expectFail: true });
+    assert.match(renFail.stderr + renFail.stdout, /simulated multica property set error/);
+    assert.ok(existsSync(lockPath));
+    assert.ok(existsSync(join(fx.docDir, "changes/ren-a/change.json")), "Original Trail must be restored after rename failure");
+    assert.equal(existsSync(join(fx.docDir, "changes/ren-b")), false);
+    assert.equal(git(fx.workDir, ["ls-remote", "origin", "refs/heads/change/ren-b"]), "", "New remote branch must be rolled back");
+
+    fx.fake.mutateState((s) => {
+      s.failMode = null;
+    });
+    fx.runCli(["multica", "verify"]);
+
+    // Metadata set failure on acceptance.html fails closed & locks
+    writeFileSync(join(fx.docDir, "changes/ren-a/acceptance.html"), "<html><body>ok</body></html>", "utf8");
+    const docHeadBeforeMeta = git(fx.docDir, ["rev-parse", "HEAD"]);
+    fx.fake.mutateState((s) => {
+      s.failMode = "metadata-error";
+    });
+    const metaFail = fx.runCli(["doc", "publish", "--scope", "change/ren-a", "-m", "publish acceptance meta fail"], { expectFail: true });
+    assert.match(metaFail.stderr + metaFail.stdout, /simulated multica metadata set error/);
+    assert.ok(existsSync(lockPath));
+    assert.equal(git(fx.docDir, ["rev-parse", "HEAD"]), docHeadBeforeMeta);
+
+    fx.fake.mutateState((s) => {
+      s.failMode = null;
+    });
+    fx.runCli(["multica", "verify"]);
+
+    // Spike start failure rolls back branch + worktree + lock
+    fx.fake.mutateState((s) => {
+      s.failMode = "error";
+    });
+    const spikeFail = fx.runCli(["spike", "start", "--id", "sp-fail", "--title", "Spike Fail"], { expectFail: true });
+    assert.match(spikeFail.stderr + spikeFail.stdout, /Multica 同步失败/);
+    assert.ok(existsSync(lockPath));
+    assert.equal(existsSync(join(fx.docDir, "spikes/sp-fail")), false);
+    assert.equal(git(fx.workDir, ["ls-remote", "origin", "refs/heads/spike/sp-fail"]), "", "Spike remote branch must be rolled back");
+
+    fx.fake.mutateState((s) => {
+      s.failMode = null;
+    });
+    fx.runCli(["multica", "verify"]);
+
+    // Parent lookup list-error fails closed
+    fx.fake.mutateState((s) => {
+      s.failMode = "list-error";
+    });
+    writeFileSync(join(fx.docDir, "changes/hint-child/requirement.md"), "# Hint Child v2\n", "utf8");
+    const listFail = fx.runCli(["doc", "publish", "--scope", "change/hint-child", "-m", "list error"], { expectFail: true });
+    assert.match(listFail.stderr + listFail.stdout, /simulated multica issue list error/);
+    assert.ok(existsSync(lockPath));
+  } finally {
+    fx.cleanup();
+  }
+});
+
+test("Multica reordered flows: cancel --mode delete and status auto-merge sync Multica BEFORE mutating doc/branch", () => {
+  const fx = setupFixture();
+  try {
+    writeFileSync(
+      join(fx.docDir, "multica.json"),
+      JSON.stringify(
+        {
+          schemaVersion: 2,
+          serverUrl: "https://multica.example.com",
+          workspaceId: "ws-1",
+          workspaceSlug: "demo",
+          bindingProperty: "SpecTrail",
+          projects: {
+            topic: { projectId: "proj-topic" },
+            change: { projectId: "proj-change" },
+          },
+        },
+        null,
+        2,
+      ) + "\n",
+      "utf8",
+    );
+    fx.runCli(["doc", "publish", "--scope", "multica", "-m", "configure multica"]);
+    const lockPath = join(fx.workDir, ".spectrail/multica-sync-failed.json");
+
+    // 1. change cancel --mode delete (Path A: untouched branch) fails Multica delete FIRST -> Trail, doc repo & remote branch intact!
+    fx.runCli(["change", "create", "--id", "del-ch", "--title", "Delete Me"]);
+    writeFileSync(join(fx.docDir, "changes/del-ch/requirement.md"), "# Delete Me\n", "utf8");
+    fx.runCli(["doc", "publish", "--scope", "change/del-ch", "-m", "publish del-ch"]);
+    const delChJson = JSON.parse(readFileSync(join(fx.docDir, "changes/del-ch/change.json"), "utf8"));
+    const docHeadBeforeDel = git(fx.docDir, ["rev-parse", "HEAD"]);
+
+    fx.fake.mutateState((s) => {
+      s.failMode = "delete-error";
+    });
+    const delChFail = fx.runCli(["change", "cancel", "--id", "del-ch", "--mode", "delete"], { expectFail: true });
+    assert.match(delChFail.stderr + delChFail.stdout, /simulated multica delete error/);
+    assert.ok(existsSync(lockPath));
+    assert.ok(existsSync(join(fx.docDir, "changes/del-ch/change.json")), "Change Trail must remain intact when Multica delete fails");
+    assert.equal(git(fx.docDir, ["rev-parse", "HEAD"]), docHeadBeforeDel, "Doc repo must not commit deletion when Multica delete fails");
+    assert.ok(git(fx.workDir, ["ls-remote", "origin", "refs/heads/change/del-ch"]).length > 0, "Remote branch must remain intact");
+
+    // Unlock and retry -> deletes cleanly
+    fx.fake.mutateState((s) => {
+      s.failMode = null;
+    });
+    fx.runCli(["multica", "verify"]);
+    fx.runCli(["change", "cancel", "--id", "del-ch", "--mode", "delete"]);
+    assert.equal(existsSync(join(fx.docDir, "changes/del-ch")), false);
+    assert.equal(fx.fake.readState().issues[delChJson.multica.id], undefined);
+    assert.equal(git(fx.workDir, ["ls-remote", "origin", "refs/heads/change/del-ch"]), "");
+
+    // 2. topic cancel --mode delete fails Multica delete FIRST -> local Topic Trail intact!
+    fx.runCli(["topic", "create", "--id", "del-top", "--title", "Delete Topic", "--milestone", "m1"]);
+    writeFileSync(join(fx.docDir, "topics/del-top/overview.md"), "# Topic\n", "utf8");
+    fx.runCli(["doc", "publish", "--scope", "topic/del-top", "-m", "publish del-top"]);
+    const delTopJson = JSON.parse(readFileSync(join(fx.docDir, "topics/del-top/topic.json"), "utf8"));
+
+    fx.fake.mutateState((s) => {
+      s.failMode = "delete-error";
+    });
+    const delTopFail = fx.runCli(["topic", "cancel", "--id", "del-top", "--mode", "delete"], { expectFail: true });
+    assert.match(delTopFail.stderr + delTopFail.stdout, /simulated multica delete error/);
+    assert.ok(existsSync(lockPath));
+    assert.ok(existsSync(join(fx.docDir, "topics/del-top/topic.json")), "Topic Trail must remain intact when Multica delete fails");
+
+    fx.fake.mutateState((s) => {
+      s.failMode = null;
+    });
+    fx.runCli(["multica", "verify"]);
+    fx.runCli(["topic", "cancel", "--id", "del-top", "--mode", "delete"]);
+    assert.equal(existsSync(join(fx.docDir, "topics/del-top")), false);
+    assert.equal(fx.fake.readState().issues[delTopJson.multica.id], undefined);
+    fx.runCli(["doc", "publish", "--scope", "topic/del-top", "-m", "publish topic deletion"]);
+
+    // 3. cli status auto-merge syncs Multica BEFORE committing merged; on failure, exits 1, locks, and leaves change.json archived!
+    fx.runCli(["change", "create", "--id", "merge-ch", "--title", "Merge Order Change"]);
+    writeFileSync(join(fx.docDir, "changes/merge-ch/requirement.md"), "# Merge Order\n", "utf8");
+    fx.runCli(["doc", "publish", "--scope", "change/merge-ch", "-m", "publish merge-ch"]);
+    fx.runCli(["change", "handoff", "--id", "merge-ch"]);
+    const mergeWt = join(dirname(fx.workDir), "repo-worktrees/change-merge-ch");
+    fx.runCli(["change", "stage", "--to", "execute"], { cwd: mergeWt });
+    fx.runCli(["doc", "publish", "-m", "to execute"], { cwd: mergeWt });
+    writeFileSync(join(mergeWt, "feat.txt"), "hello\n", "utf8");
+    git(mergeWt, ["add", "feat.txt"]);
+    git(mergeWt, ["commit", "-m", "feat"]);
+    git(mergeWt, ["push", "origin", "change/merge-ch"]);
+    const prUrl = "https://github.com/org/repo/pull/777";
+    fx.fake.setGhPr(prUrl, { state: "OPEN", isDraft: true, headRefName: "change/merge-ch" });
+    fx.runCli(["change", "register-pr", "--url", prUrl], { cwd: mergeWt });
+    fx.runCli(["change", "stage", "--to", "accept"], { cwd: mergeWt });
+    fx.runCli(["doc", "publish", "-m", "ready to archive"], { cwd: mergeWt });
+
+    // 3a. change archive Multica failure rolls back Trail move, keeps PR Draft, and writes lock!
+    fx.fake.mutateState((s) => {
+      s.failMode = "status-error";
+    });
+    const archiveFail = fx.runCli(["change", "archive"], { cwd: mergeWt, expectFail: true });
+    assert.match(archiveFail.stderr + archiveFail.stdout, /simulated multica status error/);
+    assert.ok(existsSync(lockPath), "archive Multica failure must create lock file");
+    assert.ok(existsSync(join(mergeWt, ".spectrail/docs/changes/merge-ch/change.json")), "Active Trail must be restored on archive failure");
+    const ghAfterArchiveFail = JSON.parse(readFileSync(join(dirname(fx.workDir), "gh-state.json"), "utf8"));
+    assert.equal(ghAfterArchiveFail.prs[prUrl].isDraft, true, "PR must stay Draft when archive Multica sync fails");
+
+    fx.fake.mutateState((s) => {
+      s.failMode = null;
+    });
+    fx.runCli(["multica", "verify"]);
+    fx.runCli(["change", "archive"], { cwd: mergeWt });
+
+    // 3b. Archive succeeded -> PR merged -> simulate Multica status-error during `cli status`
+    fx.fake.setGhPr(prUrl, { state: "MERGED", isDraft: false, headRefName: "change/merge-ch" });
+    fx.fake.mutateState((s) => {
+      s.failMode = "status-error";
+    });
+    const statusFail = fx.runCli(["status"], { expectFail: true });
+    assert.match(statusFail.stderr + statusFail.stdout, /simulated multica status error/);
+    assert.ok(existsSync(lockPath), "status auto-merge failure must create lock file");
+
+    // Verify archived change.json was NOT mutated to merged!
+    const archivedDir = git(fx.docDir, ["ls-files", "archive/changes"])
+      .split("\n")
+      .find((p) => p.includes("merge-ch") && p.endsWith("/change.json"));
+    assert.ok(archivedDir, "Expected archived change.json for merge-ch");
+    const archivedJsonBefore = JSON.parse(readFileSync(join(fx.docDir, archivedDir), "utf8"));
+    assert.equal(archivedJsonBefore.status, "archived", "change.json must stay archived when Multica done sync fails");
+
+    // Recover & unlock -> `cli status` flips both Multica and doc repo cleanly!
+    fx.fake.mutateState((s) => {
+      s.failMode = null;
+    });
+    fx.runCli(["multica", "verify"]);
+    fx.runCli(["status"]);
+    const archivedJsonAfter = JSON.parse(readFileSync(join(fx.docDir, archivedDir), "utf8"));
+    assert.equal(archivedJsonAfter.status, "merged");
+    assert.equal(fx.fake.readState().issues[archivedJsonAfter.multica.id].status, "done");
+
+    // 4. Ambiguous >1 unclaimed property match on cancel --mode delete -> GATE_FAILED + lock + Trail intact
+    fx.runCli(["change", "create", "--id", "ambig-del", "--title", "Ambiguous Delete"]);
+    writeFileSync(join(fx.docDir, "changes/ambig-del/requirement.md"), "# Ambig\n", "utf8");
+    // Commit ambig-del without multica ref directly in doc repo to simulate legacy/unbound tracked Trail
+    git(fx.docDir, ["add", "changes/ambig-del"]);
+    git(fx.docDir, ["commit", "-m", "add unbound ambig-del"]);
+    git(fx.docDir, ["push", "origin", "main"]);
+    fx.fake.mutateState((s) => {
+      for (const id of ["iss-ambig-1", "iss-ambig-2"]) {
+        s.issues[id] = {
+          id,
+          identifier: id.toUpperCase(),
+          title: "Ambiguous Delete",
+          description: "",
+          description_revision: 1,
+          status: "discuss",
+          status_category: "backlog",
+          parent_issue_id: null,
+          project_id: "proj-change",
+          blocked_by: [],
+          labels: [],
+          properties: { SpecTrail: "change/ambig-del" },
+          metadata: {},
+          attachments: [],
+          pr_auto_complete: "on",
+        };
+      }
+    });
+    const ambigFail = fx.runCli(["change", "cancel", "--id", "ambig-del", "--mode", "delete", "--json"], { expectFail: true });
+    assert.equal(JSON.parse(ambigFail.stdout).error.code, "GATE_FAILED");
+    assert.ok(existsSync(lockPath), "Ambiguous multi-match delete must create lock file");
+    assert.ok(existsSync(join(fx.docDir, "changes/ambig-del/change.json")), "Trail must remain intact on ambiguous delete failure");
   } finally {
     fx.cleanup();
   }

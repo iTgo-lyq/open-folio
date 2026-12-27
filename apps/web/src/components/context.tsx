@@ -17,6 +17,10 @@ import {
   type Workbench,
 } from "@/lib/model";
 import type { SharedTrailRelations } from "@/lib/shared-trail";
+import {
+  applySnapshotDelta,
+  type RefreshApiResponse,
+} from "@/lib/snapshot-delta";
 import { NETWORK_ERROR } from "@/lib/sync-status";
 import type { RepositoryIdentity } from "@/server/providers/types";
 import { api, ApiError } from "./api";
@@ -284,8 +288,15 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
 
   const seq = useRef(0);
   const activeController = useRef<AbortController | null>(null);
+  const dataRef = useRef<Snapshot | null>(null);
+
+  const updateData = useCallback((next: Snapshot | null) => {
+    dataRef.current = next;
+    setData(next);
+  }, []);
 
   const resetWorkbench = useCallback(() => {
+    dataRef.current = null;
     setData(null);
     setError("");
     setErrorCode("");
@@ -318,11 +329,68 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
 
       try {
         if (triggerRefresh) {
-          await api(
-            readUrl(`refresh${automatic ? "?automatic=1" : ""}`),
+          const prevSnap = dataRef.current;
+          const canRequestDelta =
+            prevSnap !== null && !prevSnap.documentStorage.message;
+          const refreshParams = new URLSearchParams();
+          if (automatic) refreshParams.set("automatic", "1");
+          if (canRequestDelta) {
+            refreshParams.set("sinceSnapshot", prevSnap.id);
+            const watched = cache.watchedIds(readUrl).slice(0, 16);
+            if (watched.length) {
+              refreshParams.set("activeDocIds", watched.join(","));
+            }
+          }
+          const qs = refreshParams.toString();
+          const refreshRes = await api<RefreshApiResponse>(
+            readUrl(`refresh${qs ? `?${qs}` : ""}`),
             { method: "POST", signal: controller.signal },
           );
           if (currentSeq !== seq.current) return "aborted";
+
+          if (
+            canRequestDelta &&
+            refreshRes.delta &&
+            refreshRes.delta.type !== "full" &&
+            dataRef.current?.id === prevSnap.id
+          ) {
+            if (refreshRes.delta.type === "unchanged") {
+              const checked = applySnapshotDelta(prevSnap, refreshRes.delta);
+              if (checked) {
+                updateData(checked);
+                setError("");
+                setErrorCode("");
+                if (!automatic && currentSeq === seq.current) {
+                  setRefreshVersion((v) => v + 1);
+                }
+                return "refreshed";
+              }
+            } else if (refreshRes.delta.type === "delta") {
+              const merged = applySnapshotDelta(prevSnap, refreshRes.delta);
+              if (merged) {
+                if (refreshRes.delta.inlineDocuments) {
+                  const upMap = new Map(
+                    refreshRes.delta.upsertedDocuments.map((d) => [d.id, d]),
+                  );
+                  for (const [docId, body] of Object.entries(
+                    refreshRes.delta.inlineDocuments,
+                  )) {
+                    const docRef = upMap.get(docId);
+                    if (docRef) cache.seedDocument(docRef, readUrl, body);
+                  }
+                }
+                await cache.prepare(merged, readUrl, controller.signal);
+                if (currentSeq !== seq.current) return "aborted";
+                updateData(merged);
+                setError("");
+                setErrorCode("");
+                if (!automatic && currentSeq === seq.current) {
+                  setRefreshVersion((v) => v + 1);
+                }
+                return "refreshed";
+              }
+            }
+          }
         }
         const wb = await api<Workbench>(url, { signal: controller.signal });
         if (currentSeq !== seq.current) return "aborted";
@@ -342,7 +410,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
           if (fresh.snapshot) {
             await cache.prepare(fresh.snapshot, readUrl, controller.signal);
             if (currentSeq !== seq.current) return "aborted";
-            setData(fresh.snapshot);
+            updateData(fresh.snapshot);
           }
           setError(fresh.refresh.error ?? "");
           setErrorCode(fresh.refresh.errorCode ?? "");
@@ -350,7 +418,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
           if (wb.snapshot) {
             await cache.prepare(wb.snapshot, readUrl, controller.signal);
             if (currentSeq !== seq.current) return "aborted";
-            setData(wb.snapshot);
+            updateData(wb.snapshot);
           }
           setError(wb.refresh.error ?? "");
           setErrorCode(wb.refresh.errorCode ?? "");
@@ -376,7 +444,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
             ].includes(e.code)
           ) {
             cache.clear();
-            setData(null);
+            updateData(null);
           }
         } else {
           setError("网络暂时不可用，请重试。");
@@ -390,7 +458,15 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
         }
       }
     },
-    [projectId, connectionId, readUrl, cache, cleanupWorkbench, resetWorkbench],
+    [
+      projectId,
+      connectionId,
+      readUrl,
+      cache,
+      cleanupWorkbench,
+      resetWorkbench,
+      updateData,
+    ],
   );
 
   // Load cached snapshot immediately, then trigger silent SWR when visible + poll every 60s
@@ -415,7 +491,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
         message?: string;
       };
       cache.clear();
-      setData(null);
+      updateData(null);
       setError(detail?.message ?? "无权读取该仓库。");
       setErrorCode(detail?.code ?? "READ_DENIED");
     };

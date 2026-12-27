@@ -50,6 +50,7 @@ import {
   collectClaimedIssueIds,
   reconcileChangeUrgencyFromRemote,
 } from "./urgency.ts";
+import { recordAndThrowMulticaFailure } from "./lock.ts";
 import {
   ACCEPTANCE_HTML_FILENAME,
   METADATA_KEY_ACCEPTANCE_CARD,
@@ -73,6 +74,8 @@ export interface MulticaSyncContext {
   repoRoot: string;
   docDir: string;
   workflow: WorkflowConfig;
+  /** Human-readable CLI action recorded in the lock file on failure (e.g. "doc publish"). */
+  action?: string;
 }
 
 export interface MulticaSyncResult {
@@ -170,19 +173,15 @@ function lookupExternalIssueReadOnly(
   if (rec.state.multica?.id) return rec.state.multica.id;
   const entityCfg = getMulticaEntityConfig(config, rec.kind);
   if (!entityCfg) return null;
-  try {
-    const claimed = collectClaimedIssueIds(store, rec.relJsonPath);
-    const matches = listMulticaIssuesByProperty(
-      config,
-      entityCfg.projectId,
-      `${rec.kind}/${rec.id}`,
-      { includeClosed: rec.archived, cwd: repoRoot },
-    );
-    const hit = matches.find((m) => !claimed.has(m.id));
-    return hit?.id ?? null;
-  } catch {
-    return null;
-  }
+  const claimed = collectClaimedIssueIds(store, rec.relJsonPath);
+  const matches = listMulticaIssuesByProperty(
+    config,
+    entityCfg.projectId,
+    `${rec.kind}/${rec.id}`,
+    { includeClosed: rec.archived, cwd: repoRoot },
+  );
+  const hit = matches.find((m) => !claimed.has(m.id));
+  return hit?.id ?? null;
 }
 
 interface ParentResolution {
@@ -328,7 +327,7 @@ function persistIssueRef(
   return ref;
 }
 
-function syncPrLinksBestEffort(
+function syncPrLinks(
   config: MulticaConfig,
   issueId: string,
   prUrls: string[],
@@ -342,51 +341,28 @@ function syncPrLinksBestEffort(
     warnings.push(`Multica 同步提示：${label} 主仓 PR 尚未登记，暂不同步子仓 PR 关联。`);
     return;
   }
-  let existing: Set<string>;
-  try {
-    existing = new Set(listMulticaIssuePullRequests(config, issueId, repoRoot));
-  } catch (err: unknown) {
-    warnings.push(`Multica 同步警告：查询 ${label} 已关联 PR 失败（${(err as Error).message}），已跳过 PR 关联。`);
-    return;
-  }
+  const existing = new Set(listMulticaIssuePullRequests(config, issueId, repoRoot));
   if (options.requirePrimaryPr && options.primaryPrUrl && !existing.has(options.primaryPrUrl)) {
-    try {
-      linkMulticaIssuePullRequest(config, issueId, options.primaryPrUrl, repoRoot);
-      existing.add(options.primaryPrUrl);
-    } catch (err: unknown) {
-      warnings.push(
-        `Multica 同步警告：关联 ${label} 的主仓 PR（${options.primaryPrUrl}）失败（${(err as Error).message}），已跳过本次子仓 PR 关联。`,
-      );
-      return;
-    }
+    linkMulticaIssuePullRequest(config, issueId, options.primaryPrUrl, repoRoot);
+    existing.add(options.primaryPrUrl);
   }
   for (const prUrl of prUrls) {
     if (existing.has(prUrl)) continue;
-    try {
-      linkMulticaIssuePullRequest(config, issueId, prUrl, repoRoot);
-      existing.add(prUrl);
-    } catch (err: unknown) {
-      warnings.push(`Multica 同步警告：关联 ${label} 的 PR（${prUrl}）失败（${(err as Error).message}）。`);
-    }
+    linkMulticaIssuePullRequest(config, issueId, prUrl, repoRoot);
+    existing.add(prUrl);
   }
 }
 
-function persistAcceptanceMetadataBestEffort(
+function persistAcceptanceMetadata(
   config: MulticaConfig,
   issueId: string,
   sha: string,
   card: string | null,
   repoRoot: string,
-  label: string,
-  warnings: string[],
 ): void {
-  try {
-    setMulticaIssueMetadata(config, issueId, METADATA_KEY_ACCEPTANCE_SHA, sha, repoRoot);
-    if (card) {
-      setMulticaIssueMetadata(config, issueId, METADATA_KEY_ACCEPTANCE_CARD, card, repoRoot);
-    }
-  } catch (err: unknown) {
-    warnings.push(`Multica 同步警告：记录 ${label} 的验收附件哈希 metadata 失败（${(err as Error).message}）。`);
+  setMulticaIssueMetadata(config, issueId, METADATA_KEY_ACCEPTANCE_SHA, sha, repoRoot);
+  if (card) {
+    setMulticaIssueMetadata(config, issueId, METADATA_KEY_ACCEPTANCE_CARD, card, repoRoot);
   }
 }
 
@@ -394,14 +370,12 @@ function persistAcceptanceMetadataBestEffort(
  * Reconciles the two managed Change labels (`agentLabelId` for `substage === "agent"`,
  * `blockedLabelId` for `active/execute` without `agent`). Unrelated labels added by humans are untouched.
  */
-function syncChangeLabelsBestEffort(
+function syncChangeLabels(
   config: MulticaConfig,
   issueId: string,
   currentLabelIds: ReadonlySet<string>,
   state: ChangeState,
   repoRoot: string,
-  label: string,
-  warnings: string[],
 ): void {
   const changeCfg = config.projects.change;
   if (!changeCfg) return;
@@ -412,26 +386,18 @@ function syncChangeLabelsBestEffort(
   const wantAgent = state.status === "active" && state.substage === "agent";
   const wantBlocked = state.status === "active" && state.stage === "execute" && state.substage !== "agent";
 
-  const pairs: Array<{ labelId: string | undefined; desired: boolean; desc: string }> = [
-    { labelId: agentLabelId, desired: wantAgent, desc: "Agent Working" },
-    { labelId: blockedLabelId, desired: wantBlocked, desc: "疑似阻塞" },
+  const pairs: Array<{ labelId: string | undefined; desired: boolean }> = [
+    { labelId: agentLabelId, desired: wantAgent },
+    { labelId: blockedLabelId, desired: wantBlocked },
   ];
 
-  for (const { labelId, desired, desc } of pairs) {
+  for (const { labelId, desired } of pairs) {
     if (!labelId) continue;
     const present = currentLabelIds.has(labelId);
     if (desired && !present) {
-      try {
-        addMulticaIssueLabel(config, issueId, labelId, repoRoot);
-      } catch (err: unknown) {
-        warnings.push(`Multica 同步警告：为 ${label} 添加标签 \`${desc}\` 失败（${(err as Error).message}）。`);
-      }
+      addMulticaIssueLabel(config, issueId, labelId, repoRoot);
     } else if (!desired && present) {
-      try {
-        removeMulticaIssueLabel(config, issueId, labelId, repoRoot);
-      } catch (err: unknown) {
-        warnings.push(`Multica 同步警告：为 ${label} 移除标签 \`${desc}\` 失败（${(err as Error).message}）。`);
-      }
+      removeMulticaIssueLabel(config, issueId, labelId, repoRoot);
     }
   }
 }
@@ -528,30 +494,26 @@ function syncSingleEntity(
       const card = extractUploadedAcceptanceCard(createdIssue.description, {
         excludeUrls: [acceptanceShare?.webUrl, acceptance.absPath],
       });
-      persistAcceptanceMetadataBestEffort(
+      persistAcceptanceMetadata(
         config,
         createdIssue.id,
         acceptance.sha,
         card,
         ctx.repoRoot,
-        label,
-        warnings,
       );
     }
     if (rec.kind === "change") {
-      syncChangeLabelsBestEffort(
+      syncChangeLabels(
         config,
         createdIssue.id,
         new Set((createdIssue.labels ?? []).map((l) => l.id)),
         rec.state as ChangeState,
         ctx.repoRoot,
-        label,
-        warnings,
       );
     }
     const hasSubmodulePrs =
       rec.kind === "change" && Object.keys((rec.state as ChangeState).submodulePrs ?? {}).length > 0;
-    syncPrLinksBestEffort(config, createdIssue.id, getEntityPrUrls(rec), ctx.repoRoot, label, warnings, {
+    syncPrLinks(config, createdIssue.id, getEntityPrUrls(rec), ctx.repoRoot, label, warnings, {
       requirePrimaryPr: hasSubmodulePrs,
       primaryPrUrl: hasSubmodulePrs ? ((rec.state as ChangeState).pr ?? null) : null,
     });
@@ -565,11 +527,7 @@ function syncSingleEntity(
   }
 
   if (syncBindingProperty) {
-    try {
-      setMulticaIssueProperty(config, remote.id, config.bindingProperty, bindingValue, ctx.repoRoot);
-    } catch (err: unknown) {
-      warnings.push(`Multica 同步警告：更新 ${label} 绑定属性 \`${config.bindingProperty}\` 失败（${(err as Error).message}）。`);
-    }
+    setMulticaIssueProperty(config, remote.id, config.bindingProperty, bindingValue, ctx.repoRoot);
   }
 
   // 3a: Metadata fields (title / status / cross-project parent / blocked-by).
@@ -644,14 +602,12 @@ function syncSingleEntity(
   }
 
   if (rec.kind === "change") {
-    syncChangeLabelsBestEffort(
+    syncChangeLabels(
       config,
       remote.id,
       new Set((remote.labels ?? []).map((l) => l.id)),
       rec.state as ChangeState,
       ctx.repoRoot,
-      label,
-      warnings,
     );
   }
 
@@ -701,14 +657,12 @@ function syncSingleEntity(
     const card = extractUploadedAcceptanceCard(updated.description, {
       excludeUrls: [acceptanceShare?.webUrl, acceptance.absPath],
     });
-    persistAcceptanceMetadataBestEffort(
+    persistAcceptanceMetadata(
       config,
       remote.id,
       acceptance.sha,
       card,
       ctx.repoRoot,
-      label,
-      warnings,
     );
   } else if (spliced.changed) {
     if (spliced.existingBlock) {
@@ -724,7 +678,7 @@ function syncSingleEntity(
   // 3c: Idempotent PR linking.
   const hasSubmodulePrs =
     rec.kind === "change" && Object.keys((rec.state as ChangeState).submodulePrs ?? {}).length > 0;
-  syncPrLinksBestEffort(config, remote.id, getEntityPrUrls(rec), ctx.repoRoot, label, warnings, {
+  syncPrLinks(config, remote.id, getEntityPrUrls(rec), ctx.repoRoot, label, warnings, {
     requirePrimaryPr: hasSubmodulePrs,
     primaryPrUrl: hasSubmodulePrs ? ((rec.state as ChangeState).pr ?? null) : null,
   });
@@ -733,23 +687,27 @@ function syncSingleEntity(
 }
 
 /**
- * Best-effort Multica synchronization orchestrator. Never throws: all errors degrade to `warnings`.
+ * Fail-closed Multica synchronization orchestrator.
+ * Skips silently only when `multica.json` does not exist (or target entity kind is disabled).
+ * Any config error or Multica CLI/API failure writes the primary circuit-breaker lock file and throws `MulticaSyncError`.
  */
 export function syncMulticaEntities(
   ctx: MulticaSyncContext,
   targets: readonly MulticaSyncTarget[],
 ): MulticaSyncResult {
+  const action = ctx.action ?? "multica sync";
   const cfgRes = readMulticaConfig(ctx.docDir);
   if (!cfgRes.exists) {
     return { skipped: true, modifiedPaths: [], synced: [], warnings: [] };
   }
   if ("error" in cfgRes) {
-    return {
-      skipped: true,
-      modifiedPaths: [],
-      synced: [],
-      warnings: [`Multica 配置异常，已跳过自动同步：${cfgRes.error}`],
-    };
+    recordAndThrowMulticaFailure({
+      repoRoot: ctx.repoRoot,
+      action,
+      err: new Error(cfgRes.error),
+      fallbackCode: "CONFIG_ERROR",
+      messagePrefix: "Multica 配置异常",
+    });
   }
   const config = cfgRes.config;
   const store = loadStore(ctx.docDir);
@@ -777,6 +735,7 @@ export function syncMulticaEntities(
   const warnings: string[] = [];
 
   for (const item of ordered) {
+    const target = `${item.rec.kind}/${item.rec.id}`;
     try {
       const outcome = syncSingleEntity(
         ctx,
@@ -796,11 +755,13 @@ export function syncMulticaEntities(
         });
       }
     } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : String(err);
-      warnings.push(`Multica 同步警告（${item.rec.kind}/${item.rec.id}）：${msg}`);
-      if (err instanceof MulticaCliError && err.notInstalled) {
-        break;
-      }
+      recordAndThrowMulticaFailure({
+        repoRoot: ctx.repoRoot,
+        action,
+        target,
+        err,
+        messagePrefix: `同步 ${target} 失败`,
+      });
     }
   }
 
@@ -813,24 +774,28 @@ export function syncMulticaEntities(
 }
 
 /**
- * Fast path for JSON-only `change stage --substage` transitions: updates only status when bound
- * (1 CLI call, avoids reading uncommitted working-tree docs); falls back to full sync when unbound or 404.
+ * Fast path for JSON-only `change stage --substage` transitions: updates only status & labels when bound,
+ * falling back to full sync when unbound or 404. Fails closed and writes lock file on any error.
  */
 export function syncMulticaChangeStatusFastPath(
   ctx: MulticaSyncContext,
   changeId: string,
 ): MulticaSyncResult {
+  const action = ctx.action ?? "change stage";
+  const target = `change/${changeId}`;
   const cfgRes = readMulticaConfig(ctx.docDir);
   if (!cfgRes.exists) {
     return { skipped: true, modifiedPaths: [], synced: [], warnings: [] };
   }
   if ("error" in cfgRes) {
-    return {
-      skipped: true,
-      modifiedPaths: [],
-      synced: [],
-      warnings: [`Multica 配置异常，已跳过自动同步：${cfgRes.error}`],
-    };
+    recordAndThrowMulticaFailure({
+      repoRoot: ctx.repoRoot,
+      action,
+      target,
+      err: new Error(cfgRes.error),
+      fallbackCode: "CONFIG_ERROR",
+      messagePrefix: "Multica 配置异常",
+    });
   }
   const config = cfgRes.config;
   if (!getMulticaEntityConfig(config, "change")) {
@@ -845,7 +810,6 @@ export function syncMulticaChangeStatusFastPath(
 
   if (rec.state.multica?.id) {
     const targetStatus = resolveChangeStatusKey(config, rec.state);
-    const warnings: string[] = [];
     try {
       const remote = getMulticaIssue(config, rec.state.multica.id, ctx.repoRoot);
       if (remote) {
@@ -854,83 +818,90 @@ export function syncMulticaChangeStatusFastPath(
         if (remote.status !== targetStatus) {
           setMulticaIssueStatus(config, rec.state.multica.id, targetStatus, ctx.repoRoot);
         }
-        syncChangeLabelsBestEffort(
+        syncChangeLabels(
           config,
           remote.id,
           new Set((remote.labels ?? []).map((l) => l.id)),
           rec.state,
           ctx.repoRoot,
-          `change/${rec.id}`,
-          warnings,
         );
         return {
           skipped: false,
           modifiedPaths: [...modifiedPaths],
           synced: [{ kind: "change", id: rec.id, issue: rec.state.multica, created: false }],
-          warnings,
+          warnings: [],
         };
       }
       // 404 -> fall through to full sync so the missing issue is recreated & written back.
     } catch (err: unknown) {
-      if (!(err instanceof MulticaCliError && err.notFound)) {
-        const msg = err instanceof Error ? err.message : String(err);
-        return {
-          skipped: false,
-          modifiedPaths: [],
-          synced: [],
-          warnings: [`Multica 状态同步警告（change/${rec.id}）：${msg}`],
-        };
-      }
+      recordAndThrowMulticaFailure({
+        repoRoot: ctx.repoRoot,
+        action,
+        target,
+        err,
+        messagePrefix: `同步 ${target} 状态失败`,
+      });
     }
   }
 
-  return syncMulticaEntities(ctx, [{ kind: "change", target: changeId }]);
+  return syncMulticaEntities({ ...ctx, action }, [{ kind: "change", target: changeId }]);
 }
 
 /**
- * Read-only status sync used by `cli status` after auto-marking an archived Change as `merged`.
- * Never mutates `change.json` so the doc repo stays clean after `commitAndPushSingleArchiveMerge`.
+ * Fail-closed status sync used by `cli status` BEFORE committing an archived Change as `merged`.
+ * Never mutates `change.json`; throws `MulticaSyncError` and writes the circuit-breaker lock on any failure.
  */
 export function syncMulticaChangeMergedReadOnly(
   ctx: MulticaSyncContext,
   state: ChangeState,
   relJsonPath?: string,
-): { warnings: string[] } {
+): void {
+  const action = ctx.action ?? "status (auto-merge)";
+  const target = `change/${state.id}`;
   const cfgRes = readMulticaConfig(ctx.docDir);
-  if (!cfgRes.exists) return { warnings: [] };
+  if (!cfgRes.exists) return;
   if ("error" in cfgRes) {
-    return { warnings: [`Multica 配置异常，已跳过 merged 状态同步：${cfgRes.error}`] };
+    recordAndThrowMulticaFailure({
+      repoRoot: ctx.repoRoot,
+      action,
+      target,
+      err: new Error(cfgRes.error),
+      fallbackCode: "CONFIG_ERROR",
+      messagePrefix: "Multica 配置异常",
+    });
   }
   const config = cfgRes.config;
   const entityCfg = getMulticaEntityConfig(config, "change");
-  if (!entityCfg) return { warnings: [] };
+  if (!entityCfg) return;
 
   const targetState: ChangeState = { ...state, status: "merged", substage: undefined };
   const targetStatus = resolveChangeStatusKey(config, targetState);
-  const warnings: string[] = [];
   try {
     let issueId = state.multica?.id ?? null;
     let currentStatus: string | null = null;
     let currentLabelIds = new Set<string>();
     if (issueId) {
       const remote = getMulticaIssue(config, issueId, ctx.repoRoot);
-      if (!remote) return { warnings: [] };
+      if (!remote) return;
       currentStatus = remote.status;
       currentLabelIds = new Set((remote.labels ?? []).map((l) => l.id));
     } else {
       const store = loadStore(ctx.docDir);
       const claimed = collectClaimedIssueIds(store, relJsonPath);
-      const matches = listMulticaIssuesByProperty(config, entityCfg.projectId, `change/${state.id}`, {
+      const matches = listMulticaIssuesByProperty(config, entityCfg.projectId, target, {
         includeClosed: true,
         cwd: ctx.repoRoot,
       }).filter((m) => !claimed.has(m.id));
-      if (matches.length === 0) return { warnings: [] };
+      if (matches.length === 0) return;
       if (matches.length > 1) {
-        return {
-          warnings: [
-            `Multica merged 状态同步警告（change/${state.id}）：按属性匹配到 ${matches.length} 个未认领 Issue，已跳过自动翻 \`${targetStatus}\` 以防误改同名记录。`,
-          ],
-        };
+        recordAndThrowMulticaFailure({
+          repoRoot: ctx.repoRoot,
+          action,
+          target,
+          err: new Error(`按属性匹配到 ${matches.length} 个未认领 Issue，无法安全消歧翻为 \`${targetStatus}\``),
+          fallbackCode: "GATE_FAILED",
+          messagePrefix: `同步 ${target} merged 状态失败`,
+        });
       }
       issueId = matches[0]!.id;
       currentStatus = matches[0]!.status;
@@ -939,24 +910,27 @@ export function syncMulticaChangeMergedReadOnly(
     if (currentStatus !== targetStatus) {
       setMulticaIssueStatus(config, issueId, targetStatus, ctx.repoRoot);
     }
-    syncChangeLabelsBestEffort(
+    syncChangeLabels(
       config,
       issueId,
       currentLabelIds,
       targetState,
       ctx.repoRoot,
-      `change/${state.id}`,
-      warnings,
     );
-    return { warnings };
   } catch (err: unknown) {
-    const msg = err instanceof Error ? err.message : String(err);
-    return { warnings: [`Multica merged 状态同步警告（change/${state.id}）：${msg}`] };
+    recordAndThrowMulticaFailure({
+      repoRoot: ctx.repoRoot,
+      action,
+      target,
+      err,
+      messagePrefix: `同步 ${target} merged 状态失败`,
+    });
   }
 }
 
 /**
- * Best-effort issue deletion invoked by `change cancel --mode delete` and `topic cancel --mode delete`.
+ * Fail-closed issue deletion invoked BEFORE deleting Trail/doc/branch in `change/topic cancel --mode delete`.
+ * Treats 404 as idempotent success; throws `MulticaSyncError` and writes lock file on any other failure.
  */
 export function deleteMulticaEntityIssue(
   ctx: MulticaSyncContext,
@@ -968,57 +942,70 @@ export function deleteMulticaEntityIssue(
     /** Set false for purely local unpublished drafts so property fallback never deletes a historical same-ID Issue. */
     allowPropertyFallback?: boolean;
   },
-): { deleted: boolean; warnings: string[] } {
+): { deleted: boolean } {
+  const action = ctx.action ?? `${entity.kind} cancel --mode delete`;
+  const target = `${entity.kind}/${entity.id}`;
   const cfgRes = readMulticaConfig(ctx.docDir);
-  if (!cfgRes.exists) return { deleted: false, warnings: [] };
+  if (!cfgRes.exists) return { deleted: false };
   if ("error" in cfgRes) {
-    return { deleted: false, warnings: [`Multica 配置异常，已跳过删单：${cfgRes.error}`] };
+    recordAndThrowMulticaFailure({
+      repoRoot: ctx.repoRoot,
+      action,
+      target,
+      err: new Error(cfgRes.error),
+      fallbackCode: "CONFIG_ERROR",
+      messagePrefix: "Multica 配置异常",
+    });
   }
   const config = cfgRes.config;
   const entityCfg = getMulticaEntityConfig(config, entity.kind);
-  if (!entityCfg) return { deleted: false, warnings: [] };
+  if (!entityCfg) return { deleted: false };
 
   try {
     let issueId = entity.multica?.id ?? null;
     if (!issueId) {
       if (entity.allowPropertyFallback === false) {
-        return { deleted: false, warnings: [] };
+        return { deleted: false };
       }
       const store = loadStore(ctx.docDir);
       const claimed = collectClaimedIssueIds(store);
       const unclaimed = listMulticaIssuesByProperty(
         config,
         entityCfg.projectId,
-        `${entity.kind}/${entity.id}`,
+        target,
         { includeClosed: Boolean(entity.archived), cwd: ctx.repoRoot },
       ).filter((m) => !claimed.has(m.id));
       if (unclaimed.length === 0) {
-        return { deleted: false, warnings: [] };
+        return { deleted: false };
       }
       if (unclaimed.length > 1) {
-        return {
-          deleted: false,
-          warnings: [
-            `Multica 删单警告（${entity.kind}/${entity.id}）：按属性匹配到 ${unclaimed.length} 个未认领 Issue，已中止删单以防误删历史记录。`,
-          ],
-        };
+        recordAndThrowMulticaFailure({
+          repoRoot: ctx.repoRoot,
+          action,
+          target,
+          err: new Error(`按属性匹配到 ${unclaimed.length} 个未认领 Issue，无法安全消歧以防误删历史记录`),
+          fallbackCode: "GATE_FAILED",
+          messagePrefix: `删除 ${target} 对应 Multica Issue 失败`,
+        });
       }
       issueId = unclaimed[0]!.id;
     }
     try {
       deleteMulticaIssue(config, issueId, ctx.repoRoot);
-      return { deleted: true, warnings: [] };
+      return { deleted: true };
     } catch (err: unknown) {
       if (err instanceof MulticaCliError && err.notFound) {
-        return { deleted: false, warnings: [] };
+        return { deleted: false };
       }
       throw err;
     }
   } catch (err: unknown) {
-    const msg = err instanceof Error ? err.message : String(err);
-    return {
-      deleted: false,
-      warnings: [`Multica 删单警告（${entity.kind}/${entity.id}）：${msg}`],
-    };
+    recordAndThrowMulticaFailure({
+      repoRoot: ctx.repoRoot,
+      action,
+      target,
+      err,
+      messagePrefix: `删除 ${target} 对应 Multica Issue 失败`,
+    });
   }
 }

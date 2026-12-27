@@ -41,7 +41,6 @@ import {
   type CliRuntime,
   type CommandOutput,
 } from "../context.js";
-import { appendMulticaWarnings } from "../multica-hook.js";
 import { checkRegisteredPrBranches } from "../pr-warnings.js";
 
 function resolveTopicId(parsedId: string | undefined, branch: string | null): string {
@@ -597,9 +596,8 @@ async function topicCancel(argv: string[], runtime: CliRuntime): Promise<Command
         runGit(ctx.docDir, ["ls-tree", "-r", "--name-only", "HEAD", "--", rec.relDir], {
           allowNonZero: true,
         }).stdout.trim().length > 0;
-      removeDir(rec.absDir);
-      const delMultica = deleteMulticaEntityIssue(
-        { repoRoot: ctx.repoRoot, docDir: ctx.docDir, workflow: ctx.workflow },
+      deleteMulticaEntityIssue(
+        { repoRoot: ctx.repoRoot, docDir: ctx.docDir, workflow: ctx.workflow, action: "topic cancel --mode delete" },
         {
           kind: "topic",
           id,
@@ -608,18 +606,17 @@ async function topicCancel(argv: string[], runtime: CliRuntime): Promise<Command
           allowPropertyFallback: trackedInHead,
         },
       );
+      removeDir(rec.absDir);
       const lines = [`已删除取消 Topic \`${id}\``];
       if (rec.state.branch) {
         lines.push(`- 待清理分支：\`${rec.state.branch}\`（含远端 \`origin/${rec.state.branch}\`，请在发布文档仓并经用户确认后清理）`);
       }
-      appendMulticaWarnings(lines, delMultica.warnings);
       return {
         text: lines.join("\n"),
         json: {
           id,
           mode: "delete",
           branch: rec.state.branch ?? null,
-          ...(delMultica.warnings.length > 0 ? { warnings: delMultica.warnings } : {}),
         },
       };
     }

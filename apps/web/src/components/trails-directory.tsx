@@ -1,5 +1,5 @@
 "use client";
-import { useMemo, useState } from "react";
+import { Fragment, useEffect, useMemo, useState } from "react";
 import {
   ArrowUpRight,
   Bot,
@@ -9,11 +9,16 @@ import {
   CornerDownRight,
   Filter,
   FlaskConical,
-  GitBranch,
+  GitMerge,
   GitPullRequest,
+  GitPullRequestDraft,
   Images,
   Kanban,
+  Layers,
   LayoutList,
+  Signal,
+  SignalHigh,
+  SignalLow,
   TriangleAlert,
   User,
   X,
@@ -32,6 +37,7 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@open-folio/ui/components/ui/dropdown-menu";
+import { Separator } from "@open-folio/ui/components/ui/separator";
 import { Tabs, TabsList, TabsTrigger } from "@open-folio/ui/components/ui/tabs";
 import { Toggle } from "@open-folio/ui/components/ui/toggle";
 import {
@@ -67,6 +73,7 @@ import {
   resolveLatestById,
   type ChangeTreeNode,
   type TopicGroup,
+  type TrailsSort,
 } from "@/lib/trails-view";
 import { usePersonal } from "./personal-context";
 import { useWorkspace } from "./context";
@@ -106,7 +113,36 @@ function statusVariant(trail: TrailRecord): BadgeVariant {
   return "destructive";
 }
 
-function PrPill({ pr }: { pr: PullRequestInfo }) {
+/** Whether the PR is where its Trail implies, so the state needs no words. */
+function isExpectedPrState(trail: TrailRecord, pr: PullRequestInfo): boolean {
+  return isTrailInProgress(trail)
+    ? pr.state === "open" || pr.state === "draft"
+    : pr.state === "merged";
+}
+
+/**
+ * Hairline that takes no layout height. Chrome paints text up to 1px too high in
+ * a row or card that starts on a fraction of a pixel, so everything stacked on
+ * this page keeps a whole-pixel height.
+ */
+const HAIRLINE =
+  "relative after:pointer-events-none after:absolute after:inset-x-0 after:border-t-[0.5px] after:border-border";
+const HAIRLINE_BELOW = `${HAIRLINE} after:bottom-0`;
+const HAIRLINE_ABOVE = `${HAIRLINE} after:top-0`;
+
+function PrPill({
+  pr,
+  quiet = false,
+  className,
+}: {
+  pr: PullRequestInfo;
+  /** Leave the state to the icon, color, tooltip and accessible name. */
+  quiet?: boolean;
+  className?: string;
+}) {
+  const title = pr.title || pr.url;
+  const number = pr.number ? `#${pr.number}` : "PR";
+  const state = pr.state === "merged" ? "已合入" : prStateLabel(pr.state);
   const variant: BadgeVariant =
     pr.state === "merged"
       ? "success"
@@ -115,9 +151,20 @@ function PrPill({ pr }: { pr: PullRequestInfo }) {
         : pr.state === "closed"
           ? "destructive"
           : "secondary";
+  const Icon =
+    quiet && pr.state === "merged"
+      ? GitMerge
+      : quiet && pr.state === "draft"
+        ? GitPullRequestDraft
+        : GitPullRequest;
 
   return (
-    <span className="inline-flex max-w-full flex-wrap items-center gap-1.5">
+    <span
+      className={cn(
+        "inline-flex max-w-full flex-wrap items-center gap-1.5",
+        className,
+      )}
+    >
       <Badge
         variant={variant}
         className="font-mono leading-none"
@@ -126,54 +173,35 @@ function PrPill({ pr }: { pr: PullRequestInfo }) {
             href={pr.url}
             target="_blank"
             rel="noopener noreferrer"
-            title={pr.title || pr.url}
+            title={quiet ? `${state} · ${title}` : title}
+            aria-label={quiet ? `${number} ${state}` : undefined}
             onClick={(e) => e.stopPropagation()}
           />
         }
       >
-        <GitPullRequest aria-hidden="true" />
-        <span className="[text-box:trim-both_cap_alphabetic]">
-          {pr.number ? `#${pr.number}` : "PR"}
-        </span>
-        <span className="[text-box:trim-both_cap_alphabetic]">
-          {prStateLabel(pr.state)}
-        </span>
-        <ArrowUpRight aria-hidden="true" />
+        <Icon aria-hidden="true" />
+        <span className="[text-box:trim-both_cap_alphabetic]">{number}</span>
+        {!quiet && (
+          <>
+            <span className="[text-box:trim-both_cap_alphabetic]">
+              {prStateLabel(pr.state)}
+            </span>
+            <ArrowUpRight aria-hidden="true" />
+          </>
+        )}
       </Badge>
       <PrDiffStats pr={pr} />
     </span>
   );
 }
 
-function StageDots({ change }: { change: ChangeRecord }) {
-  const state = change.state;
-  if (!state) return <Badge variant="destructive">状态异常</Badge>;
-  if (state.status === "archived") {
-    return (
-      <span className="inline-flex items-center gap-1.5 text-xs whitespace-nowrap text-foreground-secondary">
-        <span className="inline-flex items-center gap-[3px]" aria-hidden="true">
-          {CHANGE_STAGES.map((st, idx) => (
-            <i
-              key={st}
-              className={cn(
-                "block size-1.5 rounded-full",
-                idx === 3
-                  ? "scale-[1.18] bg-primary"
-                  : idx < 3
-                    ? "bg-primary opacity-45"
-                    : "bg-input",
-              )}
-            />
-          ))}
-        </span>
-        <Badge variant="warning">待合入</Badge>
-      </span>
-    );
-  }
-  const currentIdx = CHANGE_STAGES.indexOf(state.stage);
+function ChangeStage({ state }: { state: NonNullable<ChangeRecord["state"]> }) {
+  const pendingMerge = state.status === "archived";
+  const stage = pendingMerge ? "archive" : state.stage;
+  const currentIdx = CHANGE_STAGES.indexOf(stage);
   return (
-    <span className="inline-flex items-center gap-1.5 text-xs whitespace-nowrap text-foreground-secondary">
-      <span className="inline-flex items-center gap-[3px]" aria-hidden="true">
+    <span className="flex items-center gap-1.5">
+      <span className="flex items-center gap-[3px]" aria-hidden="true">
         {CHANGE_STAGES.map((st, idx) => (
           <i
             key={st}
@@ -188,13 +216,9 @@ function StageDots({ change }: { change: ChangeRecord }) {
           />
         ))}
       </span>
-      <span>{STAGE_LABELS[state.stage]}</span>
-      {state.status === "active" && state.substage && (
-        <Badge variant="accent">
-          <Bot aria-hidden="true" />
-          {SUBSTAGE_LABELS[state.substage]}
-        </Badge>
-      )}
+      <span className={pendingMerge ? "font-medium text-warning" : undefined}>
+        {STAGE_LABELS[stage]}
+      </span>
     </span>
   );
 }
@@ -221,83 +245,55 @@ function handleTrailClick(
   onOpenTrail(trailKey);
 }
 
-function ChangeRow({
-  node,
-  q,
-  onOpenTrail,
-}: {
-  node: ChangeTreeNode;
-  q: Record<string, string>;
-  onOpenTrail: (key: string) => void;
-}) {
+function ChangeRow({ node }: { node: ChangeTreeNode }) {
+  const { q, openTrail } = useWorkspace();
   const { change, depth, children, attachedSpikes } = node;
-  const state = change.state;
-  const hasError = change.diagnostics.some((d) => d.severity === "error");
+  const { state } = change;
+  const dependsOn = state?.dependsOn ?? [];
 
   return (
     <>
-      <div
-        style={depth > 0 ? { paddingLeft: 10 + depth * 22 } : undefined}
-        className="-mx-2.5 flex flex-wrap items-center gap-3 rounded-[10px] border-b-[0.5px] border-border px-2.5 py-2.5 transition-colors duration-120 last:border-b-0 hover:bg-accent"
-      >
-        <div className="flex min-w-[min(100%,15rem)] flex-1 flex-col gap-1">
-          <div className="flex min-w-0 flex-wrap items-center gap-1.5">
-            {depth > 0 && (
-              <span
-                className="mr-0.5 inline-flex items-center text-foreground-subtle"
-                aria-hidden="true"
-              >
-                <CornerDownRight size={13} />
-              </span>
-            )}
-            <a
-              href={trailHref(q, change.key)}
-              onClick={(e) => handleTrailClick(e, change.key, onOpenTrail)}
-              className="text-[13.5px] leading-snug font-medium text-foreground no-underline hover:text-primary-text"
-            >
-              {change.title}
-            </a>
-            <span className="font-mono text-[11.5px] text-muted-foreground">
-              {change.id}
-            </span>
-            {state?.urgency && state.urgency !== "normal" && (
-              <Badge variant={urgencyVariant(state.urgency)}>
-                {URGENCY_LABELS[state.urgency]}
+      <TrailRow
+        trail={change}
+        indent={depth * MARKER_WIDTH}
+        marker={depth > 0 && <CornerDownRight size={13} />}
+        meta={state && <ChangeStage state={state} />}
+        badges={
+          <>
+            {state?.status === "active" && state.substage && (
+              <Badge variant="accent" className="align-top">
+                <Bot aria-hidden="true" />
+                {SUBSTAGE_LABELS[state.substage]}
               </Badge>
             )}
-            {(state?.types ?? []).map((t) => (
-              <Badge key={t} variant="secondary">
-                {t}
-              </Badge>
-            ))}
-            {hasError && (
-              <Badge variant="destructive">
+            {change.diagnostics.some((d) => d.severity === "error") && (
+              <Badge variant="destructive" className="align-top">
                 <TriangleAlert aria-hidden="true" />
                 诊断
               </Badge>
             )}
-          </div>
-          {(attachedSpikes.length > 0 ||
-            (state?.dependsOn && state.dependsOn.length > 0)) && (
-            <div className="flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
-              {state?.dependsOn && state.dependsOn.length > 0 && (
-                <span>依赖：{state.dependsOn.join("、")}</span>
+          </>
+        }
+        detail={
+          (dependsOn.length > 0 || attachedSpikes.length > 0) && (
+            <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+              {dependsOn.length > 0 && (
+                <span>依赖：{dependsOn.join("、")}</span>
               )}
               {attachedSpikes.map((spike) => (
                 <Badge
                   key={spike.key}
                   variant="warning"
+                  className="max-w-full"
                   render={
                     <a
                       href={trailHref(q, spike.key)}
-                      onClick={(e) =>
-                        handleTrailClick(e, spike.key, onOpenTrail)
-                      }
+                      onClick={(e) => handleTrailClick(e, spike.key, openTrail)}
                     />
                   }
                 >
                   <FlaskConical aria-hidden="true" />
-                  <span>{spike.title}</span>
+                  <span className="truncate">{spike.title}</span>
                   {spike.assets.length > 0 && (
                     <span className="inline-flex items-center gap-0.5">
                       <Images className="size-3" aria-hidden="true" />{" "}
@@ -307,83 +303,37 @@ function ChangeRow({
                 </Badge>
               ))}
             </div>
-          )}
-        </div>
-        <div className="flex max-w-full shrink-0 flex-wrap items-center gap-x-3 gap-y-1.5">
-          {change.pr && <PrPill pr={change.pr} />}
-          {change.submodulePrs && Object.keys(change.submodulePrs).length > 0 && (
-            <Badge variant="secondary">+{Object.keys(change.submodulePrs).length} 子仓</Badge>
-          )}
-          <StageDots change={change} />
-          <TrailCollaborators trail={change} />
-        </div>
-      </div>
+          )
+        }
+      />
       {children.map((child) => (
-        <ChangeRow
-          key={child.change.key}
-          node={child}
-          q={q}
-          onOpenTrail={onOpenTrail}
-        />
+        <ChangeRow key={child.change.key} node={child} />
       ))}
     </>
   );
 }
 
-function SpikeRow({
-  spike,
-  q,
-  onOpenTrail,
-}: {
-  spike: SpikeRecord;
-  q: Record<string, string>;
-  onOpenTrail: (key: string) => void;
-}) {
+function SpikeRow({ spike }: { spike: SpikeRecord }) {
   return (
-    <div className="-mx-2.5 flex flex-wrap items-center gap-3 rounded-[10px] border-b-[0.5px] border-border px-2.5 py-2.5 transition-colors duration-120 last:border-b-0 hover:bg-accent">
-      <div className="flex min-w-0 flex-1 flex-col gap-1">
-        <div className="flex min-w-0 flex-wrap items-center gap-1.5">
-          <FlaskConical
-            size={14}
-            className="shrink-0 text-warning"
-            aria-hidden="true"
-          />
-          <a
-            href={trailHref(q, spike.key)}
-            onClick={(e) => handleTrailClick(e, spike.key, onOpenTrail)}
-            className="text-[13.5px] leading-snug font-medium text-foreground no-underline hover:text-primary-text"
-          >
-            {spike.title}
-          </a>
-          <span className="font-mono text-[11.5px] text-muted-foreground">
-            {spike.id}
-          </span>
-          <Badge variant={statusVariant(spike)}>
-            {trailStatusLabel(spike)}
+    <TrailRow
+      trail={spike}
+      indent={MARKER_WIDTH}
+      marker={<FlaskConical size={14} className="text-warning" />}
+      meta={spike.state && trailStatusLabel(spike)}
+      badges={
+        spike.assets.length > 0 && (
+          <Badge variant="secondary" className="align-top">
+            <Images aria-hidden="true" />
+            {spike.assets.length} 张截图
           </Badge>
-          {spike.assets.length > 0 && (
-            <Badge variant="secondary">
-              <Images aria-hidden="true" />
-              {spike.assets.length} 张截图
-            </Badge>
-          )}
-        </div>
-        {spike.state?.summary && (
-          <div className="text-xs text-muted-foreground">
-            {spike.state.summary}
-          </div>
-        )}
-      </div>
-      <div className="flex shrink-0 items-center gap-3">
-        {spike.state?.branch && (
-          <span className="inline-flex items-center gap-1 font-mono text-[11.5px] text-muted-foreground">
-            <GitBranch size={12} aria-hidden="true" />
-            {spike.state.branch}
-          </span>
-        )}
-        <TrailCollaborators trail={spike} />
-      </div>
-    </div>
+        )
+      }
+      detail={
+        spike.state?.summary && (
+          <span className="line-clamp-2">{spike.state.summary}</span>
+        )
+      }
+    />
   );
 }
 
@@ -402,15 +352,20 @@ function TopicGroupSection({
   return (
     <section
       aria-label={`Topic ${topic.title}`}
-      className="flex flex-col gap-1"
+      className="col-span-full grid grid-cols-subgrid gap-y-0"
     >
-      <header className="flex items-start justify-between gap-3 border-b-[0.5px] border-border pb-2.5">
+      <header
+        className={cn(
+          HAIRLINE_BELOW,
+          "col-span-full mb-1 flex items-start justify-between gap-3 pb-2.5",
+        )}
+      >
         <div className="flex min-w-0 flex-1 flex-col gap-1">
           <div className="flex flex-wrap items-center gap-2">
             <a
               href={trailHref(q, topic.key)}
               onClick={(e) => handleTrailClick(e, topic.key, onOpenTrail)}
-              className="inline-flex items-center gap-1.5 text-[15px] font-semibold text-foreground no-underline hover:text-primary-text"
+              className="inline-flex items-center gap-1.5 text-[15px]/[22px] font-semibold text-foreground no-underline hover:text-primary-text"
             >
               <Compass
                 size={16}
@@ -422,12 +377,14 @@ function TopicGroupSection({
             <span className="font-mono text-[11.5px] text-muted-foreground">
               {topic.id}
             </span>
-            <Badge variant={statusVariant(topic)}>
-              {trailStatusLabel(topic)}
-            </Badge>
+            {topic.state?.status !== "active" && (
+              <Badge variant={statusVariant(topic)}>
+                {trailStatusLabel(topic)}
+              </Badge>
+            )}
           </div>
           {topic.state?.milestone && (
-            <p className="m-0 text-[12.5px] leading-snug text-foreground-secondary">
+            <p className="m-0 text-[12.5px]/[18px] text-foreground-secondary">
               里程碑：{topic.state.milestone}
             </p>
           )}
@@ -445,107 +402,71 @@ function TopicGroupSection({
                 : ""}
             </span>
             {topic.state?.branch && (
-              <code className="rounded-sm bg-muted px-1.5 py-0.5 text-[11.5px] text-foreground-secondary">
+              <code className="rounded-sm bg-muted px-1.5 py-0.5 text-[11.5px]/4 text-foreground-secondary">
                 {topic.state.branch}
               </code>
             )}
             {topic.prs.map((pr) => (
-              <PrPill key={pr.url} pr={pr} />
+              <PrPill
+                key={pr.url}
+                pr={pr}
+                quiet={isExpectedPrState(topic, pr)}
+              />
             ))}
             {topic.submodulePrs && Object.keys(topic.submodulePrs).length > 0 && (
               <Badge variant="secondary">+{Object.keys(topic.submodulePrs).length} 子仓</Badge>
             )}
           </div>
         </div>
-        <div className="flex shrink-0 items-center gap-2.5">
-          <TrailCollaborators trail={topic} />
+        <div className="flex h-5 shrink-0 items-center">
+          <TrailCollaborators trail={topic} variant="avatars" />
         </div>
       </header>
 
-      <div className="flex flex-col">
-        {changeForest.map((node) => (
-          <ChangeRow
-            key={node.change.key}
-            node={node}
-            q={q}
-            onOpenTrail={onOpenTrail}
-          />
-        ))}
-        {directSpikes.map((spike) => (
-          <SpikeRow
-            key={spike.key}
-            spike={spike}
-            q={q}
-            onOpenTrail={onOpenTrail}
-          />
-        ))}
-        {changeForest.length === 0 && directSpikes.length === 0 && (
-          <div className="py-3 text-[12.5px] text-muted-foreground">
-            当前筛选下暂无进行中的 Change 或 Spike。
-          </div>
-        )}
-      </div>
-
-      {archivedChanges.length > 0 && (
-        <div className="pt-1">
-          <button
-            type="button"
-            aria-expanded={showArchived}
-            onClick={() => setShowArchived((v) => !v)}
-            className="-mx-2 inline-flex items-center gap-1.5 rounded-lg border-0 bg-transparent px-2 py-1 text-xs text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
-          >
-            {showArchived ? (
-              <ChevronDown size={14} aria-hidden="true" />
-            ) : (
-              <ChevronRight size={14} aria-hidden="true" />
-            )}
-            <span>
-              {showArchived ? "收起" : "查看"}该 Topic 下{" "}
-              {archivedChanges.length} 个已结束 Change
-            </span>
-          </button>
-          {showArchived && (
-            <div className="mt-1 flex flex-col">
-              {archivedChanges.map((change) => (
-                <div
-                  key={change.key}
-                  className="-mx-2.5 flex flex-wrap items-center gap-3 rounded-[10px] border-b-[0.5px] border-border px-2.5 py-2 transition-colors duration-120 last:border-b-0 hover:bg-accent"
-                >
-                  <div className="flex min-w-[min(100%,15rem)] flex-1 flex-wrap items-center gap-1.5">
-                    <a
-                      href={trailHref(q, change.key)}
-                      onClick={(e) =>
-                        handleTrailClick(e, change.key, onOpenTrail)
-                      }
-                      className="text-[13.5px] leading-snug font-medium text-foreground no-underline hover:text-primary-text"
-                    >
-                      {change.title}
-                    </a>
-                    <span className="font-mono text-[11.5px] text-muted-foreground">
-                      {change.id}
-                    </span>
-                    <Badge variant={statusVariant(change)}>
-                      {trailStatusLabel(change)}
-                    </Badge>
-                  </div>
-                  <div className="flex max-w-full shrink-0 flex-wrap items-center gap-x-3 gap-y-1.5">
-                    {change.pr && <PrPill pr={change.pr} />}
-                    {change.submodulePrs && Object.keys(change.submodulePrs).length > 0 && (
-                      <Badge variant="secondary">+{Object.keys(change.submodulePrs).length} 子仓</Badge>
-                    )}
-                    {change.archiveDate && (
-                      <span className="font-mono text-[11.5px] text-muted-foreground">
-                        {change.archiveDate}
-                      </span>
-                    )}
-                    <TrailCollaborators trail={change} />
-                  </div>
-                </div>
-              ))}
-            </div>
-          )}
+      {changeForest.map((node) => (
+        <ChangeRow key={node.change.key} node={node} />
+      ))}
+      {directSpikes.map((spike) => (
+        <SpikeRow key={spike.key} spike={spike} />
+      ))}
+      {changeForest.length === 0 && directSpikes.length === 0 && (
+        <div className="col-span-full py-3 text-[12.5px]/5 text-muted-foreground">
+          当前筛选下暂无进行中的 Change 或 Spike。
         </div>
       )}
+
+      {archivedChanges.length > 0 && (
+        <button
+          type="button"
+          aria-expanded={showArchived}
+          onClick={() => setShowArchived((v) => !v)}
+          className="col-span-full -mx-2 my-1 inline-flex items-center gap-1.5 justify-self-start rounded-lg border-0 bg-transparent px-2 py-1 text-xs text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+        >
+          {showArchived ? (
+            <ChevronDown size={14} aria-hidden="true" />
+          ) : (
+            <ChevronRight size={14} aria-hidden="true" />
+          )}
+          <span>
+            {showArchived ? "收起" : "查看"}该 Topic 下 {archivedChanges.length}{" "}
+            个已结束 Change
+          </span>
+        </button>
+      )}
+      {showArchived &&
+        archivedChanges.map((change) => (
+          <TrailRow
+            key={change.key}
+            trail={change}
+            meta={
+              <TrailDate
+                date={change.archiveDate}
+                today={beijingToday()}
+                inline
+              />
+            }
+          />
+        ))}
     </section>
   );
 }
@@ -574,23 +495,16 @@ export function TrailsDirectory() {
       .filter((t): t is NonNullable<typeof t> => !!t);
   }, [data]);
 
-  const grouped = useMemo(
-    () => (data ? buildGroupedActiveTrails(data, filter, identity) : null),
-    [data, filter, identity],
-  );
-
-  const board = useMemo(
-    () => (data ? buildKanbanBoard(data, filter, identity) : null),
-    [data, filter, identity],
-  );
-
-  const archiveList = useMemo(
-    () => (data ? buildArchiveList(data, filter, identity) : []),
-    [data, filter, identity],
-  );
-
-  const effectiveView =
-    filter.tab === "active" && desktop ? filter.view : "grouped";
+  const view = useMemo(() => {
+    if (!data) return null;
+    if (filter.tab === "archive") {
+      return { archiveList: buildArchiveList(data, filter, identity) };
+    }
+    if (desktop && filter.view === "board") {
+      return { board: buildKanbanBoard(data, filter, identity) };
+    }
+    return { grouped: buildGroupedActiveTrails(data, filter, identity) };
+  }, [data, filter, identity, desktop]);
 
   const toggleType = (tag: string) => {
     const next = filter.types.includes(tag)
@@ -617,7 +531,7 @@ export function TrailsDirectory() {
     (filter.urgency ? 1 : 0) +
     (filter.statusFilter ? 1 : 0);
 
-  if (!data) {
+  if (!data || !view) {
     return (
       <div className="min-h-0 flex-1 overflow-auto overscroll-contain pt-[var(--bar-h)] text-foreground">
         <Empty
@@ -627,17 +541,13 @@ export function TrailsDirectory() {
     );
   }
 
+  const { grouped, board, archiveList } = view;
   return (
     <div className="min-h-0 flex-1 overflow-auto overscroll-contain pt-[var(--bar-h)] text-foreground">
       <div className="mx-auto flex max-w-[1280px] flex-col gap-5 px-10 pt-4.5 pb-24 min-[1600px]:max-w-[1480px] max-[760px]:px-5 max-[760px]:pt-4 max-[760px]:pb-[calc(96px+env(safe-area-inset-bottom))] max-[360px]:px-4">
-        <header className="mt-2 flex flex-wrap items-end justify-between gap-3">
-          <div>
-            <h1 className="type-page-title m-0 text-foreground">Trails</h1>
-            <p className="mt-1 mb-0 text-[13px] text-muted-foreground tabular-nums">
-              {activeCount} 进行中 · {archiveCount} 历史归档
-            </p>
-          </div>
-        </header>
+        <h1 className="type-page-title mt-2 mb-0 leading-8 text-foreground">
+          Trails
+        </h1>
 
         {data.documentStorage.message && (
           <Alert variant="warning">
@@ -646,7 +556,12 @@ export function TrailsDirectory() {
           </Alert>
         )}
 
-        <div className="flex flex-wrap items-center justify-between gap-2.5 border-b-[0.5px] border-border pb-3">
+        <div
+          className={cn(
+            HAIRLINE_BELOW,
+            "flex flex-wrap items-center justify-between gap-2.5 pb-3",
+          )}
+        >
           <div className="flex flex-wrap items-center gap-2">
             <Tabs
               value={filter.tab}
@@ -960,7 +875,7 @@ export function TrailsDirectory() {
           </div>
         )}
 
-        {filter.tab === "active" && effectiveView === "board" && board ? (
+        {board ? (
           <>
             {(board.activeTopics.length > 0 ||
               board.unattachedSpikes.length > 0) && (
@@ -1029,10 +944,10 @@ export function TrailsDirectory() {
                   className="flex min-h-[220px] flex-col gap-2 rounded-xl bg-surface-subtle p-2.5"
                 >
                   <div className="flex items-center justify-between px-1 pt-0.5 pb-1">
-                    <strong className="text-[12.5px] font-semibold text-foreground-secondary">
+                    <strong className="text-[12.5px]/[18px] font-semibold text-foreground-secondary">
                       {STAGE_LABELS[col.stage]}
                     </strong>
-                    <span className="rounded-sm bg-muted px-1.5 py-0.5 text-[11px] text-muted-foreground tabular-nums">
+                    <span className="rounded-sm bg-muted px-1.5 py-0.5 text-[11px]/4 text-muted-foreground tabular-nums">
                       {col.changes.length}
                     </span>
                   </div>
@@ -1050,7 +965,7 @@ export function TrailsDirectory() {
                           <button
                             type="button"
                             onClick={() => openTrail(topic.key)}
-                            className="inline-flex w-fit items-center gap-1 text-[11px] text-primary-text hover:underline"
+                            className="inline-flex w-fit items-center gap-1 text-[11px]/4 text-primary-text hover:underline"
                           >
                             <Compass size={11} aria-hidden="true" />
                             <span>{topic.title}</span>
@@ -1061,7 +976,7 @@ export function TrailsDirectory() {
                           onClick={(e) =>
                             handleTrailClick(e, change.key, openTrail)
                           }
-                          className="text-[13px] leading-snug font-medium text-foreground no-underline hover:text-primary-text"
+                          className="text-[13px]/[18px] font-medium text-foreground no-underline hover:text-primary-text"
                         >
                           {change.title}
                         </a>
@@ -1110,7 +1025,12 @@ export function TrailsDirectory() {
                             </Badge>
                           ))}
                         </div>
-                        <div className="flex flex-wrap items-center justify-between gap-1.5 border-t-[0.5px] border-border pt-2">
+                        <div
+                          className={cn(
+                            HAIRLINE_ABOVE,
+                            "flex flex-wrap items-center justify-between gap-1.5 pt-2",
+                          )}
+                        >
                           <div
                             className={
                               change.pr
@@ -1121,7 +1041,7 @@ export function TrailsDirectory() {
                             {change.pr ? (
                               <PrPill pr={change.pr} />
                             ) : (
-                              <span className="min-w-0 flex-1 truncate font-mono text-[11px] text-muted-foreground">
+                              <span className="min-w-0 flex-1 truncate font-mono text-[11px]/4 text-muted-foreground">
                                 {change.id}
                               </span>
                             )}
@@ -1138,7 +1058,7 @@ export function TrailsDirectory() {
               ))}
             </div>
           </>
-        ) : filter.tab === "active" && grouped ? (
+        ) : grouped ? (
           grouped.topicGroups.length === 0 &&
           grouped.standaloneChanges.length === 0 &&
           grouped.standaloneSpikes.length === 0 ? (
@@ -1161,7 +1081,7 @@ export function TrailsDirectory() {
               )}
             </Empty>
           ) : (
-            <div className="flex flex-col gap-8">
+            <TrailGrid className="gap-y-8">
               {grouped.topicGroups.map((group) => (
                 <TopicGroupSection
                   key={group.topic.key}
@@ -1172,49 +1092,45 @@ export function TrailsDirectory() {
               ))}
 
               {grouped.standaloneChanges.length > 0 && (
-                <section className="flex flex-col gap-1">
+                <section className="col-span-full grid grid-cols-subgrid gap-y-0">
                   {grouped.topicGroups.length > 0 && (
-                    <h2 className="m-0 border-b-[0.5px] border-border pb-2 text-[13px] font-semibold text-foreground">
+                    <h2
+                      className={cn(
+                        HAIRLINE_BELOW,
+                        "col-span-full m-0 mb-1 pb-2 text-[13px]/5 font-semibold text-foreground",
+                      )}
+                    >
                       独立 Change
                       <span className="ml-1.5 font-normal text-muted-foreground tabular-nums">
                         {grouped.standaloneChanges.length}
                       </span>
                     </h2>
                   )}
-                  <div className="flex flex-col">
-                    {grouped.standaloneChanges.map((node) => (
-                      <ChangeRow
-                        key={node.change.key}
-                        node={node}
-                        q={q}
-                        onOpenTrail={openTrail}
-                      />
-                    ))}
-                  </div>
+                  {grouped.standaloneChanges.map((node) => (
+                    <ChangeRow key={node.change.key} node={node} />
+                  ))}
                 </section>
               )}
 
               {grouped.standaloneSpikes.length > 0 && (
-                <section className="flex flex-col gap-1">
-                  <h2 className="m-0 border-b-[0.5px] border-border pb-2 text-[13px] font-semibold text-foreground">
+                <section className="col-span-full grid grid-cols-subgrid gap-y-0">
+                  <h2
+                    className={cn(
+                      HAIRLINE_BELOW,
+                      "col-span-full m-0 mb-1 pb-2 text-[13px]/5 font-semibold text-foreground",
+                    )}
+                  >
                     独立探索 Spike
                     <span className="ml-1.5 font-normal text-muted-foreground tabular-nums">
                       {grouped.standaloneSpikes.length}
                     </span>
                   </h2>
-                  <div className="flex flex-col">
-                    {grouped.standaloneSpikes.map((spike) => (
-                      <SpikeRow
-                        key={spike.key}
-                        spike={spike}
-                        q={q}
-                        onOpenTrail={openTrail}
-                      />
-                    ))}
-                  </div>
+                  {grouped.standaloneSpikes.map((spike) => (
+                    <SpikeRow key={spike.key} spike={spike} />
+                  ))}
                 </section>
               )}
-            </div>
+            </TrailGrid>
           )
         ) : archiveList.length === 0 ? (
           <Empty
@@ -1231,85 +1147,303 @@ export function TrailsDirectory() {
             )}
           </Empty>
         ) : (
-          <div className="flex flex-col">
-            {archiveList.map((trail) => (
-              <div
-                key={trail.key}
-                className="-mx-2.5 flex flex-wrap items-center gap-3 rounded-[10px] border-b-[0.5px] border-border px-2.5 py-2.5 transition-colors duration-120 last:border-b-0 hover:bg-accent"
-              >
-                <div className="flex min-w-[min(100%,15rem)] flex-1 flex-col gap-1">
-                  <div className="flex min-w-0 flex-wrap items-center gap-1.5">
-                    <Badge variant="secondary">
-                      {KIND_LABELS[trail.kind]}
-                    </Badge>
-                    <a
-                      href={trailHref(q, trail.key)}
-                      onClick={(e) =>
-                        handleTrailClick(e, trail.key, openTrail)
-                      }
-                      className="text-[13.5px] leading-snug font-medium text-foreground no-underline hover:text-primary-text"
-                    >
-                      {trail.title}
-                    </a>
-                    <span className="font-mono text-[11.5px] text-muted-foreground">
-                      {trail.id}
-                    </span>
-                    <Badge variant={statusVariant(trail)}>
-                      {trailStatusLabel(trail)}
-                    </Badge>
-                    {trail.kind === "change" &&
-                      (trail.state?.types ?? []).map((t) => (
-                        <Badge key={t} variant="secondary">
-                          {t}
-                        </Badge>
-                      ))}
-                  </div>
-                  <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-                    {trail.kind === "change" && trail.state?.topic && (
-                      <span>Topic：{trail.state.topic}</span>
-                    )}
-                    {trail.kind === "spike" && trail.state?.summary && (
-                      <span>{trail.state.summary}</span>
-                    )}
-                    {trail.kind === "change" && trail.state?.cancelReason && (
-                      <span>取消原因：{trail.state.cancelReason}</span>
-                    )}
-                    {trail.kind === "topic" && trail.state?.cancelReason && (
-                      <span>取消原因：{trail.state.cancelReason}</span>
-                    )}
-                    {trail.kind === "topic" &&
-                      !trail.state?.cancelReason &&
-                      trail.state?.milestone && (
-                        <span>里程碑：{trail.state.milestone}</span>
-                      )}
-                  </div>
-                </div>
-                <div className="flex max-w-full shrink-0 flex-wrap items-center gap-x-3 gap-y-1.5">
-                  {trail.kind === "topic" &&
-                    trail.submodulePrs &&
-                    Object.keys(trail.submodulePrs).length > 0 && (
-                      <Badge variant="secondary">+{Object.keys(trail.submodulePrs).length} 子仓</Badge>
-                    )}
-                  {trail.kind === "change" && trail.pr && (
-                    <PrPill pr={trail.pr} />
-                  )}
-                  {trail.kind === "change" &&
-                    trail.submodulePrs &&
-                    Object.keys(trail.submodulePrs).length > 0 && (
-                      <Badge variant="secondary">+{Object.keys(trail.submodulePrs).length} 子仓</Badge>
-                    )}
-                  {trail.archiveDate && (
-                    <span className="font-mono text-[11.5px] text-muted-foreground">
-                      {trail.archiveDate}
-                    </span>
-                  )}
-                  <TrailCollaborators trail={trail} />
-                </div>
-              </div>
-            ))}
-          </div>
+          <ArchiveList items={archiveList} sort={filter.sort} />
         )}
       </div>
     </div>
+  );
+}
+
+function beijingToday() {
+  // Archive directory dates are calendar days in UTC+8.
+  return new Date(Date.now() + 8 * 60 * 60 * 1000).toISOString().slice(0, 10);
+}
+
+function TrailDate({
+  date,
+  today,
+  inline,
+}: {
+  date?: string;
+  today: string;
+  inline: boolean;
+}) {
+  const className = inline
+    ? "font-mono text-[11.5px] text-muted-foreground"
+    : undefined;
+  if (!date) return <span className={className}>日期未知</span>;
+  const [year, month, day] = date.split("-");
+  const sameYear = year === today.slice(0, 4);
+  const short = sameYear ? date.slice(5) : date;
+  const heading = `${sameYear ? "" : year + " 年 "}${Number(month)} 月 ${Number(day)} 日`;
+  return (
+    <time dateTime={date} title={date} className={className}>
+      {inline ? short : date === today ? `今天 · ${heading}` : heading}
+    </time>
+  );
+}
+
+function PriorityIcon({ urgency }: { urgency?: Urgency }) {
+  if (!urgency || urgency === "normal") return null;
+  const Icon =
+    urgency === "urgent" ? Signal : urgency === "high" ? SignalHigh : SignalLow;
+  const label = `优先级：${URGENCY_LABELS[urgency]}`;
+  return (
+    <span
+      role="img"
+      aria-label={label}
+      title={label}
+      className={cn(
+        "relative inline-flex h-5 items-center align-top",
+        urgency === "urgent" && "text-destructive",
+        urgency === "high" && "text-warning",
+        urgency === "low" && "text-foreground-secondary",
+      )}
+    >
+      {urgency !== "urgent" && (
+        <Signal
+          size={16}
+          strokeWidth={3}
+          className="absolute text-muted-foreground opacity-30"
+          aria-hidden="true"
+        />
+      )}
+      <Icon size={16} strokeWidth={3} className="relative" aria-hidden="true" />
+    </span>
+  );
+}
+
+function archiveSummary(trail: TrailRecord) {
+  if (trail.kind === "spike") return trail.state?.summary;
+  if (trail.state?.cancelReason) return `取消原因：${trail.state.cancelReason}`;
+  if (trail.kind === "topic" && trail.state?.milestone) {
+    return `里程碑：${trail.state.milestone}`;
+  }
+}
+
+function archiveDetail(trail: TrailRecord) {
+  const summary = archiveSummary(trail);
+  const topic = trail.kind === "change" && trail.state?.topic;
+  if (!topic && !summary) return null;
+  return (
+    <>
+      {topic && <span>Topic：{topic}</span>}
+      {summary && <span className="line-clamp-2">{summary}</span>}
+    </>
+  );
+}
+
+/** Kind, title with PR, stage or date, collaborators. Rows of every section share these columns. */
+function TrailGrid({
+  className,
+  children,
+}: {
+  className?: string;
+  children: React.ReactNode;
+}) {
+  return (
+    <div className="@container">
+      <div
+        className={cn(
+          "grid grid-cols-[max-content_minmax(0,1fr)_max-content_max-content]",
+          className,
+        )}
+      >
+        {children}
+      </div>
+    </div>
+  );
+}
+
+const MARKER_WIDTH = 20;
+
+function TrailRow({
+  trail,
+  showKind = false,
+  indent = 0,
+  marker,
+  meta,
+  badges,
+  detail,
+}: {
+  trail: TrailRecord;
+  showKind?: boolean;
+  /** Left inset of the title and detail, in pixels. */
+  indent?: number;
+  /** Decorative icon hanging in the last `MARKER_WIDTH` pixels of the inset. */
+  marker?: React.ReactNode;
+  /** Stage or date, in its own column. */
+  meta?: React.ReactNode;
+  badges?: React.ReactNode;
+  detail?: React.ReactNode;
+}) {
+  const { q, openTrail } = useWorkspace();
+  const change = trail.kind === "change" ? trail : undefined;
+  // The stage column or the merged PR already tells the usual status.
+  const showStatus = isTrailInProgress(trail)
+    ? !trail.state
+    : change?.state?.status !== "merged" || change.pr?.state !== "merged";
+  const submodules =
+    trail.kind !== "spike" && trail.submodulePrs
+      ? Object.keys(trail.submodulePrs).length
+      : 0;
+
+  return (
+    <article className="col-span-full -mx-2.5 grid grid-cols-subgrid items-start rounded-[10px] px-2.5 py-2.5 transition-colors duration-120 hover:bg-accent">
+      {showKind && (
+        <Badge
+          variant="secondary"
+          className="row-start-3 mt-2 mr-2 w-auto @2xl:row-start-1 @2xl:mt-0"
+        >
+          {trail.kind === "spike" && (
+            <FlaskConical data-icon="inline-start" aria-hidden="true" />
+          )}
+          {trail.kind === "topic" && (
+            <Layers data-icon="inline-start" aria-hidden="true" />
+          )}
+          {KIND_LABELS[trail.kind]}
+        </Badge>
+      )}
+      {/* Stacked: title and PR sit on separate rows. Wide: they share one line, so a long PR never widens other rows. */}
+      <div className="contents @2xl:col-start-2 @2xl:row-start-1 @2xl:flex @2xl:min-w-0 @2xl:items-start">
+        <div
+          className="relative col-span-full row-start-1 flex min-w-0 flex-1 text-[13.5px] leading-5"
+          style={{ paddingLeft: indent }}
+        >
+          {marker && (
+            <span
+              className="absolute top-0 flex h-5 items-center text-foreground-subtle"
+              style={{ left: indent - MARKER_WIDTH }}
+              aria-hidden="true"
+            >
+              {marker}
+            </span>
+          )}
+          <div className="max-w-full shrink-0 wrap-anywhere *:not-last:mr-1.5">
+            <a
+              href={trailHref(q, trail.key)}
+              onClick={(e) => handleTrailClick(e, trail.key, openTrail)}
+              className="font-medium text-foreground no-underline hover:text-primary-text"
+            >
+              {trail.title}
+            </a>
+            <PriorityIcon urgency={change?.state?.urgency} />
+            {showStatus && (
+              <Badge variant={statusVariant(trail)} className="align-top">
+                {trailStatusLabel(trail)}
+              </Badge>
+            )}
+            {badges}
+            {change?.state?.types?.map((type) => (
+              <Badge
+                key={type}
+                variant="secondary"
+                className="max-w-full align-top"
+              >
+                <span className="truncate" title={type}>
+                  {type}
+                </span>
+              </Badge>
+            ))}
+          </div>
+          <div className="@container/id ml-2 hidden min-w-0 flex-1 @2xl:block">
+            <div className="hidden truncate text-muted-foreground @[5rem]/id:block">
+              <span
+                className="relative -top-px font-mono text-[11.5px] leading-none"
+                title={trail.id}
+              >
+                {trail.id}
+              </span>
+            </div>
+          </div>
+        </div>
+        {(change?.pr || submodules > 0) && (
+          <div className="col-start-2 row-start-3 mt-2 flex min-h-5 min-w-0 flex-wrap items-center gap-x-2 gap-y-1 @2xl:mt-0 @2xl:ml-4 @2xl:shrink-0 @2xl:flex-row-reverse @2xl:flex-nowrap">
+            {change?.pr && (
+              <PrPill
+                pr={change.pr}
+                quiet={isExpectedPrState(change, change.pr)}
+                className="gap-x-2 @2xl:flex-row-reverse @2xl:flex-nowrap"
+              />
+            )}
+            {submodules > 0 && (
+              <Badge variant="secondary">+{submodules} 子仓</Badge>
+            )}
+          </div>
+        )}
+      </div>
+      {meta && (
+        <span
+          className={cn(
+            "row-start-3 mt-2 flex h-5 items-center text-xs whitespace-nowrap text-foreground-secondary @2xl:col-start-3 @2xl:row-start-1 @2xl:mt-0 @2xl:ml-4",
+            showKind ? "col-start-3 ml-3 justify-end" : "col-start-1 mr-2.5 @2xl:mr-0",
+          )}
+        >
+          {meta}
+        </span>
+      )}
+      <div className="col-start-4 row-start-3 mt-2 ml-3 flex h-5 items-center justify-end @2xl:row-start-1 @2xl:mt-0">
+        <TrailCollaborators trail={trail} variant="avatars" />
+      </div>
+      {detail && (
+        <div
+          className="col-span-full row-start-2 mt-1 flex min-w-0 flex-col gap-1 text-xs wrap-anywhere text-muted-foreground @2xl:col-start-2"
+          style={{ paddingLeft: indent }}
+        >
+          {detail}
+        </div>
+      )}
+    </article>
+  );
+}
+
+function ArchiveList({
+  items,
+  sort,
+}: {
+  items: TrailRecord[];
+  sort: TrailsSort;
+}) {
+  const [today, setToday] = useState(beijingToday);
+  useEffect(() => {
+    const nextDay = Date.parse(`${today}T00:00:00+08:00`) + 86_400_000;
+    const timer = window.setTimeout(
+      () => setToday(beijingToday()),
+      nextDay - Date.now(),
+    );
+    return () => window.clearTimeout(timer);
+  }, [today]);
+
+  const inline = sort === "urgency";
+  return (
+    <TrailGrid>
+      {items.map((trail, index) => {
+        const newDay =
+          index === 0 || trail.archiveDate !== items[index - 1].archiveDate;
+        const date = (
+          <TrailDate
+            date={trail.archiveDate}
+            today={today}
+            inline={inline}
+          />
+        );
+        return (
+          <Fragment key={trail.key}>
+            {!inline && newDay && (
+              <h2 className="col-span-full mt-5 mb-1 flex items-center gap-3 text-xs font-semibold text-foreground-secondary first:mt-0">
+                <span className="shrink-0">{date}</span>
+                <Separator className="min-w-0 flex-1" />
+              </h2>
+            )}
+            <TrailRow
+              trail={trail}
+              showKind
+              meta={inline && date}
+              detail={archiveDetail(trail)}
+            />
+          </Fragment>
+        );
+      })}
+    </TrailGrid>
   );
 }

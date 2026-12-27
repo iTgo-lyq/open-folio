@@ -5,6 +5,7 @@ import {
   SpecTrailError,
   WORKFLOW_REL_PATH,
   ZERO_SHA,
+  assertNoMulticaSyncLock,
   getCommitsInRange,
   getCurrentBranch,
   getManagedSubmodules,
@@ -178,6 +179,7 @@ function assertDirectProtectedPushHasSkipMarker(
 }
 
 function runSubmodulePrePush(submoduleCwd: string, updates: PushRefUpdate[]): CommandOutput {
+  assertNoMulticaSyncLock(submoduleCwd);
   const subRoot = getRepoRoot(submoduleCwd);
   const superRes = runGit(subRoot, ["rev-parse", "--show-superproject-working-tree"], { allowNonZero: true });
   const superRoot = superRes.status === 0 ? superRes.stdout.trim() : "";
