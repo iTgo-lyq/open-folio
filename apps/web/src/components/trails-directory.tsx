@@ -120,6 +120,16 @@ function isExpectedPrState(trail: TrailRecord, pr: PullRequestInfo): boolean {
     : pr.state === "merged";
 }
 
+/**
+ * Hairline that takes no layout height. Chrome paints text up to 1px too high in
+ * a row or card that starts on a fraction of a pixel, so everything stacked on
+ * this page keeps a whole-pixel height.
+ */
+const HAIRLINE =
+  "relative after:pointer-events-none after:absolute after:inset-x-0 after:border-t-[0.5px] after:border-border";
+const HAIRLINE_BELOW = `${HAIRLINE} after:bottom-0`;
+const HAIRLINE_ABOVE = `${HAIRLINE} after:top-0`;
+
 function PrPill({
   pr,
   quiet = false,
@@ -344,13 +354,18 @@ function TopicGroupSection({
       aria-label={`Topic ${topic.title}`}
       className="col-span-full grid grid-cols-subgrid gap-y-0"
     >
-      <header className="col-span-full mb-1 flex items-start justify-between gap-3 border-b-[0.5px] border-border pb-2.5">
+      <header
+        className={cn(
+          HAIRLINE_BELOW,
+          "col-span-full mb-1 flex items-start justify-between gap-3 pb-2.5",
+        )}
+      >
         <div className="flex min-w-0 flex-1 flex-col gap-1">
           <div className="flex flex-wrap items-center gap-2">
             <a
               href={trailHref(q, topic.key)}
               onClick={(e) => handleTrailClick(e, topic.key, onOpenTrail)}
-              className="inline-flex items-center gap-1.5 text-[15px] font-semibold text-foreground no-underline hover:text-primary-text"
+              className="inline-flex items-center gap-1.5 text-[15px]/[22px] font-semibold text-foreground no-underline hover:text-primary-text"
             >
               <Compass
                 size={16}
@@ -369,7 +384,7 @@ function TopicGroupSection({
             )}
           </div>
           {topic.state?.milestone && (
-            <p className="m-0 text-[12.5px] leading-snug text-foreground-secondary">
+            <p className="m-0 text-[12.5px]/[18px] text-foreground-secondary">
               里程碑：{topic.state.milestone}
             </p>
           )}
@@ -387,7 +402,7 @@ function TopicGroupSection({
                 : ""}
             </span>
             {topic.state?.branch && (
-              <code className="rounded-sm bg-muted px-1.5 py-0.5 text-[11.5px] text-foreground-secondary">
+              <code className="rounded-sm bg-muted px-1.5 py-0.5 text-[11.5px]/4 text-foreground-secondary">
                 {topic.state.branch}
               </code>
             )}
@@ -415,7 +430,7 @@ function TopicGroupSection({
         <SpikeRow key={spike.key} spike={spike} />
       ))}
       {changeForest.length === 0 && directSpikes.length === 0 && (
-        <div className="col-span-full py-3 text-[12.5px] text-muted-foreground">
+        <div className="col-span-full py-3 text-[12.5px]/5 text-muted-foreground">
           当前筛选下暂无进行中的 Change 或 Spike。
         </div>
       )}
@@ -530,7 +545,9 @@ export function TrailsDirectory() {
   return (
     <div className="min-h-0 flex-1 overflow-auto overscroll-contain pt-[var(--bar-h)] text-foreground">
       <div className="mx-auto flex max-w-[1280px] flex-col gap-5 px-10 pt-4.5 pb-24 min-[1600px]:max-w-[1480px] max-[760px]:px-5 max-[760px]:pt-4 max-[760px]:pb-[calc(96px+env(safe-area-inset-bottom))] max-[360px]:px-4">
-        <h1 className="type-page-title mt-2 mb-0 text-foreground">Trails</h1>
+        <h1 className="type-page-title mt-2 mb-0 leading-8 text-foreground">
+          Trails
+        </h1>
 
         {data.documentStorage.message && (
           <Alert variant="warning">
@@ -539,7 +556,12 @@ export function TrailsDirectory() {
           </Alert>
         )}
 
-        <div className="flex flex-wrap items-center justify-between gap-2.5 border-b-[0.5px] border-border pb-3">
+        <div
+          className={cn(
+            HAIRLINE_BELOW,
+            "flex flex-wrap items-center justify-between gap-2.5 pb-3",
+          )}
+        >
           <div className="flex flex-wrap items-center gap-2">
             <Tabs
               value={filter.tab}
@@ -922,10 +944,10 @@ export function TrailsDirectory() {
                   className="flex min-h-[220px] flex-col gap-2 rounded-xl bg-surface-subtle p-2.5"
                 >
                   <div className="flex items-center justify-between px-1 pt-0.5 pb-1">
-                    <strong className="text-[12.5px] font-semibold text-foreground-secondary">
+                    <strong className="text-[12.5px]/[18px] font-semibold text-foreground-secondary">
                       {STAGE_LABELS[col.stage]}
                     </strong>
-                    <span className="rounded-sm bg-muted px-1.5 py-0.5 text-[11px] text-muted-foreground tabular-nums">
+                    <span className="rounded-sm bg-muted px-1.5 py-0.5 text-[11px]/4 text-muted-foreground tabular-nums">
                       {col.changes.length}
                     </span>
                   </div>
@@ -943,7 +965,7 @@ export function TrailsDirectory() {
                           <button
                             type="button"
                             onClick={() => openTrail(topic.key)}
-                            className="inline-flex w-fit items-center gap-1 text-[11px] text-primary-text hover:underline"
+                            className="inline-flex w-fit items-center gap-1 text-[11px]/4 text-primary-text hover:underline"
                           >
                             <Compass size={11} aria-hidden="true" />
                             <span>{topic.title}</span>
@@ -954,7 +976,7 @@ export function TrailsDirectory() {
                           onClick={(e) =>
                             handleTrailClick(e, change.key, openTrail)
                           }
-                          className="text-[13px] leading-snug font-medium text-foreground no-underline hover:text-primary-text"
+                          className="text-[13px]/[18px] font-medium text-foreground no-underline hover:text-primary-text"
                         >
                           {change.title}
                         </a>
@@ -1003,7 +1025,12 @@ export function TrailsDirectory() {
                             </Badge>
                           ))}
                         </div>
-                        <div className="flex flex-wrap items-center justify-between gap-1.5 border-t-[0.5px] border-border pt-2">
+                        <div
+                          className={cn(
+                            HAIRLINE_ABOVE,
+                            "flex flex-wrap items-center justify-between gap-1.5 pt-2",
+                          )}
+                        >
                           <div
                             className={
                               change.pr
@@ -1014,7 +1041,7 @@ export function TrailsDirectory() {
                             {change.pr ? (
                               <PrPill pr={change.pr} />
                             ) : (
-                              <span className="min-w-0 flex-1 truncate font-mono text-[11px] text-muted-foreground">
+                              <span className="min-w-0 flex-1 truncate font-mono text-[11px]/4 text-muted-foreground">
                                 {change.id}
                               </span>
                             )}
@@ -1067,7 +1094,12 @@ export function TrailsDirectory() {
               {grouped.standaloneChanges.length > 0 && (
                 <section className="col-span-full grid grid-cols-subgrid gap-y-0">
                   {grouped.topicGroups.length > 0 && (
-                    <h2 className="col-span-full m-0 mb-1 border-b-[0.5px] border-border pb-2 text-[13px] font-semibold text-foreground">
+                    <h2
+                      className={cn(
+                        HAIRLINE_BELOW,
+                        "col-span-full m-0 mb-1 pb-2 text-[13px]/5 font-semibold text-foreground",
+                      )}
+                    >
                       独立 Change
                       <span className="ml-1.5 font-normal text-muted-foreground tabular-nums">
                         {grouped.standaloneChanges.length}
@@ -1082,7 +1114,12 @@ export function TrailsDirectory() {
 
               {grouped.standaloneSpikes.length > 0 && (
                 <section className="col-span-full grid grid-cols-subgrid gap-y-0">
-                  <h2 className="col-span-full m-0 mb-1 border-b-[0.5px] border-border pb-2 text-[13px] font-semibold text-foreground">
+                  <h2
+                    className={cn(
+                      HAIRLINE_BELOW,
+                      "col-span-full m-0 mb-1 pb-2 text-[13px]/5 font-semibold text-foreground",
+                    )}
+                  >
                     独立探索 Spike
                     <span className="ml-1.5 font-normal text-muted-foreground tabular-nums">
                       {grouped.standaloneSpikes.length}
