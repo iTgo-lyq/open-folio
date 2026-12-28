@@ -5,6 +5,7 @@ import { join } from "node:path";
 import test from "node:test";
 import {
   PlatformRegistry,
+  buildManagedDescriptionBlock,
   buildShareLinks,
   checkTrailSizeLimit,
   collectPrototypeEntitySignatures,
@@ -12,7 +13,10 @@ import {
   detectWaitGraphCycle,
   doesPrUrlMatchRepo,
   extractPrRepoIdentity,
+  extractUploadedAcceptanceCard,
+  extractUrlFromAcceptanceCard,
   findBlockingDirtyEntry,
+  findMarkdownLocalRelativeMediaRefs,
   formatBeijingDate,
   getManagedSubmodules,
   isSafeFirstLevelDocName,
@@ -773,5 +777,162 @@ test("parseGitmodules, detectModifiedManagedSubmodules (3-dot diff), and findBlo
     assert.equal(findBlockingDirtyEntry(repo, new Set(["third_party/creds"])), "third_party/creds");
   } finally {
     rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("Multica acceptance helpers filter markdown media refs and isolate card extraction to acceptance section", () => {
+  const md = [
+    "# 验收结论",
+    "",
+    "- 详见 [黑盒报告](./acceptance.html) 与 [技术方案](./technical.md)",
+    "- 外链图片 ![ok](HTTPS://cdn.example.com/ok.png) 与 ![inline](Data:image/png;base64,AAA)",
+    "- 行内代码不误报：`![fake](./assets/in-inline.png)`；孤立反引号不吞后续 `![real](./assets/after-tick.png )",
+    "- 真实相对图片：![shot](./assets/shot.png \"cap\") 与 ![space](<./assets/my shot.png>)",
+    "- 内嵌 HTML：<img src='./assets/raw.jpg' /> <a href='./ignored.md'>doc</a>",
+    "",
+    "```markdown",
+    "![in-fence](./assets/in-fence.png)",
+    "<video src=\"./assets/in-fence.mp4\"></video>",
+    "```",
+    "",
+    "~~~html",
+    "<source src=\"./assets/in-tilde.mp4\" />",
+    "~~~",
+  ].join("\n");
+
+  assert.deepEqual(findMarkdownLocalRelativeMediaRefs(md), [
+    "./assets/after-tick.png",
+    "./assets/shot.png",
+    "./assets/my shot.png",
+    "./assets/raw.jpg",
+  ]);
+
+  // extractUploadedAcceptanceCard must ignore matches in `### 摘要` (even with an embedded heading)
+  // and must exclude the previous cached card URL when falling back to appended tail text.
+  const descWithSummaryPoison = [
+    "人类上方备注：!file[acceptance.md](/api/attachments/above/download)",
+    "",
+    "## SpecTrail",
+    "",
+    "### 摘要（summary.md）",
+    "",
+    "### 验收报告",
+    "示例卡片：`!file[acceptance.md](/api/attachments/fake-in-summary/download)`",
+    "",
+    "### 验收报告",
+    "",
+    "- **OpenFolio 在线查看**：[acceptance.html](https://folio.example.com/share?tdoc=acceptance.html) · [acceptance.md](https://folio.example.com/share?tdoc=acceptance.md)",
+    "",
+    "!file[acceptance.html](/api/attachments/att-html/download)",
+    "",
+    "!file[acceptance.md](/api/attachments/att-md-new/download)",
+    "",
+    "*Managed by SpecTrail*",
+    "",
+    "!file[acceptance.md](/api/attachments/att-md-old/download)",
+  ].join("\n");
+
+  assert.equal(
+    extractUploadedAcceptanceCard(descWithSummaryPoison, {
+      filename: "acceptance.md",
+      excludeUrls: [
+        "https://folio.example.com/share?tdoc=acceptance.md",
+        extractUrlFromAcceptanceCard("!file[acceptance.md](/api/attachments/att-md-old/download)"),
+      ],
+    }),
+    "!file[acceptance.md](/api/attachments/att-md-new/download)",
+  );
+
+  // When the acceptance section has no rewritten card, do NOT pull from `### 摘要` or human notes above.
+  const descWithoutRewrittenCard = [
+    "上方旧卡片：!file[acceptance.md](/api/attachments/above/download)",
+    "",
+    "## SpecTrail",
+    "",
+    "### 摘要（summary.md）",
+    "!file[acceptance.md](/api/attachments/fake-in-summary/download)",
+    "",
+    "### 验收报告",
+    "",
+    "!file[acceptance.md](/abs/local/acceptance.md)",
+    "",
+    "*Managed by SpecTrail*",
+  ].join("\n");
+
+  assert.equal(
+    extractUploadedAcceptanceCard(descWithoutRewrittenCard, {
+      filename: "acceptance.md",
+      excludeUrls: ["/abs/local/acceptance.md"],
+    }),
+    null,
+  );
+
+  // Appended tail fallback prefers the LAST matching card after `*Managed by SpecTrail*`
+  // (chronological appends: att-1, att-2, att-3) even when only the immediately preceding card URL is excluded.
+  const descWithTailFallback = `${descWithoutRewrittenCard}\n\n!file[acceptance.md](/api/attachments/att-1/download)\n!file[acceptance.md](/api/attachments/att-2/download)\n!file[acceptance.md](/api/attachments/att-3/download)`;
+  assert.equal(
+    extractUploadedAcceptanceCard(descWithTailFallback, {
+      filename: "acceptance.md",
+      excludeUrls: [
+        "/abs/local/acceptance.md",
+        extractUrlFromAcceptanceCard("!file[acceptance.md](/api/attachments/att-2/download)"),
+      ],
+    }),
+    "!file[acceptance.md](/api/attachments/att-3/download)",
+  );
+
+  // buildManagedDescriptionBlock avoids double blank lines when openfolioUrl is absent
+  // and merges dual links with ` · ` when present.
+  const trailDir = mkdtempSync(join(tmpdir(), "spectrail-desc-"));
+  try {
+    const chState = {
+      schemaVersion: 2,
+      id: "demo",
+      title: "Demo",
+      branch: "change/demo",
+      stage: "accept",
+      status: "active",
+    };
+    const noShareBlock = buildManagedDescriptionBlock({
+      kind: "change",
+      state: chState,
+      trailAbsDir: trailDir,
+      summaryDocs: [],
+      acceptanceReports: [
+        { filename: "acceptance.md", openfolioUrl: null, attachmentLine: "!file[acceptance.md](/api/attachments/1/download)" },
+      ],
+    });
+    assert.ok(noShareBlock.includes("### 验收报告\n\n!file[acceptance.md](/api/attachments/1/download)"));
+    assert.ok(!noShareBlock.includes("### 验收报告\n\n\n"));
+
+    const dualBlock = buildManagedDescriptionBlock({
+      kind: "change",
+      state: chState,
+      trailAbsDir: trailDir,
+      summaryDocs: [],
+      acceptanceReports: [
+        {
+          filename: "acceptance.html",
+          openfolioUrl: "https://folio.example.com/share?tdoc=acceptance.html",
+          attachmentLine: "!file[acceptance.html](/api/attachments/1/download)",
+        },
+        {
+          filename: "acceptance.md",
+          openfolioUrl: "https://folio.example.com/share?tdoc=acceptance.md",
+          attachmentLine: "!file[acceptance.md](/api/attachments/2/download)",
+        },
+      ],
+    });
+    assert.ok(
+      dualBlock.includes(
+        "- **OpenFolio 在线查看**：[acceptance.html](https://folio.example.com/share?tdoc=acceptance.html) · [acceptance.md](https://folio.example.com/share?tdoc=acceptance.md)",
+      ),
+    );
+    assert.ok(
+      dualBlock.indexOf("!file[acceptance.html](/api/attachments/1/download)") <
+        dualBlock.indexOf("!file[acceptance.md](/api/attachments/2/download)"),
+    );
+  } finally {
+    rmSync(trailDir, { recursive: true, force: true });
   }
 });
