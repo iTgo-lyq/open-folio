@@ -62,10 +62,6 @@ export function computeBufferSha256Short(bytes: Buffer | Uint8Array): string {
   return createHash("sha256").update(bytes).digest("hex").slice(0, 16);
 }
 
-export function computeFileSha256Short(absPath: string): string {
-  return computeBufferSha256Short(readFileSync(absPath));
-}
-
 function isExternalOrSpecialRef(raw: string): boolean {
   const lower = raw.toLowerCase();
   return (
@@ -347,7 +343,8 @@ export function extractUploadedAcceptanceCard(
   const escaped = filename.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   const cardRe = new RegExp(`(!?file\\[${escaped}\\]|\\[${escaped}\\])\\(([^)\\s]+)\\)`, "gi");
 
-  const scan = (text: string): string | null => {
+  const scan = (text: string, preferLast = false): string | null => {
+    let matchedCard: string | null = null;
     let fallbackLink: string | null = null;
     cardRe.lastIndex = 0;
     let m: RegExpExecArray | null;
@@ -359,13 +356,13 @@ export function extractUploadedAcceptanceCard(
         continue;
       }
       if (/^!?file\[/i.test(prefix)) {
-        return m[0];
-      }
-      if (!fallbackLink) {
+        if (!preferLast) return m[0];
+        matchedCard = m[0];
+      } else if (!fallbackLink || preferLast) {
         fallbackLink = m[0];
       }
     }
-    return fallbackLink;
+    return matchedCard ?? fallbackLink;
   };
 
   const managed = findManagedBlock(description);
@@ -381,7 +378,8 @@ export function extractUploadedAcceptanceCard(
       if (inAcceptanceSection) return inAcceptanceSection;
     }
     const tail = description.slice(managed.endIndex);
-    return tail ? scan(tail) : null;
+    // Multica appends non-inlined attachments chronologically at the end, so prefer the last match.
+    return tail ? scan(tail, true) : null;
   }
   return scan(description);
 }

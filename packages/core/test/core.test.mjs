@@ -867,17 +867,18 @@ test("Multica acceptance helpers filter markdown media refs and isolate card ext
     null,
   );
 
-  // Appended tail fallback works after `*Managed by SpecTrail*` while excluding stale cached URL.
-  const descWithTailFallback = `${descWithoutRewrittenCard}\n\n!file[acceptance.md](/api/attachments/att-stale/download)\n!file[acceptance.md](/api/attachments/att-tail/download)`;
+  // Appended tail fallback prefers the LAST matching card after `*Managed by SpecTrail*`
+  // (chronological appends: att-1, att-2, att-3) even when only the immediately preceding card URL is excluded.
+  const descWithTailFallback = `${descWithoutRewrittenCard}\n\n!file[acceptance.md](/api/attachments/att-1/download)\n!file[acceptance.md](/api/attachments/att-2/download)\n!file[acceptance.md](/api/attachments/att-3/download)`;
   assert.equal(
     extractUploadedAcceptanceCard(descWithTailFallback, {
       filename: "acceptance.md",
       excludeUrls: [
         "/abs/local/acceptance.md",
-        extractUrlFromAcceptanceCard("!file[acceptance.md](/api/attachments/att-stale/download)"),
+        extractUrlFromAcceptanceCard("!file[acceptance.md](/api/attachments/att-2/download)"),
       ],
     }),
-    "!file[acceptance.md](/api/attachments/att-tail/download)",
+    "!file[acceptance.md](/api/attachments/att-3/download)",
   );
 
   // buildManagedDescriptionBlock avoids double blank lines when openfolioUrl is absent

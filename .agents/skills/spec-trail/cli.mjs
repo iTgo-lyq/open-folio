@@ -5344,7 +5344,8 @@ function extractUploadedAcceptanceCard(description, options = {}) {
   );
   const escaped = filename.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   const cardRe = new RegExp(`(!?file\\[${escaped}\\]|\\[${escaped}\\])\\(([^)\\s]+)\\)`, "gi");
-  const scan = (text) => {
+  const scan = (text, preferLast = false) => {
+    let matchedCard = null;
     let fallbackLink = null;
     cardRe.lastIndex = 0;
     let m;
@@ -5356,13 +5357,13 @@ function extractUploadedAcceptanceCard(description, options = {}) {
         continue;
       }
       if (/^!?file\[/i.test(prefix)) {
-        return m[0];
-      }
-      if (!fallbackLink) {
+        if (!preferLast) return m[0];
+        matchedCard = m[0];
+      } else if (!fallbackLink || preferLast) {
         fallbackLink = m[0];
       }
     }
-    return fallbackLink;
+    return matchedCard ?? fallbackLink;
   };
   const managed = findManagedBlock(description);
   if (managed) {
@@ -5377,7 +5378,7 @@ function extractUploadedAcceptanceCard(description, options = {}) {
       if (inAcceptanceSection) return inAcceptanceSection;
     }
     const tail = description.slice(managed.endIndex);
-    return tail ? scan(tail) : null;
+    return tail ? scan(tail, true) : null;
   }
   return scan(description);
 }
