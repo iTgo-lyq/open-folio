@@ -1074,11 +1074,14 @@ function updateMulticaIssueDescription(config, issueId, description, options = {
       "--output",
       "json"
     ];
-    if (!options.attachmentPath && typeof options.baseRevision === "number" && Number.isInteger(options.baseRevision) && options.baseRevision >= 0) {
+    const attachmentPaths = (options.attachmentPaths ?? []).filter(
+      (p) => typeof p === "string" && p.length > 0
+    );
+    if (attachmentPaths.length === 0 && typeof options.baseRevision === "number" && Number.isInteger(options.baseRevision) && options.baseRevision >= 0) {
       args.push("--description-base-revision", String(options.baseRevision));
     }
-    if (options.attachmentPath) {
-      args.push("--attachment", options.attachmentPath);
+    for (const attachmentPath of attachmentPaths) {
+      args.push("--attachment", attachmentPath);
     }
     const res = runMulticaJson(config, args, options.cwd);
     return normalizeIssueDto(res);
