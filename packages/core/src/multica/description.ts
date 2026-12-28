@@ -6,10 +6,42 @@ import type { ChangeState, EntityKind, SpikeState, TopicState } from "../types.t
 export const MANAGED_SECTION_HEADING = "## SpecTrail";
 export const MANAGED_SECTION_FOOTER = "*Managed by SpecTrail*";
 export const ACCEPTANCE_HTML_FILENAME = "acceptance.html";
+export const ACCEPTANCE_MD_FILENAME = "acceptance.md";
 export const METADATA_KEY_ACCEPTANCE_SHA = "spectrail_acceptance_sha";
 export const METADATA_KEY_ACCEPTANCE_CARD = "spectrail_acceptance_card";
+export const METADATA_KEY_ACCEPTANCE_MD_SHA = "spectrail_acceptance_md_sha";
+export const METADATA_KEY_ACCEPTANCE_MD_CARD = "spectrail_acceptance_md_card";
+
+export interface AcceptanceDocSpec {
+  readonly filename: typeof ACCEPTANCE_HTML_FILENAME | typeof ACCEPTANCE_MD_FILENAME;
+  readonly format: "html" | "markdown";
+  readonly shaMetadataKey: string;
+  readonly cardMetadataKey: string;
+}
+
+export const ACCEPTANCE_DOC_SPECS: readonly AcceptanceDocSpec[] = [
+  {
+    filename: ACCEPTANCE_HTML_FILENAME,
+    format: "html",
+    shaMetadataKey: METADATA_KEY_ACCEPTANCE_SHA,
+    cardMetadataKey: METADATA_KEY_ACCEPTANCE_CARD,
+  },
+  {
+    filename: ACCEPTANCE_MD_FILENAME,
+    format: "markdown",
+    shaMetadataKey: METADATA_KEY_ACCEPTANCE_MD_SHA,
+    cardMetadataKey: METADATA_KEY_ACCEPTANCE_MD_CARD,
+  },
+];
 
 const MAX_SUMMARY_CHARS = 30_000;
+
+export interface AcceptanceReportRenderItem {
+  filename: string;
+  openfolioUrl?: string | null;
+  /** Either an already-uploaded Multica card line (`!file[<filename>](...)`) or a local placeholder `!file[<filename>](<absPath>)`. */
+  attachmentLine?: string | null;
+}
 
 export interface ManagedDescriptionInput {
   kind: EntityKind;
@@ -17,9 +49,7 @@ export interface ManagedDescriptionInput {
   trailAbsDir: string;
   summaryDocs: readonly string[];
   openfolioUrl?: string | null;
-  acceptanceHtmlOpenfolioUrl?: string | null;
-  /** Either an already-uploaded Multica card line (`!file[acceptance.html](...)`) or a local placeholder `[acceptance.html](<absPath>)`. */
-  acceptanceAttachmentLine?: string | null;
+  acceptanceReports?: ReadonlyArray<AcceptanceReportRenderItem>;
 }
 
 export interface ManagedBlockMatch {
@@ -28,9 +58,26 @@ export interface ManagedBlockMatch {
   block: string;
 }
 
-export function computeFileSha256Short(absPath: string): string {
-  const bytes = readFileSync(absPath);
+export function computeBufferSha256Short(bytes: Buffer | Uint8Array): string {
   return createHash("sha256").update(bytes).digest("hex").slice(0, 16);
+}
+
+export function computeFileSha256Short(absPath: string): string {
+  return computeBufferSha256Short(readFileSync(absPath));
+}
+
+function isExternalOrSpecialRef(raw: string): boolean {
+  const lower = raw.toLowerCase();
+  return (
+    lower.startsWith("http://") ||
+    lower.startsWith("https://") ||
+    lower.startsWith("//") ||
+    lower.startsWith("data:") ||
+    lower.startsWith("#") ||
+    lower.startsWith("mailto:") ||
+    lower.startsWith("javascript:") ||
+    lower.startsWith("blob:")
+  );
 }
 
 /**
@@ -43,21 +90,68 @@ export function findLocalRelativeAssetRefs(html: string): string[] {
   let m: RegExpExecArray | null;
   while ((m = attrRe.exec(html)) !== null) {
     const raw = (m[1] ?? m[2] ?? "").trim();
-    if (!raw) continue;
-    if (
-      raw.startsWith("http://") ||
-      raw.startsWith("https://") ||
-      raw.startsWith("//") ||
-      raw.startsWith("data:") ||
-      raw.startsWith("#") ||
-      raw.startsWith("mailto:") ||
-      raw.startsWith("javascript:") ||
-      raw.startsWith("blob:")
-    ) {
-      continue;
-    }
+    if (!raw || isExternalOrSpecialRef(raw)) continue;
     refs.add(raw);
   }
+  return [...refs];
+}
+
+function stripMarkdownCode(markdown: string): string {
+  const lines = markdown.split(/\r?\n/);
+  const out: string[] = [];
+  let fenceChar: "`" | "~" | null = null;
+  let fenceLen = 0;
+
+  for (const line of lines) {
+    if (!fenceChar) {
+      const openMatch = /^[ ]{0,3}(`{3,}|~{3,})/.exec(line);
+      if (openMatch) {
+        const marker = openMatch[1]!;
+        const rest = line.slice(openMatch[0].length);
+        // Per CommonMark, backtick fence info strings cannot contain backticks.
+        if (marker[0] !== "`" || !rest.includes("`")) {
+          fenceChar = marker[0] as "`" | "~";
+          fenceLen = marker.length;
+          continue;
+        }
+      }
+      // Strip matched inline code spans on a single line (backtick-count-aware so an unmatched backtick never eats text).
+      out.push(line.replace(/(`+)[^\n]*?\1/g, ""));
+    } else {
+      const closeRe = new RegExp(`^[ ]{0,3}${fenceChar}{${fenceLen},}[ \\t]*$`);
+      if (closeRe.test(line)) {
+        fenceChar = null;
+        fenceLen = 0;
+      }
+    }
+  }
+  return out.join("\n");
+}
+
+/**
+ * Scans a Markdown document for relative local image/media references (`![...](...)` and embedded
+ * HTML `<img|video|audio|source src="...">`) outside code blocks/spans, ignoring regular doc links
+ * like `[acceptance.html](./acceptance.html)`.
+ */
+export function findMarkdownLocalRelativeMediaRefs(markdown: string): string[] {
+  const cleaned = stripMarkdownCode(markdown);
+  const refs = new Set<string>();
+
+  const mdImageRe = /!\[[^\]]*\]\(\s*(?:<([^>\n]+)>|([^\s)]+))(?:\s+["'(][^)\n]*)?\s*\)/g;
+  let m: RegExpExecArray | null;
+  while ((m = mdImageRe.exec(cleaned)) !== null) {
+    const raw = (m[1] ?? m[2] ?? "").trim();
+    if (!raw || isExternalOrSpecialRef(raw)) continue;
+    refs.add(raw);
+  }
+
+  const htmlMediaRe = /<(?:img|video|audio|source)\b[^>]*?\bsrc\s*=\s*(?:"([^"]+)"|'([^']+)')/gi;
+  while ((m = htmlMediaRe.exec(cleaned)) !== null) {
+    const raw = (m[1] ?? m[2] ?? "").trim();
+    if (!raw || isExternalOrSpecialRef(raw)) continue;
+    refs.add(raw);
+  }
+
   return [...refs];
 }
 
@@ -150,13 +244,21 @@ export function buildManagedDescriptionBlock(input: ManagedDescriptionInput): st
     lines.push(safeBody);
   }
 
-  if (input.kind === "change" && (input.acceptanceHtmlOpenfolioUrl || input.acceptanceAttachmentLine)) {
-    lines.push("", "### 验收报告", "");
-    if (input.acceptanceHtmlOpenfolioUrl) {
-      lines.push(`- **OpenFolio 在线查看**：[acceptance.html](${input.acceptanceHtmlOpenfolioUrl})`);
+  const acceptanceItems = (input.acceptanceReports ?? []).filter(
+    (item) => Boolean(item.openfolioUrl || item.attachmentLine),
+  );
+  if (input.kind === "change" && acceptanceItems.length > 0) {
+    lines.push("", "### 验收报告");
+    const openfolioLinks = acceptanceItems
+      .filter((item): item is AcceptanceReportRenderItem & { openfolioUrl: string } => Boolean(item.openfolioUrl))
+      .map((item) => `[${item.filename}](${item.openfolioUrl})`);
+    if (openfolioLinks.length > 0) {
+      lines.push("", `- **OpenFolio 在线查看**：${openfolioLinks.join(" · ")}`);
     }
-    if (input.acceptanceAttachmentLine) {
-      lines.push("", input.acceptanceAttachmentLine);
+    for (const item of acceptanceItems) {
+      if (item.attachmentLine) {
+        lines.push("", item.attachmentLine);
+      }
     }
   }
 
@@ -219,10 +321,19 @@ export function spliceManagedBlock(
   };
 }
 
+export function extractUrlFromAcceptanceCard(card: string | null | undefined): string | null {
+  if (!card) return null;
+  const m = /!?file\[[^\]]+\]\(([^)\s]+)\)|\[[^\]]+\]\(([^)\s]+)\)/i.exec(card);
+  const url = (m?.[1] ?? m?.[2] ?? "").trim();
+  return url || null;
+}
+
 /**
- * Extracts the Multica-rewritten attachment link/card line for `acceptance.html` from a description returned after upload.
+ * Extracts the Multica-rewritten attachment link/card line for an acceptance file from a description returned after upload.
  * Supports both relative server paths (`/api/attachments/...`) and external CDN URLs (`https://...`),
- * while skipping excluded URLs (such as the OpenFolio share link or the unrewritten local path).
+ * while skipping excluded URLs (such as the OpenFolio share link, unrewritten local path, or stale cached card URL).
+ * When a managed block exists, restricts scanning to the last `### 验收报告` subsection and falls back only
+ * to text appended after the managed block so references in `### 摘要` can never poison extraction.
  */
 export function extractUploadedAcceptanceCard(
   description: string | null | undefined,
@@ -257,10 +368,20 @@ export function extractUploadedAcceptanceCard(
     return fallbackLink;
   };
 
-  const block = findManagedBlock(description)?.block;
-  if (block) {
-    const inBlock = scan(block);
-    if (inBlock) return inBlock;
+  const managed = findManagedBlock(description);
+  if (managed) {
+    const headingRe = /^### 验收报告[ \t]*\r?$/gm;
+    let lastHeadingIdx = -1;
+    let hm: RegExpExecArray | null;
+    while ((hm = headingRe.exec(managed.block)) !== null) {
+      lastHeadingIdx = hm.index;
+    }
+    if (lastHeadingIdx >= 0) {
+      const inAcceptanceSection = scan(managed.block.slice(lastHeadingIdx));
+      if (inAcceptanceSection) return inAcceptanceSection;
+    }
+    const tail = description.slice(managed.endIndex);
+    return tail ? scan(tail) : null;
   }
   return scan(description);
 }

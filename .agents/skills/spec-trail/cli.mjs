@@ -4039,8 +4039,10 @@ function createMulticaIssue(config, params) {
     if (params.prAutoComplete) {
       args.push("--pr-auto-complete", params.prAutoComplete);
     }
-    if (params.attachmentPath) {
-      args.push("--attachment", params.attachmentPath);
+    for (const attachmentPath of params.attachmentPaths ?? []) {
+      if (attachmentPath) {
+        args.push("--attachment", attachmentPath);
+      }
     }
     const res = runMulticaJson(config, args, params.cwd);
     return normalizeIssueDto(res);
@@ -4108,11 +4110,14 @@ function updateMulticaIssueDescription(config, issueId, description, options = {
       "--output",
       "json"
     ];
-    if (!options.attachmentPath && typeof options.baseRevision === "number" && Number.isInteger(options.baseRevision) && options.baseRevision >= 0) {
+    const attachmentPaths = (options.attachmentPaths ?? []).filter(
+      (p) => typeof p === "string" && p.length > 0
+    );
+    if (attachmentPaths.length === 0 && typeof options.baseRevision === "number" && Number.isInteger(options.baseRevision) && options.baseRevision >= 0) {
       args.push("--description-base-revision", String(options.baseRevision));
     }
-    if (options.attachmentPath) {
-      args.push("--attachment", options.attachmentPath);
+    for (const attachmentPath of attachmentPaths) {
+      args.push("--attachment", attachmentPath);
     }
     const res = runMulticaJson(config, args, options.cwd);
     return normalizeIssueDto(res);
@@ -5103,12 +5108,32 @@ import { join as join14 } from "node:path";
 var MANAGED_SECTION_HEADING = "## SpecTrail";
 var MANAGED_SECTION_FOOTER = "*Managed by SpecTrail*";
 var ACCEPTANCE_HTML_FILENAME = "acceptance.html";
+var ACCEPTANCE_MD_FILENAME = "acceptance.md";
 var METADATA_KEY_ACCEPTANCE_SHA = "spectrail_acceptance_sha";
 var METADATA_KEY_ACCEPTANCE_CARD = "spectrail_acceptance_card";
+var METADATA_KEY_ACCEPTANCE_MD_SHA = "spectrail_acceptance_md_sha";
+var METADATA_KEY_ACCEPTANCE_MD_CARD = "spectrail_acceptance_md_card";
+var ACCEPTANCE_DOC_SPECS = [
+  {
+    filename: ACCEPTANCE_HTML_FILENAME,
+    format: "html",
+    shaMetadataKey: METADATA_KEY_ACCEPTANCE_SHA,
+    cardMetadataKey: METADATA_KEY_ACCEPTANCE_CARD
+  },
+  {
+    filename: ACCEPTANCE_MD_FILENAME,
+    format: "markdown",
+    shaMetadataKey: METADATA_KEY_ACCEPTANCE_MD_SHA,
+    cardMetadataKey: METADATA_KEY_ACCEPTANCE_MD_CARD
+  }
+];
 var MAX_SUMMARY_CHARS = 3e4;
-function computeFileSha256Short(absPath) {
-  const bytes = readFileSync9(absPath);
+function computeBufferSha256Short(bytes) {
   return createHash3("sha256").update(bytes).digest("hex").slice(0, 16);
+}
+function isExternalOrSpecialRef(raw) {
+  const lower = raw.toLowerCase();
+  return lower.startsWith("http://") || lower.startsWith("https://") || lower.startsWith("//") || lower.startsWith("data:") || lower.startsWith("#") || lower.startsWith("mailto:") || lower.startsWith("javascript:") || lower.startsWith("blob:");
 }
 function findLocalRelativeAssetRefs(html) {
   const refs = /* @__PURE__ */ new Set();
@@ -5116,10 +5141,53 @@ function findLocalRelativeAssetRefs(html) {
   let m;
   while ((m = attrRe.exec(html)) !== null) {
     const raw = (m[1] ?? m[2] ?? "").trim();
-    if (!raw) continue;
-    if (raw.startsWith("http://") || raw.startsWith("https://") || raw.startsWith("//") || raw.startsWith("data:") || raw.startsWith("#") || raw.startsWith("mailto:") || raw.startsWith("javascript:") || raw.startsWith("blob:")) {
-      continue;
+    if (!raw || isExternalOrSpecialRef(raw)) continue;
+    refs.add(raw);
+  }
+  return [...refs];
+}
+function stripMarkdownCode(markdown) {
+  const lines = markdown.split(/\r?\n/);
+  const out = [];
+  let fenceChar = null;
+  let fenceLen = 0;
+  for (const line of lines) {
+    if (!fenceChar) {
+      const openMatch = /^[ ]{0,3}(`{3,}|~{3,})/.exec(line);
+      if (openMatch) {
+        const marker = openMatch[1];
+        const rest = line.slice(openMatch[0].length);
+        if (marker[0] !== "`" || !rest.includes("`")) {
+          fenceChar = marker[0];
+          fenceLen = marker.length;
+          continue;
+        }
+      }
+      out.push(line.replace(/(`+)[^\n]*?\1/g, ""));
+    } else {
+      const closeRe = new RegExp(`^[ ]{0,3}${fenceChar}{${fenceLen},}[ \\t]*$`);
+      if (closeRe.test(line)) {
+        fenceChar = null;
+        fenceLen = 0;
+      }
     }
+  }
+  return out.join("\n");
+}
+function findMarkdownLocalRelativeMediaRefs(markdown) {
+  const cleaned = stripMarkdownCode(markdown);
+  const refs = /* @__PURE__ */ new Set();
+  const mdImageRe = /!\[[^\]]*\]\(\s*(?:<([^>\n]+)>|([^\s)]+))(?:\s+["'(][^)\n]*)?\s*\)/g;
+  let m;
+  while ((m = mdImageRe.exec(cleaned)) !== null) {
+    const raw = (m[1] ?? m[2] ?? "").trim();
+    if (!raw || isExternalOrSpecialRef(raw)) continue;
+    refs.add(raw);
+  }
+  const htmlMediaRe = /<(?:img|video|audio|source)\b[^>]*?\bsrc\s*=\s*(?:"([^"]+)"|'([^']+)')/gi;
+  while ((m = htmlMediaRe.exec(cleaned)) !== null) {
+    const raw = (m[1] ?? m[2] ?? "").trim();
+    if (!raw || isExternalOrSpecialRef(raw)) continue;
     refs.add(raw);
   }
   return [...refs];
@@ -5202,13 +5270,19 @@ function buildManagedDescriptionBlock(input) {
     const safeBody = sanitizeEmbeddedManagedMarkers(truncateSummary(summary.body, input.openfolioUrl));
     lines.push(safeBody);
   }
-  if (input.kind === "change" && (input.acceptanceHtmlOpenfolioUrl || input.acceptanceAttachmentLine)) {
-    lines.push("", "### 验收报告", "");
-    if (input.acceptanceHtmlOpenfolioUrl) {
-      lines.push(`- **OpenFolio 在线查看**：[acceptance.html](${input.acceptanceHtmlOpenfolioUrl})`);
+  const acceptanceItems = (input.acceptanceReports ?? []).filter(
+    (item) => Boolean(item.openfolioUrl || item.attachmentLine)
+  );
+  if (input.kind === "change" && acceptanceItems.length > 0) {
+    lines.push("", "### 验收报告");
+    const openfolioLinks = acceptanceItems.filter((item) => Boolean(item.openfolioUrl)).map((item) => `[${item.filename}](${item.openfolioUrl})`);
+    if (openfolioLinks.length > 0) {
+      lines.push("", `- **OpenFolio 在线查看**：${openfolioLinks.join(" · ")}`);
     }
-    if (input.acceptanceAttachmentLine) {
-      lines.push("", input.acceptanceAttachmentLine);
+    for (const item of acceptanceItems) {
+      if (item.attachmentLine) {
+        lines.push("", item.attachmentLine);
+      }
     }
   }
   lines.push("", MANAGED_SECTION_FOOTER);
@@ -5256,6 +5330,12 @@ ${newBlock.trim()}`,
     changed: true
   };
 }
+function extractUrlFromAcceptanceCard(card) {
+  if (!card) return null;
+  const m = /!?file\[[^\]]+\]\(([^)\s]+)\)|\[[^\]]+\]\(([^)\s]+)\)/i.exec(card);
+  const url = (m?.[1] ?? m?.[2] ?? "").trim();
+  return url || null;
+}
 function extractUploadedAcceptanceCard(description, options = {}) {
   if (!description) return null;
   const filename = options.filename ?? ACCEPTANCE_HTML_FILENAME;
@@ -5284,10 +5364,20 @@ function extractUploadedAcceptanceCard(description, options = {}) {
     }
     return fallbackLink;
   };
-  const block = findManagedBlock(description)?.block;
-  if (block) {
-    const inBlock = scan(block);
-    if (inBlock) return inBlock;
+  const managed = findManagedBlock(description);
+  if (managed) {
+    const headingRe = /^### 验收报告[ \t]*\r?$/gm;
+    let lastHeadingIdx = -1;
+    let hm;
+    while ((hm = headingRe.exec(managed.block)) !== null) {
+      lastHeadingIdx = hm.index;
+    }
+    if (lastHeadingIdx >= 0) {
+      const inAcceptanceSection = scan(managed.block.slice(lastHeadingIdx));
+      if (inAcceptanceSection) return inAcceptanceSection;
+    }
+    const tail = description.slice(managed.endIndex);
+    return tail ? scan(tail) : null;
   }
   return scan(description);
 }
@@ -5651,19 +5741,31 @@ function getEntityPrUrls(rec) {
   }
   return [];
 }
-function inspectAcceptanceHtml(rec) {
-  if (rec.kind !== "change") return null;
-  const absPath = join15(rec.absDir, ACCEPTANCE_HTML_FILENAME);
-  if (!existsSync14(absPath)) return null;
-  try {
-    if (!lstatSync4(absPath).isFile()) return null;
-    const sha = computeFileSha256Short(absPath);
-    const html = readFileSync10(absPath, "utf8");
-    const relativeAssetRefs = findLocalRelativeAssetRefs(html);
-    return { absPath, sha, relativeAssetRefs };
-  } catch {
-    return null;
+function inspectAcceptanceDocs(rec) {
+  if (rec.kind !== "change") return [];
+  const docs = [];
+  for (const spec of ACCEPTANCE_DOC_SPECS) {
+    const absPath = join15(rec.absDir, spec.filename);
+    if (!existsSync14(absPath)) continue;
+    try {
+      if (!lstatSync4(absPath).isFile()) continue;
+      const bytes = readFileSync10(absPath);
+      const content = bytes.toString("utf8");
+      if (!content.trim()) continue;
+      const sha = computeBufferSha256Short(bytes);
+      const relativeAssetRefs = spec.format === "html" ? findLocalRelativeAssetRefs(content) : findMarkdownLocalRelativeMediaRefs(content);
+      docs.push({ spec, absPath, sha, relativeAssetRefs });
+    } catch {
+      continue;
+    }
   }
+  return docs;
+}
+function warnAcceptanceRelativeAssets(label, doc, warnings) {
+  if (doc.relativeAssetRefs.length === 0) return;
+  warnings.push(
+    `Multica 同步提示：${label} 的 \`${doc.spec.filename}\` 包含本地相对路径资源（${doc.relativeAssetRefs.slice(0, 3).join("、")}），Multica 附件预览可能无法加载配图，请通过 OpenFolio 链接查看完整报告。`
+  );
 }
 function persistIssueRef(rec, config, issue, modifiedPaths) {
   const ref = {
@@ -5696,10 +5798,20 @@ function syncPrLinks(config, issueId, prUrls, repoRoot, label, warnings, options
     existing.add(prUrl);
   }
 }
-function persistAcceptanceMetadata(config, issueId, sha, card, repoRoot) {
-  setMulticaIssueMetadata(config, issueId, METADATA_KEY_ACCEPTANCE_SHA, sha, repoRoot);
-  if (card) {
-    setMulticaIssueMetadata(config, issueId, METADATA_KEY_ACCEPTANCE_CARD, card, repoRoot);
+function persistUploadedAcceptanceMetadata(config, issueId, description, uploadedDocs, label, warnings, repoRoot) {
+  for (const item of uploadedDocs) {
+    const card = extractUploadedAcceptanceCard(description, {
+      filename: item.doc.spec.filename,
+      excludeUrls: [item.shareUrl, item.doc.absPath, item.previousCardUrl]
+    });
+    if (!card) {
+      warnings.push(
+        `Multica 同步提示：${label} 的 \`${item.doc.spec.filename}\` 已上传，但未能从返回描述中提取改写后的附件卡片，本次跳过缓存写入（下次发布将重试）。`
+      );
+      continue;
+    }
+    setMulticaIssueMetadata(config, issueId, item.doc.spec.cardMetadataKey, card, repoRoot);
+    setMulticaIssueMetadata(config, issueId, item.doc.spec.shaMetadataKey, item.doc.sha, repoRoot);
   }
 }
 function syncChangeLabels(config, issueId, currentLabelIds, state, repoRoot) {
@@ -5736,12 +5848,14 @@ function syncSingleEntity(ctx, config, store, rec, syncBindingProperty, modified
     kind: rec.kind,
     trail: trailRef
   });
-  const acceptance = inspectAcceptanceHtml(rec);
-  const acceptanceShare = acceptance ? tryBuildRepoShareLinks(ctx.repoRoot, ctx.workflow, {
-    kind: rec.kind,
-    trail: trailRef,
-    document: ACCEPTANCE_HTML_FILENAME
-  }) : null;
+  const acceptanceEntries = inspectAcceptanceDocs(rec).map((doc) => ({
+    doc,
+    shareUrl: tryBuildRepoShareLinks(ctx.repoRoot, ctx.workflow, {
+      kind: rec.kind,
+      trail: trailRef,
+      document: doc.spec.filename
+    })?.webUrl ?? null
+  }));
   const parentRes = resolveDesiredParent(config, store, rec, ctx.repoRoot);
   if (parentRes.warning) warnings.push(parentRes.warning);
   const blockerRes = resolveDesiredBlockers(config, store, rec, ctx.repoRoot);
@@ -5763,10 +5877,8 @@ function syncSingleEntity(ctx, config, store, rec, syncBindingProperty, modified
     }
   }
   if (!remote) {
-    if (acceptance && acceptance.relativeAssetRefs.length > 0) {
-      warnings.push(
-        `Multica 同步提示：${label} 的 \`${ACCEPTANCE_HTML_FILENAME}\` 包含本地相对路径资源（${acceptance.relativeAssetRefs.slice(0, 3).join("、")}），Multica 附件预览可能无法加载配图，请通过 OpenFolio 链接查看完整报告。`
-      );
+    for (const entry of acceptanceEntries) {
+      warnAcceptanceRelativeAssets(label, entry.doc, warnings);
     }
     const managedBlock = buildManagedDescriptionBlock({
       kind: rec.kind,
@@ -5774,8 +5886,11 @@ function syncSingleEntity(ctx, config, store, rec, syncBindingProperty, modified
       trailAbsDir: rec.absDir,
       summaryDocs,
       openfolioUrl: share?.webUrl ?? null,
-      acceptanceHtmlOpenfolioUrl: acceptanceShare?.webUrl ?? null,
-      acceptanceAttachmentLine: acceptance ? `!file[${ACCEPTANCE_HTML_FILENAME}](${acceptance.absPath})` : null
+      acceptanceReports: acceptanceEntries.map((entry) => ({
+        filename: entry.doc.spec.filename,
+        openfolioUrl: entry.shareUrl,
+        attachmentLine: `!file[${entry.doc.spec.filename}](${entry.doc.absPath})`
+      }))
     });
     const createdIssue = createMulticaIssue(config, {
       projectId: entityCfg.projectId,
@@ -5787,19 +5902,18 @@ function syncSingleEntity(ctx, config, store, rec, syncBindingProperty, modified
       parentIssueId: parentRes.parentIssueId ?? void 0,
       blockedBy: blockerRes.blockerIds,
       prAutoComplete: rec.kind === "topic" ? "off" : void 0,
-      attachmentPath: acceptance?.absPath,
+      attachmentPaths: acceptanceEntries.map((entry) => entry.doc.absPath),
       cwd: ctx.repoRoot
     });
     const ref2 = persistIssueRef(rec, config, createdIssue, modifiedPaths);
-    if (acceptance) {
-      const card = extractUploadedAcceptanceCard(createdIssue.description, {
-        excludeUrls: [acceptanceShare?.webUrl, acceptance.absPath]
-      });
-      persistAcceptanceMetadata(
+    if (acceptanceEntries.length > 0) {
+      persistUploadedAcceptanceMetadata(
         config,
         createdIssue.id,
-        acceptance.sha,
-        card,
+        createdIssue.description,
+        acceptanceEntries,
+        label,
+        warnings,
         ctx.repoRoot
       );
     }
@@ -5885,23 +5999,28 @@ function syncSingleEntity(ctx, config, store, rec, syncBindingProperty, modified
     );
   }
   const remoteMeta = remote.metadata ?? {};
-  const remoteAccSha = typeof remoteMeta[METADATA_KEY_ACCEPTANCE_SHA] === "string" ? remoteMeta[METADATA_KEY_ACCEPTANCE_SHA] : null;
-  const remoteAccCard = typeof remoteMeta[METADATA_KEY_ACCEPTANCE_CARD] === "string" ? remoteMeta[METADATA_KEY_ACCEPTANCE_CARD] : null;
-  let needsAttachmentUpload = false;
-  let acceptanceAttachmentLine = null;
-  if (acceptance) {
-    if (remoteAccSha === acceptance.sha && remoteAccCard) {
-      acceptanceAttachmentLine = remoteAccCard;
-      needsAttachmentUpload = false;
+  const docsToUpload = [];
+  const acceptanceReports = [];
+  for (const entry of acceptanceEntries) {
+    const remoteAccSha = typeof remoteMeta[entry.doc.spec.shaMetadataKey] === "string" ? remoteMeta[entry.doc.spec.shaMetadataKey] : null;
+    const remoteAccCard = typeof remoteMeta[entry.doc.spec.cardMetadataKey] === "string" ? remoteMeta[entry.doc.spec.cardMetadataKey] : null;
+    let attachmentLine;
+    if (remoteAccSha === entry.doc.sha && remoteAccCard) {
+      attachmentLine = remoteAccCard;
     } else {
-      acceptanceAttachmentLine = `!file[${ACCEPTANCE_HTML_FILENAME}](${acceptance.absPath})`;
-      needsAttachmentUpload = true;
-      if (acceptance.relativeAssetRefs.length > 0) {
-        warnings.push(
-          `Multica 同步提示：${label} 的 \`${ACCEPTANCE_HTML_FILENAME}\` 包含本地相对路径资源（${acceptance.relativeAssetRefs.slice(0, 3).join("、")}），Multica 附件预览可能无法加载配图，请通过 OpenFolio 链接查看完整报告。`
-        );
-      }
+      attachmentLine = `!file[${entry.doc.spec.filename}](${entry.doc.absPath})`;
+      docsToUpload.push({
+        doc: entry.doc,
+        shareUrl: entry.shareUrl,
+        previousCardUrl: extractUrlFromAcceptanceCard(remoteAccCard)
+      });
+      warnAcceptanceRelativeAssets(label, entry.doc, warnings);
     }
+    acceptanceReports.push({
+      filename: entry.doc.spec.filename,
+      openfolioUrl: entry.shareUrl,
+      attachmentLine
+    });
   }
   const newManagedBlock = buildManagedDescriptionBlock({
     kind: rec.kind,
@@ -5909,23 +6028,21 @@ function syncSingleEntity(ctx, config, store, rec, syncBindingProperty, modified
     trailAbsDir: rec.absDir,
     summaryDocs,
     openfolioUrl: share?.webUrl ?? null,
-    acceptanceHtmlOpenfolioUrl: acceptanceShare?.webUrl ?? null,
-    acceptanceAttachmentLine
+    acceptanceReports
   });
   const spliced = spliceManagedBlock(remote.description, newManagedBlock);
-  if (needsAttachmentUpload && acceptance) {
+  if (docsToUpload.length > 0) {
     const updated = updateMulticaIssueDescription(config, remote.id, spliced.fullDescription, {
-      attachmentPath: acceptance.absPath,
+      attachmentPaths: docsToUpload.map((item) => item.doc.absPath),
       cwd: ctx.repoRoot
     });
-    const card = extractUploadedAcceptanceCard(updated.description, {
-      excludeUrls: [acceptanceShare?.webUrl, acceptance.absPath]
-    });
-    persistAcceptanceMetadata(
+    persistUploadedAcceptanceMetadata(
       config,
       remote.id,
-      acceptance.sha,
-      card,
+      updated.description,
+      docsToUpload,
+      label,
+      warnings,
       ctx.repoRoot
     );
   } else if (spliced.changed) {

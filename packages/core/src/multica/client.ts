@@ -271,7 +271,7 @@ export interface CreateMulticaIssueParams {
   parentIssueId?: string;
   blockedBy?: string[];
   prAutoComplete?: "on" | "off";
-  attachmentPath?: string;
+  attachmentPaths?: readonly string[];
   cwd?: string;
 }
 
@@ -308,8 +308,10 @@ export function createMulticaIssue(config: MulticaConfig, params: CreateMulticaI
     if (params.prAutoComplete) {
       args.push("--pr-auto-complete", params.prAutoComplete);
     }
-    if (params.attachmentPath) {
-      args.push("--attachment", params.attachmentPath);
+    for (const attachmentPath of params.attachmentPaths ?? []) {
+      if (attachmentPath) {
+        args.push("--attachment", attachmentPath);
+      }
     }
     const res = runMulticaJson<unknown>(config, args, params.cwd);
     return normalizeIssueDto(res);
@@ -413,7 +415,7 @@ export function updateMulticaIssueDescription(
   config: MulticaConfig,
   issueId: string,
   description: string,
-  options: { baseRevision?: number | null; attachmentPath?: string; cwd?: string } = {},
+  options: { baseRevision?: number | null; attachmentPaths?: readonly string[]; cwd?: string } = {},
 ): MulticaIssueDto {
   return withTempDir((dir) => {
     const descFile = join(dir, "description.md");
@@ -428,19 +430,22 @@ export function updateMulticaIssueDescription(
       "--output",
       "json",
     ];
+    const attachmentPaths = (options.attachmentPaths ?? []).filter(
+      (p): p is string => typeof p === "string" && p.length > 0,
+    );
     // Omit --no-start so description-only updates stay on Multica's live-collab merge path
     // (Multica's issueUpdateOnlyDescription rejects suppress_run, and description edits never start runs).
     // Per multica CLI docs, --description-base-revision only performs live merge when no --attachment is combined.
     if (
-      !options.attachmentPath &&
+      attachmentPaths.length === 0 &&
       typeof options.baseRevision === "number" &&
       Number.isInteger(options.baseRevision) &&
       options.baseRevision >= 0
     ) {
       args.push("--description-base-revision", String(options.baseRevision));
     }
-    if (options.attachmentPath) {
-      args.push("--attachment", options.attachmentPath);
+    for (const attachmentPath of attachmentPaths) {
+      args.push("--attachment", attachmentPath);
     }
     const res = runMulticaJson<unknown>(config, args, options.cwd);
     return normalizeIssueDto(res);

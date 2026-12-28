@@ -1887,3 +1887,157 @@ test("Multica reordered flows: cancel --mode delete and status auto-merge sync M
     fx.cleanup();
   }
 });
+
+test("Multica sync uploads acceptance.html and acceptance.md independently with dual attachments, idempotency, and safe cleanup", () => {
+  const fx = setupFixture();
+  try {
+    writeFileSync(
+      join(fx.docDir, "multica.json"),
+      JSON.stringify(
+        {
+          schemaVersion: 2,
+          serverUrl: "https://multica.example.com",
+          workspaceId: "ws-1",
+          workspaceSlug: "demo",
+          bindingProperty: "SpecTrail",
+          projects: {
+            change: { projectId: "proj-change", summaryDocs: ["summary.md", "requirement.md"] },
+          },
+        },
+        null,
+        2,
+      ) + "\n",
+      "utf8",
+    );
+    fx.runCli(["doc", "publish", "--scope", "multica", "-m", "configure multica"]);
+
+    // 1. Change created with ONLY acceptance.md (and whitespace-only acceptance.html ignored)
+    fx.runCli(["change", "create", "--id", "dual-acc", "--title", "Dual Acceptance Change"]);
+    const trailDir = join(fx.docDir, "changes/dual-acc");
+    writeFileSync(join(trailDir, "summary.md"), "Summary mentioning `!file[acceptance.md](/api/attachments/fake/download)`.\n", "utf8");
+    writeFileSync(join(trailDir, "acceptance.html"), "   \n\t\n", "utf8");
+    writeFileSync(
+      join(trailDir, "acceptance.md"),
+      "# 验收结论\n\n- 详见 [技术方案](./technical.md) 与 [报告](./acceptance.html)\n- 截图：![shot](./assets/shot.png)\n",
+      "utf8",
+    );
+
+    const pub1 = fx.runCli(["doc", "publish", "--scope", "change/dual-acc", "-m", "publish md-only acceptance"]);
+    assert.match(pub1.stdout, /acceptance\.md.*本地相对路径资源.*shot\.png/);
+    assert.doesNotMatch(pub1.stdout, /technical\.md|acceptance\.html.*本地相对路径/);
+
+    const chJson = JSON.parse(readFileSync(join(trailDir, "change.json"), "utf8"));
+    const issueId = chJson.multica.id;
+    const st1 = fx.fake.readState();
+    const iss1 = st1.issues[issueId];
+    assert.equal(iss1.attachments.length, 1);
+    assert.equal(iss1.attachments[0].filename, "acceptance.md");
+    assert.match(iss1.description, /### 验收报告\n\n!file\[acceptance\.md\]\(\/api\/attachments\/att-1\/download\)/);
+    assert.doesNotMatch(iss1.description, /### 验收报告\n\n\n/);
+    assert.doesNotMatch(iss1.description, /!file\[acceptance\.html\]/);
+    assert.ok(iss1.metadata.spectrail_acceptance_md_sha);
+    assert.equal(iss1.metadata.spectrail_acceptance_md_card, "!file[acceptance.md](/api/attachments/att-1/download)");
+    assert.equal(iss1.metadata.spectrail_acceptance_sha, undefined);
+
+    // Verify metadata write order: card MUST be written BEFORE sha (commit marker)
+    const metaCalls1 = st1.calls.filter((c) => c.includes("metadata") && c.includes("set") && c.includes(issueId));
+    const cardIdx = metaCalls1.findIndex((c) => c.includes("spectrail_acceptance_md_card"));
+    const shaIdx = metaCalls1.findIndex((c) => c.includes("spectrail_acceptance_md_sha"));
+    assert.ok(cardIdx >= 0 && shaIdx > cardIdx, "card metadata must be written before sha metadata");
+
+    // 2. No-op summary edit -> zero re-uploads of acceptance.md
+    writeFileSync(join(trailDir, "summary.md"), "Updated summary.\n", "utf8");
+    fx.runCli(["doc", "publish", "--scope", "change/dual-acc", "-m", "update summary only"]);
+    const st2 = fx.fake.readState();
+    assert.equal(st2.issues[issueId].attachments.length, 1);
+    assert.match(st2.issues[issueId].description, /!file\[acceptance\.md\]\(\/api\/attachments\/att-1\/download\)/);
+
+    // 3. Substage fast path does NOT read/leak uncommitted local acceptance.md edits
+    writeFileSync(join(trailDir, "acceptance.md"), "# UNPUBLISHED MD DRAFT\n", "utf8");
+    const callsBeforeSubstage = fx.fake.readState().calls.length;
+    fx.runCli(["change", "stage", "--id", "dual-acc", "--substage", "agent"]);
+    const stSub = fx.fake.readState();
+    assert.equal(stSub.issues[issueId].attachments.length, 1, "substage fast path must not upload uncommitted acceptance.md");
+    assert.equal(
+      stSub.calls.slice(callsBeforeSubstage).some((c) => c.includes("--attachment")),
+      false,
+    );
+    fx.runCli(["change", "stage", "--id", "dual-acc", "--substage", "none"]);
+
+    // 4. Add real acceptance.html AND update acceptance.md in the same publish -> single `issue update` with 2 `--attachment` flags
+    writeFileSync(join(trailDir, "acceptance.html"), "<html><body><h1>HTML PASS</h1></body></html>\n", "utf8");
+    writeFileSync(join(trailDir, "acceptance.md"), "# 验收结论 v2\n\n- 详见 [黑盒报告](./acceptance.html)\n", "utf8");
+    const callsBeforeDual = fx.fake.readState().calls.length;
+    const pubDual = fx.runCli(["doc", "publish", "--scope", "change/dual-acc", "-m", "add html and update md"]);
+    assert.doesNotMatch(pubDual.stdout, /本地相对路径资源/, "regular doc link ./acceptance.html must not trigger relative media warning");
+    const stDual = fx.fake.readState();
+    const issDual = stDual.issues[issueId];
+    assert.equal(issDual.attachments.length, 3);
+    const dualUpdateCalls = stDual.calls
+      .slice(callsBeforeDual)
+      .filter((c) => c.includes("issue") && c.includes("update") && c.includes("--attachment"));
+    assert.equal(dualUpdateCalls.length, 1, "both changed files must upload in a single issue update call");
+    assert.equal(
+      dualUpdateCalls[0].filter((tok) => tok === "--attachment").length,
+      2,
+      "single issue update must pass two --attachment flags",
+    );
+    assert.match(issDual.description, /!file\[acceptance\.html\]\(\/api\/attachments\/att-2\/download\)/);
+    assert.match(issDual.description, /!file\[acceptance\.md\]\(\/api\/attachments\/att-3\/download\)/);
+    assert.ok(
+      issDual.description.indexOf("!file[acceptance.html]") < issDual.description.indexOf("!file[acceptance.md]"),
+      "acceptance.html must render before acceptance.md",
+    );
+    assert.equal(issDual.metadata.spectrail_acceptance_card, "!file[acceptance.html](/api/attachments/att-2/download)");
+    assert.equal(issDual.metadata.spectrail_acceptance_md_card, "!file[acceptance.md](/api/attachments/att-3/download)");
+
+    // 5. Modify ONLY acceptance.md -> uploads ONLY acceptance.md, keeping acceptance.html card untouched
+    writeFileSync(join(trailDir, "acceptance.md"), "# 验收结论 v3\n", "utf8");
+    const callsBeforeMdOnly = fx.fake.readState().calls.length;
+    fx.runCli(["doc", "publish", "--scope", "change/dual-acc", "-m", "update md only"]);
+    const stMdOnly = fx.fake.readState();
+    assert.equal(stMdOnly.issues[issueId].attachments.length, 4);
+    const mdOnlyUpdateCalls = stMdOnly.calls
+      .slice(callsBeforeMdOnly)
+      .filter((c) => c.includes("issue") && c.includes("update") && c.includes("--attachment"));
+    assert.equal(mdOnlyUpdateCalls.length, 1);
+    assert.equal(mdOnlyUpdateCalls[0].filter((tok) => tok === "--attachment").length, 1);
+    assert.match(stMdOnly.issues[issueId].description, /!file\[acceptance\.html\]\(\/api\/attachments\/att-2\/download\)/);
+    assert.match(stMdOnly.issues[issueId].description, /!file\[acceptance\.md\]\(\/api\/attachments\/att-4\/download\)/);
+
+    // 6. Delete acceptance.html only -> removes html link/card, preserves acceptance.md with zero re-uploads
+    rmSync(join(trailDir, "acceptance.html"));
+    fx.runCli(["doc", "publish", "--scope", "change/dual-acc", "-m", "delete html only"]);
+    const stAfterDelHtml = fx.fake.readState();
+    assert.equal(stAfterDelHtml.issues[issueId].attachments.length, 4);
+    assert.doesNotMatch(stAfterDelHtml.issues[issueId].description, /acceptance\.html/);
+    assert.match(stAfterDelHtml.issues[issueId].description, /### 验收报告\n\n!file\[acceptance\.md\]\(\/api\/attachments\/att-4\/download\)/);
+
+    // 7. Delete acceptance.md as well -> removes entire `### 验收报告` section
+    rmSync(join(trailDir, "acceptance.md"));
+    fx.runCli(["doc", "publish", "--scope", "change/dual-acc", "-m", "delete md too"]);
+    const stAfterDelAll = fx.fake.readState();
+    assert.doesNotMatch(stAfterDelAll.issues[issueId].description, /### 验收报告/);
+    assert.doesNotMatch(stAfterDelAll.issues[issueId].description, /!file\[acceptance\./);
+
+    // 8. Fresh create with BOTH acceptance.html and acceptance.md -> single `issue create` with 2 `--attachment` flags
+    fx.runCli(["change", "create", "--id", "both-on-create", "--title", "Both On Create"]);
+    const bothDir = join(fx.docDir, "changes/both-on-create");
+    writeFileSync(join(bothDir, "acceptance.html"), "<html><body>OK</body></html>\n", "utf8");
+    writeFileSync(join(bothDir, "acceptance.md"), "# OK\n", "utf8");
+    const callsBeforeCreateBoth = fx.fake.readState().calls.length;
+    fx.runCli(["doc", "publish", "--scope", "change/both-on-create", "-m", "create with both acceptance docs"]);
+    const stBothCreate = fx.fake.readState();
+    const bothId = JSON.parse(readFileSync(join(bothDir, "change.json"), "utf8")).multica.id;
+    const createCall = stBothCreate.calls
+      .slice(callsBeforeCreateBoth)
+      .find((c) => c.includes("issue") && c.includes("create"));
+    assert.ok(createCall);
+    assert.equal(createCall.filter((tok) => tok === "--attachment").length, 2);
+    assert.equal(stBothCreate.issues[bothId].attachments.length, 2);
+    assert.ok(stBothCreate.issues[bothId].metadata.spectrail_acceptance_sha);
+    assert.ok(stBothCreate.issues[bothId].metadata.spectrail_acceptance_md_sha);
+  } finally {
+    fx.cleanup();
+  }
+});

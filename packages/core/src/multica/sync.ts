@@ -52,14 +52,16 @@ import {
 } from "./urgency.ts";
 import { recordAndThrowMulticaFailure } from "./lock.ts";
 import {
-  ACCEPTANCE_HTML_FILENAME,
-  METADATA_KEY_ACCEPTANCE_CARD,
-  METADATA_KEY_ACCEPTANCE_SHA,
+  ACCEPTANCE_DOC_SPECS,
   buildManagedDescriptionBlock,
-  computeFileSha256Short,
+  computeBufferSha256Short,
   extractUploadedAcceptanceCard,
+  extractUrlFromAcceptanceCard,
   findLocalRelativeAssetRefs,
+  findMarkdownLocalRelativeMediaRefs,
   spliceManagedBlock,
+  type AcceptanceDocSpec,
+  type AcceptanceReportRenderItem,
 } from "./description.ts";
 
 export interface MulticaSyncTarget {
@@ -288,23 +290,46 @@ function getEntityPrUrls(rec: AnyRecord): string[] {
   return [];
 }
 
-function inspectAcceptanceHtml(rec: AnyRecord): {
+interface InspectedAcceptanceDoc {
+  spec: AcceptanceDocSpec;
   absPath: string;
   sha: string;
   relativeAssetRefs: string[];
-} | null {
-  if (rec.kind !== "change") return null;
-  const absPath = join(rec.absDir, ACCEPTANCE_HTML_FILENAME);
-  if (!existsSync(absPath)) return null;
-  try {
-    if (!lstatSync(absPath).isFile()) return null;
-    const sha = computeFileSha256Short(absPath);
-    const html = readFileSync(absPath, "utf8");
-    const relativeAssetRefs = findLocalRelativeAssetRefs(html);
-    return { absPath, sha, relativeAssetRefs };
-  } catch {
-    return null;
+}
+
+function inspectAcceptanceDocs(rec: AnyRecord): InspectedAcceptanceDoc[] {
+  if (rec.kind !== "change") return [];
+  const docs: InspectedAcceptanceDoc[] = [];
+  for (const spec of ACCEPTANCE_DOC_SPECS) {
+    const absPath = join(rec.absDir, spec.filename);
+    if (!existsSync(absPath)) continue;
+    try {
+      if (!lstatSync(absPath).isFile()) continue;
+      const bytes = readFileSync(absPath);
+      const content = bytes.toString("utf8");
+      if (!content.trim()) continue;
+      const sha = computeBufferSha256Short(bytes);
+      const relativeAssetRefs =
+        spec.format === "html"
+          ? findLocalRelativeAssetRefs(content)
+          : findMarkdownLocalRelativeMediaRefs(content);
+      docs.push({ spec, absPath, sha, relativeAssetRefs });
+    } catch {
+      continue;
+    }
   }
+  return docs;
+}
+
+function warnAcceptanceRelativeAssets(
+  label: string,
+  doc: InspectedAcceptanceDoc,
+  warnings: string[],
+): void {
+  if (doc.relativeAssetRefs.length === 0) return;
+  warnings.push(
+    `Multica 同步提示：${label} 的 \`${doc.spec.filename}\` 包含本地相对路径资源（${doc.relativeAssetRefs.slice(0, 3).join("、")}），Multica 附件预览可能无法加载配图，请通过 OpenFolio 链接查看完整报告。`,
+  );
 }
 
 function persistIssueRef(
@@ -353,16 +378,34 @@ function syncPrLinks(
   }
 }
 
-function persistAcceptanceMetadata(
+function persistUploadedAcceptanceMetadata(
   config: MulticaConfig,
   issueId: string,
-  sha: string,
-  card: string | null,
+  description: string | null | undefined,
+  uploadedDocs: ReadonlyArray<{
+    doc: InspectedAcceptanceDoc;
+    shareUrl: string | null;
+    previousCardUrl?: string | null;
+  }>,
+  label: string,
+  warnings: string[],
   repoRoot: string,
 ): void {
-  setMulticaIssueMetadata(config, issueId, METADATA_KEY_ACCEPTANCE_SHA, sha, repoRoot);
-  if (card) {
-    setMulticaIssueMetadata(config, issueId, METADATA_KEY_ACCEPTANCE_CARD, card, repoRoot);
+  for (const item of uploadedDocs) {
+    const card = extractUploadedAcceptanceCard(description, {
+      filename: item.doc.spec.filename,
+      excludeUrls: [item.shareUrl, item.doc.absPath, item.previousCardUrl],
+    });
+    if (!card) {
+      warnings.push(
+        `Multica 同步提示：${label} 的 \`${item.doc.spec.filename}\` 已上传，但未能从返回描述中提取改写后的附件卡片，本次跳过缓存写入（下次发布将重试）。`,
+      );
+      continue;
+    }
+    // Always write card BEFORE sha so sha acts as the commit marker:
+    // if metadata write fails mid-pair, oldSha !== newSha ensures retry repairs both keys.
+    setMulticaIssueMetadata(config, issueId, item.doc.spec.cardMetadataKey, card, repoRoot);
+    setMulticaIssueMetadata(config, issueId, item.doc.spec.shaMetadataKey, item.doc.sha, repoRoot);
   }
 }
 
@@ -425,14 +468,15 @@ function syncSingleEntity(
     trail: trailRef,
   });
 
-  const acceptance = inspectAcceptanceHtml(rec);
-  const acceptanceShare = acceptance
-    ? tryBuildRepoShareLinks(ctx.repoRoot, ctx.workflow, {
+  const acceptanceEntries = inspectAcceptanceDocs(rec).map((doc) => ({
+    doc,
+    shareUrl:
+      tryBuildRepoShareLinks(ctx.repoRoot, ctx.workflow, {
         kind: rec.kind,
         trail: trailRef,
-        document: ACCEPTANCE_HTML_FILENAME,
-      })
-    : null;
+        document: doc.spec.filename,
+      })?.webUrl ?? null,
+  }));
 
   const parentRes = resolveDesiredParent(config, store, rec, ctx.repoRoot);
   if (parentRes.warning) warnings.push(parentRes.warning);
@@ -460,10 +504,8 @@ function syncSingleEntity(
 
   // Step 2: Create new Issue if absent.
   if (!remote) {
-    if (acceptance && acceptance.relativeAssetRefs.length > 0) {
-      warnings.push(
-        `Multica 同步提示：${label} 的 \`${ACCEPTANCE_HTML_FILENAME}\` 包含本地相对路径资源（${acceptance.relativeAssetRefs.slice(0, 3).join("、")}），Multica 附件预览可能无法加载配图，请通过 OpenFolio 链接查看完整报告。`,
-      );
+    for (const entry of acceptanceEntries) {
+      warnAcceptanceRelativeAssets(label, entry.doc, warnings);
     }
     const managedBlock = buildManagedDescriptionBlock({
       kind: rec.kind,
@@ -471,8 +513,11 @@ function syncSingleEntity(
       trailAbsDir: rec.absDir,
       summaryDocs,
       openfolioUrl: share?.webUrl ?? null,
-      acceptanceHtmlOpenfolioUrl: acceptanceShare?.webUrl ?? null,
-      acceptanceAttachmentLine: acceptance ? `!file[${ACCEPTANCE_HTML_FILENAME}](${acceptance.absPath})` : null,
+      acceptanceReports: acceptanceEntries.map((entry) => ({
+        filename: entry.doc.spec.filename,
+        openfolioUrl: entry.shareUrl,
+        attachmentLine: `!file[${entry.doc.spec.filename}](${entry.doc.absPath})`,
+      })),
     });
 
     const createdIssue = createMulticaIssue(config, {
@@ -485,20 +530,19 @@ function syncSingleEntity(
       parentIssueId: parentRes.parentIssueId ?? undefined,
       blockedBy: blockerRes.blockerIds,
       prAutoComplete: rec.kind === "topic" ? "off" : undefined,
-      attachmentPath: acceptance?.absPath,
+      attachmentPaths: acceptanceEntries.map((entry) => entry.doc.absPath),
       cwd: ctx.repoRoot,
     });
 
     const ref = persistIssueRef(rec, config, createdIssue, modifiedPaths);
-    if (acceptance) {
-      const card = extractUploadedAcceptanceCard(createdIssue.description, {
-        excludeUrls: [acceptanceShare?.webUrl, acceptance.absPath],
-      });
-      persistAcceptanceMetadata(
+    if (acceptanceEntries.length > 0) {
+      persistUploadedAcceptanceMetadata(
         config,
         createdIssue.id,
-        acceptance.sha,
-        card,
+        createdIssue.description,
+        acceptanceEntries,
+        label,
+        warnings,
         ctx.repoRoot,
       );
     }
@@ -611,30 +655,40 @@ function syncSingleEntity(
     );
   }
 
-  // 3b: TipTap-safe managed description & native metadata-backed acceptance.html attachment sync.
+  // 3b: TipTap-safe managed description & native metadata-backed acceptance.html / acceptance.md attachment sync.
   const remoteMeta = remote.metadata ?? {};
-  const remoteAccSha = typeof remoteMeta[METADATA_KEY_ACCEPTANCE_SHA] === "string"
-    ? (remoteMeta[METADATA_KEY_ACCEPTANCE_SHA] as string)
-    : null;
-  const remoteAccCard = typeof remoteMeta[METADATA_KEY_ACCEPTANCE_CARD] === "string"
-    ? (remoteMeta[METADATA_KEY_ACCEPTANCE_CARD] as string)
-    : null;
+  const docsToUpload: Array<{
+    doc: InspectedAcceptanceDoc;
+    shareUrl: string | null;
+    previousCardUrl: string | null;
+  }> = [];
+  const acceptanceReports: AcceptanceReportRenderItem[] = [];
 
-  let needsAttachmentUpload = false;
-  let acceptanceAttachmentLine: string | null = null;
-  if (acceptance) {
-    if (remoteAccSha === acceptance.sha && remoteAccCard) {
-      acceptanceAttachmentLine = remoteAccCard;
-      needsAttachmentUpload = false;
+  for (const entry of acceptanceEntries) {
+    const remoteAccSha = typeof remoteMeta[entry.doc.spec.shaMetadataKey] === "string"
+      ? (remoteMeta[entry.doc.spec.shaMetadataKey] as string)
+      : null;
+    const remoteAccCard = typeof remoteMeta[entry.doc.spec.cardMetadataKey] === "string"
+      ? (remoteMeta[entry.doc.spec.cardMetadataKey] as string)
+      : null;
+
+    let attachmentLine: string;
+    if (remoteAccSha === entry.doc.sha && remoteAccCard) {
+      attachmentLine = remoteAccCard;
     } else {
-      acceptanceAttachmentLine = `!file[${ACCEPTANCE_HTML_FILENAME}](${acceptance.absPath})`;
-      needsAttachmentUpload = true;
-      if (acceptance.relativeAssetRefs.length > 0) {
-        warnings.push(
-          `Multica 同步提示：${label} 的 \`${ACCEPTANCE_HTML_FILENAME}\` 包含本地相对路径资源（${acceptance.relativeAssetRefs.slice(0, 3).join("、")}），Multica 附件预览可能无法加载配图，请通过 OpenFolio 链接查看完整报告。`,
-        );
-      }
+      attachmentLine = `!file[${entry.doc.spec.filename}](${entry.doc.absPath})`;
+      docsToUpload.push({
+        doc: entry.doc,
+        shareUrl: entry.shareUrl,
+        previousCardUrl: extractUrlFromAcceptanceCard(remoteAccCard),
+      });
+      warnAcceptanceRelativeAssets(label, entry.doc, warnings);
     }
+    acceptanceReports.push({
+      filename: entry.doc.spec.filename,
+      openfolioUrl: entry.shareUrl,
+      attachmentLine,
+    });
   }
 
   const newManagedBlock = buildManagedDescriptionBlock({
@@ -643,25 +697,23 @@ function syncSingleEntity(
     trailAbsDir: rec.absDir,
     summaryDocs,
     openfolioUrl: share?.webUrl ?? null,
-    acceptanceHtmlOpenfolioUrl: acceptanceShare?.webUrl ?? null,
-    acceptanceAttachmentLine,
+    acceptanceReports,
   });
 
   const spliced = spliceManagedBlock(remote.description, newManagedBlock);
 
-  if (needsAttachmentUpload && acceptance) {
+  if (docsToUpload.length > 0) {
     const updated = updateMulticaIssueDescription(config, remote.id, spliced.fullDescription, {
-      attachmentPath: acceptance.absPath,
+      attachmentPaths: docsToUpload.map((item) => item.doc.absPath),
       cwd: ctx.repoRoot,
     });
-    const card = extractUploadedAcceptanceCard(updated.description, {
-      excludeUrls: [acceptanceShare?.webUrl, acceptance.absPath],
-    });
-    persistAcceptanceMetadata(
+    persistUploadedAcceptanceMetadata(
       config,
       remote.id,
-      acceptance.sha,
-      card,
+      updated.description,
+      docsToUpload,
+      label,
+      warnings,
       ctx.repoRoot,
     );
   } else if (spliced.changed) {
