@@ -91,7 +91,7 @@ archive/                       # YYYY-MM-DD 统一使用北京时间（UTC+8）�
 
 ## 5. CLI 命令面与契约
 
-详细输入输出规范见 [cli-io.zh.md](./cli-io.zh.md)，全部顶层与子命令 `--help` 契约见 [cli-help.zh.md](./cli-help.zh.md)，配套多宿主任务选择插件契约见 [plugin/spec.md](./plugin/spec.md)。调用入口：`node .agents/skills/spec-trail/cli.mjs <command> ...`。PR 平台交互收敛在 `packages/core/src/platform/`，对象存储交互收敛在轻量薄层 `packages/core/src/storage/`（默认提供零第三方依赖的 Cloudflare R2 SigV4 + `fetch` 实现，不建重型插件框架，下游 fork 可直接替换存储实现或连同 `media` 命令重写）。除 `version`、`--help`、`plugin`、`media`、`share`、纯离线门禁与 `pre-push` 放行路径外，所有命令执行前均带本地目录锁自动快进同步远端文档仓（离线/认证失败时只读 `status` 降级、写命令退出码 1）；若远端修改了当前目标 Trail（含上游父项），`status` 高亮提醒、写命令与 `pre-push` 直接退出码 1 阻断交由 Agent 核对。
+详细输入输出规范见 [cli-io.zh.md](./cli-io.zh.md)，全部顶层与子命令 `--help` 契约见 [cli-help.zh.md](./cli-help.zh.md)，配套多宿主任务选择插件契约见 [plugin/spec.md](./plugin/spec.md)。调用入口：`node .agents/skills/spec-trail/cli.mjs <command> ...`。PR 平台交互收敛在 `packages/core/src/platform/`，对象存储交互收敛在轻量薄层 `packages/core/src/storage/`（默认提供零第三方依赖的 Cloudflare R2 SigV4 + `fetch` 实现，不建重型插件框架，下游 fork 可直接替换存储实现或连同 `media` 命令重写）。除 `version`、`--help`、`plugin`、`media`、`link`、纯离线门禁与 `pre-push` 放行路径外，所有命令执行前均带本地目录锁自动快进同步远端文档仓（离线/认证失败时只读 `status` 降级、写命令退出码 1）；若远端修改了当前目标 Trail（含上游父项），`status` 高亮提醒、写命令与 `pre-push` 直接退出码 1 阻断交由 Agent 核对。
 
 ### A. Agent 引导与查询（默认紧凑纯文本，支持 `--json`）
 

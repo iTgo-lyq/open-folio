@@ -214,8 +214,8 @@ export async function cliLinksResponse(
     });
 
     const limiter = options.limiter ?? defaultLimiter();
-    const rateKey = url.href.toLowerCase();
-    if (!limiter.allowRequest(rateKey)) {
+    const requestRateKey = `${url.origin}${url.pathname.replace(/\/+$/, "").replace(/\.git$/i, "")}`.toLowerCase();
+    if (!limiter.allowRequest(requestRateKey)) {
       throw new AppError("RATE_LIMITED", "请求过于频繁，请稍后重试。", 429);
     }
 
@@ -225,8 +225,9 @@ export async function cliLinksResponse(
       url,
       integrationBranch,
     );
-    const firstCandidate = matchedTargets[0]?.candidates[0];
-    if (!firstCandidate) {
+    const firstMatch = matchedTargets[0];
+    const firstCandidate = firstMatch?.candidates[0];
+    if (!firstMatch || !firstCandidate) {
       throw new AppError(
         "REPOSITORY_NOT_TRACKED",
         "当前实例未跟踪目标仓库。",
@@ -249,7 +250,7 @@ export async function cliLinksResponse(
     );
 
     if (!(await shareLinks.has(expectedId))) {
-      if (!limiter.allowCreate(rateKey)) {
+      if (!limiter.allowCreate(firstMatch.repoKey)) {
         throw new AppError(
           "RATE_LIMITED",
           "新建短链过于频繁，请稍后重试。",

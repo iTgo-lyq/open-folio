@@ -50,7 +50,7 @@ function makeFakeProvider(
       if (u.hostname.toLowerCase() !== host) {
         throw new Error("unsupported host");
       }
-      const clean = u.pathname.replace(/\.git$/, "").replace(/^\/+|\/+$/g, "");
+      const clean = u.pathname.replace(/^\/+|\/+$/g, "").replace(/\.git$/i, "");
       if (!/^[\w.-]+\/[\w.-]+$/.test(clean)) {
         throw new Error("invalid path");
       }
@@ -383,13 +383,20 @@ describe("POST /api/cli/links & workbench link resolution", () => {
       assert.equal(sentinelRes.status, 400);
 
       // 5. Rate limiter: idempotent hits do not consume creation budget; burst new creations cap at 25
+      //    across URL spelling variants (trailing slash / .git) sharing the same canonical repository key
       let clock = 1_000_000;
       const limiter = new CliLinksRateLimiter(() => clock);
+      const repoVariants = [
+        "https://github.com/org/app",
+        "https://github.com/org/app/",
+        "https://github.com/org/app.git",
+        "https://github.com/org/app.git/",
+      ];
       for (let i = 0; i < 25; i++) {
         const r = await postCliLink(
           {
             mode: "workbench",
-            repository: "https://github.com/org/app",
+            repository: repoVariants[i % repoVariants.length],
             kind: "change",
             trail: `burst-item-${i}`,
             integrationBranch: "develop",
@@ -398,11 +405,11 @@ describe("POST /api/cli/links & workbench link resolution", () => {
         );
         assert.equal(r.status, 200);
       }
-      // 26th distinct creation in same ms hits creation bucket -> 429
+      // 26th distinct creation using another URL variant still hits the same canonical repo create bucket -> 429
       const limitedRes = await postCliLink(
         {
           mode: "workbench",
-          repository: "https://github.com/org/app",
+          repository: "https://github.com/org/app.git",
           kind: "change",
           trail: "burst-item-overflow",
           integrationBranch: "develop",

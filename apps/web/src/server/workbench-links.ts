@@ -38,6 +38,7 @@ export type WorkbenchLinkResolution =
   | { status: "resolved"; url: string }
   | {
       status: "switch_connection";
+      sessionEpoch: string;
       connection: {
         id: string;
         label: string;
@@ -48,6 +49,7 @@ export type WorkbenchLinkResolution =
     }
   | {
       status: "unavailable";
+      sessionEpoch: string;
       repositoryFullName?: string;
     };
 
@@ -201,6 +203,8 @@ export async function resolveWorkbenchLinkTarget(
     });
   };
 
+  const sessionEpoch = `${session.deviceSessionId ?? ""}:${session.workspace?.id ?? ""}:${session.browserRevision ?? ""}`;
+
   const activeWorkspaceId = session.workspace?.id;
   if (activeWorkspaceId) {
     const activeBinding = accountBindings.find(
@@ -227,6 +231,7 @@ export async function resolveWorkbenchLinkTarget(
       const conn = connectionsById.get(binding.workspaceId);
       return {
         status: "switch_connection",
+        sessionEpoch,
         connection: {
           id: binding.workspaceId,
           label: conn?.label || conn?.identity.login || binding.providerId,
@@ -240,6 +245,7 @@ export async function resolveWorkbenchLinkTarget(
 
   return {
     status: "unavailable",
+    sessionEpoch,
     repositoryFullName: parsedSources[0]?.fullName,
   };
 }

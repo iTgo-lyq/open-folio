@@ -156,15 +156,6 @@ export function workbenchShortPath(shortId: string): string {
   return `/w/${encodeURIComponent(shortId)}`;
 }
 
-export function workbenchLongPath(
-  target: TrailShareTarget,
-  tdoc?: string,
-): string {
-  const params = shareParams(target);
-  if (tdoc) params.set("tdoc", tdoc);
-  return `/open?${params}`;
-}
-
 export function sharePath(target: ShareTarget): string {
   if (target.shortId) return `/s/${encodeURIComponent(target.shortId)}`;
   if (isPrototypeShareTarget(target)) {
