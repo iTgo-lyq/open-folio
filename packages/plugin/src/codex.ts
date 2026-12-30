@@ -244,7 +244,7 @@ export function startCodexServer(version: string): void {
   server.registerTool({
     name: "resolve_trail_share_link",
     title: "生成 Trail OpenFolio 分享链接",
-    description: "在受信项目范围内按需运行目标仓库的 cli share link --json 获取 OpenFolio 详情页链接。",
+    description: "在受信项目范围内按需运行目标仓库的 cli link --json 获取 OpenFolio 工作台详情页链接（旧仓自动兼容 cli share link）。",
     inputSchema: {
       type: "object",
       properties: { key: { type: "string" } },

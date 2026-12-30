@@ -459,7 +459,7 @@ export const SITE_COPY: Record<Lang, SiteCopy> = {
       pluginAgentWorking: "Agent 运行中",
       pluginAttached: "已附加",
       pluginAttach: "附加",
-      pluginFooterHint: "点击任意条目通过 share link 打开 OpenFolio 详情页",
+      pluginFooterHint: "点击任意条目打开 OpenFolio 工作台详情页",
       pluginComposerPrompt: "继续按 plan.md 推进实现，完成后发起独立白盒与黑盒验收...",
       pluginItems: [
         {
@@ -873,7 +873,7 @@ node .agents/skills/spec-trail/cli.mjs status`,
       pluginAgentWorking: "Agent Working",
       pluginAttached: "Attached",
       pluginAttach: "Attach",
-      pluginFooterHint: "Click any row to open OpenFolio via share link",
+      pluginFooterHint: "Click any row to open OpenFolio workbench details",
       pluginComposerPrompt:
         "Continue implementing per plan.md, then run independent review & acceptance...",
       pluginItems: [

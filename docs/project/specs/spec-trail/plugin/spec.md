@@ -16,7 +16,7 @@ Antigravity 与 Codex 共用零 `zod`/`ajv`/MCP SDK 运行时依赖的统一插�
 
 - 首帧读取当前工作区 `.spectrail/docs` 的活跃 Change、Topic、Spike 及 `archive/changes` 下状态为 `archived` 的 Change。已定位项目的正常对话刷新运行探测到的目标仓库 `cli status --json --skip-plugin-check`。该命令可能向远端文档仓写回已合入状态，遵循 [CLI 契约](../cli-io.zh.md)。
 - 同步后按当前快照和 CLI 清单展示。活跃 Change 和 Spike 的 ID 取自对象，Topic 直接返回 ID。待合入项不含归档目录，按 ID 和 PR 匹配归档元数据。保留真实相对目录与目录名 `trailRef`（并用于 `key` 唯一标识）以区分不同日期的同名记录。活跃 Change 设置 `substage: "agent"` 时，阶段文案统一呈现 `<阶段> · Agent 主理中`（并使用强调胶囊样式）且透传至 `@` 引用与上下文芯片。离线时展示本地快照和告警。
-- Antigravity 与 Codex 复用同一份未压缩 `ui.html`（服务端按宿主与视图注入 `data-host` 与 `data-surface`），支持手动及切回可见时刷新；按宿主能力开放向当前对话发送「确认现状 / 检查合入」与单选上下文附加。点击 Trail 主体区时不在插件内自行解析或内嵌渲染文档，而是通过 app-only 工具 `resolve_trail_share_link` 按需调用目标仓库探测到的离线 `cli share link --id <trailRef> --kind <kind> --json` 并严格校验无凭据 `http(s)` `webUrl`：Antigravity（侧边面板与内联卡片）优先通过 `com.google.antigravity/toggle-aux-pane`（`browserView`，4 秒短超时）在内置浏览器新标签打开，失败或不支持时自动降级标准 `ui/open-link`；Codex 通过 `ui/open-link` 打开；若宿主均无法自动打开则在顶部内联展示可复制纯文本链接。
+- Antigravity 与 Codex 复用同一份未压缩 `ui.html`（服务端按宿主与视图注入 `data-host` 与 `data-surface`），支持手动及切回可见时刷新；按宿主能力开放向当前对话发送「确认现状 / 检查合入」与单选上下文附加。点击 Trail 主体区时不在插件内自行解析或内嵌渲染文档，而是通过 app-only 工具 `resolve_trail_share_link` 按需调用目标仓库探测到的 `cli link --id <trailRef> --kind <kind> --json`（仅在目标仓仍为旧版 CLI 不识别 `link` 时单次回退 `cli share link --id <trailRef> --kind <kind> --json`）并严格校验无凭据 `http(s)` `webUrl`：Antigravity（侧边面板与内联卡片）优先通过 `com.google.antigravity/toggle-aux-pane`（`browserView`，4 秒短超时）在内置浏览器新标签打开，失败或不支持时自动降级标准 `ui/open-link`；Codex 通过 `ui/open-link` 打开；若宿主均无法自动打开则在顶部内联展示可复制纯文本链接。
 
 ## 宿主边界
 

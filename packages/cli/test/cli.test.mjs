@@ -218,10 +218,10 @@ test("help hides hook/ci and version matches root package.json", () => {
     assert.equal(ver.status, 0);
     assert.equal(ver.stdout.trim(), rootPkg.version);
 
-    // Verify ALL 45 `--help` blocks in docs/project/specs/spec-trail/cli-help.zh.md match bundled cli.mjs byte-for-byte!
+    // Verify ALL 44 `--help` blocks in docs/project/specs/spec-trail/cli-help.zh.md match bundled cli.mjs byte-for-byte!
     const helpDoc = readFileSync(join(ROOT, "docs/project/specs/spec-trail/cli-help.zh.md"), "utf8");
     const blocks = [...helpDoc.matchAll(/```text\n\$ cli ([^\n]+)\n\n([\s\S]*?)\n```/g)];
-    assert.equal(blocks.length, 45);
+    assert.equal(blocks.length, 44);
     for (const [, cmd, expected] of blocks) {
       const res = f.cli(cmd.split(/\s+/));
       assert.equal(res.status, 0, `cli ${cmd} failed`);
@@ -1793,8 +1793,34 @@ test("cli link defaults to workbench short/long links, supports --share/--offlin
     // Switch origin to a GitHub SSH remote (worktree shares repo config with primary repo)
     git(f.codeRepo, ["remote", "set-url", "origin", "git@github.com:org/my-app.git"]);
 
+    const runCliAsync = (args, opts = {}) =>
+      new Promise((resolveExec) => {
+        execFile(
+          process.execPath,
+          [CLI_BIN, ...args],
+          {
+            cwd: opts.cwd ?? f.codeRepo,
+            env: {
+              ...process.env,
+              PATH: `${f.binDir}:${process.env.PATH ?? ""}`,
+              HOME: f.homeDir,
+              XDG_CONFIG_HOME: join(f.homeDir, ".config"),
+              ...opts.env,
+            },
+            encoding: "utf8",
+          },
+          (err, stdout, stderr) => {
+            resolveExec({
+              status: err && typeof err.code === "number" ? err.code : err ? 1 : 0,
+              stdout: stdout ?? "",
+              stderr: stderr ?? "",
+            });
+          },
+        );
+      });
+
     // 1. Online `cli link` (default workbench mode) returns /w/<shortId> and omits agentUrl
-    const onlineWorkbench = f.cli(["link", "--doc", "requirement.md", "--json"], {
+    const onlineWorkbench = await runCliAsync(["link", "--doc", "requirement.md", "--json"], {
       cwd: wtDir,
       env: { OPENFOLIO_URL: stubOrigin },
     });
@@ -1807,7 +1833,7 @@ test("cli link defaults to workbench short/long links, supports --share/--offlin
     assert.equal(onlineWJson.document, "requirement.md");
 
     // Online `cli link --share` returns /s/<shortId> + /s/<shortId>/agent
-    const onlineShare = f.cli(["link", "--share", "--doc", "requirement.md", "--json"], {
+    const onlineShare = await runCliAsync(["link", "--share", "--doc", "requirement.md", "--json"], {
       cwd: wtDir,
       env: { OPENFOLIO_URL: stubOrigin },
     });
@@ -1890,9 +1916,11 @@ test("cli link defaults to workbench short/long links, supports --share/--offlin
     assert.ok(stText.stdout.includes("工作台链接：https://folio.example.com/open?"));
     assert.ok(stText.stdout.includes("kind=change&trail=share-demo"));
 
-    const stJsonOnline = JSON.parse(
-      f.cli(["status", "share-topic", "--json"], { env: { OPENFOLIO_URL: stubOrigin } }).stdout,
-    );
+    const stOnlineRes = await runCliAsync(["status", "share-topic", "--json"], {
+      env: { OPENFOLIO_URL: stubOrigin },
+    });
+    assert.equal(stOnlineRes.status, 0, stOnlineRes.stderr || stOnlineRes.stdout);
+    const stJsonOnline = JSON.parse(stOnlineRes.stdout);
     assert.equal(stJsonOnline.focus.link.mode, "workbench");
     assert.equal(stJsonOnline.focus.link.shortened, true);
     assert.equal(stJsonOnline.focus.link.webUrl, `${stubOrigin}/w/${shortWorkbenchId}`);
