@@ -38,10 +38,10 @@ function deriveTargetsFromMatchedPaths(docDir: string, matchedPaths: readonly st
 }
 
 export function buildMulticaPublishBeforeCommit(ctx: MulticaSyncContext): BeforeCommitHook {
-  return (matchedPaths) => {
+  return async (matchedPaths) => {
     const targets = deriveTargetsFromMatchedPaths(ctx.docDir, matchedPaths);
     if (targets.length === 0) return;
-    const res = syncMulticaEntities(ctx, targets);
+    const res = await syncMulticaEntities(ctx, targets);
     return {
       modifiedPaths: res.modifiedPaths,
       warnings: res.warnings,
@@ -53,8 +53,8 @@ export function buildMulticaTargetsBeforeCommit(
   ctx: MulticaSyncContext,
   targets: readonly MulticaSyncTarget[],
 ): BeforeCommitHook {
-  return () => {
-    const res = syncMulticaEntities(ctx, targets);
+  return async () => {
+    const res = await syncMulticaEntities(ctx, targets);
     return {
       modifiedPaths: res.modifiedPaths,
       warnings: res.warnings,
@@ -63,8 +63,8 @@ export function buildMulticaTargetsBeforeCommit(
 }
 
 export function buildMulticaStageFastBeforeCommit(ctx: MulticaSyncContext, changeId: string): BeforeCommitHook {
-  return () => {
-    const res = syncMulticaChangeStatusFastPath(ctx, changeId);
+  return async () => {
+    const res = await syncMulticaChangeStatusFastPath(ctx, changeId);
     return {
       modifiedPaths: res.modifiedPaths,
       warnings: res.warnings,

@@ -440,10 +440,10 @@ function parseCliShareLinkResult(result: {
     const parsed = tryParseJson(result.stdout);
     const webUrl = typeof parsed?.webUrl === "string" ? parsed.webUrl.trim() : "";
     if (!webUrl) {
-      return { ok: false, error: "cli share link --json 未返回有效的 webUrl。" };
+      return { ok: false, error: "cli link --json 未返回有效的 webUrl。" };
     }
     if (!isValidHttpUrlNoCredentials(webUrl)) {
-      return { ok: false, error: "生成的分享链接协议不受支持或包含凭据，已拒绝打开。" };
+      return { ok: false, error: "生成的 OpenFolio 链接协议不受支持或包含凭据，已拒绝打开。" };
     }
     return { ok: true, webUrl };
   }
@@ -459,14 +459,27 @@ function parseCliShareLinkResult(result: {
   }
 
   if (result.killed) {
-    return { ok: false, error: "生成分享链接超时（超过 10 秒），请手动运行 cli share link 排查。" };
+    return { ok: false, error: "生成 OpenFolio 链接超时（超过 10 秒），请手动运行 cli link 排查。" };
   }
 
   const combined = `${result.stdout || ""}\n${result.stderr || ""}`.trim();
   return {
     ok: false,
-    error: (combined || result.message || "执行 cli share link 失败。").slice(0, 400),
+    error: (combined || result.message || "执行 cli link 失败。").slice(0, 400),
   };
+}
+
+function isUnknownLinkCommandError(err: { stdout?: string; stderr?: string; message?: string }): boolean {
+  const checkRaw = (raw: string | undefined): boolean => {
+    if (!raw) return false;
+    const parsed = tryParseJson(raw);
+    const errObj = parsed?.error as { code?: unknown; message?: unknown } | undefined;
+    if (errObj?.code === "INVALID_ARGS" && typeof errObj.message === "string" && errObj.message.includes("未知命令：link")) {
+      return true;
+    }
+    return raw.includes("未知命令：link");
+  };
+  return checkRaw(err.stdout) || checkRaw(err.stderr) || checkRaw(err.message);
 }
 
 export async function runCliShareLink(
@@ -486,20 +499,19 @@ export async function runCliShareLink(
   if (!resolved) {
     return {
       ok: false,
-      error: `未找到 SpecTrail CLI（缺少 ${getPrimaryCliRelPath()}），无法生成分享链接。`,
+      error: `未找到 SpecTrail CLI（缺少 ${getPrimaryCliRelPath()}），无法生成 OpenFolio 链接。`,
     };
   }
 
+  const runArgs = async (args: string[]) =>
+    execFileAsync("node", [resolved.absPath, ...args], {
+      cwd: workspacePath,
+      timeout: 10_000,
+      maxBuffer: 1024 * 1024,
+    });
+
   try {
-    const { stdout } = await execFileAsync(
-      "node",
-      [resolved.absPath, "share", "link", "--id", trailRef, "--kind", kind, "--json"],
-      {
-        cwd: workspacePath,
-        timeout: 10_000,
-        maxBuffer: 1024 * 1024,
-      },
-    );
+    const { stdout } = await runArgs(["link", "--id", trailRef, "--kind", kind, "--json"]);
     return parseCliShareLinkResult({ ok: true, stdout, stderr: "" });
   } catch (err: unknown) {
     const execErr = err as {
@@ -508,6 +520,27 @@ export async function runCliShareLink(
       message?: string;
       killed?: boolean;
     };
+    // Narrow compatibility fallback for older target repos whose bundled CLI has not upgraded from `share link` to `link`.
+    if (!execErr.killed && isUnknownLinkCommandError(execErr)) {
+      try {
+        const { stdout } = await runArgs(["share", "link", "--id", trailRef, "--kind", kind, "--json"]);
+        return parseCliShareLinkResult({ ok: true, stdout, stderr: "" });
+      } catch (legacyErr: unknown) {
+        const legacyExecErr = legacyErr as {
+          stdout?: string;
+          stderr?: string;
+          message?: string;
+          killed?: boolean;
+        };
+        return parseCliShareLinkResult({
+          ok: false,
+          stdout: legacyExecErr.stdout || "",
+          stderr: legacyExecErr.stderr || "",
+          message: legacyExecErr.message,
+          killed: Boolean(legacyExecErr.killed),
+        });
+      }
+    }
     return parseCliShareLinkResult({
       ok: false,
       stdout: execErr.stdout || "",

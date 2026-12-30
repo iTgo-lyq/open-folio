@@ -19,7 +19,7 @@ import {
   pruneEmptyKeys,
   removeDir,
   resolveChangeTargetBranch,
-  tryBuildRepoShareLinks,
+  tryResolveRepoLink,
   updateChangeArrayField,
   validateChange,
   writeJsonClean,
@@ -197,7 +197,7 @@ export async function changeCreate(argv: string[], runtime: CliRuntime): Promise
     if (topicId) ownerParts.push(`Topic \`${topicId}\``);
     if (parentId) ownerParts.push(`父 Change \`${parentId}\``);
 
-    const share = tryBuildRepoShareLinks(ctx.repoRoot, ctx.workflow, {
+    const link = await tryResolveRepoLink(ctx.repoRoot, ctx.workflow, {
       kind: "change",
       trail: id,
     });
@@ -206,7 +206,7 @@ export async function changeCreate(argv: string[], runtime: CliRuntime): Promise
     if (ownerParts.length > 0) lines.push(`- 归属：${ownerParts.join(" / ")}`);
     lines.push(`- 分支：\`${branchName}\`（已建远端 \`origin/${branchName}\`，目标分支：\`${targetBranch}\`）`);
     lines.push(`- Trail 目录：\`${trailDir}\``);
-    if (share) lines.push(`- 分享链接：${share.webUrl}`);
+    if (link) lines.push(`- 工作台链接：${link.webUrl}`);
 
     return {
       text: lines.join("\n"),
@@ -214,7 +214,7 @@ export async function changeCreate(argv: string[], runtime: CliRuntime): Promise
         change: state,
         targetBranch,
         trailDir,
-        ...(share ? { share: { webUrl: share.webUrl, agentUrl: share.agentUrl } } : {}),
+        ...(link ? { link: { mode: link.mode, shortened: link.shortened, webUrl: link.webUrl } } : {}),
       },
     };
   });

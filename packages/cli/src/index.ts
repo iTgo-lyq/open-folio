@@ -10,10 +10,10 @@ import { runCi } from "./commands/ci.js";
 import { runDoc } from "./commands/doc.js";
 import { runHook } from "./commands/hook.js";
 import { runInit } from "./commands/init.js";
+import { runLink } from "./commands/link.js";
 import { runMedia } from "./commands/media.js";
 import { runMultica } from "./commands/multica.js";
 import { runPlugin } from "./commands/plugin.js";
-import { runShare } from "./commands/share.js";
 import { runSpike } from "./commands/spike.js";
 import { runStatus } from "./commands/status.js";
 import { runTopic } from "./commands/topic.js";
@@ -21,7 +21,7 @@ import { runVersion } from "./commands/version.js";
 import type { CliRuntime, CommandOutput } from "./context.js";
 import { HELP_TEXT, TOP_HELP } from "./help.js";
 
-const GROUP_COMMANDS = new Set(["topic", "change", "spike", "doc", "media", "share", "multica", "plugin", "hook", "ci"]);
+const GROUP_COMMANDS = new Set(["topic", "change", "spike", "doc", "media", "multica", "plugin", "hook", "ci"]);
 
 export interface RunCliOptions {
   cwd?: string;
@@ -122,8 +122,8 @@ export async function runCli(argv: string[], options: RunCliOptions = {}): Promi
       case "media":
         output = await runMedia(argv[1], argv.slice(2), runtime);
         break;
-      case "share":
-        output = await runShare(argv[1], argv.slice(2), runtime);
+      case "link":
+        output = await runLink(argv.slice(1), runtime);
         break;
       case "multica":
         output = await runMultica(argv[1], argv.slice(2), runtime);

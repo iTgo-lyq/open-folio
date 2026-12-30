@@ -6,6 +6,12 @@ import type { EntityKind, WorkflowConfig } from "./types.ts";
 import { isNonEmptyString, isValidHttpUrlNoCredentials } from "./validation.ts";
 
 export const OPENFOLIO_URL_ENV_KEY = "OPENFOLIO_URL";
+const DEFAULT_LINK_TIMEOUT_MS = 1_500;
+const SHORT_WORKBENCH_PATH_RE = /^\/w\/[A-Za-z0-9_-]{22}$/;
+const SHORT_SHARE_PATH_RE = /^\/s\/[A-Za-z0-9_-]{22}$/;
+const SHORT_AGENT_PATH_RE = /^\/s\/[A-Za-z0-9_-]{22}\/agent$/;
+
+export type OpenfolioLinkMode = "workbench" | "share";
 
 export interface ShareLinksResult {
   webUrl: string;
@@ -13,9 +19,39 @@ export interface ShareLinksResult {
   repository: string;
 }
 
+export interface WorkbenchLongLinkResult {
+  webUrl: string;
+  repository: string;
+}
+
+export interface ResolvedOpenfolioLink {
+  mode: OpenfolioLinkMode;
+  webUrl: string;
+  agentUrl?: string;
+  repository: string;
+  shortened: boolean;
+}
+
+export interface LinkBatchHint {
+  serverUnreachable?: boolean;
+}
+
 export interface EffectiveOpenfolioUrl {
   url: string;
   source: "env" | "workflow";
+}
+
+export function isReservedExampleHost(hostname: string): boolean {
+  const lower = hostname.toLowerCase();
+  return (
+    lower === "example.com" ||
+    lower === "example.org" ||
+    lower === "example.net" ||
+    lower.endsWith(".example.com") ||
+    lower.endsWith(".example.org") ||
+    lower.endsWith(".example.net") ||
+    lower.endsWith(".invalid")
+  );
 }
 
 /**
@@ -82,12 +118,12 @@ export function normalizeCodeRepoWebUrl(remoteUrl: string): string | null {
 
 export function isSafeFirstLevelDocName(value: unknown): value is string {
   if (!isNonEmptyString(value) || value !== value.trim() || value.length > 256) return false;
-  if (value === "." || value === "..") return false;
+  if (value === "." || value === ".." || value.startsWith("__")) return false;
   if (value.includes("/") || value.includes("\\") || /[\u0000-\u001f\u007f?#]/.test(value)) return false;
   return true;
 }
 
-export function buildShareLinks(input: {
+interface LinkBuildInput {
   openfolioUrl: string;
   openfolioUrlSource?: "env" | "workflow";
   repositoryUrl: string;
@@ -95,7 +131,13 @@ export function buildShareLinks(input: {
   kind: EntityKind;
   trail: string;
   document?: string;
-}): ShareLinksResult {
+}
+
+function validateLinkBuildInput(input: LinkBuildInput): {
+  baseUrl: URL;
+  basePath: string;
+  repository: string;
+} {
   if (!VALID_KINDS.has(input.kind)) {
     throw new SpecTrailError({
       code: "INVALID_ARGS",
@@ -111,7 +153,7 @@ export function buildShareLinks(input: {
   if (input.document !== undefined && !isSafeFirstLevelDocName(input.document)) {
     throw new SpecTrailError({
       code: "INVALID_ARGS",
-      message: `--doc 须为 Trail 第一层文件名（不含 /、.. 或查询参数），收到 "${input.document}"。`,
+      message: `--doc 须为 Trail 第一层文件名（不含 /、..、__ 前缀或查询参数），收到 "${input.document}"。`,
     });
   }
 
@@ -138,11 +180,37 @@ export function buildShareLinks(input: {
   if (!repository) {
     throw new SpecTrailError({
       code: "CONFIG_ERROR",
-      message: `当前代码仓 origin 远端地址（${input.repositoryUrl}）不是受支持的 HTTPS/SSH 托管仓库地址，无法生成分享链接。`,
+      message: `当前代码仓 origin 远端地址（${input.repositoryUrl}）不是受支持的 HTTPS/SSH 托管仓库地址，无法生成 OpenFolio 链接。`,
     });
   }
 
-  const basePath = baseUrl.pathname.replace(/\/+$/, "");
+  return {
+    baseUrl,
+    basePath: baseUrl.pathname.replace(/\/+$/, ""),
+    repository,
+  };
+}
+
+export function buildWorkbenchLongLink(input: LinkBuildInput): WorkbenchLongLinkResult {
+  const { baseUrl, basePath, repository } = validateLinkBuildInput(input);
+  const web = new URL(baseUrl.href);
+  web.pathname = `${basePath}/open`;
+  const params = new URLSearchParams({
+    repository,
+    kind: input.kind,
+    trail: input.trail,
+    integrationBranch: input.integrationBranch,
+  });
+  if (input.document) params.set("tdoc", input.document);
+  web.search = params.toString();
+  return {
+    webUrl: web.href,
+    repository,
+  };
+}
+
+export function buildShareLinks(input: LinkBuildInput): ShareLinksResult {
+  const { baseUrl, basePath, repository } = validateLinkBuildInput(input);
 
   const web = new URL(baseUrl.href);
   web.pathname = `${basePath}/share`;
@@ -175,20 +243,149 @@ export function buildShareLinks(input: {
   };
 }
 
+function joinSubpath(baseUrl: URL, basePath: string, relPath: string): string {
+  const target = new URL(baseUrl.href);
+  target.pathname = `${basePath}${relPath}`;
+  target.search = "";
+  target.hash = "";
+  return target.href;
+}
+
 /**
- * Best-effort helper for `create` / `start` / `status` outputs: returns null cleanly
- * when `origin` is missing or points to a local file remote (e.g. offline test fixtures).
+ * Resolves an OpenFolio link for a Trail:
+ * - Defaults to `"workbench"` mode (online short link `/w/<shortId>`, offline fallback `/open?...`).
+ * - Supports `"share"` mode (online short links `/s/<shortId>` + `/s/<shortId>/agent`, offline fallback `/share?...` + `/share/agent?...`).
+ * - Online shortening is best-effort with a short timeout and always falls back cleanly to the offline long URL.
  */
-export function tryBuildRepoShareLinks(
+export async function resolveOpenfolioLink(
+  input: LinkBuildInput & {
+    mode?: OpenfolioLinkMode;
+    offline?: boolean;
+    timeoutMs?: number;
+    signal?: AbortSignal;
+    batchHint?: LinkBatchHint;
+  },
+): Promise<ResolvedOpenfolioLink> {
+  const mode: OpenfolioLinkMode = input.mode ?? "workbench";
+  const { baseUrl, basePath, repository } = validateLinkBuildInput(input);
+
+  const fallback: ResolvedOpenfolioLink =
+    mode === "share"
+      ? {
+          mode: "share",
+          ...buildShareLinks(input),
+          shortened: false,
+        }
+      : {
+          mode: "workbench",
+          ...buildWorkbenchLongLink(input),
+          shortened: false,
+        };
+
+  if (
+    input.offline ||
+    input.batchHint?.serverUnreachable ||
+    isReservedExampleHost(baseUrl.hostname)
+  ) {
+    return fallback;
+  }
+
+  const endpoint = new URL(baseUrl.href);
+  endpoint.pathname = `${basePath}/api/cli/links`;
+  endpoint.search = "";
+  endpoint.hash = "";
+
+  const timeoutSignal = AbortSignal.timeout(input.timeoutMs ?? DEFAULT_LINK_TIMEOUT_MS);
+  const signal = input.signal
+    ? AbortSignal.any([input.signal, timeoutSignal])
+    : timeoutSignal;
+
+  try {
+    const res = await fetch(endpoint, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "User-Agent": "SpecTrail-CLI",
+      },
+      body: JSON.stringify({
+        mode,
+        repository,
+        kind: input.kind,
+        trail: input.trail,
+        integrationBranch: input.integrationBranch,
+        ...(input.document ? { tdoc: input.document } : {}),
+      }),
+      redirect: "manual",
+      signal,
+    });
+    if (!res.ok) {
+      await res.body?.cancel().catch(() => {});
+      return fallback;
+    }
+    const payload = (await res.json()) as {
+      mode?: unknown;
+      web?: unknown;
+      agent?: unknown;
+    };
+    if (
+      mode === "workbench" &&
+      typeof payload?.web === "string" &&
+      SHORT_WORKBENCH_PATH_RE.test(payload.web)
+    ) {
+      return {
+        mode: "workbench",
+        webUrl: joinSubpath(baseUrl, basePath, payload.web),
+        repository,
+        shortened: true,
+      };
+    }
+    if (
+      mode === "share" &&
+      typeof payload?.web === "string" &&
+      SHORT_SHARE_PATH_RE.test(payload.web) &&
+      typeof payload?.agent === "string" &&
+      SHORT_AGENT_PATH_RE.test(payload.agent)
+    ) {
+      return {
+        mode: "share",
+        webUrl: joinSubpath(baseUrl, basePath, payload.web),
+        agentUrl: joinSubpath(baseUrl, basePath, payload.agent),
+        repository,
+        shortened: true,
+      };
+    }
+    return fallback;
+  } catch {
+    if (input.batchHint) {
+      input.batchHint.serverUnreachable = true;
+    }
+    return fallback;
+  }
+}
+
+/**
+ * Best-effort async helper for `create` / `start` / `rename` / `status` / Multica outputs:
+ * defaults to workbench short links with silent offline fallback, returning null cleanly when
+ * `origin` is missing or points to a local file remote (e.g. offline test fixtures).
+ */
+export async function tryResolveRepoLink(
   repoRoot: string,
   workflow: WorkflowConfig,
-  target: { kind: EntityKind; trail: string; document?: string },
-): ShareLinksResult | null {
+  target: {
+    kind: EntityKind;
+    trail: string;
+    document?: string;
+    mode?: OpenfolioLinkMode;
+    offline?: boolean;
+    timeoutMs?: number;
+  },
+  batchHint?: LinkBatchHint,
+): Promise<ResolvedOpenfolioLink | null> {
   const res = runGit(repoRoot, ["remote", "get-url", "origin"], { allowNonZero: true });
   if (res.status !== 0 || !res.stdout.trim()) return null;
   try {
     const effective = resolveEffectiveOpenfolioUrl(repoRoot, workflow.openfolioUrl);
-    return buildShareLinks({
+    return await resolveOpenfolioLink({
       openfolioUrl: effective.url,
       openfolioUrlSource: effective.source,
       repositoryUrl: res.stdout.trim(),
@@ -196,6 +393,10 @@ export function tryBuildRepoShareLinks(
       kind: target.kind,
       trail: target.trail,
       document: target.document,
+      mode: target.mode ?? "workbench",
+      offline: target.offline,
+      timeoutMs: target.timeoutMs,
+      batchHint,
     });
   } catch {
     return null;

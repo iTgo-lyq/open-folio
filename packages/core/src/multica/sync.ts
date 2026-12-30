@@ -1,6 +1,6 @@
 import { existsSync, lstatSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { tryBuildRepoShareLinks } from "../share.ts";
+import { tryResolveRepoLink, type LinkBatchHint } from "../share.ts";
 import {
   findAnyChange,
   findAnyTopic,
@@ -445,7 +445,7 @@ function syncChangeLabels(
   }
 }
 
-function syncSingleEntity(
+async function syncSingleEntity(
   ctx: MulticaSyncContext,
   config: MulticaConfig,
   store: LoadedStore,
@@ -453,7 +453,8 @@ function syncSingleEntity(
   syncBindingProperty: boolean,
   modifiedPaths: Set<string>,
   warnings: string[],
-): { issue: MulticaIssueRef; created: boolean } | null {
+  linkBatchHint: LinkBatchHint,
+): Promise<{ issue: MulticaIssueRef; created: boolean } | null> {
   const entityCfg = getMulticaEntityConfig(config, rec.kind);
   if (!entityCfg) return null;
 
@@ -463,19 +464,34 @@ function syncSingleEntity(
   const summaryDocs = resolveMulticaSummaryDocs(config, rec.kind);
   const trailRef = rec.archived ? rec.dirName : rec.id;
 
-  const share = tryBuildRepoShareLinks(ctx.repoRoot, ctx.workflow, {
-    kind: rec.kind,
-    trail: trailRef,
-  });
-
-  const acceptanceEntries = inspectAcceptanceDocs(rec).map((doc) => ({
-    doc,
-    shareUrl:
-      tryBuildRepoShareLinks(ctx.repoRoot, ctx.workflow, {
+  const acceptanceDocs = inspectAcceptanceDocs(rec);
+  const [share, ...acceptanceLinks] = await Promise.all([
+    tryResolveRepoLink(
+      ctx.repoRoot,
+      ctx.workflow,
+      {
         kind: rec.kind,
         trail: trailRef,
-        document: doc.spec.filename,
-      })?.webUrl ?? null,
+      },
+      linkBatchHint,
+    ),
+    ...acceptanceDocs.map((doc) =>
+      tryResolveRepoLink(
+        ctx.repoRoot,
+        ctx.workflow,
+        {
+          kind: rec.kind,
+          trail: trailRef,
+          document: doc.spec.filename,
+        },
+        linkBatchHint,
+      ),
+    ),
+  ]);
+
+  const acceptanceEntries = acceptanceDocs.map((doc, idx) => ({
+    doc,
+    shareUrl: acceptanceLinks[idx]?.webUrl ?? null,
   }));
 
   const parentRes = resolveDesiredParent(config, store, rec, ctx.repoRoot);
@@ -743,10 +759,10 @@ function syncSingleEntity(
  * Skips silently only when `multica.json` does not exist (or target entity kind is disabled).
  * Any config error or Multica CLI/API failure writes the primary circuit-breaker lock file and throws `MulticaSyncError`.
  */
-export function syncMulticaEntities(
+export async function syncMulticaEntities(
   ctx: MulticaSyncContext,
   targets: readonly MulticaSyncTarget[],
-): MulticaSyncResult {
+): Promise<MulticaSyncResult> {
   const action = ctx.action ?? "multica sync";
   const cfgRes = readMulticaConfig(ctx.docDir);
   if (!cfgRes.exists) {
@@ -785,11 +801,12 @@ export function syncMulticaEntities(
   const modifiedPaths = new Set<string>();
   const synced: MulticaSyncResult["synced"] = [];
   const warnings: string[] = [];
+  const linkBatchHint: LinkBatchHint = {};
 
   for (const item of ordered) {
     const target = `${item.rec.kind}/${item.rec.id}`;
     try {
-      const outcome = syncSingleEntity(
+      const outcome = await syncSingleEntity(
         ctx,
         config,
         store,
@@ -797,6 +814,7 @@ export function syncMulticaEntities(
         item.syncBindingProperty,
         modifiedPaths,
         warnings,
+        linkBatchHint,
       );
       if (outcome) {
         synced.push({
@@ -829,10 +847,10 @@ export function syncMulticaEntities(
  * Fast path for JSON-only `change stage --substage` transitions: updates only status & labels when bound,
  * falling back to full sync when unbound or 404. Fails closed and writes lock file on any error.
  */
-export function syncMulticaChangeStatusFastPath(
+export async function syncMulticaChangeStatusFastPath(
   ctx: MulticaSyncContext,
   changeId: string,
-): MulticaSyncResult {
+): Promise<MulticaSyncResult> {
   const action = ctx.action ?? "change stage";
   const target = `change/${changeId}`;
   const cfgRes = readMulticaConfig(ctx.docDir);

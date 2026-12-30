@@ -2681,6 +2681,14 @@ import { join as join8 } from "node:path";
 
 // packages/core/src/share.ts
 var OPENFOLIO_URL_ENV_KEY = "OPENFOLIO_URL";
+var DEFAULT_LINK_TIMEOUT_MS = 1500;
+var SHORT_WORKBENCH_PATH_RE = /^\/w\/[A-Za-z0-9_-]{22}$/;
+var SHORT_SHARE_PATH_RE = /^\/s\/[A-Za-z0-9_-]{22}$/;
+var SHORT_AGENT_PATH_RE = /^\/s\/[A-Za-z0-9_-]{22}\/agent$/;
+function isReservedExampleHost(hostname) {
+  const lower = hostname.toLowerCase();
+  return lower === "example.com" || lower === "example.org" || lower === "example.net" || lower.endsWith(".example.com") || lower.endsWith(".example.org") || lower.endsWith(".example.net") || lower.endsWith(".invalid");
+}
 function resolveEffectiveOpenfolioUrl(repoRoot, workflowOpenfolioUrl, processEnv = process.env) {
   const directOverride = processEnv[OPENFOLIO_URL_ENV_KEY]?.trim();
   if (directOverride) {
@@ -2718,11 +2726,11 @@ function normalizeCodeRepoWebUrl(remoteUrl) {
 }
 function isSafeFirstLevelDocName(value) {
   if (!isNonEmptyString(value) || value !== value.trim() || value.length > 256) return false;
-  if (value === "." || value === "..") return false;
+  if (value === "." || value === ".." || value.startsWith("__")) return false;
   if (value.includes("/") || value.includes("\\") || /[\u0000-\u001f\u007f?#]/.test(value)) return false;
   return true;
 }
-function buildShareLinks(input) {
+function validateLinkBuildInput(input) {
   if (!VALID_KINDS.has(input.kind)) {
     throw new SpecTrailError({
       code: "INVALID_ARGS",
@@ -2738,7 +2746,7 @@ function buildShareLinks(input) {
   if (input.document !== void 0 && !isSafeFirstLevelDocName(input.document)) {
     throw new SpecTrailError({
       code: "INVALID_ARGS",
-      message: `--doc 须为 Trail 第一层文件名（不含 /、.. 或查询参数），收到 "${input.document}"。`
+      message: `--doc 须为 Trail 第一层文件名（不含 /、..、__ 前缀或查询参数），收到 "${input.document}"。`
     });
   }
   const urlLabel = input.openfolioUrlSource === "env" ? `环境配置 ${OPENFOLIO_URL_ENV_KEY}` : "workflow.json 中的 openfolioUrl";
@@ -2759,10 +2767,34 @@ function buildShareLinks(input) {
   if (!repository) {
     throw new SpecTrailError({
       code: "CONFIG_ERROR",
-      message: `当前代码仓 origin 远端地址（${input.repositoryUrl}）不是受支持的 HTTPS/SSH 托管仓库地址，无法生成分享链接。`
+      message: `当前代码仓 origin 远端地址（${input.repositoryUrl}）不是受支持的 HTTPS/SSH 托管仓库地址，无法生成 OpenFolio 链接。`
     });
   }
-  const basePath = baseUrl.pathname.replace(/\/+$/, "");
+  return {
+    baseUrl,
+    basePath: baseUrl.pathname.replace(/\/+$/, ""),
+    repository
+  };
+}
+function buildWorkbenchLongLink(input) {
+  const { baseUrl, basePath, repository } = validateLinkBuildInput(input);
+  const web = new URL(baseUrl.href);
+  web.pathname = `${basePath}/open`;
+  const params = new URLSearchParams({
+    repository,
+    kind: input.kind,
+    trail: input.trail,
+    integrationBranch: input.integrationBranch
+  });
+  if (input.document) params.set("tdoc", input.document);
+  web.search = params.toString();
+  return {
+    webUrl: web.href,
+    repository
+  };
+}
+function buildShareLinks(input) {
+  const { baseUrl, basePath, repository } = validateLinkBuildInput(input);
   const web = new URL(baseUrl.href);
   web.pathname = `${basePath}/share`;
   const webParams = new URLSearchParams({
@@ -2791,19 +2823,100 @@ function buildShareLinks(input) {
     repository
   };
 }
-function tryBuildRepoShareLinks(repoRoot, workflow, target) {
+function joinSubpath(baseUrl, basePath, relPath) {
+  const target = new URL(baseUrl.href);
+  target.pathname = `${basePath}${relPath}`;
+  target.search = "";
+  target.hash = "";
+  return target.href;
+}
+async function resolveOpenfolioLink(input) {
+  const mode = input.mode ?? "workbench";
+  const { baseUrl, basePath, repository } = validateLinkBuildInput(input);
+  const fallback = mode === "share" ? {
+    mode: "share",
+    ...buildShareLinks(input),
+    shortened: false
+  } : {
+    mode: "workbench",
+    ...buildWorkbenchLongLink(input),
+    shortened: false
+  };
+  if (input.offline || input.batchHint?.serverUnreachable || isReservedExampleHost(baseUrl.hostname)) {
+    return fallback;
+  }
+  const endpoint = new URL(baseUrl.href);
+  endpoint.pathname = `${basePath}/api/cli/links`;
+  endpoint.search = "";
+  endpoint.hash = "";
+  const timeoutSignal = AbortSignal.timeout(input.timeoutMs ?? DEFAULT_LINK_TIMEOUT_MS);
+  const signal = input.signal ? AbortSignal.any([input.signal, timeoutSignal]) : timeoutSignal;
+  try {
+    const res = await fetch(endpoint, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "User-Agent": "SpecTrail-CLI"
+      },
+      body: JSON.stringify({
+        mode,
+        repository,
+        kind: input.kind,
+        trail: input.trail,
+        integrationBranch: input.integrationBranch,
+        ...input.document ? { tdoc: input.document } : {}
+      }),
+      redirect: "manual",
+      signal
+    });
+    if (!res.ok) {
+      await res.body?.cancel().catch(() => {
+      });
+      return fallback;
+    }
+    const payload = await res.json();
+    if (mode === "workbench" && typeof payload?.web === "string" && SHORT_WORKBENCH_PATH_RE.test(payload.web)) {
+      return {
+        mode: "workbench",
+        webUrl: joinSubpath(baseUrl, basePath, payload.web),
+        repository,
+        shortened: true
+      };
+    }
+    if (mode === "share" && typeof payload?.web === "string" && SHORT_SHARE_PATH_RE.test(payload.web) && typeof payload?.agent === "string" && SHORT_AGENT_PATH_RE.test(payload.agent)) {
+      return {
+        mode: "share",
+        webUrl: joinSubpath(baseUrl, basePath, payload.web),
+        agentUrl: joinSubpath(baseUrl, basePath, payload.agent),
+        repository,
+        shortened: true
+      };
+    }
+    return fallback;
+  } catch {
+    if (input.batchHint) {
+      input.batchHint.serverUnreachable = true;
+    }
+    return fallback;
+  }
+}
+async function tryResolveRepoLink(repoRoot, workflow, target, batchHint) {
   const res = runGit(repoRoot, ["remote", "get-url", "origin"], { allowNonZero: true });
   if (res.status !== 0 || !res.stdout.trim()) return null;
   try {
     const effective = resolveEffectiveOpenfolioUrl(repoRoot, workflow.openfolioUrl);
-    return buildShareLinks({
+    return await resolveOpenfolioLink({
       openfolioUrl: effective.url,
       openfolioUrlSource: effective.source,
       repositoryUrl: res.stdout.trim(),
       integrationBranch: workflow.integrationBranch,
       kind: target.kind,
       trail: target.trail,
-      document: target.document
+      document: target.document,
+      mode: target.mode ?? "workbench",
+      offline: target.offline,
+      timeoutMs: target.timeoutMs,
+      batchHint
     });
   } catch {
     return null;
@@ -3771,10 +3884,6 @@ function parseTrailFileFromDocDir(docDir, absFilePath) {
 
 // packages/core/src/notify.ts
 var DEFAULT_NOTIFY_TIMEOUT_MS = 1500;
-function isReservedExampleHost(hostname) {
-  const lower = hostname.toLowerCase();
-  return lower === "example.com" || lower === "example.org" || lower === "example.net" || lower.endsWith(".example.com") || lower.endsWith(".example.org") || lower.endsWith(".example.net") || lower.endsWith(".invalid");
-}
 async function notifyOpenfolioSync(options) {
   const {
     repoRoot,
@@ -5837,7 +5946,7 @@ function syncChangeLabels(config, issueId, currentLabelIds, state, repoRoot) {
     }
   }
 }
-function syncSingleEntity(ctx, config, store, rec, syncBindingProperty, modifiedPaths, warnings) {
+async function syncSingleEntity(ctx, config, store, rec, syncBindingProperty, modifiedPaths, warnings, linkBatchHint) {
   const entityCfg = getMulticaEntityConfig(config, rec.kind);
   if (!entityCfg) return null;
   const label = `${rec.kind}/${rec.id}`;
@@ -5845,17 +5954,33 @@ function syncSingleEntity(ctx, config, store, rec, syncBindingProperty, modified
   const targetStatus = resolveStatusKey(config, rec);
   const summaryDocs = resolveMulticaSummaryDocs(config, rec.kind);
   const trailRef = rec.archived ? rec.dirName : rec.id;
-  const share = tryBuildRepoShareLinks(ctx.repoRoot, ctx.workflow, {
-    kind: rec.kind,
-    trail: trailRef
-  });
-  const acceptanceEntries = inspectAcceptanceDocs(rec).map((doc) => ({
+  const acceptanceDocs = inspectAcceptanceDocs(rec);
+  const [share, ...acceptanceLinks] = await Promise.all([
+    tryResolveRepoLink(
+      ctx.repoRoot,
+      ctx.workflow,
+      {
+        kind: rec.kind,
+        trail: trailRef
+      },
+      linkBatchHint
+    ),
+    ...acceptanceDocs.map(
+      (doc) => tryResolveRepoLink(
+        ctx.repoRoot,
+        ctx.workflow,
+        {
+          kind: rec.kind,
+          trail: trailRef,
+          document: doc.spec.filename
+        },
+        linkBatchHint
+      )
+    )
+  ]);
+  const acceptanceEntries = acceptanceDocs.map((doc, idx) => ({
     doc,
-    shareUrl: tryBuildRepoShareLinks(ctx.repoRoot, ctx.workflow, {
-      kind: rec.kind,
-      trail: trailRef,
-      document: doc.spec.filename
-    })?.webUrl ?? null
+    shareUrl: acceptanceLinks[idx]?.webUrl ?? null
   }));
   const parentRes = resolveDesiredParent(config, store, rec, ctx.repoRoot);
   if (parentRes.warning) warnings.push(parentRes.warning);
@@ -6063,7 +6188,7 @@ function syncSingleEntity(ctx, config, store, rec, syncBindingProperty, modified
   });
   return { issue: ref, created: false };
 }
-function syncMulticaEntities(ctx, targets) {
+async function syncMulticaEntities(ctx, targets) {
   const action = ctx.action ?? "multica sync";
   const cfgRes = readMulticaConfig(ctx.docDir);
   if (!cfgRes.exists) {
@@ -6099,17 +6224,19 @@ function syncMulticaEntities(ctx, targets) {
   const modifiedPaths = /* @__PURE__ */ new Set();
   const synced = [];
   const warnings = [];
+  const linkBatchHint = {};
   for (const item of ordered) {
     const target = `${item.rec.kind}/${item.rec.id}`;
     try {
-      const outcome = syncSingleEntity(
+      const outcome = await syncSingleEntity(
         ctx,
         config,
         store,
         item.rec,
         item.syncBindingProperty,
         modifiedPaths,
-        warnings
+        warnings,
+        linkBatchHint
       );
       if (outcome) {
         synced.push({
@@ -6136,7 +6263,7 @@ function syncMulticaEntities(ctx, targets) {
     warnings
   };
 }
-function syncMulticaChangeStatusFastPath(ctx, changeId) {
+async function syncMulticaChangeStatusFastPath(ctx, changeId) {
   const action = ctx.action ?? "change stage";
   const target = `change/${changeId}`;
   const cfgRes = readMulticaConfig(ctx.docDir);
@@ -7914,8 +8041,8 @@ import { chmodSync, existsSync as existsSync18, mkdirSync as mkdirSync7, readFil
 import { basename as basename3, dirname as dirname6, join as join18, relative as relative3 } from "node:path";
 import { fileURLToPath } from "node:url";
 function getCliVersion() {
-  if ("1.15.2") {
-    return "1.15.2";
+  if ("1.16.0") {
+    return "1.16.0";
   }
   const here = dirname6(fileURLToPath(import.meta.url));
   for (const candidate of [
@@ -8356,10 +8483,10 @@ function deriveTargetsFromMatchedPaths(docDir, matchedPaths) {
   return targets;
 }
 function buildMulticaPublishBeforeCommit(ctx) {
-  return (matchedPaths) => {
+  return async (matchedPaths) => {
     const targets = deriveTargetsFromMatchedPaths(ctx.docDir, matchedPaths);
     if (targets.length === 0) return;
-    const res = syncMulticaEntities(ctx, targets);
+    const res = await syncMulticaEntities(ctx, targets);
     return {
       modifiedPaths: res.modifiedPaths,
       warnings: res.warnings
@@ -8367,8 +8494,8 @@ function buildMulticaPublishBeforeCommit(ctx) {
   };
 }
 function buildMulticaTargetsBeforeCommit(ctx, targets) {
-  return () => {
-    const res = syncMulticaEntities(ctx, targets);
+  return async () => {
+    const res = await syncMulticaEntities(ctx, targets);
     return {
       modifiedPaths: res.modifiedPaths,
       warnings: res.warnings
@@ -8376,8 +8503,8 @@ function buildMulticaTargetsBeforeCommit(ctx, targets) {
   };
 }
 function buildMulticaStageFastBeforeCommit(ctx, changeId) {
-  return () => {
-    const res = syncMulticaChangeStatusFastPath(ctx, changeId);
+  return async () => {
+    const res = await syncMulticaChangeStatusFastPath(ctx, changeId);
     return {
       modifiedPaths: res.modifiedPaths,
       warnings: res.warnings
@@ -9273,7 +9400,7 @@ async function changeCreate(argv, runtime) {
     const ownerParts = [];
     if (topicId) ownerParts.push(`Topic \`${topicId}\``);
     if (parentId) ownerParts.push(`父 Change \`${parentId}\``);
-    const share = tryBuildRepoShareLinks(ctx.repoRoot, ctx.workflow, {
+    const link = await tryResolveRepoLink(ctx.repoRoot, ctx.workflow, {
       kind: "change",
       trail: id
     });
@@ -9281,14 +9408,14 @@ async function changeCreate(argv, runtime) {
     if (ownerParts.length > 0) lines.push(`- 归属：${ownerParts.join(" / ")}`);
     lines.push(`- 分支：\`${branchName}\`（已建远端 \`origin/${branchName}\`，目标分支：\`${targetBranch}\`）`);
     lines.push(`- Trail 目录：\`${trailDir}\``);
-    if (share) lines.push(`- 分享链接：${share.webUrl}`);
+    if (link) lines.push(`- 工作台链接：${link.webUrl}`);
     return {
       text: lines.join("\n"),
       json: {
         change: state,
         targetBranch,
         trailDir,
-        ...share ? { share: { webUrl: share.webUrl, agentUrl: share.agentUrl } } : {}
+        ...link ? { link: { mode: link.mode, shortened: link.shortened, webUrl: link.webUrl } } : {}
       }
     };
   });
@@ -10397,7 +10524,7 @@ async function changeRename(argv, runtime) {
     }
     const finalNextState = reloadJsonIfExists(join24(ctx.docDir, toRelDir, "change.json"), nextState);
     const trailDir = `${DOCS_REL_DIR}/${toRelDir}`;
-    const share = tryBuildRepoShareLinks(ctx.repoRoot, ctx.workflow, {
+    const link = await tryResolveRepoLink(ctx.repoRoot, ctx.workflow, {
       kind: "change",
       trail: newId
     });
@@ -10410,7 +10537,7 @@ async function changeRename(argv, runtime) {
     if (parentRec && nextParentState) {
       lines.push(`- 已同步更新父 Change \`${parentRec.id}\` 的 children`);
     }
-    if (share) lines.push(`- 分享链接：${share.webUrl}`);
+    if (link) lines.push(`- 工作台链接：${link.webUrl}`);
     appendMulticaWarnings(lines, pubWarnings);
     return {
       text: lines.join("\n"),
@@ -10423,7 +10550,7 @@ async function changeRename(argv, runtime) {
         targetBranch,
         trailDir,
         parentUpdated: parentRec && nextParentState ? parentRec.id : null,
-        ...share ? { share: { webUrl: share.webUrl, agentUrl: share.agentUrl } } : {},
+        ...link ? { link: { mode: link.mode, shortened: link.shortened, webUrl: link.webUrl } } : {},
         ...pubWarnings.length > 0 ? { warnings: pubWarnings } : {}
       }
     };
@@ -11079,7 +11206,7 @@ async function changeUpdate(argv, runtime) {
               workflowOpenfolioUrl: ctx.workflow.openfolioUrl,
               integrationBranch: ctx.workflow.integrationBranch
             },
-            beforeCommit: () => {
+            beforeCommit: async () => {
               applyMulticaChangePriority(
                 inspection.config,
                 inspection.remote.id,
@@ -11090,7 +11217,7 @@ async function changeUpdate(argv, runtime) {
               );
               let hookResult;
               if (hasOtherMulticaFields || hadPreExistingDirtyJson) {
-                const syncRes = syncMulticaEntities(multicaCtx, affectedSyncTargets);
+                const syncRes = await syncMulticaEntities(multicaCtx, affectedSyncTargets);
                 hookResult = {
                   modifiedPaths: syncRes.modifiedPaths,
                   warnings: syncRes.warnings
@@ -11772,13 +11899,136 @@ async function runInit(argv, runtime) {
   };
 }
 
+// packages/cli/src/commands/link.ts
+import { existsSync as existsSync23 } from "node:fs";
+import { join as join29 } from "node:path";
+var KIND_LABELS = {
+  topic: "Topic",
+  change: "Change",
+  spike: "Spike"
+};
+var VALID_KINDS2 = /* @__PURE__ */ new Set(["topic", "change", "spike"]);
+function inferKindFromLocalDocs(docDir, trailRef) {
+  if (!existsSync23(docDir)) return null;
+  try {
+    const store = loadStore(docDir);
+    const matches = /* @__PURE__ */ new Set();
+    const archived = parseArchiveDirName(trailRef);
+    if (archived) {
+      if (store.archivedTopics.some((t) => t.dirName === trailRef)) matches.add("topic");
+      if (store.archivedChanges.some((c) => c.dirName === trailRef)) matches.add("change");
+      if (store.archivedSpikes.some((s) => s.dirName === trailRef)) matches.add("spike");
+    } else {
+      if (store.activeTopics.some((t) => t.id === trailRef)) matches.add("topic");
+      if (store.activeChanges.some((c) => c.id === trailRef)) matches.add("change");
+      if (store.activeSpikes.some((s) => s.id === trailRef)) matches.add("spike");
+      if (matches.size === 0) {
+        if (store.archivedTopics.some((t) => t.id === trailRef)) matches.add("topic");
+        if (store.archivedChanges.some((c) => c.id === trailRef)) matches.add("change");
+        if (store.archivedSpikes.some((s) => s.id === trailRef)) matches.add("spike");
+      }
+    }
+    return matches.size === 1 ? [...matches][0] : null;
+  } catch {
+    return null;
+  }
+}
+async function runLink(argv, runtime) {
+  const parsed = parseFlags(argv, {
+    id: { type: "string" },
+    kind: { type: "string" },
+    doc: { type: "string" },
+    share: { type: "boolean" },
+    offline: { type: "boolean" }
+  });
+  assertNoExtraPositionals(parsed, 0);
+  const rawId = getStringFlag(parsed, "id")?.trim() || void 0;
+  const rawKind = getStringFlag(parsed, "kind")?.trim() || void 0;
+  const doc = getStringFlag(parsed, "doc")?.trim() || void 0;
+  const shareMode = getBoolFlag(parsed, "share");
+  const offline = getBoolFlag(parsed, "offline");
+  if (rawKind && !VALID_KINDS2.has(rawKind)) {
+    throw new SpecTrailError({
+      code: "INVALID_ARGS",
+      message: `--kind 必须为 change | topic | spike，收到 "${rawKind}"。`
+    });
+  }
+  const repoRoot = getRepoRoot(runtime.cwd);
+  const workflow = requireWorkflowConfig(repoRoot);
+  const branch = getCurrentBranch(repoRoot);
+  const inferred = inferBranchEntity(branch);
+  const trail = rawId ?? inferred?.id;
+  if (!trail) {
+    throw new SpecTrailError({
+      code: "INVALID_ARGS",
+      message: "在非 change/<id>、topic/<id> 或 spike/<id> 分支下运行时，必须显式传入 `--id <id>`。"
+    });
+  }
+  let kind = rawKind;
+  if (!kind && inferred && inferred.id === trail) {
+    kind = inferred.kind;
+  }
+  if (!kind) {
+    const fromDocs = inferKindFromLocalDocs(join29(repoRoot, DOCS_REL_DIR), trail);
+    if (fromDocs) kind = fromDocs;
+  }
+  if (!kind) {
+    throw new SpecTrailError({
+      code: "INVALID_ARGS",
+      message: `无法自动识别 \`${trail}\` 的类型，请显式传入 \`--kind change|topic|spike\`。`
+    });
+  }
+  const remoteRes = runGit(repoRoot, ["remote", "get-url", "origin"], { allowNonZero: true });
+  if (remoteRes.status !== 0 || !remoteRes.stdout.trim()) {
+    throw new SpecTrailError({
+      code: "CONFIG_ERROR",
+      message: "当前仓库未配置 `origin` 远端地址，无法生成 OpenFolio 链接。"
+    });
+  }
+  const effectiveOpenfolio = resolveEffectiveOpenfolioUrl(repoRoot, workflow.openfolioUrl);
+  const resolved = await resolveOpenfolioLink({
+    openfolioUrl: effectiveOpenfolio.url,
+    openfolioUrlSource: effectiveOpenfolio.source,
+    repositoryUrl: remoteRes.stdout.trim(),
+    integrationBranch: workflow.integrationBranch,
+    kind,
+    trail,
+    document: doc,
+    mode: shareMode ? "share" : "workbench",
+    offline
+  });
+  const targetTitle = `${KIND_LABELS[kind]} \`${trail}\`${doc ? ` · ${doc}` : ""}`;
+  const lines = shareMode ? [
+    `OpenFolio 只读分享链接（${targetTitle}）`,
+    `- 网页链接：${resolved.webUrl}`,
+    `- Agent 文本：${resolved.agentUrl}`
+  ] : [
+    `OpenFolio 工作台链接（${targetTitle}）`,
+    `- 工作台链接：${resolved.webUrl}`
+  ];
+  return {
+    text: lines.join("\n"),
+    json: {
+      mode: resolved.mode,
+      shortened: resolved.shortened,
+      kind,
+      trail,
+      integrationBranch: workflow.integrationBranch,
+      repository: resolved.repository,
+      webUrl: resolved.webUrl,
+      ...resolved.agentUrl ? { agentUrl: resolved.agentUrl } : {},
+      ...doc ? { document: doc } : {}
+    }
+  };
+}
+
 // packages/cli/src/commands/media.ts
-import { existsSync as existsSync23, lstatSync as lstatSync5, readFileSync as readFileSync19, unlinkSync as unlinkSync2 } from "node:fs";
-import { basename as basename4, join as join29, relative as relative6, resolve as resolve7, sep as sep2 } from "node:path";
+import { existsSync as existsSync24, lstatSync as lstatSync5, readFileSync as readFileSync19, unlinkSync as unlinkSync2 } from "node:fs";
+import { basename as basename4, join as join30, relative as relative6, resolve as resolve7, sep as sep2 } from "node:path";
 function prepareMediaWorkspace(cwd) {
   const repoRoot = getRepoRoot(cwd);
   const primaryRoot = resolvePrimaryWorktreeRoot(repoRoot);
-  const docDir = join29(repoRoot, DOCS_REL_DIR);
+  const docDir = join30(repoRoot, DOCS_REL_DIR);
   const branch = getCurrentBranch(repoRoot);
   const workflow = requireWorkflowConfig(repoRoot);
   if (!workflow.mediaStorage) {
@@ -11808,7 +12058,7 @@ function displayLocalPath(cwd, rawArg, absPath) {
   return rawArg;
 }
 function assertUploadableFile(absPath, displayPath) {
-  if (!existsSync23(absPath)) {
+  if (!existsSync24(absPath)) {
     throw new SpecTrailError({
       code: "NOT_FOUND",
       message: `文件不存在：\`${displayPath}\``
@@ -12210,8 +12460,8 @@ async function runMedia(subcommand, argv, runtime) {
 }
 
 // packages/cli/src/commands/multica.ts
-import { existsSync as existsSync24 } from "node:fs";
-import { join as join30 } from "node:path";
+import { existsSync as existsSync25 } from "node:fs";
+import { join as join31 } from "node:path";
 async function runMultica(subcommand, argv, runtime) {
   if (subcommand !== "verify") {
     throw new SpecTrailError({
@@ -12223,8 +12473,8 @@ async function runMultica(subcommand, argv, runtime) {
   assertNoExtraPositionals(parsed, 0);
   const repoRoot = getRepoRoot(runtime.cwd);
   const workflow = requireWorkflowConfig(repoRoot);
-  const docDir = join30(repoRoot, DOCS_REL_DIR);
-  if (!existsSync24(join30(docDir, ".git"))) {
+  const docDir = join31(repoRoot, DOCS_REL_DIR);
+  if (!existsSync25(join31(docDir, ".git"))) {
     throw new SpecTrailError({
       code: "DOC_MISSING",
       message: "文档仓 `.spectrail/docs` 尚未初始化，无法验证 Multica 环境。",
@@ -12255,8 +12505,8 @@ async function runMultica(subcommand, argv, runtime) {
 }
 
 // packages/cli/src/commands/plugin.ts
-import { existsSync as existsSync25, realpathSync as realpathSync3 } from "node:fs";
-import { dirname as dirname8, join as join31, resolve as resolve8, sep as sep3 } from "node:path";
+import { existsSync as existsSync26, realpathSync as realpathSync3 } from "node:fs";
+import { dirname as dirname8, join as join32, resolve as resolve8, sep as sep3 } from "node:path";
 function canonicalPath(p) {
   try {
     return realpathSync3(p);
@@ -12269,19 +12519,19 @@ function resolveRepoSkillAsset(repoRoot, relPath) {
   const normRepo = canonicalPath(repoRoot);
   const entry = process.argv[1] ? canonicalPath(process.argv[1]) : null;
   if (entry && (entry === normRepo || entry.startsWith(`${normRepo}${sep3}`))) {
-    const sibling = join31(dirname8(entry), relPath);
-    if (existsSync25(sibling)) {
+    const sibling = join32(dirname8(entry), relPath);
+    if (existsSync26(sibling)) {
       return sibling;
     }
   }
-  const defaultAsset = join31(normRepo, ".agents", "skills", "spec-trail", relPath);
-  if (existsSync25(defaultAsset)) {
+  const defaultAsset = join32(normRepo, ".agents", "skills", "spec-trail", relPath);
+  if (existsSync26(defaultAsset)) {
     return defaultAsset;
   }
   return null;
 }
 function resolveBundledPluginDir(repoRoot) {
-  const metaPath = resolveRepoSkillAsset(repoRoot, join31("plugin", "meta.json"));
+  const metaPath = resolveRepoSkillAsset(repoRoot, join32("plugin", "meta.json"));
   return metaPath ? dirname8(metaPath) : null;
 }
 function tryGetRepoRoot(cwd) {
@@ -12432,123 +12682,6 @@ async function runPlugin(sub, argv, runtime) {
         message: `未知 plugin 子命令：${sub}（可选：status | install | disable | ignore-upstream）`
       });
   }
-}
-
-// packages/cli/src/commands/share.ts
-import { existsSync as existsSync26 } from "node:fs";
-import { join as join32 } from "node:path";
-var KIND_LABELS = {
-  topic: "Topic",
-  change: "Change",
-  spike: "Spike"
-};
-var VALID_KINDS2 = /* @__PURE__ */ new Set(["topic", "change", "spike"]);
-function inferKindFromLocalDocs(docDir, trailRef) {
-  if (!existsSync26(docDir)) return null;
-  try {
-    const store = loadStore(docDir);
-    const matches = /* @__PURE__ */ new Set();
-    const archived = parseArchiveDirName(trailRef);
-    if (archived) {
-      if (store.archivedTopics.some((t) => t.dirName === trailRef)) matches.add("topic");
-      if (store.archivedChanges.some((c) => c.dirName === trailRef)) matches.add("change");
-      if (store.archivedSpikes.some((s) => s.dirName === trailRef)) matches.add("spike");
-    } else {
-      if (store.activeTopics.some((t) => t.id === trailRef)) matches.add("topic");
-      if (store.activeChanges.some((c) => c.id === trailRef)) matches.add("change");
-      if (store.activeSpikes.some((s) => s.id === trailRef)) matches.add("spike");
-      if (matches.size === 0) {
-        if (store.archivedTopics.some((t) => t.id === trailRef)) matches.add("topic");
-        if (store.archivedChanges.some((c) => c.id === trailRef)) matches.add("change");
-        if (store.archivedSpikes.some((s) => s.id === trailRef)) matches.add("spike");
-      }
-    }
-    return matches.size === 1 ? [...matches][0] : null;
-  } catch {
-    return null;
-  }
-}
-async function runShare(subcommand, argv, runtime) {
-  if (subcommand !== "link") {
-    throw new SpecTrailError({
-      code: "INVALID_ARGS",
-      message: subcommand ? `未知 share 子命令：${subcommand}` : "缺少 share 子命令（支持：link）。"
-    });
-  }
-  const parsed = parseFlags(argv, {
-    id: { type: "string" },
-    kind: { type: "string" },
-    doc: { type: "string" }
-  });
-  assertNoExtraPositionals(parsed, 0);
-  const rawId = getStringFlag(parsed, "id")?.trim() || void 0;
-  const rawKind = getStringFlag(parsed, "kind")?.trim() || void 0;
-  const doc = getStringFlag(parsed, "doc")?.trim() || void 0;
-  if (rawKind && !VALID_KINDS2.has(rawKind)) {
-    throw new SpecTrailError({
-      code: "INVALID_ARGS",
-      message: `--kind 必须为 change | topic | spike，收到 "${rawKind}"。`
-    });
-  }
-  const repoRoot = getRepoRoot(runtime.cwd);
-  const workflow = requireWorkflowConfig(repoRoot);
-  const branch = getCurrentBranch(repoRoot);
-  const inferred = inferBranchEntity(branch);
-  const trail = rawId ?? inferred?.id;
-  if (!trail) {
-    throw new SpecTrailError({
-      code: "INVALID_ARGS",
-      message: "在非 change/<id>、topic/<id> 或 spike/<id> 分支下运行时，必须显式传入 `--id <id>`。"
-    });
-  }
-  let kind = rawKind;
-  if (!kind && inferred && inferred.id === trail) {
-    kind = inferred.kind;
-  }
-  if (!kind) {
-    const fromDocs = inferKindFromLocalDocs(join32(repoRoot, DOCS_REL_DIR), trail);
-    if (fromDocs) kind = fromDocs;
-  }
-  if (!kind) {
-    throw new SpecTrailError({
-      code: "INVALID_ARGS",
-      message: `无法自动识别 \`${trail}\` 的类型，请显式传入 \`--kind change|topic|spike\`。`
-    });
-  }
-  const remoteRes = runGit(repoRoot, ["remote", "get-url", "origin"], { allowNonZero: true });
-  if (remoteRes.status !== 0 || !remoteRes.stdout.trim()) {
-    throw new SpecTrailError({
-      code: "CONFIG_ERROR",
-      message: "当前仓库未配置 `origin` 远端地址，无法生成 OpenFolio 分享链接。"
-    });
-  }
-  const effectiveOpenfolio = resolveEffectiveOpenfolioUrl(repoRoot, workflow.openfolioUrl);
-  const links = buildShareLinks({
-    openfolioUrl: effectiveOpenfolio.url,
-    openfolioUrlSource: effectiveOpenfolio.source,
-    repositoryUrl: remoteRes.stdout.trim(),
-    integrationBranch: workflow.integrationBranch,
-    kind,
-    trail,
-    document: doc
-  });
-  const lines = [
-    `OpenFolio 分享链接（${KIND_LABELS[kind]} \`${trail}\`${doc ? ` · ${doc}` : ""}）`,
-    `- 网页链接：${links.webUrl}`,
-    `- Agent 文本：${links.agentUrl}`
-  ];
-  return {
-    text: lines.join("\n"),
-    json: {
-      kind,
-      trail,
-      integrationBranch: workflow.integrationBranch,
-      repository: links.repository,
-      webUrl: links.webUrl,
-      agentUrl: links.agentUrl,
-      ...doc ? { document: doc } : {}
-    }
-  };
 }
 
 // packages/cli/src/commands/spike.ts
@@ -12758,7 +12891,7 @@ async function spikeStart(argv, runtime) {
     const ownerParts = [];
     if (topicId) ownerParts.push(`Topic \`${topicId}\``);
     if (changeId) ownerParts.push(`关联 Change \`${changeId}\``);
-    const share = tryBuildRepoShareLinks(ctx.repoRoot, ctx.workflow, {
+    const link = await tryResolveRepoLink(ctx.repoRoot, ctx.workflow, {
       kind: "spike",
       trail: id
     });
@@ -12768,7 +12901,7 @@ async function spikeStart(argv, runtime) {
     lines.push(`- 分支：\`${spikeBranch}\`（基于 \`${baseBranch}\`，严禁直接合入）`);
     lines.push(`- 工作区：\`${wt.relPath}\``);
     lines.push(`- Trail 目录：\`${trailDir}\`（已自动发布至文档仓）`);
-    if (share) lines.push(`- 分享链接：${share.webUrl}`);
+    if (link) lines.push(`- 工作台链接：${link.webUrl}`);
     appendMulticaWarnings(lines, pubWarnings);
     return {
       text: lines.join("\n"),
@@ -12777,7 +12910,7 @@ async function spikeStart(argv, runtime) {
         baseBranch,
         worktree: wt.relPath,
         trailDir,
-        ...share ? { share: { webUrl: share.webUrl, agentUrl: share.agentUrl } } : {},
+        ...link ? { link: { mode: link.mode, shortened: link.shortened, webUrl: link.webUrl } } : {},
         ...pubWarnings.length > 0 ? { warnings: pubWarnings } : {}
       }
     };
@@ -13316,11 +13449,12 @@ function renderStatusOutput(input) {
   if (focusRecord) {
     const focusView = buildFocusView(focusRecord, store, workflow);
     lines.push(...focusView.lines);
-    if (input.focusShare) {
-      lines.push(`- 分享链接：${input.focusShare.webUrl}`);
-      focusView.json.share = {
-        webUrl: input.focusShare.webUrl,
-        agentUrl: input.focusShare.agentUrl
+    if (input.focusLink) {
+      lines.push(`- 工作台链接：${input.focusLink.webUrl}`);
+      focusView.json.link = {
+        mode: input.focusLink.mode,
+        shortened: input.focusLink.shortened,
+        webUrl: input.focusLink.webUrl
       };
     }
     focusJson = focusView.json;
@@ -13876,7 +14010,7 @@ async function runStatus(argv, runtime) {
   );
   await inspectActiveTopics(repoRoot, store, workflow, runtime, actions);
   const focusRecord = resolveFocusRecord(store, explicitId, repoInfo.branch);
-  const focusShare = focusRecord ? tryBuildRepoShareLinks(repoRoot, workflow, {
+  const focusLink = focusRecord ? await tryResolveRepoLink(repoRoot, workflow, {
     kind: focusRecord.kind,
     trail: focusRecord.archived ? focusRecord.dirName : focusRecord.id
   }) : null;
@@ -13900,7 +14034,7 @@ async function runStatus(argv, runtime) {
     showRecent,
     recentMerged,
     focusRecord,
-    focusShare,
+    focusLink,
     actions
   });
 }
@@ -14011,7 +14145,7 @@ async function topicCreate(argv, runtime) {
     }
     const trailDir = `${DOCS_REL_DIR}/${relDir}`;
     const branchLine = branchName ? `- 分支：\`${branchName}\`（已建远端 \`origin/${branchName}\`）` : `- 分支：无（沿用集成分支 \`${ctx.workflow.integrationBranch}\`）`;
-    const share = tryBuildRepoShareLinks(ctx.repoRoot, ctx.workflow, {
+    const link = await tryResolveRepoLink(ctx.repoRoot, ctx.workflow, {
       kind: "topic",
       trail: id
     });
@@ -14021,12 +14155,12 @@ async function topicCreate(argv, runtime) {
         branchLine,
         `- 里程碑：${milestone}`,
         `- Trail 目录：\`${trailDir}\``,
-        ...share ? [`- 分享链接：${share.webUrl}`] : []
+        ...link ? [`- 工作台链接：${link.webUrl}`] : []
       ].join("\n"),
       json: {
         topic: state,
         trailDir,
-        ...share ? { share: { webUrl: share.webUrl, agentUrl: share.agentUrl } } : {}
+        ...link ? { link: { mode: link.mode, shortened: link.shortened, webUrl: link.webUrl } } : {}
       }
     };
   });
@@ -14475,7 +14609,7 @@ var TOP_HELP = `用法: cli <命令> [子命令] [选项]
   spike    start | update | archive
   doc      publish
   media    upload | update | list | info
-  share    link
+  link                 生成 OpenFolio 工作台短链（加 --share 输出只读分享与 Agent 文本链接）
   multica  verify
 
 其他:
@@ -14523,28 +14657,24 @@ var HELP_TEXT = {
 选项:
   --json               以 JSON 格式输出
   -h, --help           显示帮助`,
-  share: `离线构造 OpenFolio 匿名只读分享链接（网页与 Agent 文本入口），无需连接 OpenFolio 服务端或同步文档仓。
+  link: `生成指定 Topic / Change / Spike 的 OpenFolio 链接（基于 .spectrail/workflow.json 的 openfolioUrl 与 origin 远端地址；支持通过环境变量或 .env/.env.local 的 OPENFOLIO_URL 覆盖，worktree 未配置时自动复用主工作区）。默认优先向 OpenFolio 服务端换取工作台短链（/w/<shortId>），服务不可达或传入 --offline 时静默回退为离线工作台长链（/open?...）；加 --share 时输出匿名只读分享链接与 Agent 文本链接。
 
 用法:
-  cli share <子命令> [选项]
-
-子命令:
-  link                 生成指定或当前分支对应 Trail 的网页与 Agent 文本分享链接`,
-  "share link": `离线生成指定 Topic / Change / Spike 的 OpenFolio 网页与 Agent 文本分享链接（基于 .spectrail/workflow.json 的 openfolioUrl 与 origin 远端地址；支持通过环境变量或 .env/.env.local 的 OPENFOLIO_URL 覆盖，worktree 未配置时自动复用主工作区）。
-
-用法:
-  cli share link [选项]
+  cli link [选项]
 
 选项:
   --id <id>            可选：Trail 标识（支持活跃 <id> 与归档 YYYY-MM-DD-<id>；在 change/topic/spike 分支下可省略）
   --kind <类型>        可选：change | topic | spike（省略时按当前分支或本地文档仓唯一匹配推导）
   --doc <文件名>       可选：定位 Trail 第一层文档文件名（如 requirement.md、acceptance.html）
+  --share              可选：输出匿名只读分享链接与 Agent 文本链接（在线优先 /s/<shortId>，离线回退 /share?...）
+  --offline            可选：跳过在线短链请求，直接离线拼装长链
   --json               以 JSON 格式输出
   -h, --help           显示帮助
 
 示例:
-  cli share link
-  cli share link --id token-rotate --kind change --doc requirement.md`,
+  cli link
+  cli link --id token-rotate --kind change --doc requirement.md
+  cli link --share --id token-rotate --kind change`,
   multica: `检查与解除 Multica 协作同步失败锁定状态。
 
 用法:
@@ -15007,7 +15137,7 @@ var HELP_TEXT = {
 };
 
 // packages/cli/src/index.ts
-var GROUP_COMMANDS = /* @__PURE__ */ new Set(["topic", "change", "spike", "doc", "media", "share", "multica", "plugin", "hook", "ci"]);
+var GROUP_COMMANDS = /* @__PURE__ */ new Set(["topic", "change", "spike", "doc", "media", "multica", "plugin", "hook", "ci"]);
 function wantsHelp(args) {
   for (const arg of args) {
     if (arg === "--") break;
@@ -15089,8 +15219,8 @@ async function runCli(argv, options = {}) {
       case "media":
         output = await runMedia(argv[1], argv.slice(2), runtime);
         break;
-      case "share":
-        output = await runShare(argv[1], argv.slice(2), runtime);
+      case "link":
+        output = await runLink(argv.slice(1), runtime);
         break;
       case "multica":
         output = await runMultica(argv[1], argv.slice(2), runtime);

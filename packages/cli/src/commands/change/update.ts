@@ -580,7 +580,7 @@ export async function changeUpdate(argv: string[], runtime: CliRuntime): Promise
               workflowOpenfolioUrl: ctx.workflow.openfolioUrl,
               integrationBranch: ctx.workflow.integrationBranch,
             },
-            beforeCommit: () => {
+            beforeCommit: async () => {
               applyMulticaChangePriority(
                 inspection.config,
                 inspection.remote.id,
@@ -591,7 +591,7 @@ export async function changeUpdate(argv: string[], runtime: CliRuntime): Promise
               );
               let hookResult: { modifiedPaths: string[]; warnings: string[] } | undefined;
               if (hasOtherMulticaFields || hadPreExistingDirtyJson) {
-                const syncRes = syncMulticaEntities(multicaCtx, affectedSyncTargets);
+                const syncRes = await syncMulticaEntities(multicaCtx, affectedSyncTargets);
                 hookResult = {
                   modifiedPaths: syncRes.modifiedPaths,
                   warnings: syncRes.warnings,

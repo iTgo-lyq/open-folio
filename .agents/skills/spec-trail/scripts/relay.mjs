@@ -680,7 +680,7 @@ import { join as join3 } from "node:path";
 // packages/core/src/share.ts
 function isSafeFirstLevelDocName(value) {
   if (!isNonEmptyString(value) || value !== value.trim() || value.length > 256) return false;
-  if (value === "." || value === "..") return false;
+  if (value === "." || value === ".." || value.startsWith("__")) return false;
   if (value.includes("/") || value.includes("\\") || /[\u0000-\u001f\u007f?#]/.test(value)) return false;
   return true;
 }

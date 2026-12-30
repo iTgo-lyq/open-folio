@@ -3,17 +3,22 @@ import { join } from "node:path";
 import {
   DOCS_REL_DIR,
   SpecTrailError,
-  buildShareLinks,
   getCurrentBranch,
   getRepoRoot,
   loadStore,
   parseArchiveDirName,
   requireWorkflowConfig,
   resolveEffectiveOpenfolioUrl,
+  resolveOpenfolioLink,
   runGit,
   type EntityKind,
 } from "@open-folio/core";
-import { assertNoExtraPositionals, getStringFlag, parseFlags } from "../args.js";
+import {
+  assertNoExtraPositionals,
+  getBoolFlag,
+  getStringFlag,
+  parseFlags,
+} from "../args.js";
 import { inferBranchEntity, type CliRuntime, type CommandOutput } from "../context.js";
 
 const KIND_LABELS: Record<EntityKind, string> = {
@@ -50,30 +55,24 @@ function inferKindFromLocalDocs(docDir: string, trailRef: string): EntityKind | 
   }
 }
 
-export async function runShare(
-  subcommand: string | undefined,
+export async function runLink(
   argv: string[],
   runtime: CliRuntime,
 ): Promise<CommandOutput> {
-  if (subcommand !== "link") {
-    throw new SpecTrailError({
-      code: "INVALID_ARGS",
-      message: subcommand
-        ? `未知 share 子命令：${subcommand}`
-        : "缺少 share 子命令（支持：link）。",
-    });
-  }
-
   const parsed = parseFlags(argv, {
     id: { type: "string" },
     kind: { type: "string" },
     doc: { type: "string" },
+    share: { type: "boolean" },
+    offline: { type: "boolean" },
   });
   assertNoExtraPositionals(parsed, 0);
 
   const rawId = getStringFlag(parsed, "id")?.trim() || undefined;
   const rawKind = getStringFlag(parsed, "kind")?.trim() || undefined;
   const doc = getStringFlag(parsed, "doc")?.trim() || undefined;
+  const shareMode = getBoolFlag(parsed, "share");
+  const offline = getBoolFlag(parsed, "offline");
 
   if (rawKind && !VALID_KINDS.has(rawKind as EntityKind)) {
     throw new SpecTrailError({
@@ -114,12 +113,12 @@ export async function runShare(
   if (remoteRes.status !== 0 || !remoteRes.stdout.trim()) {
     throw new SpecTrailError({
       code: "CONFIG_ERROR",
-      message: "当前仓库未配置 `origin` 远端地址，无法生成 OpenFolio 分享链接。",
+      message: "当前仓库未配置 `origin` 远端地址，无法生成 OpenFolio 链接。",
     });
   }
 
   const effectiveOpenfolio = resolveEffectiveOpenfolioUrl(repoRoot, workflow.openfolioUrl);
-  const links = buildShareLinks({
+  const resolved = await resolveOpenfolioLink({
     openfolioUrl: effectiveOpenfolio.url,
     openfolioUrlSource: effectiveOpenfolio.source,
     repositoryUrl: remoteRes.stdout.trim(),
@@ -127,23 +126,33 @@ export async function runShare(
     kind,
     trail,
     document: doc,
+    mode: shareMode ? "share" : "workbench",
+    offline,
   });
 
-  const lines = [
-    `OpenFolio 分享链接（${KIND_LABELS[kind]} \`${trail}\`${doc ? ` · ${doc}` : ""}）`,
-    `- 网页链接：${links.webUrl}`,
-    `- Agent 文本：${links.agentUrl}`,
-  ];
+  const targetTitle = `${KIND_LABELS[kind]} \`${trail}\`${doc ? ` · ${doc}` : ""}`;
+  const lines = shareMode
+    ? [
+        `OpenFolio 只读分享链接（${targetTitle}）`,
+        `- 网页链接：${resolved.webUrl}`,
+        `- Agent 文本：${resolved.agentUrl}`,
+      ]
+    : [
+        `OpenFolio 工作台链接（${targetTitle}）`,
+        `- 工作台链接：${resolved.webUrl}`,
+      ];
 
   return {
     text: lines.join("\n"),
     json: {
+      mode: resolved.mode,
+      shortened: resolved.shortened,
       kind,
       trail,
       integrationBranch: workflow.integrationBranch,
-      repository: links.repository,
-      webUrl: links.webUrl,
-      agentUrl: links.agentUrl,
+      repository: resolved.repository,
+      webUrl: resolved.webUrl,
+      ...(resolved.agentUrl ? { agentUrl: resolved.agentUrl } : {}),
       ...(doc ? { document: doc } : {}),
     },
   };
