@@ -10,9 +10,9 @@ import {
   privateHeaders,
   readPersonalBody,
 } from "./personal-http.ts";
-import { repositoryKey } from "./providers/types.ts";
 import { repositories, type Repositories } from "./repositories.ts";
 import { validateShareRepository } from "./shared-source.ts";
+import { findTrackedRepositories } from "./tracked-repositories.ts";
 
 const NOTIFY_BODY_MAX_BYTES = 4 * 1024;
 const TARGET_COOLDOWN_MS = 1_000; // 1 QPS per (repoKey, branch)
@@ -120,67 +120,14 @@ export async function syncNotifyResponse(
     const url = validateShareRepository(repository, integrationBranch);
 
     const service: Repositories = options.repos ?? repositories();
-    const parsedSources = service.sessions.registry.parseRepositoryUrl(url.href);
-    if (!parsedSources.length) {
-      // Unsupported hosting provider -> silently accept without probing external hosts.
-      return acceptedSilentResponse();
-    }
-
-    const rawBindings = await service.sessions.repositoryBindings();
-    const bindings = [...rawBindings].sort((a, b) =>
-      a.workspaceId.localeCompare(b.workspaceId),
+    const matchedTargets = await findTrackedRepositories(
+      service,
+      url,
+      integrationBranch,
     );
-    const matchedTargets = new Map<
-      string,
-      {
-        repoKey: string;
-        branch: string;
-        candidates: RefreshCandidate[];
-        seenWorkspaces: Set<string>;
-      }
-    >();
 
-    for (const binding of bindings) {
-      const source = parsedSources.find(
-        (item: { providerId: string; instanceId: string; fullName: string }) =>
-          item.providerId === binding.providerId &&
-          item.instanceId === binding.instanceId,
-      );
-      if (!source) continue;
-      const known = await service.discoveries.knownRepositories(
-        binding.workspaceId,
-      );
-      for (const found of known) {
-        const r = found.repository;
-        if (r.archived || binding.untrackedRepositories?.[found.key]) continue;
-        if (
-          r.providerId === binding.providerId &&
-          r.instanceId === binding.instanceId &&
-          r.fullName.toLowerCase() === source.fullName &&
-          repositoryKey(r) === found.key &&
-          (!integrationBranch || found.integrationBranch === integrationBranch)
-        ) {
-          const targetId = `${found.key}\0${found.integrationBranch}`;
-          let entry = matchedTargets.get(targetId);
-          if (!entry) {
-            entry = {
-              repoKey: found.key,
-              branch: found.integrationBranch,
-              candidates: [],
-              seenWorkspaces: new Set(),
-            };
-            matchedTargets.set(targetId, entry);
-          }
-          if (!entry.seenWorkspaces.has(binding.workspaceId)) {
-            entry.seenWorkspaces.add(binding.workspaceId);
-            entry.candidates.push({ binding, repository: found });
-          }
-        }
-      }
-    }
-
-    if (!matchedTargets.size) {
-      // Untracked repository -> silent 202 (no repo-existence oracle, no external probe).
+    if (!matchedTargets.length) {
+      // Untracked or unsupported repository -> silent 202 (no repo-existence oracle, no external probe).
       return acceptedSilentResponse();
     }
 
@@ -190,7 +137,8 @@ export async function syncNotifyResponse(
       ((repoKey, branch, candidates) =>
         startBackgroundRefresh().triggerNow(repoKey, branch, candidates));
 
-    for (const [targetId, target] of matchedTargets) {
+    for (const target of matchedTargets) {
+      const targetId = `${target.repoKey}\0${target.branch}`;
       if (!limiter.allow(targetId)) continue;
       // Fire asynchronously without blocking the 202 response; attach .catch to avoid unhandled rejections.
       void trigger(target.repoKey, target.branch, target.candidates).catch(

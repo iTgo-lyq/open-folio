@@ -22,6 +22,7 @@ export type TrailShareTarget = {
   trail: string;
   integrationBranch?: string;
   shortId?: string;
+  mode?: "workbench";
   location?: ShareLocation;
 };
 
@@ -132,6 +133,36 @@ export function shareParams(target: TrailShareTarget): URLSearchParams {
     params.set("integrationBranch", target.integrationBranch);
   }
   return params;
+}
+
+export function isSafeWorkbenchDocName(value: unknown): value is string {
+  if (typeof value !== "string" || !value || value !== value.trim() || value.length > 256) {
+    return false;
+  }
+  if (value === "." || value === ".." || value.startsWith("__")) {
+    return false;
+  }
+  if (
+    value.includes("/") ||
+    value.includes("\\") ||
+    /[\u0000-\u001f\u007f?#]/.test(value)
+  ) {
+    return false;
+  }
+  return true;
+}
+
+export function workbenchShortPath(shortId: string): string {
+  return `/w/${encodeURIComponent(shortId)}`;
+}
+
+export function workbenchLongPath(
+  target: TrailShareTarget,
+  tdoc?: string,
+): string {
+  const params = shareParams(target);
+  if (tdoc) params.set("tdoc", tdoc);
+  return `/open?${params}`;
 }
 
 export function sharePath(target: ShareTarget): string {

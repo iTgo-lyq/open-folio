@@ -1,5 +1,5 @@
 "use client";
-import { useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowUpRight,
   Bot,
@@ -276,6 +276,11 @@ export function TrailDetail({ trailRef }: { trailRef: string }) {
   } = useWorkspace();
   const [rulesDialogScope, setRulesDialogScope] = useState<string | null>(null);
   const trail = useMemo(() => findTrail(data, trailRef), [data, trailRef]);
+
+  useEffect(() => {
+    if (sharing || !trail || trail.key === trailRef) return;
+    nav({ trail: trail.key }, true);
+  }, [sharing, trail, trailRef, nav]);
 
   const { rules: activeDocRules, isCustom: hasCustomDocRules } = useMemo(
     () =>
