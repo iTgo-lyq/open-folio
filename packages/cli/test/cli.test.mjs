@@ -218,10 +218,10 @@ test("help hides hook/ci and version matches root package.json", () => {
     assert.equal(ver.status, 0);
     assert.equal(ver.stdout.trim(), rootPkg.version);
 
-    // Verify ALL 45 `--help` blocks in docs/project/specs/spec-trail/cli-help.zh.md match bundled cli.mjs byte-for-byte!
+    // Verify ALL 44 `--help` blocks in docs/project/specs/spec-trail/cli-help.zh.md match bundled cli.mjs byte-for-byte!
     const helpDoc = readFileSync(join(ROOT, "docs/project/specs/spec-trail/cli-help.zh.md"), "utf8");
     const blocks = [...helpDoc.matchAll(/```text\n\$ cli ([^\n]+)\n\n([\s\S]*?)\n```/g)];
-    assert.equal(blocks.length, 45);
+    assert.equal(blocks.length, 44);
     for (const [, cmd, expected] of blocks) {
       const res = f.cli(cmd.split(/\s+/));
       assert.equal(res.status, 0, `cli ${cmd} failed`);
@@ -1732,22 +1732,56 @@ test("prototypes.json publish, size gate, archive/unarchive/spike rewrite, and c
   }
 });
 
-test("cli share link and default share hints in create/status work offline and degrade gracefully on local remotes", () => {
+test("cli link defaults to workbench short/long links, supports --share/--offline, and replaces cli share link", async () => {
   const f = createFixture();
+  const shortWorkbenchId = "Wb12345678901234567890";
+  const shortShareId = "Sh12345678901234567890";
+  const server = http.createServer(async (req, res) => {
+    const chunks = [];
+    for await (const chunk of req) chunks.push(chunk);
+    const body = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+    res.writeHead(200, { "Content-Type": "application/json" });
+    if (body.mode === "share") {
+      res.end(
+        JSON.stringify({
+          mode: "share",
+          shortId: shortShareId,
+          web: `/s/${shortShareId}`,
+          agent: `/s/${shortShareId}/agent`,
+        }),
+      );
+      return;
+    }
+    res.end(
+      JSON.stringify({
+        mode: "workbench",
+        shortId: shortWorkbenchId,
+        web: `/w/${shortWorkbenchId}`,
+      }),
+    );
+  });
+  await new Promise((r) => server.listen(0, "127.0.0.1", r));
+  const stubOrigin = `http://127.0.0.1:${server.address().port}`;
+
   try {
     f.writeWorkflow();
     assert.equal(f.cli(["init", "--json"]).status, 0);
 
-    // Seed a change & spike while origin is still local bare remote
+    // Legacy `cli share link` is removed and returns INVALID_ARGS
+    const legacyShare = f.cli(["share", "link", "--json"]);
+    assert.equal(legacyShare.status, 1);
+    assert.equal(JSON.parse(legacyShare.stdout).error.code, "INVALID_ARGS");
+
+    // Seed a change while origin is still local bare remote
     const chLocal = f.cli(["change", "create", "--id", "share-demo", "--title", "Share Demo", "--json"]);
     assert.equal(chLocal.status, 0, chLocal.stderr || chLocal.stdout);
-    // Local file remote gracefully omits share link instead of failing
-    assert.equal(JSON.parse(chLocal.stdout).share, undefined);
+    // Local file remote gracefully omits link instead of failing
+    assert.equal(JSON.parse(chLocal.stdout).link, undefined);
 
-    // Explicitly running `cli share link` on a local bare remote returns CONFIG_ERROR
-    const localShareErr = f.cli(["share", "link", "--id", "share-demo", "--kind", "change", "--json"]);
-    assert.equal(localShareErr.status, 1);
-    assert.equal(JSON.parse(localShareErr.stdout).error.code, "CONFIG_ERROR");
+    // Explicitly running `cli link` on a local bare remote returns CONFIG_ERROR
+    const localLinkErr = f.cli(["link", "--id", "share-demo", "--kind", "change", "--json"]);
+    assert.equal(localLinkErr.status, 1);
+    assert.equal(JSON.parse(localLinkErr.stdout).error.code, "CONFIG_ERROR");
 
     // Handoff to change/share-demo worktree so we can verify branch-based inference
     assert.equal(f.cli(["doc", "publish", "--scope", "change/share-demo", "-m", "seed", "--json"]).status, 0);
@@ -1759,39 +1793,109 @@ test("cli share link and default share hints in create/status work offline and d
     // Switch origin to a GitHub SSH remote (worktree shares repo config with primary repo)
     git(f.codeRepo, ["remote", "set-url", "origin", "git@github.com:org/my-app.git"]);
 
-    // 1. Offline `cli share link` inside change/<id> worktree infers both id and kind automatically
-    const inferredShare = f.cli(["share", "link", "--doc", "requirement.md", "--json"], { cwd: wtDir });
-    assert.equal(inferredShare.status, 0, inferredShare.stderr || inferredShare.stdout);
-    const inferredJson = JSON.parse(inferredShare.stdout);
+    const runCliAsync = (args, opts = {}) =>
+      new Promise((resolveExec) => {
+        execFile(
+          process.execPath,
+          [CLI_BIN, ...args],
+          {
+            cwd: opts.cwd ?? f.codeRepo,
+            env: {
+              ...process.env,
+              PATH: `${f.binDir}:${process.env.PATH ?? ""}`,
+              HOME: f.homeDir,
+              XDG_CONFIG_HOME: join(f.homeDir, ".config"),
+              ...opts.env,
+            },
+            encoding: "utf8",
+          },
+          (err, stdout, stderr) => {
+            resolveExec({
+              status: err && typeof err.code === "number" ? err.code : err ? 1 : 0,
+              stdout: stdout ?? "",
+              stderr: stderr ?? "",
+            });
+          },
+        );
+      });
+
+    // 1. Online `cli link` (default workbench mode) returns /w/<shortId> and omits agentUrl
+    const onlineWorkbench = await runCliAsync(["link", "--doc", "requirement.md", "--json"], {
+      cwd: wtDir,
+      env: { OPENFOLIO_URL: stubOrigin },
+    });
+    assert.equal(onlineWorkbench.status, 0, onlineWorkbench.stderr || onlineWorkbench.stdout);
+    const onlineWJson = JSON.parse(onlineWorkbench.stdout);
+    assert.equal(onlineWJson.mode, "workbench");
+    assert.equal(onlineWJson.shortened, true);
+    assert.equal(onlineWJson.webUrl, `${stubOrigin}/w/${shortWorkbenchId}`);
+    assert.equal(onlineWJson.agentUrl, undefined);
+    assert.equal(onlineWJson.document, "requirement.md");
+
+    // Online `cli link --share` returns /s/<shortId> + /s/<shortId>/agent
+    const onlineShare = await runCliAsync(["link", "--share", "--doc", "requirement.md", "--json"], {
+      cwd: wtDir,
+      env: { OPENFOLIO_URL: stubOrigin },
+    });
+    assert.equal(onlineShare.status, 0, onlineShare.stderr || onlineShare.stdout);
+    const onlineSJson = JSON.parse(onlineShare.stdout);
+    assert.equal(onlineSJson.mode, "share");
+    assert.equal(onlineSJson.shortened, true);
+    assert.equal(onlineSJson.webUrl, `${stubOrigin}/s/${shortShareId}`);
+    assert.equal(onlineSJson.agentUrl, `${stubOrigin}/s/${shortShareId}/agent`);
+
+    // 2. Offline `cli link` (and example.com default) falls back cleanly to /open?...
+    const inferredOffline = f.cli(["link", "--doc", "requirement.md", "--json"], { cwd: wtDir });
+    assert.equal(inferredOffline.status, 0, inferredOffline.stderr || inferredOffline.stdout);
+    const inferredJson = JSON.parse(inferredOffline.stdout);
+    assert.equal(inferredJson.mode, "workbench");
+    assert.equal(inferredJson.shortened, false);
     assert.equal(inferredJson.kind, "change");
     assert.equal(inferredJson.trail, "share-demo");
     assert.equal(inferredJson.repository, "https://github.com/org/my-app");
     assert.equal(
       inferredJson.webUrl,
-      "https://folio.example.com/share?repository=https%3A%2F%2Fgithub.com%2Forg%2Fmy-app&kind=change&trail=share-demo&integrationBranch=develop&tdoc=requirement.md",
+      "https://folio.example.com/open?repository=https%3A%2F%2Fgithub.com%2Forg%2Fmy-app&kind=change&trail=share-demo&integrationBranch=develop&tdoc=requirement.md",
     );
-    assert.equal(
-      inferredJson.agentUrl,
-      "https://folio.example.com/share/agent?repository=https%3A%2F%2Fgithub.com%2Forg%2Fmy-app&kind=change&trail=share-demo&integrationBranch=develop&document=requirement.md",
-    );
+    assert.equal(inferredJson.agentUrl, undefined);
 
-    // Plain-text output renders web & agent URLs cleanly
-    const plainShare = f.cli(["share", "link", "--id", "share-demo"], { cwd: f.codeRepo });
+    // Explicit --offline skips stub server even when reachable
+    const forcedOffline = JSON.parse(
+      f.cli(["link", "--offline", "--json"], {
+        cwd: wtDir,
+        env: { OPENFOLIO_URL: stubOrigin },
+      }).stdout,
+    );
+    assert.equal(forcedOffline.shortened, false);
+    assert.ok(forcedOffline.webUrl.startsWith(`${stubOrigin}/open?`));
+
+    // Offline `cli link --share` outputs /share?... and /share/agent?...
+    const plainShare = f.cli(["link", "--share", "--id", "share-demo"], { cwd: f.codeRepo });
     assert.equal(plainShare.status, 0, plainShare.stderr || plainShare.stdout);
     assert.ok(plainShare.stdout.includes("网页链接：https://folio.example.com/share?"));
     assert.ok(plainShare.stdout.includes("Agent 文本：https://folio.example.com/share/agent?"));
 
-    // Rejects invalid --doc containing slashes or traversal
-    const badDoc = f.cli(["share", "link", "--id", "share-demo", "--doc", "../secret.md", "--json"]);
+    // Plain-text default `cli link` outputs 工作台链接
+    const plainWorkbench = f.cli(["link", "--id", "share-demo"], { cwd: f.codeRepo });
+    assert.equal(plainWorkbench.status, 0, plainWorkbench.stderr || plainWorkbench.stdout);
+    assert.ok(plainWorkbench.stdout.includes("工作台链接：https://folio.example.com/open?"));
+    assert.ok(!plainWorkbench.stdout.includes("Agent 文本："));
+
+    // Rejects invalid --doc containing slashes, traversal, or __ sentinel prefix
+    const badDoc = f.cli(["link", "--id", "share-demo", "--doc", "../secret.md", "--json"]);
     assert.equal(badDoc.status, 1);
     assert.equal(JSON.parse(badDoc.stdout).error.code, "INVALID_ARGS");
 
+    const sentinelDoc = f.cli(["link", "--id", "share-demo", "--doc", "__overview__", "--json"]);
+    assert.equal(sentinelDoc.status, 1);
+    assert.equal(JSON.parse(sentinelDoc.stdout).error.code, "INVALID_ARGS");
+
     // On develop without --id fails with INVALID_ARGS
-    const missingId = f.cli(["share", "link", "--json"]);
+    const missingId = f.cli(["link", "--json"]);
     assert.equal(missingId.status, 1);
     assert.equal(JSON.parse(missingId.stdout).error.code, "INVALID_ARGS");
 
-    // 2. `topic create` (default no-branch) prints default share link in both text and JSON
+    // 3. `topic create` (default no-branch) prints default workbench link in both text and JSON
     const topicRes = f.cli([
       "topic",
       "create",
@@ -1803,68 +1907,77 @@ test("cli share link and default share hints in create/status work offline and d
       "Done",
     ]);
     assert.equal(topicRes.status, 0, topicRes.stderr || topicRes.stdout);
-    assert.ok(topicRes.stdout.includes("分享链接：https://folio.example.com/share?"));
+    assert.ok(topicRes.stdout.includes("工作台链接：https://folio.example.com/open?"));
     assert.ok(topicRes.stdout.includes("kind=topic&trail=share-topic"));
 
-    // 3. `status <id>` outputs share link in both text and JSON
+    // 4. `status <id>` outputs workbench link in both text and JSON (shortened when server online)
     const stText = f.cli(["status", "share-demo"]);
     assert.equal(stText.status, 0, stText.stderr || stText.stdout);
-    assert.ok(stText.stdout.includes("分享链接：https://folio.example.com/share?"));
+    assert.ok(stText.stdout.includes("工作台链接：https://folio.example.com/open?"));
     assert.ok(stText.stdout.includes("kind=change&trail=share-demo"));
+
+    const stOnlineRes = await runCliAsync(["status", "share-topic", "--json"], {
+      env: { OPENFOLIO_URL: stubOrigin },
+    });
+    assert.equal(stOnlineRes.status, 0, stOnlineRes.stderr || stOnlineRes.stdout);
+    const stJsonOnline = JSON.parse(stOnlineRes.stdout);
+    assert.equal(stJsonOnline.focus.link.mode, "workbench");
+    assert.equal(stJsonOnline.focus.link.shortened, true);
+    assert.equal(stJsonOnline.focus.link.webUrl, `${stubOrigin}/w/${shortWorkbenchId}`);
 
     const stJson = JSON.parse(f.cli(["status", "share-topic", "--json"]).stdout);
     assert.equal(
-      stJson.focus.share.webUrl,
-      "https://folio.example.com/share?repository=https%3A%2F%2Fgithub.com%2Forg%2Fmy-app&kind=topic&trail=share-topic&integrationBranch=develop",
+      stJson.focus.link.webUrl,
+      "https://folio.example.com/open?repository=https%3A%2F%2Fgithub.com%2Forg%2Fmy-app&kind=topic&trail=share-topic&integrationBranch=develop",
     );
 
-    // 4. OPENFOLIO_URL .env/.env.local override: primary fallback, .env.local precedence, blank non-clobber, worktree override, process.env wins
+    // 5. OPENFOLIO_URL .env/.env.local override: primary fallback, .env.local precedence, blank non-clobber, worktree override, process.env wins
     writeFileSync(join(f.codeRepo, ".env"), "OPENFOLIO_URL=https://primary.folio.example.com/portal\n", "utf8");
-    const wtFromPrimary = JSON.parse(f.cli(["share", "link", "--json"], { cwd: wtDir }).stdout);
+    const wtFromPrimary = JSON.parse(f.cli(["link", "--json"], { cwd: wtDir }).stdout);
     assert.equal(
       wtFromPrimary.webUrl,
-      "https://primary.folio.example.com/portal/share?repository=https%3A%2F%2Fgithub.com%2Forg%2Fmy-app&kind=change&trail=share-demo&integrationBranch=develop",
+      "https://primary.folio.example.com/portal/open?repository=https%3A%2F%2Fgithub.com%2Forg%2Fmy-app&kind=change&trail=share-demo&integrationBranch=develop",
     );
-    // `status <id>` share hint also honors primary .env override
+    // `status <id>` link hint also honors primary .env override
     const stOverride = JSON.parse(f.cli(["status", "share-demo", "--json"], { cwd: wtDir }).stdout);
-    assert.ok(stOverride.focus.share.webUrl.startsWith("https://primary.folio.example.com/portal/share?"));
+    assert.ok(stOverride.focus.link.webUrl.startsWith("https://primary.folio.example.com/portal/open?"));
 
     // Blank OPENFOLIO_URL= placeholder in primary .env.local does not clobber primary .env
     writeFileSync(join(f.codeRepo, ".env.local"), "OPENFOLIO_URL=\n", "utf8");
-    const primaryLocalBlank = JSON.parse(f.cli(["share", "link", "--json"], { cwd: wtDir }).stdout);
-    assert.ok(primaryLocalBlank.webUrl.startsWith("https://primary.folio.example.com/portal/share?"));
+    const primaryLocalBlank = JSON.parse(f.cli(["link", "--json"], { cwd: wtDir }).stdout);
+    assert.ok(primaryLocalBlank.webUrl.startsWith("https://primary.folio.example.com/portal/open?"));
 
     // Non-empty primary .env.local overrides primary .env
     writeFileSync(join(f.codeRepo, ".env.local"), "OPENFOLIO_URL=https://primary-local.folio.example.com\n", "utf8");
-    const primaryLocalOverride = JSON.parse(f.cli(["share", "link", "--json"], { cwd: wtDir }).stdout);
-    assert.ok(primaryLocalOverride.webUrl.startsWith("https://primary-local.folio.example.com/share?"));
+    const primaryLocalOverride = JSON.parse(f.cli(["link", "--json"], { cwd: wtDir }).stdout);
+    assert.ok(primaryLocalOverride.webUrl.startsWith("https://primary-local.folio.example.com/open?"));
 
     // Blank OPENFOLIO_URL= placeholder in worktree .env does not clobber primary .env.local
     writeFileSync(join(wtDir, ".env"), "OPENFOLIO_URL=\n", "utf8");
-    const wtBlankFallback = JSON.parse(f.cli(["share", "link", "--json"], { cwd: wtDir }).stdout);
-    assert.ok(wtBlankFallback.webUrl.startsWith("https://primary-local.folio.example.com/share?"));
+    const wtBlankFallback = JSON.parse(f.cli(["link", "--json"], { cwd: wtDir }).stdout);
+    assert.ok(wtBlankFallback.webUrl.startsWith("https://primary-local.folio.example.com/open?"));
 
     // Non-empty worktree .env overrides primary .env.local, and worktree .env.local overrides worktree .env
     writeFileSync(join(wtDir, ".env"), "OPENFOLIO_URL=https://worktree.folio.example.com\n", "utf8");
-    const wtOverride = JSON.parse(f.cli(["share", "link", "--json"], { cwd: wtDir }).stdout);
-    assert.ok(wtOverride.webUrl.startsWith("https://worktree.folio.example.com/share?"));
+    const wtOverride = JSON.parse(f.cli(["link", "--json"], { cwd: wtDir }).stdout);
+    assert.ok(wtOverride.webUrl.startsWith("https://worktree.folio.example.com/open?"));
 
     writeFileSync(join(wtDir, ".env.local"), "OPENFOLIO_URL=https://worktree-local.folio.example.com\n", "utf8");
-    const wtLocalOverride = JSON.parse(f.cli(["share", "link", "--json"], { cwd: wtDir }).stdout);
-    assert.ok(wtLocalOverride.webUrl.startsWith("https://worktree-local.folio.example.com/share?"));
+    const wtLocalOverride = JSON.parse(f.cli(["link", "--json"], { cwd: wtDir }).stdout);
+    assert.ok(wtLocalOverride.webUrl.startsWith("https://worktree-local.folio.example.com/open?"));
 
     // process.env overrides all .env files
     const envOverride = JSON.parse(
-      f.cli(["share", "link", "--json"], {
+      f.cli(["link", "--json"], {
         cwd: wtDir,
         env: { OPENFOLIO_URL: "https://env.folio.example.com" },
       }).stdout,
     );
-    assert.ok(envOverride.webUrl.startsWith("https://env.folio.example.com/share?"));
+    assert.ok(envOverride.webUrl.startsWith("https://env.folio.example.com/open?"));
 
     // Invalid OPENFOLIO_URL fails fast with CONFIG_ERROR mentioning OPENFOLIO_URL without leaking embedded credentials,
     // while `status <id>` degrades cleanly instead of aborting
-    const badEnvRes = f.cli(["share", "link", "--json"], {
+    const badEnvRes = f.cli(["link", "--json"], {
       cwd: wtDir,
       env: { OPENFOLIO_URL: "https://user:top-secret-pass@bad.example.com" },
     });
@@ -1879,8 +1992,9 @@ test("cli share link and default share hints in create/status work offline and d
       env: { OPENFOLIO_URL: "https://user:top-secret-pass@bad.example.com" },
     });
     assert.equal(stBadEnv.status, 0, stBadEnv.stderr || stBadEnv.stdout);
-    assert.equal(JSON.parse(stBadEnv.stdout).focus.share, undefined);
+    assert.equal(JSON.parse(stBadEnv.stdout).focus.link, undefined);
   } finally {
+    await new Promise((r) => server.close(r));
     f.cleanup();
   }
 });

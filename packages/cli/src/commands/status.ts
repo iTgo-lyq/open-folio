@@ -33,7 +33,7 @@ import {
   runGit,
   syncDocRepo,
   syncMulticaChangeMergedReadOnly,
-  tryBuildRepoShareLinks,
+  tryResolveRepoLink,
   type ChangeState,
   type CodeRepoInspection,
   type CodeRepoState,
@@ -695,8 +695,8 @@ export async function runStatus(argv: string[], runtime: CliRuntime): Promise<Co
   await inspectActiveTopics(repoRoot, store, workflow, runtime, actions);
 
   const focusRecord = resolveFocusRecord(store, explicitId, repoInfo.branch);
-  const focusShare = focusRecord
-    ? tryBuildRepoShareLinks(repoRoot, workflow, {
+  const focusLink = focusRecord
+    ? await tryResolveRepoLink(repoRoot, workflow, {
         kind: focusRecord.kind,
         trail: focusRecord.archived ? focusRecord.dirName : focusRecord.id,
       })
@@ -722,7 +722,7 @@ export async function runStatus(argv: string[], runtime: CliRuntime): Promise<Co
     showRecent,
     recentMerged,
     focusRecord,
-    focusShare,
+    focusLink,
     actions,
   });
 }

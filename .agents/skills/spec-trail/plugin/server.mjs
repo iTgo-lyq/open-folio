@@ -898,10 +898,10 @@ function parseCliShareLinkResult(result) {
     const parsed = tryParseJson(result.stdout);
     const webUrl = typeof parsed?.webUrl === "string" ? parsed.webUrl.trim() : "";
     if (!webUrl) {
-      return { ok: false, error: "cli share link --json 未返回有效的 webUrl。" };
+      return { ok: false, error: "cli link --json 未返回有效的 webUrl。" };
     }
     if (!isValidHttpUrlNoCredentials(webUrl)) {
-      return { ok: false, error: "生成的分享链接协议不受支持或包含凭据，已拒绝打开。" };
+      return { ok: false, error: "生成的 OpenFolio 链接协议不受支持或包含凭据，已拒绝打开。" };
     }
     return { ok: true, webUrl };
   }
@@ -915,14 +915,26 @@ function parseCliShareLinkResult(result) {
     return { ok: false, error: structuredMessage };
   }
   if (result.killed) {
-    return { ok: false, error: "生成分享链接超时（超过 10 秒），请手动运行 cli share link 排查。" };
+    return { ok: false, error: "生成 OpenFolio 链接超时（超过 10 秒），请手动运行 cli link 排查。" };
   }
   const combined = `${result.stdout || ""}
 ${result.stderr || ""}`.trim();
   return {
     ok: false,
-    error: (combined || result.message || "执行 cli share link 失败。").slice(0, 400)
+    error: (combined || result.message || "执行 cli link 失败。").slice(0, 400)
   };
+}
+function isUnknownLinkCommandError(err) {
+  const checkRaw = (raw) => {
+    if (!raw) return false;
+    const parsed = tryParseJson(raw);
+    const errObj = parsed?.error;
+    if (errObj?.code === "INVALID_ARGS" && typeof errObj.message === "string" && errObj.message.includes("未知命令：link")) {
+      return true;
+    }
+    return raw.includes("未知命令：link");
+  };
+  return checkRaw(err.stdout) || checkRaw(err.stderr) || checkRaw(err.message);
 }
 async function runCliShareLink(workspacePath, input) {
   const kind = input.kind.trim();
@@ -937,22 +949,34 @@ async function runCliShareLink(workspacePath, input) {
   if (!resolved) {
     return {
       ok: false,
-      error: `未找到 SpecTrail CLI（缺少 ${getPrimaryCliRelPath()}），无法生成分享链接。`
+      error: `未找到 SpecTrail CLI（缺少 ${getPrimaryCliRelPath()}），无法生成 OpenFolio 链接。`
     };
   }
+  const runArgs = async (args) => execFileAsync("node", [resolved.absPath, ...args], {
+    cwd: workspacePath,
+    timeout: 1e4,
+    maxBuffer: 1024 * 1024
+  });
   try {
-    const { stdout } = await execFileAsync(
-      "node",
-      [resolved.absPath, "share", "link", "--id", trailRef, "--kind", kind, "--json"],
-      {
-        cwd: workspacePath,
-        timeout: 1e4,
-        maxBuffer: 1024 * 1024
-      }
-    );
+    const { stdout } = await runArgs(["link", "--id", trailRef, "--kind", kind, "--json"]);
     return parseCliShareLinkResult({ ok: true, stdout, stderr: "" });
   } catch (err) {
     const execErr = err;
+    if (!execErr.killed && isUnknownLinkCommandError(execErr)) {
+      try {
+        const { stdout } = await runArgs(["share", "link", "--id", trailRef, "--kind", kind, "--json"]);
+        return parseCliShareLinkResult({ ok: true, stdout, stderr: "" });
+      } catch (legacyErr) {
+        const legacyExecErr = legacyErr;
+        return parseCliShareLinkResult({
+          ok: false,
+          stdout: legacyExecErr.stdout || "",
+          stderr: legacyExecErr.stderr || "",
+          message: legacyExecErr.message,
+          killed: Boolean(legacyExecErr.killed)
+        });
+      }
+    }
     return parseCliShareLinkResult({
       ok: false,
       stdout: execErr.stdout || "",
@@ -1650,7 +1674,7 @@ function startAntigravityServer(version) {
   server.registerTool({
     name: "resolve_trail_share_link",
     title: "生成 Trail OpenFolio 分享链接",
-    description: "由插件界面调用，按需运行目标仓库的 cli share link --json 获取 OpenFolio 详情页链接。",
+    description: "由插件界面调用，按需运行目标仓库的 cli link --json 获取 OpenFolio 工作台详情页链接（旧仓自动兼容 cli share link）。",
     inputSchema: {
       type: "object",
       properties: {
@@ -2712,7 +2736,7 @@ ${item.inspectPrompt}`
   server.registerTool({
     name: "resolve_trail_share_link",
     title: "生成 Trail OpenFolio 分享链接",
-    description: "在受信项目范围内按需运行目标仓库的 cli share link --json 获取 OpenFolio 详情页链接。",
+    description: "在受信项目范围内按需运行目标仓库的 cli link --json 获取 OpenFolio 工作台详情页链接（旧仓自动兼容 cli share link）。",
     inputSchema: {
       type: "object",
       properties: { key: { type: "string" } },

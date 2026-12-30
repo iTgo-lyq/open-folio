@@ -514,6 +514,8 @@ export function buildArchiveList(
     .sort((a, b) => compareTrails(a, b, filter.sort));
 }
 
+const SCOPED_TRAIL_KEY_RE = /^(topic|change|spike):(active|archive):(.+)$/;
+
 export function findTrail(
   snapshot: Snapshot | null | undefined,
   ref: string | undefined,
@@ -524,5 +526,19 @@ export function findTrail(
   if (byKey) return byKey;
   const byDir = items.find((t) => t.dirName === ref);
   if (byDir) return byDir;
+  const scoped = SCOPED_TRAIL_KEY_RE.exec(ref);
+  if (scoped) {
+    const kind = scoped[1] as EntityKind;
+    const rawRef = scoped[3]!;
+    const pool: readonly TrailRecord[] =
+      kind === "topic"
+        ? snapshot.topics
+        : kind === "spike"
+          ? snapshot.spikes
+          : snapshot.changes;
+    const byScopedDir = pool.find((t) => t.dirName === rawRef);
+    if (byScopedDir) return byScopedDir;
+    return resolveLatestById(pool, rawRef);
+  }
   return resolveLatestById(items, ref);
 }

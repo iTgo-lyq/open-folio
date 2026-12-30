@@ -26,7 +26,7 @@ import {
   pruneEmptyKeys,
   resolveChangeTargetBranch,
   resolvePrimaryWorktreeRoot,
-  tryBuildRepoShareLinks,
+  tryResolveRepoLink,
   validateChange,
   type ChangeState,
   type DocScope,
@@ -341,7 +341,7 @@ export async function changeRename(argv: string[], runtime: CliRuntime): Promise
 
     const finalNextState = reloadJsonIfExists(join(ctx.docDir, toRelDir, "change.json"), nextState);
     const trailDir = `${DOCS_REL_DIR}/${toRelDir}`;
-    const share = tryBuildRepoShareLinks(ctx.repoRoot, ctx.workflow, {
+    const link = await tryResolveRepoLink(ctx.repoRoot, ctx.workflow, {
       kind: "change",
       trail: newId,
     });
@@ -354,7 +354,7 @@ export async function changeRename(argv: string[], runtime: CliRuntime): Promise
     if (parentRec && nextParentState) {
       lines.push(`- 已同步更新父 Change \`${parentRec.id}\` 的 children`);
     }
-    if (share) lines.push(`- 分享链接：${share.webUrl}`);
+    if (link) lines.push(`- 工作台链接：${link.webUrl}`);
     appendMulticaWarnings(lines, pubWarnings);
 
     return {
@@ -368,7 +368,7 @@ export async function changeRename(argv: string[], runtime: CliRuntime): Promise
         targetBranch,
         trailDir,
         parentUpdated: parentRec && nextParentState ? parentRec.id : null,
-        ...(share ? { share: { webUrl: share.webUrl, agentUrl: share.agentUrl } } : {}),
+        ...(link ? { link: { mode: link.mode, shortened: link.shortened, webUrl: link.webUrl } } : {}),
         ...(pubWarnings.length > 0 ? { warnings: pubWarnings } : {}),
       },
     };

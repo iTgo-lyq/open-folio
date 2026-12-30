@@ -13,12 +13,16 @@ export const privateHeaders = {
   "X-Content-Type-Options": "nosniff",
 };
 
-export function sessionCookie(request: Request) {
-  const parts = (request.headers.get("cookie") ?? "")
+export function parseSessionCookieHeader(rawCookieHeader: string | null): string {
+  const parts = (rawCookieHeader ?? "")
     .split(";")
     .map((p) => p.trim())
     .filter((p) => p.startsWith(`${sessionCookieName}=`));
   return parts.length === 1 ? parts[0].slice(sessionCookieName.length + 1) : "";
+}
+
+export function sessionCookie(request: Request) {
+  return parseSessionCookieHeader(request.headers.get("cookie"));
 }
 
 export function requestRevision(request: Request) {

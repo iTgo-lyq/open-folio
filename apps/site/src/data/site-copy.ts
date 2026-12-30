@@ -453,13 +453,13 @@ export const SITE_COPY: Record<Lang, SiteCopy> = {
         "IDE 对话里直接看任务、挂上下文；文档仓放一份 prototypes.json 就能多端预览原型；团队需要时再接入看板同步与对象存储。",
       pluginTitle: "IDE 原生任务插件",
       pluginDesc:
-        "随 spec-trail 零依赖分发。在 Antigravity 或 Codex 中发送 @SpecTrail 即刻呼出实时卡片，点击直达 OpenFolio 分享页，一键「确认现状」或「@ 附加」上下文芯片。",
+        "随 spec-trail 零依赖分发。在 Antigravity 或 Codex 中发送 @SpecTrail 即刻呼出实时卡片，点击直达 OpenFolio 工作台，一键「确认现状」或「@ 附加」上下文芯片。",
       pluginTrigger: "查看当前进行中的任务",
       pluginSynced: "已同步",
       pluginAgentWorking: "Agent 运行中",
       pluginAttached: "已附加",
       pluginAttach: "附加",
-      pluginFooterHint: "点击任意条目通过 share link 打开 OpenFolio 详情页",
+      pluginFooterHint: "点击任意条目打开 OpenFolio 工作台详情页",
       pluginComposerPrompt: "继续按 plan.md 推进实现，完成后发起独立白盒与黑盒验收...",
       pluginItems: [
         {
@@ -867,13 +867,13 @@ node .agents/skills/spec-trail/cli.mjs status`,
         "See and attach Trails from your IDE chat, preview prototypes across viewports with one prototypes.json, and plug in board sync or object storage only when your team needs them.",
       pluginTitle: "Native IDE Plugins",
       pluginDesc:
-        "Bundled zero-dependency with spec-trail. Type @SpecTrail in Antigravity or Codex to summon active cards, open OpenFolio share views in one click, check status, or attach prompt chips.",
+        "Bundled zero-dependency with spec-trail. Type @SpecTrail in Antigravity or Codex to summon active cards, open OpenFolio workbench in one click, check status, or attach prompt chips.",
       pluginTrigger: "Show active trails",
       pluginSynced: "Synced",
       pluginAgentWorking: "Agent Working",
       pluginAttached: "Attached",
       pluginAttach: "Attach",
-      pluginFooterHint: "Click any row to open OpenFolio via share link",
+      pluginFooterHint: "Click any row to open OpenFolio workbench details",
       pluginComposerPrompt:
         "Continue implementing per plan.md, then run independent review & acceptance...",
       pluginItems: [

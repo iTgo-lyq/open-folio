@@ -514,6 +514,13 @@ test("Antigravity resolve_trail_share_link handles unique archive keys, offline 
     }));
   `);
   write(cliB, `
+    import fs from "node:fs";
+    const args = process.argv.slice(2);
+    if (args[0] === "link") {
+      console.log(JSON.stringify({ error: { code: "INVALID_ARGS", message: "未知命令：link（运行 \`cli --help\` 查看可用命令）" } }));
+      process.exit(1);
+    }
+    fs.writeFileSync("legacy-share-args", JSON.stringify(args));
     console.log(JSON.stringify({ webUrl: "https://openfolio.example.com/share?repo=b" }));
   `);
 
@@ -545,7 +552,6 @@ test("Antigravity resolve_trail_share_link handles unique archive keys, offline 
     webUrl: "http://127.0.0.1:11117/share?kind=change&trail=2026-12-11-fix",
   });
   assert.deepEqual(JSON.parse(readFileSync(join(repoA, "share-args"), "utf8")), [
-    "share",
     "link",
     "--id",
     "2026-12-11-fix",
@@ -561,6 +567,15 @@ test("Antigravity resolve_trail_share_link handles unique archive keys, offline 
   });
   assert.ok(!resolvedB.isError);
   assert.equal(resolvedB.structuredContent.webUrl, "https://openfolio.example.com/share?repo=b");
+  assert.deepEqual(JSON.parse(readFileSync(join(repoB, "legacy-share-args"), "utf8")), [
+    "share",
+    "link",
+    "--id",
+    "auth",
+    "--kind",
+    "change",
+    "--json",
+  ]);
   const sessionsAfter = JSON.parse(readFileSync(join(pluginData, "sessions.json"), "utf8"));
   assert.equal(sessionsAfter["conv-share-test"].workspacePath, repoA);
 
