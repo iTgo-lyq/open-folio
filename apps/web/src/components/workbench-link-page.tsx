@@ -321,10 +321,10 @@ function WorkbenchLinkBody({
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ connectionId: state.connection.id }),
         });
-        await personal.reloadSession(undefined, true);
         if (switched?.session) {
           lastResolvedEpoch.current = `${switched.session.deviceSessionId ?? ""}:${switched.session.workspace?.id ?? ""}:${switched.session.browserRevision ?? ""}`;
         }
+        await personal.reloadSession(undefined, true);
         await resolveNow();
       } catch (err) {
         setError(
@@ -373,7 +373,7 @@ function WorkbenchLinkBody({
     discoveryBaselineUpdatedAt.current = personal.discovery?.updatedAt ?? null;
     setWaitingDiscovery(true);
     try {
-      await personal.rediscover(true);
+      await personal.rediscover(personal.discovery?.state !== "complete");
     } catch (err) {
       setWaitingDiscovery(false);
       setError(
