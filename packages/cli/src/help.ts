@@ -10,7 +10,7 @@ export const TOP_HELP = `用法: cli <命令> [子命令] [选项]
   spike    start | update | archive
   doc      publish
   media    upload | update | list | info
-  share    link
+  link                 生成 OpenFolio 工作台短链（加 --share 输出只读分享与 Agent 文本链接）
   multica  verify
 
 其他:
@@ -62,29 +62,24 @@ export const HELP_TEXT: Record<string, string> = {
   --json               以 JSON 格式输出
   -h, --help           显示帮助`,
 
-  share: `离线构造 OpenFolio 匿名只读分享链接（网页与 Agent 文本入口），无需连接 OpenFolio 服务端或同步文档仓。
+  link: `生成指定 Topic / Change / Spike 的 OpenFolio 链接（基于 .spectrail/workflow.json 的 openfolioUrl 与 origin 远端地址；支持通过环境变量或 .env/.env.local 的 OPENFOLIO_URL 覆盖，worktree 未配置时自动复用主工作区）。默认优先向 OpenFolio 服务端换取工作台短链（/w/<shortId>），服务不可达或传入 --offline 时静默回退为离线工作台长链（/open?...）；加 --share 时输出匿名只读分享链接与 Agent 文本链接。
 
 用法:
-  cli share <子命令> [选项]
-
-子命令:
-  link                 生成指定或当前分支对应 Trail 的网页与 Agent 文本分享链接`,
-
-  "share link": `离线生成指定 Topic / Change / Spike 的 OpenFolio 网页与 Agent 文本分享链接（基于 .spectrail/workflow.json 的 openfolioUrl 与 origin 远端地址；支持通过环境变量或 .env/.env.local 的 OPENFOLIO_URL 覆盖，worktree 未配置时自动复用主工作区）。
-
-用法:
-  cli share link [选项]
+  cli link [选项]
 
 选项:
   --id <id>            可选：Trail 标识（支持活跃 <id> 与归档 YYYY-MM-DD-<id>；在 change/topic/spike 分支下可省略）
   --kind <类型>        可选：change | topic | spike（省略时按当前分支或本地文档仓唯一匹配推导）
   --doc <文件名>       可选：定位 Trail 第一层文档文件名（如 requirement.md、acceptance.html）
+  --share              可选：输出匿名只读分享链接与 Agent 文本链接（在线优先 /s/<shortId>，离线回退 /share?...）
+  --offline            可选：跳过在线短链请求，直接离线拼装长链
   --json               以 JSON 格式输出
   -h, --help           显示帮助
 
 示例:
-  cli share link
-  cli share link --id token-rotate --kind change --doc requirement.md`,
+  cli link
+  cli link --id token-rotate --kind change --doc requirement.md
+  cli link --share --id token-rotate --kind change`,
 
   multica: `检查与解除 Multica 协作同步失败锁定状态。
 

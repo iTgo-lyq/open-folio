@@ -1,5 +1,9 @@
 import { runGit } from "./git.ts";
-import { normalizeCodeRepoWebUrl, resolveEffectiveOpenfolioUrl } from "./share.ts";
+import {
+  isReservedExampleHost,
+  normalizeCodeRepoWebUrl,
+  resolveEffectiveOpenfolioUrl,
+} from "./share.ts";
 import { isValidHttpUrlNoCredentials } from "./validation.ts";
 
 const DEFAULT_NOTIFY_TIMEOUT_MS = 1_500;
@@ -10,19 +14,6 @@ export interface NotifyOpenfolioOptions {
   integrationBranch: string;
   timeoutMs?: number;
   processEnv?: NodeJS.ProcessEnv;
-}
-
-function isReservedExampleHost(hostname: string): boolean {
-  const lower = hostname.toLowerCase();
-  return (
-    lower === "example.com" ||
-    lower === "example.org" ||
-    lower === "example.net" ||
-    lower.endsWith(".example.com") ||
-    lower.endsWith(".example.org") ||
-    lower.endsWith(".example.net") ||
-    lower.endsWith(".invalid")
-  );
 }
 
 /**

@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { mkdtempSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import http from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -7,6 +8,7 @@ import {
   PlatformRegistry,
   buildManagedDescriptionBlock,
   buildShareLinks,
+  buildWorkbenchLongLink,
   checkTrailSizeLimit,
   collectPrototypeEntitySignatures,
   detectModifiedManagedSubmodules,
@@ -23,6 +25,7 @@ import {
   normalizeCodeRepoWebUrl,
   normalizeRepoIdentity,
   parseGitmodules,
+  resolveOpenfolioLink,
   resolveSubmoduleTargetBranch,
   runGit,
   stripGitEnv,
@@ -471,6 +474,20 @@ test("normalizeCodeRepoWebUrl and buildShareLinks support HTTPS/SSH, subpaths, a
   assert.equal(isSafeFirstLevelDocName("sub/doc.md"), false);
   assert.equal(isSafeFirstLevelDocName("../secret.md"), false);
   assert.equal(isSafeFirstLevelDocName("doc.md?raw=1"), false);
+  assert.equal(isSafeFirstLevelDocName("__overview__"), false);
+
+  const workbenchLong = buildWorkbenchLongLink({
+    openfolioUrl: "https://folio.example.com/openfolio/",
+    repositoryUrl: "git@github.com:org/my-app.git",
+    integrationBranch: "develop",
+    kind: "change",
+    trail: "token-rotate",
+    document: "requirement.md",
+  });
+  assert.equal(
+    workbenchLong.webUrl,
+    "https://folio.example.com/openfolio/open?repository=https%3A%2F%2Fgithub.com%2Forg%2Fmy-app&kind=change&trail=token-rotate&integrationBranch=develop&tdoc=requirement.md",
+  );
 
   const links = buildShareLinks({
     openfolioUrl: "https://folio.example.com/openfolio/",
@@ -537,6 +554,139 @@ test("normalizeCodeRepoWebUrl and buildShareLinks support HTTPS/SSH, subpaths, a
       }),
     /第一层文件名/,
   );
+});
+
+test("resolveOpenfolioLink shortens workbench/share links online with subpath preservation and falls back cleanly", async () => {
+  const shortWorkbenchId = "AbCdEfGhIjKlMnOpQrStUv";
+  const shortShareId = "ZyXwVuTsRqPoNmLkJiHgFe";
+  const received = [];
+  let behavior = "ok";
+
+  const server = http.createServer(async (req, res) => {
+    const chunks = [];
+    for await (const chunk of req) chunks.push(chunk);
+    const body = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+    received.push({ url: req.url, body });
+
+    if (behavior === "not-found") {
+      res.writeHead(404, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ error: { code: "REPOSITORY_NOT_TRACKED", message: "untracked" } }));
+      return;
+    }
+    if (behavior === "timeout") {
+      await new Promise((r) => setTimeout(r, 300));
+    }
+    res.writeHead(200, { "Content-Type": "application/json" });
+    if (body.mode === "share") {
+      res.end(
+        JSON.stringify({
+          mode: "share",
+          shortId: shortShareId,
+          web: `/s/${shortShareId}`,
+          agent: `/s/${shortShareId}/agent`,
+        }),
+      );
+      return;
+    }
+    res.end(
+      JSON.stringify({
+        mode: "workbench",
+        shortId: shortWorkbenchId,
+        web: `/w/${shortWorkbenchId}`,
+      }),
+    );
+  });
+
+  await new Promise((resolveListen) => server.listen(0, "127.0.0.1", resolveListen));
+  const addr = server.address();
+  const baseUrl = `http://127.0.0.1:${addr.port}/portal`;
+
+  try {
+    // 1. Default workbench short link preserves deployment subpath
+    const wShort = await resolveOpenfolioLink({
+      openfolioUrl: baseUrl,
+      repositoryUrl: "git@github.com:org/my-app.git",
+      integrationBranch: "develop",
+      kind: "change",
+      trail: "token-rotate",
+      document: "requirement.md",
+    });
+    assert.equal(wShort.mode, "workbench");
+    assert.equal(wShort.shortened, true);
+    assert.equal(wShort.webUrl, `${baseUrl}/w/${shortWorkbenchId}`);
+    assert.equal(wShort.agentUrl, undefined);
+    assert.equal(received[0].url, "/portal/api/cli/links");
+    assert.equal(received[0].body.mode, "workbench");
+    assert.equal(received[0].body.tdoc, "requirement.md");
+
+    // 2. Explicit share mode returns /s/<id> and /s/<id>/agent
+    const sShort = await resolveOpenfolioLink({
+      openfolioUrl: baseUrl,
+      repositoryUrl: "git@github.com:org/my-app.git",
+      integrationBranch: "develop",
+      kind: "change",
+      trail: "token-rotate",
+      mode: "share",
+    });
+    assert.equal(sShort.mode, "share");
+    assert.equal(sShort.shortened, true);
+    assert.equal(sShort.webUrl, `${baseUrl}/s/${shortShareId}`);
+    assert.equal(sShort.agentUrl, `${baseUrl}/s/${shortShareId}/agent`);
+
+    // 3. Offline flag skips network completely and returns /open?...
+    const countBeforeOffline = received.length;
+    const offlineW = await resolveOpenfolioLink({
+      openfolioUrl: baseUrl,
+      repositoryUrl: "git@github.com:org/my-app.git",
+      integrationBranch: "develop",
+      kind: "change",
+      trail: "token-rotate",
+      offline: true,
+    });
+    assert.equal(received.length, countBeforeOffline);
+    assert.equal(offlineW.shortened, false);
+    assert.ok(offlineW.webUrl.startsWith(`${baseUrl}/open?`));
+
+    // 4. 404 untracked falls back silently to offline /open?...
+    behavior = "not-found";
+    const fallback404 = await resolveOpenfolioLink({
+      openfolioUrl: baseUrl,
+      repositoryUrl: "git@github.com:org/my-app.git",
+      integrationBranch: "develop",
+      kind: "change",
+      trail: "token-rotate",
+    });
+    assert.equal(fallback404.shortened, false);
+    assert.ok(fallback404.webUrl.startsWith(`${baseUrl}/open?`));
+
+    // 5. Timeout falls back and sets batchHint.serverUnreachable so subsequent calls skip waiting
+    behavior = "timeout";
+    const hint = {};
+    const timedOut = await resolveOpenfolioLink({
+      openfolioUrl: baseUrl,
+      repositoryUrl: "git@github.com:org/my-app.git",
+      integrationBranch: "develop",
+      kind: "change",
+      trail: "token-rotate",
+      timeoutMs: 50,
+      batchHint: hint,
+    });
+    assert.equal(timedOut.shortened, false);
+    assert.equal(hint.serverUnreachable, true);
+    const countAfterTimeout = received.length;
+    const skipped = await resolveOpenfolioLink({
+      openfolioUrl: baseUrl,
+      repositoryUrl: "git@github.com:org/my-app.git",
+      integrationBranch: "develop",
+      kind: "change",
+      trail: "token-rotate-2",
+      batchHint: hint,
+    });
+    assert.equal(skipped.shortened, false);
+    assert.equal(received.length, countAfterTimeout);
+  } finally {
+    await new Promise((resolveClose) => server.close(resolveClose));
+  }
 });
 
 test("validateChange accepts substage='agent' on active changes and rejects invalid or non-active substage", () => {
