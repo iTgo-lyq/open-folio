@@ -1,21 +1,509 @@
 #!/usr/bin/env node
 
 // packages/cli/src/relay/index.ts
-import { existsSync as existsSync5 } from "node:fs";
-import { resolve as resolve2 } from "node:path";
+import { existsSync as existsSync6 } from "node:fs";
+import { resolve as resolve4 } from "node:path";
 
 // packages/cli/src/relay/acpx.ts
-import { execFileSync } from "node:child_process";
-import { closeSync, existsSync, openSync, readFileSync, readSync, statSync } from "node:fs";
-import { homedir } from "node:os";
-import { join } from "node:path";
+import { execFile } from "node:child_process";
+import { closeSync, existsSync as existsSync2, openSync, readFileSync as readFileSync2, readSync, statSync } from "node:fs";
+import { homedir as homedir2 } from "node:os";
+import { delimiter, isAbsolute, join as join2, resolve as resolve2, sep } from "node:path";
 import { StringDecoder } from "node:string_decoder";
+
+// packages/cli/src/relay/bindings.ts
+import { randomBytes } from "node:crypto";
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { dirname, join, resolve } from "node:path";
+var SESSION_KEY_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
+var RELAY_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
+function validateSessionKey(key) {
+  const trimmed = key.trim();
+  if (!SESSION_KEY_RE.test(trimmed) || trimmed.includes("..")) {
+    throw new Error(
+      `Invalid session key "${key}": must match ${SESSION_KEY_RE.source} and contain no "..".`
+    );
+  }
+  return trimmed;
+}
+function validateRelayId(relayId) {
+  const trimmed = relayId.trim();
+  if (!RELAY_ID_RE.test(trimmed) || trimmed.includes("..")) {
+    throw new Error(
+      `Invalid relay id "${relayId}": must match ${RELAY_ID_RE.source} and contain no "..".`
+    );
+  }
+  return trimmed;
+}
+function readNonEmptyString(value) {
+  if (typeof value !== "string") return null;
+  const trimmed = value.trim();
+  return trimmed.length > 0 ? trimmed : null;
+}
+function readMulticaTaskContext(taskCwd = process.cwd()) {
+  const absCwd = resolve(taskCwd);
+  const candidates = Array.from(
+    /* @__PURE__ */ new Set([
+      join(absCwd, ".multica", "daemon_task_context.json"),
+      join(absCwd, ".managed_env.json"),
+      join(resolve(absCwd, ".."), ".managed_env.json")
+    ])
+  );
+  const checkedPaths = [];
+  const errors = [];
+  for (const candidatePath of candidates) {
+    checkedPaths.push(candidatePath);
+    if (!existsSync(candidatePath)) continue;
+    let parsed;
+    try {
+      parsed = JSON.parse(readFileSync(candidatePath, "utf8"));
+    } catch (err) {
+      errors.push(`${candidatePath}: invalid JSON (${err.message})`);
+      continue;
+    }
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      errors.push(`${candidatePath}: invalid JSON (expected object)`);
+      continue;
+    }
+    const obj = parsed;
+    const issueId = readNonEmptyString(obj.issue_id);
+    const chatSessionId = readNonEmptyString(obj.chat_session_id);
+    if (issueId && chatSessionId) {
+      errors.push(`${candidatePath}: contains both "issue_id" and "chat_session_id"`);
+      return { context: null, checkedPaths, errors };
+    }
+    if (issueId) {
+      return { context: { kind: "issue", issueId, source: candidatePath }, checkedPaths, errors };
+    }
+    if (chatSessionId) {
+      return {
+        context: { kind: "chat", chatSessionId, source: candidatePath },
+        checkedPaths,
+        errors
+      };
+    }
+    errors.push(`${candidatePath}: missing "issue_id" and "chat_session_id"`);
+  }
+  return { context: null, checkedPaths, errors };
+}
+function formatTaskContextFailure(action, checkedPaths, errors, fallbackHint) {
+  const details = [`Checked: ${checkedPaths.join(", ")}.`];
+  if (errors.length > 0) {
+    details.push(`Errors: ${errors.join("; ")}.`);
+  }
+  return `${action} ${details.join(" ")} Run from the Multica task working directory (not after cd'ing into --cwd), or ${fallbackHint}.`;
+}
+function deriveSessionKeyFromTaskContext(relayId, taskCwd = process.cwd()) {
+  const safeRelayId = validateRelayId(relayId);
+  const res = readMulticaTaskContext(taskCwd);
+  if (!res.context) {
+    throw new Error(
+      formatTaskContextFailure(
+        `Could not auto-derive session key for --relay-id "${safeRelayId}" from Multica task context.`,
+        res.checkedPaths,
+        res.errors,
+        "pass --key <issue|chat>-<id>-<relay_id> explicitly"
+      )
+    );
+  }
+  const rawKey = res.context.kind === "issue" ? `issue-${res.context.issueId}-${safeRelayId}` : `chat-${res.context.chatSessionId}-${safeRelayId}`;
+  return {
+    sessionKey: validateSessionKey(rawKey),
+    taskContext: res.context
+  };
+}
+function deriveIssueIdFromTaskContext(taskCwd = process.cwd()) {
+  const res = readMulticaTaskContext(taskCwd);
+  if (res.context?.kind === "issue") {
+    return { issueId: res.context.issueId, taskContext: res.context };
+  }
+  if (res.context?.kind === "chat") {
+    throw new Error(
+      `Cannot auto-derive --issue: Multica task context at ${res.context.source} is a chat session (chat_session_id="${res.context.chatSessionId}") with no "issue_id". link-trail applies only to Issue sessions; pass --issue <convIssueId> explicitly if targeting an Issue.`
+    );
+  }
+  throw new Error(
+    formatTaskContextFailure(
+      "Could not auto-derive --issue from Multica task context.",
+      res.checkedPaths,
+      res.errors,
+      "pass --issue <convIssueId> explicitly"
+    )
+  );
+}
+function getBindingsDir() {
+  return join(homedir(), ".acpx", "multica-bindings");
+}
+function getBindingPath(sessionKey) {
+  const safeKey = validateSessionKey(sessionKey);
+  return join(getBindingsDir(), `${safeKey}.json`);
+}
+function getAttachmentsDir(sessionKey) {
+  const safeKey = validateSessionKey(sessionKey);
+  return join(homedir(), ".acpx", "multica-attachments", safeKey);
+}
+function asNullableString(value, field) {
+  if (value === null || value === void 0) return null;
+  if (typeof value !== "string") {
+    throw new Error(`Corrupted binding file: "${field}" must be string or null.`);
+  }
+  return value;
+}
+function readBinding(sessionKey) {
+  const filePath = getBindingPath(sessionKey);
+  if (!existsSync(filePath)) return null;
+  let parsed;
+  try {
+    parsed = JSON.parse(readFileSync(filePath, "utf8"));
+  } catch (err) {
+    throw new Error(`Failed to parse binding file ${filePath}: ${err.message}`);
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    throw new Error(`Corrupted binding file ${filePath}: expected JSON object.`);
+  }
+  const obj = parsed;
+  if (typeof obj.agent !== "string" || !obj.agent.trim()) {
+    throw new Error(`Corrupted binding file ${filePath}: missing "agent".`);
+  }
+  if (typeof obj.cwd !== "string" || !obj.cwd.trim()) {
+    throw new Error(`Corrupted binding file ${filePath}: missing "cwd".`);
+  }
+  return {
+    schemaVersion: 1,
+    sessionKey: typeof obj.sessionKey === "string" && obj.sessionKey.trim() ? obj.sessionKey : sessionKey,
+    agent: obj.agent,
+    cwd: resolve(obj.cwd),
+    acpxRecordId: asNullableString(obj.acpxRecordId, "acpxRecordId"),
+    acpxSessionId: asNullableString(obj.acpxSessionId, "acpxSessionId"),
+    eventLogPath: asNullableString(obj.eventLogPath, "eventLogPath"),
+    pendingRequestId: asNullableString(obj.pendingRequestId, "pendingRequestId"),
+    wakeupId: asNullableString(obj.wakeupId, "wakeupId"),
+    wakeupPollCount: typeof obj.wakeupPollCount === "number" && Number.isInteger(obj.wakeupPollCount) && obj.wakeupPollCount >= 0 ? obj.wakeupPollCount : 0,
+    wakeupEvery: asNullableString(obj.wakeupEvery, "wakeupEvery"),
+    deliveredInterimCount: typeof obj.deliveredInterimCount === "number" && Number.isInteger(obj.deliveredInterimCount) && obj.deliveredInterimCount >= 0 ? obj.deliveredInterimCount : 0,
+    updatedAt: typeof obj.updatedAt === "string" ? obj.updatedAt : (/* @__PURE__ */ new Date()).toISOString()
+  };
+}
+function assertBindingLock(existing, expected) {
+  if (expected.agent && existing.agent !== expected.agent) {
+    throw new Error(
+      `Session "${existing.sessionKey}" is locked to agent "${existing.agent}" and cannot switch to "${expected.agent}". Use a separate relay agent (distinct relay_id) for another engine.`
+    );
+  }
+  if (expected.cwd) {
+    const normalized = resolve(expected.cwd);
+    if (resolve(existing.cwd) !== normalized) {
+      throw new Error(
+        `Session "${existing.sessionKey}" is locked to cwd "${existing.cwd}" and cannot switch to "${normalized}".`
+      );
+    }
+  }
+}
+function writeBindingAtomic(binding) {
+  const safeKey = validateSessionKey(binding.sessionKey);
+  const targetPath = getBindingPath(safeKey);
+  const dir = dirname(targetPath);
+  mkdirSync(dir, { recursive: true, mode: 448 });
+  const next = {
+    ...binding,
+    schemaVersion: 1,
+    sessionKey: safeKey,
+    cwd: resolve(binding.cwd),
+    updatedAt: (/* @__PURE__ */ new Date()).toISOString()
+  };
+  const tmpPath = join(dir, `.${safeKey}.tmp-${process.pid}-${randomBytes(4).toString("hex")}`);
+  try {
+    writeFileSync(tmpPath, `${JSON.stringify(next, null, 2)}
+`, { encoding: "utf8", mode: 384 });
+    renameSync(tmpPath, targetPath);
+    return next;
+  } catch (err) {
+    try {
+      rmSync(tmpPath, { force: true });
+    } catch {
+    }
+    throw err;
+  }
+}
+
+// packages/cli/src/relay/acpx.ts
 var ACPX_STARTUP_TIMEOUT_MS = 7e4;
 var ACPX_QUERY_TIMEOUT_MS = 15e3;
 var ACPX_SHOW_MAX_BUFFER = 32 * 1024 * 1024;
+var ACPX_DEFAULT_MAX_BUFFER = 8 * 1024 * 1024;
 var DEFAULT_CHECKPOINT_RETRY_MS = 300;
 var DEFAULT_CHECKPOINT_MAX_RETRIES = 10;
 var DEFAULT_IDLE_TTL_SECONDS = 1800;
+var AGENT_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
+var SIGKILL_GRACE_MS = 2e3;
+var RelayError = class extends Error {
+  code;
+  constructor(code, message) {
+    super(message);
+    this.name = "RelayError";
+    this.code = code;
+  }
+};
+var MULTICA_TASK_TEMP_RE = /(?:^|[\\/])multica-task-[^\\/]+(?:[\\/]|$)/;
+var MULTICA_DOT_DIR_RE = /(?:^|[\\/])\.multica(?:[\\/]|$)/;
+var TEMP_DIR_ENV_KEYS = /* @__PURE__ */ new Set([
+  "TMPDIR",
+  "TMP",
+  "TEMP",
+  "CLAUDE_CODE_TMPDIR",
+  "GH_CONFIG_DIR"
+]);
+var PROVIDER_ISOLATED_DIR_KEYS = /* @__PURE__ */ new Set([
+  "CODEX_HOME",
+  "CURSOR_DATA_DIR",
+  "REASONIX_STATE_HOME",
+  "HERMES_HOME",
+  "GIT_CONFIG_GLOBAL",
+  "GIT_CONFIG_SYSTEM"
+]);
+var HARNESS_NESTING_EXACT_KEYS = /* @__PURE__ */ new Set([
+  "CLAUDECODE",
+  "CLAUDE_CODE_ENTRYPOINT",
+  "CLAUDE_CODE_SSE_PORT",
+  "CLAUDE_CODE_SESSION_ID",
+  "CODEX_THREAD_ID",
+  "CODEX_MANAGED_BY_NPM",
+  "CODEX_MANAGED_BY_BUN",
+  "CODEX_SANDBOX",
+  "CODEX_SANDBOX_NETWORK_DISABLED",
+  "CODEX_CI",
+  "CURSOR_MCP_AUTH_SOURCE",
+  "CURSOR_AGENT",
+  "CURSOR_CLI",
+  "CURSOR_TRACE_ID",
+  "CURSOR_SESSION_ID",
+  "CURSOR_INVOKED_AS"
+]);
+var GIT_OVERRIDE_EXACT_KEYS = /* @__PURE__ */ new Set([
+  "GIT_DIR",
+  "GIT_WORK_TREE",
+  "GIT_INDEX_FILE",
+  "GIT_COMMON_DIR",
+  "GIT_OBJECT_DIRECTORY",
+  "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+  "GIT_PREFIX",
+  "GIT_SUPER_PREFIX",
+  "GIT_CONFIG_PARAMETERS",
+  "GIT_CONFIG_COUNT",
+  "GIT_SHALLOW_FILE"
+]);
+var GIT_CONFIG_INDEXED_RE = /^GIT_CONFIG_(?:KEY|VALUE)_\d+$/i;
+function normalizePathForCompare(pathValue) {
+  const resolved = resolve2(pathValue);
+  const trimmed = resolved.length > 1 && (resolved.endsWith("/") || resolved.endsWith("\\")) ? resolved.replace(/[\\/]+$/, "") || resolved.slice(0, 1) : resolved;
+  return process.platform === "win32" ? trimmed.toLowerCase() : trimmed;
+}
+function isPathWithinRoot(candidate, root) {
+  const trimmedCandidate = candidate.trim();
+  const trimmedRoot = root.trim();
+  if (!trimmedCandidate || !trimmedRoot) return false;
+  if (!isAbsolute(trimmedCandidate) || !isAbsolute(trimmedRoot)) return false;
+  const normCandidate = normalizePathForCompare(trimmedCandidate);
+  const normRoot = normalizePathForCompare(trimmedRoot);
+  if (normCandidate === normRoot) return true;
+  const prefix = normRoot.endsWith(sep) ? normRoot : `${normRoot}${sep}`;
+  return normCandidate.startsWith(prefix);
+}
+function isMulticaTaskTempOrAnchorPath(value, anchors) {
+  if (MULTICA_TASK_TEMP_RE.test(value)) return true;
+  return anchors.some((anchor) => isPathWithinRoot(value, anchor));
+}
+function isMulticaIsolatedPath(value, anchors) {
+  return isMulticaTaskTempOrAnchorPath(value, anchors) || MULTICA_DOT_DIR_RE.test(value);
+}
+function readEnvInsensitive(env, targetUpper) {
+  for (const [key, value] of Object.entries(env)) {
+    if (key.toUpperCase() === targetUpper && typeof value === "string" && value.trim()) {
+      return value.trim();
+    }
+  }
+  return "";
+}
+function buildSanitizedAcpxEnv(baseEnv = process.env) {
+  const taskRootAnchors = [];
+  for (const anchorKey of ["MULTICA_TASK_WORKSPACES_ROOT", "MULTICA_TASK_CONFIG_ROOT"]) {
+    const val = readEnvInsensitive(baseEnv, anchorKey);
+    if (val) taskRootAnchors.push(val);
+  }
+  let inMulticaTask = false;
+  for (const [key, rawVal] of Object.entries(baseEnv)) {
+    if (typeof rawVal !== "string") continue;
+    const val = rawVal.trim();
+    if (!val) continue;
+    const upper = key.toUpperCase();
+    if (upper.startsWith("MULTICA_TASK_") || upper === "MULTICA_AGENT_ID" || upper === "MULTICA_DAEMON_PORT" || upper === "MULTICA_DSH_SESSION_ROOT" || upper === "MULTICA_TOKEN" && val.startsWith("mat_") || TEMP_DIR_ENV_KEYS.has(upper) && MULTICA_TASK_TEMP_RE.test(val)) {
+      inMulticaTask = true;
+      break;
+    }
+  }
+  const next = {};
+  for (const [key, value] of Object.entries(baseEnv)) {
+    if (value === void 0) continue;
+    const upper = key.toUpperCase();
+    if (upper.startsWith("MULTICA_")) {
+      if (upper === "MULTICA_CA_BUNDLE") {
+        next[key] = value;
+      }
+      continue;
+    }
+    if (upper.startsWith("DSH_")) continue;
+    if (HARNESS_NESTING_EXACT_KEYS.has(upper)) continue;
+    if (GIT_OVERRIDE_EXACT_KEYS.has(upper) || GIT_CONFIG_INDEXED_RE.test(upper)) continue;
+    if (upper === "GIT_CONFIG_NOSYSTEM" && inMulticaTask) continue;
+    if (upper === "PWD" || upper === "OLDPWD") continue;
+    if (TEMP_DIR_ENV_KEYS.has(upper)) {
+      if (isMulticaTaskTempOrAnchorPath(value, taskRootAnchors)) continue;
+      next[key] = value;
+      continue;
+    }
+    if (PROVIDER_ISOLATED_DIR_KEYS.has(upper)) {
+      if (isMulticaIsolatedPath(value, taskRootAnchors)) continue;
+      next[key] = value;
+      continue;
+    }
+    if (upper === "OPENCLAW_INCLUDE_ROOTS") {
+      const kept = value.split(delimiter).map((entry) => entry.trim()).filter((entry) => entry.length > 0 && !isMulticaIsolatedPath(entry, taskRootAnchors));
+      if (kept.length > 0) {
+        next[key] = kept.join(delimiter);
+      }
+      continue;
+    }
+    if (upper.startsWith("OPENCLAW_")) {
+      if (isMulticaIsolatedPath(value, taskRootAnchors)) continue;
+      next[key] = value;
+      continue;
+    }
+    if (upper === "GH_TOKEN" && inMulticaTask && value.trim().startsWith("ghs_")) {
+      continue;
+    }
+    next[key] = value;
+  }
+  return next;
+}
+function acpxActionTimeoutMs(action) {
+  return action === "ensure" || action === "prompt" ? ACPX_STARTUP_TIMEOUT_MS : ACPX_QUERY_TIMEOUT_MS;
+}
+function validateAgentName(agent) {
+  const trimmed = typeof agent === "string" ? agent.trim() : "";
+  if (!AGENT_NAME_RE.test(trimmed)) {
+    throw new RelayError(
+      "BROKER_INVALID_REQUEST",
+      `Invalid agent name "${String(agent)}": must match ${AGENT_NAME_RE.source}.`
+    );
+  }
+  return trimmed;
+}
+function validateDirectoryPath(rawPath, label) {
+  if (typeof rawPath !== "string" || !rawPath.trim() || !isAbsolute(rawPath)) {
+    throw new RelayError("BROKER_INVALID_REQUEST", `Invalid ${label}: expected an existing absolute directory path.`);
+  }
+  const normalized = resolve2(rawPath);
+  let st;
+  try {
+    st = statSync(normalized);
+  } catch {
+    throw new RelayError("BROKER_INVALID_REQUEST", `${label} does not exist: ${normalized}`);
+  }
+  if (!st.isDirectory()) {
+    throw new RelayError("BROKER_INVALID_REQUEST", `${label} is not a directory: ${normalized}`);
+  }
+  return normalized;
+}
+function validateRegularFilePath(rawPath, label) {
+  if (typeof rawPath !== "string" || !rawPath.trim() || !isAbsolute(rawPath)) {
+    throw new RelayError("BROKER_INVALID_REQUEST", `Invalid ${label}: expected an existing absolute file path.`);
+  }
+  const normalized = resolve2(rawPath);
+  let st;
+  try {
+    st = statSync(normalized);
+  } catch {
+    throw new RelayError("BROKER_INVALID_REQUEST", `${label} does not exist: ${normalized}`);
+  }
+  if (!st.isFile()) {
+    throw new RelayError("BROKER_INVALID_REQUEST", `${label} is not a regular file: ${normalized}`);
+  }
+  return normalized;
+}
+function hasAcpxTtl(configPath) {
+  try {
+    const config = JSON.parse(readFileSync2(configPath, "utf8"));
+    return config?.ttl != null;
+  } catch {
+    return false;
+  }
+}
+function buildAcpxActionSpec(req) {
+  const cwd = validateDirectoryPath(req.cwd, "cwd");
+  const agent = validateAgentName(req.agent);
+  let sessionKey;
+  try {
+    sessionKey = validateSessionKey(req.sessionKey);
+  } catch (err) {
+    throw new RelayError(
+      "BROKER_INVALID_REQUEST",
+      err instanceof Error ? err.message : String(err)
+    );
+  }
+  switch (req.action) {
+    case "ensure":
+      return {
+        operation: "acpx sessions ensure",
+        cwd,
+        args: ["--cwd", cwd, "--format", "json", agent, "sessions", "ensure", "--name", sessionKey],
+        timeoutMs: ACPX_STARTUP_TIMEOUT_MS,
+        maxBuffer: ACPX_DEFAULT_MAX_BUFFER
+      };
+    case "show":
+      return {
+        operation: "acpx sessions show",
+        cwd,
+        args: ["--cwd", cwd, "--format", "json", agent, "sessions", "show", sessionKey],
+        timeoutMs: ACPX_QUERY_TIMEOUT_MS,
+        maxBuffer: ACPX_SHOW_MAX_BUFFER
+      };
+    case "status":
+      return {
+        operation: "acpx status",
+        cwd,
+        args: ["--cwd", cwd, "--format", "json", agent, "status", "-s", sessionKey],
+        timeoutMs: ACPX_QUERY_TIMEOUT_MS,
+        maxBuffer: ACPX_DEFAULT_MAX_BUFFER
+      };
+    case "prompt": {
+      const promptFile = validateRegularFilePath(req.promptFile, "promptFile");
+      const hasConfiguredTtl = hasAcpxTtl(join2(cwd, ".acpxrc.json")) || hasAcpxTtl(join2(homedir2(), ".acpx", "config.json"));
+      return {
+        operation: "acpx prompt",
+        cwd,
+        args: [
+          "--cwd",
+          cwd,
+          "--approve-all",
+          ...hasConfiguredTtl ? [] : ["--ttl", String(DEFAULT_IDLE_TTL_SECONDS)],
+          "--format",
+          "json",
+          agent,
+          "-s",
+          sessionKey,
+          "--no-wait",
+          "-f",
+          promptFile
+        ],
+        timeoutMs: ACPX_STARTUP_TIMEOUT_MS,
+        maxBuffer: ACPX_DEFAULT_MAX_BUFFER
+      };
+    }
+    default:
+      throw new RelayError("BROKER_INVALID_REQUEST", `Unsupported acpx action.`);
+  }
+}
 function lastAcpxJson(text) {
   try {
     return JSON.parse(text);
@@ -33,10 +521,14 @@ function lastAcpxJson(text) {
 function safeDiagnostic(text) {
   const line = text.trim().split(/[\r\n]/, 1)[0];
   if (!line) return "";
-  const conflict = line.match(/^Agents "[\w.-]{1,100}" and "[\w.-]{1,100}" use the same command with different environments/);
+  const conflict = line.match(
+    /^Agents "[\w.-]{1,100}" and "[\w.-]{1,100}" use the same command with different environments/
+  );
   if (conflict) return conflict[0] + ". Use distinct argv for each environment.";
   if (line.startsWith("Failed to spawn agent command")) return "Failed to spawn agent command";
-  if (line.startsWith("ACP agent exited before initialize")) return "ACP agent exited before initialize completed";
+  if (line.startsWith("ACP agent exited before initialize")) {
+    return "ACP agent exited before initialize completed";
+  }
   if (line.startsWith("Invalid config")) return "Invalid acpx configuration";
   if (/provider timeout/i.test(line)) return "provider timeout";
   if (/timed? ?out/i.test(line)) return "Operation timed out";
@@ -49,55 +541,128 @@ function acpxErrorMessage(value) {
   const message = value?.error?.message;
   return typeof message === "string" && message.trim() ? message : void 0;
 }
-function runAcpxJson(args, options) {
-  const operation = `acpx ${options.operation}`;
-  let stdout = "";
+function abortChildProcess(child) {
+  if (child.exitCode !== null || child.signalCode !== null || child.killed) {
+    return;
+  }
   try {
-    stdout = execFileSync("acpx", args, {
-      encoding: "utf8",
-      timeout: options.timeoutMs,
-      maxBuffer: options.maxBuffer ?? 8 * 1024 * 1024,
-      stdio: ["ignore", "pipe", "pipe"]
-    });
-  } catch (err) {
-    const e = err;
-    if (e.code === "ENOENT") {
-      throw new Error("`acpx` CLI not found on PATH. Install acpx first.");
+    child.kill("SIGTERM");
+  } catch {
+    return;
+  }
+  const killTimer = setTimeout(() => {
+    if (child.exitCode === null && child.signalCode === null) {
+      try {
+        child.kill("SIGKILL");
+      } catch {
+      }
     }
-    const message2 = acpxErrorMessage(lastAcpxJson(String(e.stdout ?? "")));
-    const stderr = String(e.stderr ?? "").trim();
-    const detail = message2 ?? acpxErrorMessage(lastAcpxJson(stderr)) ?? stderr;
-    const fallback = e.code ?? (e.status == null ? "no diagnostic" : `exit ${e.status}`);
-    throw new Error(`${operation} failed: ${safeDiagnostic(detail) || fallback}`);
+  }, SIGKILL_GRACE_MS);
+  killTimer.unref();
+  child.once("exit", () => {
+    clearTimeout(killTimer);
+  });
+}
+function execAcpxAction(req, options) {
+  const spec = buildAcpxActionSpec(req);
+  if (options.signal?.aborted) {
+    return Promise.reject(new RelayError("BROKER_UNAVAILABLE", `${spec.operation} aborted before start.`));
   }
-  const result = lastAcpxJson(stdout);
-  const message = acpxErrorMessage(result);
-  if (message) throw new Error(`${operation} failed: ${safeDiagnostic(message)}`);
-  if (!result || typeof result !== "object") {
-    throw new Error(`${operation} returned ${stdout.trim() ? "invalid JSON" : "empty output"}.`);
+  const childEnv = { ...options.env };
+  for (const key of Object.keys(childEnv)) {
+    const upper = key.toUpperCase();
+    if (upper === "PWD" || upper === "OLDPWD") {
+      delete childEnv[key];
+    }
   }
-  return result;
+  return new Promise((resolvePromise, rejectPromise) => {
+    let settled = false;
+    let timedOut = false;
+    let aborted = false;
+    const finish = (fn) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timeoutTimer);
+      if (options.signal) {
+        options.signal.removeEventListener("abort", onAbort);
+      }
+      fn();
+    };
+    const child = execFile(
+      "acpx",
+      spec.args,
+      {
+        cwd: spec.cwd,
+        env: childEnv,
+        encoding: "utf8",
+        maxBuffer: spec.maxBuffer,
+        windowsHide: true
+      },
+      (err, stdout, stderr) => {
+        finish(() => {
+          if (aborted) {
+            rejectPromise(new RelayError("BROKER_UNAVAILABLE", `${spec.operation} aborted.`));
+            return;
+          }
+          if (timedOut) {
+            rejectPromise(new RelayError("ACPX_FAILED", `${spec.operation} failed: Operation timed out`));
+            return;
+          }
+          if (err) {
+            const e = err;
+            if (e.code === "ENOENT") {
+              rejectPromise(
+                new RelayError("ACPX_NOT_FOUND", "`acpx` CLI not found on PATH. Install acpx first.")
+              );
+              return;
+            }
+            const stdoutText2 = String(stdout ?? "");
+            const stderrText = String(stderr ?? "").trim();
+            const message2 = acpxErrorMessage(lastAcpxJson(stdoutText2));
+            const detail = message2 ?? acpxErrorMessage(lastAcpxJson(stderrText)) ?? stderrText;
+            const fallback = typeof e.code === "number" ? `exit ${e.code}` : typeof e.code === "string" && e.code ? e.code : typeof e.signal === "string" && e.signal ? `signal ${e.signal}` : "no diagnostic";
+            rejectPromise(
+              new RelayError("ACPX_FAILED", `${spec.operation} failed: ${safeDiagnostic(detail) || fallback}`)
+            );
+            return;
+          }
+          const stdoutText = String(stdout ?? "");
+          const result = lastAcpxJson(stdoutText);
+          const message = acpxErrorMessage(result);
+          if (message) {
+            rejectPromise(new RelayError("ACPX_FAILED", `${spec.operation} failed: ${safeDiagnostic(message)}`));
+            return;
+          }
+          if (!result || typeof result !== "object" || Array.isArray(result)) {
+            rejectPromise(
+              new RelayError(
+                "ACPX_FAILED",
+                `${spec.operation} returned ${stdoutText.trim() ? "invalid JSON" : "empty output"}.`
+              )
+            );
+            return;
+          }
+          resolvePromise(result);
+        });
+      }
+    );
+    const onAbort = () => {
+      aborted = true;
+      abortChildProcess(child);
+    };
+    if (options.signal) {
+      options.signal.addEventListener("abort", onAbort, { once: true });
+    }
+    const timeoutTimer = setTimeout(() => {
+      timedOut = true;
+      abortChildProcess(child);
+    }, spec.timeoutMs);
+  });
 }
-function defaultEventLogPath(acpxRecordId) {
-  return join(homedir(), ".acpx", "sessions", `${acpxRecordId}.stream.ndjson`);
-}
-function rotatedEventLogPath(activePath) {
-  if (!activePath.endsWith(".stream.ndjson")) return null;
-  return activePath.replace(/\.stream\.ndjson$/, ".stream.1.ndjson");
-}
-function hasAnyJournalFile(eventLogPath) {
-  if (existsSync(eventLogPath)) return true;
-  const rotated = rotatedEventLogPath(eventLogPath);
-  return Boolean(rotated && existsSync(rotated));
-}
-function ensureAcpxSession(cwd, agent, sessionKey) {
-  const res = runAcpxJson(
-    ["--cwd", cwd, "--format", "json", agent, "sessions", "ensure", "--name", sessionKey],
-    { operation: "sessions ensure", timeoutMs: ACPX_STARTUP_TIMEOUT_MS }
-  );
+function parseEnsureResult(res) {
   const recordId = typeof res.acpxRecordId === "string" ? res.acpxRecordId : "";
   if (!recordId) {
-    throw new Error(`acpx sessions ensure did not return acpxRecordId.`);
+    throw new RelayError("ACPX_FAILED", `acpx sessions ensure did not return acpxRecordId.`);
   }
   const sessionId = typeof res.acpxSessionId === "string" ? res.acpxSessionId : typeof res.acpSessionId === "string" ? res.acpSessionId : null;
   return {
@@ -106,43 +671,11 @@ function ensureAcpxSession(cwd, agent, sessionKey) {
     name: typeof res.name === "string" ? res.name : void 0
   };
 }
-function showAcpxSession(cwd, agent, sessionKey) {
-  return runAcpxJson(
-    ["--cwd", cwd, "--format", "json", agent, "sessions", "show", sessionKey],
-    { operation: "sessions show", timeoutMs: ACPX_QUERY_TIMEOUT_MS, maxBuffer: ACPX_SHOW_MAX_BUFFER }
-  );
-}
-function hasAcpxTtl(configPath) {
-  try {
-    const config = JSON.parse(readFileSync(configPath, "utf8"));
-    return config?.ttl != null;
-  } catch {
-    return false;
-  }
-}
-function queueAcpxPrompt(cwd, agent, sessionKey, absPromptFile) {
-  const hasConfiguredTtl = hasAcpxTtl(join(cwd, ".acpxrc.json")) || hasAcpxTtl(join(homedir(), ".acpx", "config.json"));
-  const res = runAcpxJson(
-    [
-      "--cwd",
-      cwd,
-      "--approve-all",
-      ...hasConfiguredTtl ? [] : ["--ttl", String(DEFAULT_IDLE_TTL_SECONDS)],
-      "--format",
-      "json",
-      agent,
-      "-s",
-      sessionKey,
-      "--no-wait",
-      "-f",
-      absPromptFile
-    ],
-    { operation: "prompt", timeoutMs: ACPX_STARTUP_TIMEOUT_MS }
-  );
+function parsePromptQueuedResult(res) {
   const requestId = typeof res.requestId === "string" ? res.requestId : "";
   const acpxRecordId = typeof res.acpxRecordId === "string" ? res.acpxRecordId : "";
   if (!requestId) {
-    throw new Error(`acpx prompt --no-wait did not return requestId.`);
+    throw new RelayError("ACPX_FAILED", `acpx prompt --no-wait did not return requestId.`);
   }
   return {
     action: typeof res.action === "string" ? res.action : "prompt_queued",
@@ -150,11 +683,7 @@ function queueAcpxPrompt(cwd, agent, sessionKey, absPromptFile) {
     requestId
   };
 }
-function getAcpxStatus(cwd, agent, sessionKey) {
-  const res = runAcpxJson(
-    ["--cwd", cwd, "--format", "json", agent, "status", "-s", sessionKey],
-    { operation: "status", timeoutMs: ACPX_QUERY_TIMEOUT_MS }
-  );
+function parseStatusSnapshot(res) {
   return {
     status: typeof res.status === "string" ? res.status : "unknown",
     summary: typeof res.summary === "string" ? res.summary : "",
@@ -163,6 +692,18 @@ function getAcpxStatus(cwd, agent, sessionKey) {
     acpxSessionId: typeof res.acpxSessionId === "string" ? res.acpxSessionId : null,
     lastPromptTime: typeof res.lastPromptTime === "string" ? res.lastPromptTime : null
   };
+}
+function defaultEventLogPath(acpxRecordId) {
+  return join2(homedir2(), ".acpx", "sessions", `${acpxRecordId}.stream.ndjson`);
+}
+function rotatedEventLogPath(activePath) {
+  if (!activePath.endsWith(".stream.ndjson")) return null;
+  return activePath.replace(/\.stream\.ndjson$/, ".stream.1.ndjson");
+}
+function hasAnyJournalFile(eventLogPath) {
+  if (existsSync2(eventLogPath)) return true;
+  const rotated = rotatedEventLogPath(eventLogPath);
+  return Boolean(rotated && existsSync2(rotated));
 }
 function parseTurnResultEntry(obj) {
   const result = obj.result && typeof obj.result === "object" ? obj.result : {};
@@ -270,8 +811,8 @@ function snapshotAccumulator(acc) {
 }
 function feedRotatedSegmentOnce(eventLogPath, acc) {
   const rotated = rotatedEventLogPath(eventLogPath);
-  if (rotated && existsSync(rotated)) {
-    const rotatedLines = readFileSync(rotated, "utf8").split(/\r?\n/);
+  if (rotated && existsSync2(rotated)) {
+    const rotatedLines = readFileSync2(rotated, "utf8").split(/\r?\n/);
     feedTurnJournalLines(acc, rotatedLines);
   }
 }
@@ -279,7 +820,7 @@ function createJournalCursor(eventLogPath, startAtEof = true, requestId) {
   const turnStartedIds = /* @__PURE__ */ new Set();
   let offset = 0;
   let state = null;
-  if (startAtEof && eventLogPath && existsSync(eventLogPath)) {
+  if (startAtEof && eventLogPath && existsSync2(eventLogPath)) {
     try {
       offset = statSync(eventLogPath).size;
     } catch {
@@ -303,7 +844,7 @@ function scanJournalIncremental(eventLogPath, requestId, cursor) {
   if (!cursor.state || cursor.state.requestId !== requestId) {
     cursor.state = createTurnJournalAccumulator(requestId, cursor.turnStartedIds);
   }
-  if (existsSync(eventLogPath)) {
+  if (existsSync2(eventLogPath)) {
     const stat = statSync(eventLogPath);
     if (stat.size < cursor.offset) {
       cursor.offset = 0;
@@ -337,8 +878,8 @@ function scanJournalIncremental(eventLogPath, requestId, cursor) {
 function inspectTurnJournal(eventLogPath, requestId) {
   const acc = createTurnJournalAccumulator(requestId);
   feedRotatedSegmentOnce(eventLogPath, acc);
-  if (existsSync(eventLogPath)) {
-    const lines = readFileSync(eventLogPath, "utf8").split(/\r?\n/);
+  if (existsSync2(eventLogPath)) {
+    const lines = readFileSync2(eventLogPath, "utf8").split(/\r?\n/);
     feedTurnJournalLines(acc, lines);
   }
   return snapshotAccumulator(acc);
@@ -396,7 +937,7 @@ function extractTurnReply(messages, requestId, turnStartedIds) {
 function sleepMs(ms) {
   return new Promise((resolvePromise) => setTimeout(resolvePromise, ms));
 }
-async function readCompletedTurnReply(cwd, agent, sessionKey, requestId, eventLogPath, options = {}) {
+async function readCompletedTurnReply(showSession, sessionKey, requestId, eventLogPath, options = {}) {
   const journalReply = extractReplyFromJournal(eventLogPath, requestId);
   if (journalReply) {
     return { reply: journalReply.reply, emptyReply: false, show: null };
@@ -404,7 +945,7 @@ async function readCompletedTurnReply(cwd, agent, sessionKey, requestId, eventLo
   const maxRetries = options.maxRetries ?? DEFAULT_CHECKPOINT_MAX_RETRIES;
   const retryMs = options.retryMs ?? DEFAULT_CHECKPOINT_RETRY_MS;
   for (let attempt = 0; attempt <= maxRetries; attempt++) {
-    const show = showAcpxSession(cwd, agent, sessionKey);
+    const show = await showSession();
     const messages = Array.isArray(show.messages) ? show.messages : [];
     const effectiveLogPath = show.eventLog?.active_path ?? eventLogPath;
     const { turnStartedIds } = scanJournalFull(effectiveLogPath, requestId);
@@ -421,226 +962,1047 @@ async function readCompletedTurnReply(cwd, agent, sessionKey, requestId, eventLo
   );
 }
 
-// packages/cli/src/relay/bindings.ts
-import { randomBytes } from "node:crypto";
-import { existsSync as existsSync2, mkdirSync, readFileSync as readFileSync2, renameSync, rmSync, writeFileSync } from "node:fs";
-import { homedir as homedir2 } from "node:os";
-import { dirname, join as join2, resolve } from "node:path";
-var SESSION_KEY_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
-var RELAY_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
-function validateSessionKey(key) {
-  const trimmed = key.trim();
-  if (!SESSION_KEY_RE.test(trimmed) || trimmed.includes("..")) {
-    throw new Error(
-      `Invalid session key "${key}": must match ${SESSION_KEY_RE.source} and contain no "..".`
+// packages/cli/src/relay/broker.ts
+import { spawn } from "node:child_process";
+import { createHash, randomBytes as randomBytes2 } from "node:crypto";
+import {
+  chmodSync,
+  closeSync as closeSync2,
+  existsSync as existsSync3,
+  lstatSync,
+  mkdirSync as mkdirSync2,
+  openSync as openSync2,
+  readFileSync as readFileSync3,
+  readSync as readSync2,
+  rmSync as rmSync2,
+  statSync as statSync2,
+  truncateSync,
+  unlinkSync,
+  writeFileSync as writeFileSync2
+} from "node:fs";
+import { createConnection, createServer } from "node:net";
+import { homedir as homedir3 } from "node:os";
+import { dirname as dirname2, join as join3, resolve as resolve3 } from "node:path";
+import { fileURLToPath } from "node:url";
+var BROKER_PROTOCOL_VERSION = 1;
+var BROKER_MAX_IN_FLIGHT = 64;
+var BROKER_MAX_REQUEST_BYTES = 64 * 1024;
+var BROKER_MAX_RESPONSE_BYTES = ACPX_SHOW_MAX_BUFFER + 1024 * 1024;
+var BROKER_REQUEST_READ_TIMEOUT_MS = 5e3;
+var BROKER_CONTROL_TIMEOUT_MS = 3e3;
+var BROKER_CLIENT_TIMEOUT_BUFFER_MS = 5e3;
+var BROKER_LOCK_WAIT_MS = 5e3;
+var BROKER_LOCK_STALE_MS = 15e3;
+var BROKER_START_WAIT_MS = 5e3;
+var BROKER_STOP_WAIT_MS = 5e3;
+var BROKER_SHUTDOWN_DRAIN_MS = 3e3;
+var BROKER_LOG_MAX_BYTES = 1024 * 1024;
+var POSIX_SUN_PATH_LIMIT = 104;
+var MULTICA_UNSAFE_EXACT_ENV_KEYS = /* @__PURE__ */ new Set([
+  "MULTICA_AGENT_ID",
+  "MULTICA_DAEMON_PORT",
+  "MULTICA_DSH_SESSION_ROOT",
+  "DSH_SESSION_ROOT"
+]);
+function getRelayScriptPath() {
+  return fileURLToPath(import.meta.url);
+}
+function getAcpxHomeDir() {
+  return join3(homedir3(), ".acpx");
+}
+function getBrokerEndpoint() {
+  if (process.platform === "win32") {
+    const hash = createHash("sha256").update(resolve3(homedir3()).toLowerCase()).digest("hex").slice(0, 16);
+    return `\\\\.\\pipe\\acpx-relay-broker-${hash}`;
+  }
+  return join3(getAcpxHomeDir(), "relay-broker.sock");
+}
+function getBrokerLockPath() {
+  return join3(getAcpxHomeDir(), ".relay-broker.lock");
+}
+function getBrokerLogPath() {
+  return join3(getAcpxHomeDir(), "relay-broker.log");
+}
+function ensureAcpxHomeDir() {
+  const dir = getAcpxHomeDir();
+  mkdirSync2(dir, { recursive: true, mode: 448 });
+  return dir;
+}
+function isPosixSocketPath(filePath) {
+  if (process.platform === "win32") return false;
+  try {
+    return lstatSync(filePath).isSocket();
+  } catch {
+    return false;
+  }
+}
+function isPidAlive(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return err.code === "EPERM";
+  }
+}
+function findDaemonTaskContextMarker(startCwd) {
+  let dir = resolve3(startCwd);
+  while (true) {
+    const contextMarker = join3(dir, ".multica", "daemon_task_context.json");
+    if (existsSync3(contextMarker)) return contextMarker;
+    const managedMarker = join3(dir, ".managed_env.json");
+    if (existsSync3(managedMarker)) return managedMarker;
+    const parent = dirname2(dir);
+    if (parent === dir) break;
+    dir = parent;
+  }
+  return null;
+}
+function assertCleanHostEnvironment(env = process.env, cwd = process.cwd()) {
+  const reasons = [];
+  for (const [key, rawValue] of Object.entries(env)) {
+    if (typeof rawValue !== "string") continue;
+    const value = rawValue.trim();
+    if (!value) continue;
+    const upper = key.toUpperCase();
+    if (upper.startsWith("MULTICA_TASK_")) {
+      reasons.push(`env ${key}`);
+      continue;
+    }
+    if (MULTICA_UNSAFE_EXACT_ENV_KEYS.has(upper)) {
+      reasons.push(`env ${key}`);
+      continue;
+    }
+    if (upper === "DSH_PROFILE" && value.toLowerCase() === "multica") {
+      reasons.push(`env ${key}=multica`);
+      continue;
+    }
+    if (upper === "MULTICA_TOKEN" && value.startsWith("mat_")) {
+      reasons.push(`env ${key} (mat_ task token)`);
+      continue;
+    }
+    if ((upper === "TMPDIR" || upper === "TMP" || upper === "TEMP") && MULTICA_TASK_TEMP_RE.test(value)) {
+      reasons.push(`env ${key} (Multica task temp dir)`);
+    }
+  }
+  const marker = findDaemonTaskContextMarker(cwd);
+  if (marker) {
+    reasons.push(`task context marker ${marker}`);
+  }
+  if (reasons.length > 0) {
+    throw new RelayError(
+      "BROKER_ENV_UNSAFE",
+      `Refusing to start relay broker inside a Multica task environment (detected: ${reasons.join(", ")}). Run this command manually in a clean host terminal outside any Multica task.`
     );
   }
-  return trimmed;
 }
-function validateRelayId(relayId) {
-  const trimmed = relayId.trim();
-  if (!RELAY_ID_RE.test(trimmed) || trimmed.includes("..")) {
-    throw new Error(
-      `Invalid relay id "${relayId}": must match ${RELAY_ID_RE.source} and contain no "..".`
-    );
-  }
-  return trimmed;
+function formatBrokerRestartHint(scriptPath) {
+  return `\`node ${scriptPath} broker stop && node ${scriptPath} broker start\``;
 }
-function readNonEmptyString(value) {
-  if (typeof value !== "string") return null;
-  const trimmed = value.trim();
-  return trimmed.length > 0 ? trimmed : null;
+function formatBrokerStartHint(scriptPath) {
+  return `\`node ${scriptPath} broker start\``;
 }
-function readMulticaTaskContext(taskCwd = process.cwd()) {
-  const absCwd = resolve(taskCwd);
-  const candidates = Array.from(
-    /* @__PURE__ */ new Set([
-      join2(absCwd, ".multica", "daemon_task_context.json"),
-      join2(absCwd, ".managed_env.json"),
-      join2(resolve(absCwd, ".."), ".managed_env.json")
-    ])
-  );
-  const checkedPaths = [];
-  const errors = [];
-  for (const candidatePath of candidates) {
-    checkedPaths.push(candidatePath);
-    if (!existsSync2(candidatePath)) continue;
-    let parsed;
+async function withBrokerLock(fn) {
+  ensureAcpxHomeDir();
+  const lockPath = getBrokerLockPath();
+  const ownerToken = `${process.pid}-${Date.now()}-${randomBytes2(4).toString("hex")}`;
+  const deadline = Date.now() + BROKER_LOCK_WAIT_MS;
+  while (true) {
     try {
-      parsed = JSON.parse(readFileSync2(candidatePath, "utf8"));
+      const fd = openSync2(lockPath, "wx", 384);
+      try {
+        writeFileSync2(
+          fd,
+          JSON.stringify({ pid: process.pid, token: ownerToken, startedAt: (/* @__PURE__ */ new Date()).toISOString() }),
+          "utf8"
+        );
+      } finally {
+        closeSync2(fd);
+      }
+      break;
     } catch (err) {
-      errors.push(`${candidatePath}: invalid JSON (${err.message})`);
-      continue;
+      const e = err;
+      if (e.code !== "EEXIST") {
+        throw err;
+      }
+      let st;
+      try {
+        st = statSync2(lockPath);
+      } catch (statErr) {
+        if (statErr.code === "ENOENT") {
+          continue;
+        }
+        throw statErr;
+      }
+      const ageMs = Date.now() - st.mtimeMs;
+      let stale = ageMs > BROKER_LOCK_STALE_MS;
+      if (!stale) {
+        try {
+          const raw = readFileSync3(lockPath, "utf8");
+          const parsed = JSON.parse(raw);
+          if (typeof parsed.pid === "number" && !isPidAlive(parsed.pid)) {
+            stale = true;
+          }
+        } catch (readErr) {
+          if (readErr.code === "ENOENT") {
+            continue;
+          }
+          stale = false;
+        }
+      }
+      if (stale) {
+        try {
+          rmSync2(lockPath, { force: true });
+        } catch {
+        }
+        continue;
+      }
+      if (Date.now() >= deadline) {
+        throw new RelayError(
+          "BROKER_TIMEOUT",
+          `Timed out waiting for relay broker startup lock (${lockPath}).`
+        );
+      }
+      await sleepMs(50);
     }
-    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-      errors.push(`${candidatePath}: invalid JSON (expected object)`);
-      continue;
-    }
-    const obj = parsed;
-    const issueId = readNonEmptyString(obj.issue_id);
-    const chatSessionId = readNonEmptyString(obj.chat_session_id);
-    if (issueId && chatSessionId) {
-      errors.push(`${candidatePath}: contains both "issue_id" and "chat_session_id"`);
-      return { context: null, checkedPaths, errors };
-    }
-    if (issueId) {
-      return { context: { kind: "issue", issueId, source: candidatePath }, checkedPaths, errors };
-    }
-    if (chatSessionId) {
-      return {
-        context: { kind: "chat", chatSessionId, source: candidatePath },
-        checkedPaths,
-        errors
-      };
-    }
-    errors.push(`${candidatePath}: missing "issue_id" and "chat_session_id"`);
   }
-  return { context: null, checkedPaths, errors };
-}
-function formatTaskContextFailure(action, checkedPaths, errors, fallbackHint) {
-  const details = [`Checked: ${checkedPaths.join(", ")}.`];
-  if (errors.length > 0) {
-    details.push(`Errors: ${errors.join("; ")}.`);
-  }
-  return `${action} ${details.join(" ")} Run from the Multica task working directory (not after cd'ing into --cwd), or ${fallbackHint}.`;
-}
-function deriveSessionKeyFromTaskContext(relayId, taskCwd = process.cwd()) {
-  const safeRelayId = validateRelayId(relayId);
-  const res = readMulticaTaskContext(taskCwd);
-  if (!res.context) {
-    throw new Error(
-      formatTaskContextFailure(
-        `Could not auto-derive session key for --relay-id "${safeRelayId}" from Multica task context.`,
-        res.checkedPaths,
-        res.errors,
-        "pass --key <issue|chat>-<id>-<relay_id> explicitly"
-      )
-    );
-  }
-  const rawKey = res.context.kind === "issue" ? `issue-${res.context.issueId}-${safeRelayId}` : `chat-${res.context.chatSessionId}-${safeRelayId}`;
-  return {
-    sessionKey: validateSessionKey(rawKey),
-    taskContext: res.context
-  };
-}
-function deriveIssueIdFromTaskContext(taskCwd = process.cwd()) {
-  const res = readMulticaTaskContext(taskCwd);
-  if (res.context?.kind === "issue") {
-    return { issueId: res.context.issueId, taskContext: res.context };
-  }
-  if (res.context?.kind === "chat") {
-    throw new Error(
-      `Cannot auto-derive --issue: Multica task context at ${res.context.source} is a chat session (chat_session_id="${res.context.chatSessionId}") with no "issue_id". link-trail applies only to Issue sessions; pass --issue <convIssueId> explicitly if targeting an Issue.`
-    );
-  }
-  throw new Error(
-    formatTaskContextFailure(
-      "Could not auto-derive --issue from Multica task context.",
-      res.checkedPaths,
-      res.errors,
-      "pass --issue <convIssueId> explicitly"
-    )
-  );
-}
-function getBindingsDir() {
-  return join2(homedir2(), ".acpx", "multica-bindings");
-}
-function getBindingPath(sessionKey) {
-  const safeKey = validateSessionKey(sessionKey);
-  return join2(getBindingsDir(), `${safeKey}.json`);
-}
-function getAttachmentsDir(sessionKey) {
-  const safeKey = validateSessionKey(sessionKey);
-  return join2(homedir2(), ".acpx", "multica-attachments", safeKey);
-}
-function asNullableString(value, field) {
-  if (value === null || value === void 0) return null;
-  if (typeof value !== "string") {
-    throw new Error(`Corrupted binding file: "${field}" must be string or null.`);
-  }
-  return value;
-}
-function readBinding(sessionKey) {
-  const filePath = getBindingPath(sessionKey);
-  if (!existsSync2(filePath)) return null;
-  let parsed;
   try {
-    parsed = JSON.parse(readFileSync2(filePath, "utf8"));
-  } catch (err) {
-    throw new Error(`Failed to parse binding file ${filePath}: ${err.message}`);
-  }
-  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-    throw new Error(`Corrupted binding file ${filePath}: expected JSON object.`);
-  }
-  const obj = parsed;
-  if (typeof obj.agent !== "string" || !obj.agent.trim()) {
-    throw new Error(`Corrupted binding file ${filePath}: missing "agent".`);
-  }
-  if (typeof obj.cwd !== "string" || !obj.cwd.trim()) {
-    throw new Error(`Corrupted binding file ${filePath}: missing "cwd".`);
-  }
-  return {
-    schemaVersion: 1,
-    sessionKey: typeof obj.sessionKey === "string" && obj.sessionKey.trim() ? obj.sessionKey : sessionKey,
-    agent: obj.agent,
-    cwd: resolve(obj.cwd),
-    acpxRecordId: asNullableString(obj.acpxRecordId, "acpxRecordId"),
-    acpxSessionId: asNullableString(obj.acpxSessionId, "acpxSessionId"),
-    eventLogPath: asNullableString(obj.eventLogPath, "eventLogPath"),
-    pendingRequestId: asNullableString(obj.pendingRequestId, "pendingRequestId"),
-    wakeupId: asNullableString(obj.wakeupId, "wakeupId"),
-    wakeupPollCount: typeof obj.wakeupPollCount === "number" && Number.isInteger(obj.wakeupPollCount) && obj.wakeupPollCount >= 0 ? obj.wakeupPollCount : 0,
-    wakeupEvery: asNullableString(obj.wakeupEvery, "wakeupEvery"),
-    deliveredInterimCount: typeof obj.deliveredInterimCount === "number" && Number.isInteger(obj.deliveredInterimCount) && obj.deliveredInterimCount >= 0 ? obj.deliveredInterimCount : 0,
-    updatedAt: typeof obj.updatedAt === "string" ? obj.updatedAt : (/* @__PURE__ */ new Date()).toISOString()
-  };
-}
-function assertBindingLock(existing, expected) {
-  if (expected.agent && existing.agent !== expected.agent) {
-    throw new Error(
-      `Session "${existing.sessionKey}" is locked to agent "${existing.agent}" and cannot switch to "${expected.agent}". Use a separate relay agent (distinct relay_id) for another engine.`
-    );
-  }
-  if (expected.cwd) {
-    const normalized = resolve(expected.cwd);
-    if (resolve(existing.cwd) !== normalized) {
-      throw new Error(
-        `Session "${existing.sessionKey}" is locked to cwd "${existing.cwd}" and cannot switch to "${normalized}".`
-      );
-    }
-  }
-}
-function writeBindingAtomic(binding) {
-  const safeKey = validateSessionKey(binding.sessionKey);
-  const targetPath = getBindingPath(safeKey);
-  const dir = dirname(targetPath);
-  mkdirSync(dir, { recursive: true, mode: 448 });
-  const next = {
-    ...binding,
-    schemaVersion: 1,
-    sessionKey: safeKey,
-    cwd: resolve(binding.cwd),
-    updatedAt: (/* @__PURE__ */ new Date()).toISOString()
-  };
-  const tmpPath = join2(dir, `.${safeKey}.tmp-${process.pid}-${randomBytes(4).toString("hex")}`);
-  try {
-    writeFileSync(tmpPath, `${JSON.stringify(next, null, 2)}
-`, { encoding: "utf8", mode: 384 });
-    renameSync(tmpPath, targetPath);
-    return next;
-  } catch (err) {
+    return await fn();
+  } finally {
     try {
-      rmSync(tmpPath, { force: true });
+      const current = JSON.parse(readFileSync3(lockPath, "utf8"));
+      if (current.token === ownerToken) {
+        rmSync2(lockPath, { force: true });
+      }
     } catch {
     }
-    throw err;
   }
+}
+async function sendBrokerRequest(req, timeoutMs, options = {}) {
+  const endpoint = getBrokerEndpoint();
+  const scriptPath = getRelayScriptPath();
+  if (options.allowFallbackConnectError && process.platform !== "win32" && !existsSync3(endpoint)) {
+    return { unavailable: true };
+  }
+  return await new Promise((resolvePromise, rejectPromise) => {
+    let settled = false;
+    let connected = false;
+    const chunks = [];
+    let totalBytes = 0;
+    const socket = createConnection(endpoint);
+    const finish = (fn) => {
+      if (settled) return;
+      settled = true;
+      socket.setTimeout(0);
+      socket.removeAllListeners();
+      socket.on("error", () => {
+      });
+      try {
+        socket.destroy();
+      } catch {
+      }
+      fn();
+    };
+    socket.setTimeout(timeoutMs, () => {
+      finish(() => {
+        rejectPromise(
+          new RelayError(
+            "BROKER_TIMEOUT",
+            `Relay broker request timed out after ${timeoutMs}ms. Check or restart it manually in a clean host terminal: ${formatBrokerRestartHint(scriptPath)}.`
+          )
+        );
+      });
+    });
+    socket.on("connect", () => {
+      connected = true;
+      try {
+        socket.write(`${JSON.stringify(req)}
+`, "utf8");
+      } catch (err) {
+        finish(() => {
+          rejectPromise(
+            new RelayError(
+              "BROKER_UNAVAILABLE",
+              `Failed to send request to relay broker (${err.message}). Restart it manually in a clean host terminal: ${formatBrokerRestartHint(scriptPath)}.`
+            )
+          );
+        });
+      }
+    });
+    socket.on("data", (chunk) => {
+      totalBytes += chunk.length;
+      if (totalBytes > BROKER_MAX_RESPONSE_BYTES) {
+        finish(() => {
+          rejectPromise(
+            new RelayError(
+              "BROKER_UNAVAILABLE",
+              `Relay broker response exceeded ${BROKER_MAX_RESPONSE_BYTES} bytes.`
+            )
+          );
+        });
+        return;
+      }
+      chunks.push(chunk);
+      if (chunk.includes(10)) {
+        const raw = Buffer.concat(chunks).toString("utf8");
+        const nlIdx = raw.indexOf("\n");
+        const line = raw.slice(0, nlIdx).trim();
+        finish(() => {
+          try {
+            const parsed = JSON.parse(line);
+            if (!parsed || typeof parsed !== "object" || typeof parsed.ok !== "boolean") {
+              rejectPromise(
+                new RelayError("BROKER_UNAVAILABLE", "Relay broker returned malformed JSON response.")
+              );
+              return;
+            }
+            resolvePromise({ unavailable: false, response: parsed });
+          } catch (err) {
+            rejectPromise(
+              new RelayError(
+                "BROKER_UNAVAILABLE",
+                `Relay broker returned invalid JSON (${err.message}).`
+              )
+            );
+          }
+        });
+      }
+    });
+    socket.on("error", (err) => {
+      finish(() => {
+        if (!connected && (err.code === "ENOENT" || err.code === "ECONNREFUSED")) {
+          if (options.allowFallbackConnectError) {
+            resolvePromise({ unavailable: true });
+            return;
+          }
+          rejectPromise(
+            new RelayError(
+              "BROKER_UNAVAILABLE",
+              `Relay broker is not running. Start it manually in a clean host terminal: ${formatBrokerStartHint(scriptPath)} (never start it from inside a Multica task).`
+            )
+          );
+          return;
+        }
+        rejectPromise(
+          new RelayError(
+            "BROKER_UNAVAILABLE",
+            `Relay broker connection error (${err.code ?? err.message}). Restart it manually in a clean host terminal: ${formatBrokerRestartHint(scriptPath)}.`
+          )
+        );
+      });
+    });
+    socket.on("close", () => {
+      finish(() => {
+        if (!connected && options.allowFallbackConnectError) {
+          resolvePromise({ unavailable: true });
+          return;
+        }
+        rejectPromise(
+          new RelayError(
+            "BROKER_UNAVAILABLE",
+            `Relay broker closed connection unexpectedly before responding. Restart it manually in a clean host terminal: ${formatBrokerRestartHint(scriptPath)}.`
+          )
+        );
+      });
+    });
+  });
+}
+async function pingBroker(timeoutMs = BROKER_CONTROL_TIMEOUT_MS) {
+  const res = await sendBrokerRequest(
+    { protocolVersion: BROKER_PROTOCOL_VERSION, op: "ping" },
+    timeoutMs,
+    { allowFallbackConnectError: true }
+  );
+  if (res.unavailable) return null;
+  if (!res.response.ok) {
+    throw new RelayError(res.response.errorCode, res.response.error);
+  }
+  const r = res.response;
+  return {
+    protocolVersion: typeof r.protocolVersion === "number" ? r.protocolVersion : -1,
+    pid: typeof r.pid === "number" ? r.pid : -1,
+    startedAt: typeof r.startedAt === "string" ? r.startedAt : "",
+    endpoint: typeof r.endpoint === "string" ? r.endpoint : getBrokerEndpoint(),
+    scriptPath: typeof r.scriptPath === "string" ? r.scriptPath : "",
+    inFlight: typeof r.inFlight === "number" ? r.inFlight : 0
+  };
+}
+async function dispatchAcpxAction(req) {
+  const scriptPath = getRelayScriptPath();
+  const timeoutMs = acpxActionTimeoutMs(req.action) + BROKER_CLIENT_TIMEOUT_BUFFER_MS;
+  const wireReq = req.action === "prompt" ? {
+    protocolVersion: BROKER_PROTOCOL_VERSION,
+    op: "acpx",
+    action: "prompt",
+    cwd: req.cwd,
+    agent: req.agent,
+    sessionKey: req.sessionKey,
+    promptFile: req.promptFile
+  } : {
+    protocolVersion: BROKER_PROTOCOL_VERSION,
+    op: "acpx",
+    action: req.action,
+    cwd: req.cwd,
+    agent: req.agent,
+    sessionKey: req.sessionKey
+  };
+  const brokerRes = await sendBrokerRequest(wireReq, timeoutMs, {
+    allowFallbackConnectError: true
+  });
+  if (brokerRes.unavailable) {
+    const result = await execAcpxAction(req, { env: buildSanitizedAcpxEnv(process.env) });
+    return { result, transport: "direct_sanitized" };
+  }
+  const resp = brokerRes.response;
+  if (!resp.ok) {
+    if (resp.errorCode === "BROKER_PROTOCOL_MISMATCH") {
+      throw new RelayError(
+        "BROKER_PROTOCOL_MISMATCH",
+        `Relay broker protocol mismatch (broker v${resp.protocolVersion}, client v${BROKER_PROTOCOL_VERSION}). Restart it manually in a clean host terminal: ${formatBrokerRestartHint(scriptPath)}.`
+      );
+    }
+    if (resp.errorCode.startsWith("BROKER_") && resp.errorCode !== "BROKER_INVALID_REQUEST" && !resp.error.includes("broker start") && !resp.error.includes("broker stop")) {
+      const trimmed = resp.error.replace(/\.$/, "");
+      throw new RelayError(
+        resp.errorCode,
+        `${trimmed}. Restart it manually in a clean host terminal if needed: ${formatBrokerRestartHint(scriptPath)}.`
+      );
+    }
+    throw new RelayError(resp.errorCode, resp.error);
+  }
+  if (resp.protocolVersion !== BROKER_PROTOCOL_VERSION) {
+    throw new RelayError(
+      "BROKER_PROTOCOL_MISMATCH",
+      `Relay broker protocol mismatch (broker v${resp.protocolVersion}, client v${BROKER_PROTOCOL_VERSION}). Restart it manually in a clean host terminal: ${formatBrokerRestartHint(scriptPath)}.`
+    );
+  }
+  return { result: resp.result ?? {}, transport: "broker" };
+}
+async function ensureAcpxSession(cwd, agent, sessionKey) {
+  const { result, transport } = await dispatchAcpxAction({
+    action: "ensure",
+    cwd,
+    agent,
+    sessionKey
+  });
+  return { ...parseEnsureResult(result), transport };
+}
+async function showAcpxSession(cwd, agent, sessionKey) {
+  const { result } = await dispatchAcpxAction({
+    action: "show",
+    cwd,
+    agent,
+    sessionKey
+  });
+  return result;
+}
+async function queueAcpxPrompt(cwd, agent, sessionKey, absPromptFile) {
+  const { result, transport } = await dispatchAcpxAction({
+    action: "prompt",
+    cwd,
+    agent,
+    sessionKey,
+    promptFile: absPromptFile
+  });
+  return { ...parsePromptQueuedResult(result), transport };
+}
+async function getAcpxStatus(cwd, agent, sessionKey) {
+  const { result } = await dispatchAcpxAction({
+    action: "status",
+    cwd,
+    agent,
+    sessionKey
+  });
+  return parseStatusSnapshot(result);
+}
+function writeSocketResponse(socket, payload, onFlushed) {
+  if (socket.destroyed) {
+    onFlushed?.();
+    return;
+  }
+  const line = `${JSON.stringify(payload)}
+`;
+  try {
+    socket.end(line, "utf8", () => {
+      onFlushed?.();
+    });
+  } catch {
+    onFlushed?.();
+  }
+}
+function listenServer(server, endpoint) {
+  return new Promise((resolvePromise, rejectPromise) => {
+    const onError = (err) => {
+      server.off("listening", onListening);
+      rejectPromise(err);
+    };
+    const onListening = () => {
+      server.off("error", onError);
+      resolvePromise();
+    };
+    server.once("error", onError);
+    server.once("listening", onListening);
+    server.listen(endpoint);
+  });
+}
+function unlinkSocketIfOwned(endpoint, boundInode) {
+  if (process.platform === "win32" || boundInode === null) return;
+  try {
+    const st = lstatSync(endpoint);
+    if (st.isSocket() && st.ino === boundInode) {
+      unlinkSync(endpoint);
+    }
+  } catch {
+  }
+}
+async function runBrokerServer() {
+  assertCleanHostEnvironment();
+  const endpoint = getBrokerEndpoint();
+  const scriptPath = getRelayScriptPath();
+  if (process.platform !== "win32" && Buffer.byteLength(endpoint, "utf8") >= POSIX_SUN_PATH_LIMIT) {
+    throw new RelayError(
+      "BROKER_INVALID_REQUEST",
+      `Unix socket path "${endpoint}" exceeds ${POSIX_SUN_PATH_LIMIT - 1} bytes (OS sun_path limit).`
+    );
+  }
+  const startedAt = (/* @__PURE__ */ new Date()).toISOString();
+  let shuttingDown = false;
+  let boundInode = null;
+  let inFlight = 0;
+  const activeAborts = /* @__PURE__ */ new Set();
+  const activeTasks = /* @__PURE__ */ new Set();
+  let shutdownPromise = null;
+  const server = createServer({ allowHalfOpen: false }, (socket) => {
+    let handled = false;
+    let totalBytes = 0;
+    const chunks = [];
+    const readTimer = setTimeout(() => {
+      if (handled) return;
+      handled = true;
+      writeSocketResponse(socket, {
+        protocolVersion: BROKER_PROTOCOL_VERSION,
+        ok: false,
+        errorCode: "BROKER_TIMEOUT",
+        error: "Timed out waiting for broker request line."
+      });
+    }, BROKER_REQUEST_READ_TIMEOUT_MS);
+    socket.on("error", () => {
+    });
+    socket.on("data", (chunk) => {
+      if (handled) return;
+      totalBytes += chunk.length;
+      if (totalBytes > BROKER_MAX_REQUEST_BYTES) {
+        handled = true;
+        clearTimeout(readTimer);
+        writeSocketResponse(socket, {
+          protocolVersion: BROKER_PROTOCOL_VERSION,
+          ok: false,
+          errorCode: "BROKER_INVALID_REQUEST",
+          error: `Request exceeds ${BROKER_MAX_REQUEST_BYTES} byte limit.`
+        });
+        return;
+      }
+      chunks.push(chunk);
+      if (!chunk.includes(10)) return;
+      handled = true;
+      clearTimeout(readTimer);
+      const raw = Buffer.concat(chunks).toString("utf8");
+      const line = raw.slice(0, raw.indexOf("\n")).trim();
+      let req;
+      try {
+        const parsed = JSON.parse(line);
+        if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+          throw new Error("Expected JSON object");
+        }
+        req = parsed;
+      } catch (err) {
+        writeSocketResponse(socket, {
+          protocolVersion: BROKER_PROTOCOL_VERSION,
+          ok: false,
+          errorCode: "BROKER_INVALID_REQUEST",
+          error: `Invalid JSON request (${err.message}).`
+        });
+        return;
+      }
+      const op = req.op;
+      if (op === "ping") {
+        writeSocketResponse(socket, {
+          protocolVersion: BROKER_PROTOCOL_VERSION,
+          ok: true,
+          pid: process.pid,
+          startedAt,
+          endpoint,
+          scriptPath,
+          inFlight
+        });
+        return;
+      }
+      if (op === "shutdown") {
+        shuttingDown = true;
+        writeSocketResponse(
+          socket,
+          {
+            protocolVersion: BROKER_PROTOCOL_VERSION,
+            ok: true,
+            pid: process.pid
+          },
+          () => {
+            void gracefulShutdown();
+          }
+        );
+        return;
+      }
+      if (op !== "acpx") {
+        writeSocketResponse(socket, {
+          protocolVersion: BROKER_PROTOCOL_VERSION,
+          ok: false,
+          errorCode: "BROKER_INVALID_REQUEST",
+          error: `Unsupported broker operation "${String(op)}".`
+        });
+        return;
+      }
+      if (shuttingDown) {
+        writeSocketResponse(socket, {
+          protocolVersion: BROKER_PROTOCOL_VERSION,
+          ok: false,
+          errorCode: "BROKER_SHUTTING_DOWN",
+          error: "Relay broker is shutting down."
+        });
+        return;
+      }
+      if (req.protocolVersion !== BROKER_PROTOCOL_VERSION) {
+        writeSocketResponse(socket, {
+          protocolVersion: BROKER_PROTOCOL_VERSION,
+          ok: false,
+          errorCode: "BROKER_PROTOCOL_MISMATCH",
+          error: `Relay broker protocol mismatch (broker v${BROKER_PROTOCOL_VERSION}, client v${String(req.protocolVersion)}).`
+        });
+        return;
+      }
+      if (inFlight >= BROKER_MAX_IN_FLIGHT) {
+        writeSocketResponse(socket, {
+          protocolVersion: BROKER_PROTOCOL_VERSION,
+          ok: false,
+          errorCode: "BROKER_OVERLOADED",
+          error: `Relay broker concurrency limit (${BROKER_MAX_IN_FLIGHT}) reached.`
+        });
+        return;
+      }
+      const action = req.action;
+      if (action !== "ensure" && action !== "show" && action !== "status" && action !== "prompt") {
+        writeSocketResponse(socket, {
+          protocolVersion: BROKER_PROTOCOL_VERSION,
+          ok: false,
+          errorCode: "BROKER_INVALID_REQUEST",
+          error: `Unsupported acpx action "${String(action)}".`
+        });
+        return;
+      }
+      const acpxReq = action === "prompt" ? {
+        action: "prompt",
+        cwd: String(req.cwd ?? ""),
+        agent: String(req.agent ?? ""),
+        sessionKey: String(req.sessionKey ?? ""),
+        promptFile: String(req.promptFile ?? "")
+      } : {
+        action,
+        cwd: String(req.cwd ?? ""),
+        agent: String(req.agent ?? ""),
+        sessionKey: String(req.sessionKey ?? "")
+      };
+      const abortController = new AbortController();
+      let responseWritten = false;
+      inFlight += 1;
+      activeAborts.add(abortController);
+      const onClientClose = () => {
+        if (!responseWritten) {
+          abortController.abort();
+        }
+      };
+      socket.once("close", onClientClose);
+      const task = (async () => {
+        try {
+          const result = await execAcpxAction(acpxReq, {
+            env: process.env,
+            signal: abortController.signal
+          });
+          responseWritten = true;
+          writeSocketResponse(socket, {
+            protocolVersion: BROKER_PROTOCOL_VERSION,
+            ok: true,
+            result
+          });
+        } catch (err) {
+          responseWritten = true;
+          const code = err instanceof RelayError ? err.code : "ACPX_FAILED";
+          const message = err instanceof Error ? err.message : String(err);
+          writeSocketResponse(socket, {
+            protocolVersion: BROKER_PROTOCOL_VERSION,
+            ok: false,
+            errorCode: code,
+            error: message
+          });
+        } finally {
+          socket.off("close", onClientClose);
+          activeAborts.delete(abortController);
+          inFlight = Math.max(0, inFlight - 1);
+        }
+      })();
+      activeTasks.add(task);
+      void task.finally(() => {
+        activeTasks.delete(task);
+      });
+    });
+    socket.on("close", () => {
+      clearTimeout(readTimer);
+    });
+  });
+  const gracefulShutdown = () => {
+    if (shutdownPromise) return shutdownPromise;
+    shuttingDown = true;
+    shutdownPromise = (async () => {
+      try {
+        server.close();
+      } catch {
+      }
+      unlinkSocketIfOwned(endpoint, boundInode);
+      for (const ac of activeAborts) {
+        ac.abort();
+      }
+      if (activeTasks.size > 0) {
+        await Promise.race([
+          Promise.allSettled(Array.from(activeTasks)),
+          sleepMs(BROKER_SHUTDOWN_DRAIN_MS)
+        ]);
+      }
+      process.exit(0);
+    })();
+    return shutdownPromise;
+  };
+  await withBrokerLock(async () => {
+    if (process.platform !== "win32" && existsSync3(endpoint) && !isPosixSocketPath(endpoint)) {
+      throw new RelayError(
+        "BROKER_INVALID_REQUEST",
+        `Refusing to remove non-socket file at broker endpoint: ${endpoint}`
+      );
+    }
+    const existing = await pingBroker(1e3);
+    if (existing) {
+      throw new RelayError(
+        "BROKER_UNAVAILABLE",
+        `Relay broker is already running (pid=${existing.pid}, endpoint=${existing.endpoint}).`
+      );
+    }
+    if (process.platform !== "win32" && existsSync3(endpoint)) {
+      if (!isPosixSocketPath(endpoint)) {
+        throw new RelayError(
+          "BROKER_INVALID_REQUEST",
+          `Refusing to remove non-socket file at broker endpoint: ${endpoint}`
+        );
+      }
+      unlinkSync(endpoint);
+    }
+    ensureAcpxHomeDir();
+    if (process.platform !== "win32") {
+      const prevUmask = process.umask(63);
+      try {
+        await listenServer(server, endpoint);
+        chmodSync(endpoint, 384);
+        boundInode = lstatSync(endpoint).ino;
+      } finally {
+        process.umask(prevUmask);
+      }
+    } else {
+      await listenServer(server, endpoint);
+    }
+  });
+  server.on("error", (err) => {
+    try {
+      process.stderr.write(`Relay broker server error: ${err.message}
+`);
+    } catch {
+    }
+  });
+  process.on("SIGTERM", () => {
+    void gracefulShutdown();
+  });
+  process.on("SIGINT", () => {
+    void gracefulShutdown();
+  });
+  await new Promise(() => {
+  });
+}
+function readLogTailSince(logPath, offset) {
+  try {
+    const st = statSync2(logPath);
+    const start = Math.max(0, Math.min(offset, st.size));
+    const byteLen = Math.min(st.size - start, 8 * 1024);
+    if (byteLen <= 0) return "";
+    const buf = Buffer.allocUnsafe(byteLen);
+    const fd = openSync2(logPath, "r");
+    try {
+      const read = readSync2(fd, buf, 0, byteLen, start);
+      return buf.subarray(0, read).toString("utf8").trim();
+    } finally {
+      closeSync2(fd);
+    }
+  } catch {
+    return "";
+  }
+}
+function parseChildStartupError(logTail) {
+  if (!logTail) return null;
+  const candidates = [logTail];
+  const lastJsonStart = logTail.lastIndexOf("\n{");
+  if (lastJsonStart !== -1) {
+    candidates.push(logTail.slice(lastJsonStart + 1));
+  }
+  for (const candidate of candidates) {
+    try {
+      const parsed = JSON.parse(candidate);
+      if (parsed && typeof parsed === "object" && parsed.ok === false && typeof parsed.error === "string") {
+        return {
+          errorCode: typeof parsed.errorCode === "string" ? parsed.errorCode : void 0,
+          error: parsed.error
+        };
+      }
+    } catch {
+    }
+  }
+  return null;
+}
+async function startBrokerDetached() {
+  assertCleanHostEnvironment();
+  const scriptPath = getRelayScriptPath();
+  const endpoint = getBrokerEndpoint();
+  if (process.platform !== "win32" && Buffer.byteLength(endpoint, "utf8") >= POSIX_SUN_PATH_LIMIT) {
+    throw new RelayError(
+      "BROKER_INVALID_REQUEST",
+      `Unix socket path "${endpoint}" exceeds ${POSIX_SUN_PATH_LIMIT - 1} bytes (OS sun_path limit).`
+    );
+  }
+  if (process.platform !== "win32" && existsSync3(endpoint) && !isPosixSocketPath(endpoint)) {
+    throw new RelayError(
+      "BROKER_INVALID_REQUEST",
+      `Refusing to use non-socket file at broker endpoint: ${endpoint}`
+    );
+  }
+  const existing = await pingBroker(1e3);
+  if (existing) {
+    if (existing.protocolVersion !== BROKER_PROTOCOL_VERSION) {
+      throw new RelayError(
+        "BROKER_PROTOCOL_MISMATCH",
+        `Relay broker is already running with incompatible protocol v${existing.protocolVersion} (expected v${BROKER_PROTOCOL_VERSION}). Restart it manually in a clean host terminal: ${formatBrokerRestartHint(scriptPath)}.`
+      );
+    }
+    return {
+      ok: true,
+      action: "already_running",
+      ...existing
+    };
+  }
+  ensureAcpxHomeDir();
+  const logPath = getBrokerLogPath();
+  let logOffset = 0;
+  try {
+    const st = statSync2(logPath);
+    if (st.size > BROKER_LOG_MAX_BYTES) {
+      truncateSync(logPath, 0);
+      logOffset = 0;
+    } else {
+      logOffset = st.size;
+    }
+  } catch {
+    logOffset = 0;
+  }
+  const spawnState = {
+    exited: false,
+    exitCode: null,
+    error: null
+  };
+  const logFd = openSync2(logPath, "a", 384);
+  let child;
+  try {
+    child = spawn(process.execPath, [...process.execArgv, scriptPath, "broker", "run"], {
+      detached: true,
+      cwd: homedir3(),
+      env: process.env,
+      // Capture both stdout (where main().catch prints JSON errors) and stderr into broker log.
+      stdio: ["ignore", logFd, logFd],
+      windowsHide: true
+    });
+  } finally {
+    closeSync2(logFd);
+  }
+  child.once("error", (err) => {
+    spawnState.error = err;
+  });
+  child.once("exit", (code) => {
+    spawnState.exited = true;
+    spawnState.exitCode = code;
+  });
+  const deadline = Date.now() + BROKER_START_WAIT_MS;
+  while (Date.now() < deadline) {
+    if (spawnState.error) {
+      throw new RelayError("BROKER_UNAVAILABLE", `Failed to spawn relay broker: ${spawnState.error.message}`);
+    }
+    const live = await pingBroker(500).catch((err) => {
+      if (spawnState.exited) throw err;
+      return null;
+    });
+    if (live) {
+      child.unref();
+      if (live.protocolVersion !== BROKER_PROTOCOL_VERSION) {
+        throw new RelayError(
+          "BROKER_PROTOCOL_MISMATCH",
+          `Relay broker protocol mismatch (broker v${live.protocolVersion}, client v${BROKER_PROTOCOL_VERSION}). Restart it manually: ${formatBrokerRestartHint(scriptPath)}.`
+        );
+      }
+      return {
+        ok: true,
+        action: spawnState.exited ? "already_running" : "started",
+        ...live
+      };
+    }
+    if (spawnState.exited) {
+      const winner = await pingBroker(500);
+      if (winner) {
+        if (winner.protocolVersion !== BROKER_PROTOCOL_VERSION) {
+          throw new RelayError(
+            "BROKER_PROTOCOL_MISMATCH",
+            `Relay broker is already running with incompatible protocol v${winner.protocolVersion} (expected v${BROKER_PROTOCOL_VERSION}). Restart it manually in a clean host terminal: ${formatBrokerRestartHint(scriptPath)}.`
+          );
+        }
+        return {
+          ok: true,
+          action: "already_running",
+          ...winner
+        };
+      }
+      const detail = readLogTailSince(logPath, logOffset);
+      const parsed = parseChildStartupError(detail);
+      if (parsed?.error) {
+        throw new RelayError(parsed.errorCode ?? "BROKER_UNAVAILABLE", parsed.error);
+      }
+      throw new RelayError(
+        "BROKER_UNAVAILABLE",
+        `Relay broker exited during startup (code=${spawnState.exitCode ?? "unknown"})${detail ? `: ${detail}` : "."}`
+      );
+    }
+    await sleepMs(50);
+  }
+  throw new RelayError(
+    "BROKER_TIMEOUT",
+    `Timed out waiting for relay broker to start within ${BROKER_START_WAIT_MS}ms.`
+  );
+}
+async function getBrokerStatus() {
+  const endpoint = getBrokerEndpoint();
+  if (process.platform !== "win32" && existsSync3(endpoint) && !isPosixSocketPath(endpoint)) {
+    throw new RelayError(
+      "BROKER_INVALID_REQUEST",
+      `Non-socket file exists at broker endpoint: ${endpoint}`
+    );
+  }
+  const live = await pingBroker(BROKER_CONTROL_TIMEOUT_MS);
+  if (live) {
+    return {
+      ok: true,
+      running: true,
+      ...live,
+      protocolCompatible: live.protocolVersion === BROKER_PROTOCOL_VERSION
+    };
+  }
+  return {
+    ok: true,
+    running: false,
+    endpoint,
+    staleSocket: process.platform !== "win32" && existsSync3(endpoint) && isPosixSocketPath(endpoint)
+  };
+}
+async function stopBroker() {
+  const endpoint = getBrokerEndpoint();
+  if (process.platform !== "win32" && existsSync3(endpoint) && !isPosixSocketPath(endpoint)) {
+    throw new RelayError(
+      "BROKER_INVALID_REQUEST",
+      `Refusing to remove non-socket file at broker endpoint: ${endpoint}`
+    );
+  }
+  const res = await sendBrokerRequest(
+    { protocolVersion: BROKER_PROTOCOL_VERSION, op: "shutdown" },
+    BROKER_CONTROL_TIMEOUT_MS,
+    { allowFallbackConnectError: true }
+  );
+  if (res.unavailable) {
+    let stillLive = null;
+    await withBrokerLock(async () => {
+      stillLive = await pingBroker(500);
+      if (!stillLive && process.platform !== "win32" && existsSync3(endpoint) && isPosixSocketPath(endpoint)) {
+        unlinkSync(endpoint);
+      }
+    });
+    if (!stillLive) {
+      return {
+        ok: true,
+        action: "already_stopped",
+        endpoint
+      };
+    }
+    const retry = await sendBrokerRequest(
+      { protocolVersion: BROKER_PROTOCOL_VERSION, op: "shutdown" },
+      BROKER_CONTROL_TIMEOUT_MS,
+      { allowFallbackConnectError: false }
+    );
+    if (retry.unavailable || !retry.response.ok) {
+      throw new RelayError("BROKER_UNAVAILABLE", "Failed to stop concurrent relay broker.");
+    }
+    const retryPid = typeof retry.response.pid === "number" ? retry.response.pid : null;
+    await waitForBrokerExit(retryPid);
+    return {
+      ok: true,
+      action: "stopped",
+      ...retryPid !== null ? { pid: retryPid } : {},
+      endpoint
+    };
+  }
+  if (!res.response.ok) {
+    throw new RelayError(res.response.errorCode, res.response.error);
+  }
+  const pid = typeof res.response.pid === "number" ? res.response.pid : null;
+  await waitForBrokerExit(pid);
+  return {
+    ok: true,
+    action: "stopped",
+    ...pid !== null ? { pid } : {},
+    endpoint
+  };
+}
+async function waitForBrokerExit(pid) {
+  const deadline = Date.now() + BROKER_STOP_WAIT_MS;
+  while (Date.now() < deadline) {
+    let endpointAlive = false;
+    try {
+      const live = await pingBroker(300);
+      endpointAlive = live !== null;
+    } catch {
+      endpointAlive = true;
+    }
+    const pidGone = pid === null || !isPidAlive(pid);
+    if (!endpointAlive && pidGone) {
+      return;
+    }
+    await sleepMs(50);
+  }
+  throw new RelayError(
+    "BROKER_TIMEOUT",
+    `Relay broker${pid !== null ? ` (pid=${pid})` : ""} did not exit within ${BROKER_STOP_WAIT_MS}ms.`
+  );
 }
 
 // packages/cli/src/relay/trails.ts
-import { execFileSync as execFileSync3 } from "node:child_process";
-import { existsSync as existsSync4, readdirSync, readFileSync as readFileSync4 } from "node:fs";
-import { join as join5 } from "node:path";
+import { execFileSync as execFileSync2 } from "node:child_process";
+import { existsSync as existsSync5, readdirSync, readFileSync as readFileSync5 } from "node:fs";
+import { join as join6 } from "node:path";
 
 // packages/core/src/validation.ts
 function isNonEmptyString(value) {
@@ -674,8 +2036,8 @@ var THEME_KEYS = ["light", "dark"];
 var THEME_KEY_SET = new Set(THEME_KEYS);
 
 // packages/core/src/multica/config.ts
-import { existsSync as existsSync3, readFileSync as readFileSync3 } from "node:fs";
-import { join as join3 } from "node:path";
+import { existsSync as existsSync4, readFileSync as readFileSync4 } from "node:fs";
+import { join as join4 } from "node:path";
 
 // packages/core/src/share.ts
 function isSafeFirstLevelDocName(value) {
@@ -855,11 +2217,11 @@ function validateMulticaConfig(value) {
   return errors;
 }
 function readMulticaConfig(docDir) {
-  const absPath = join3(docDir, MULTICA_CONFIG_FILENAME);
-  if (!existsSync3(absPath)) return { exists: false };
+  const absPath = join4(docDir, MULTICA_CONFIG_FILENAME);
+  if (!existsSync4(absPath)) return { exists: false };
   let parsed;
   try {
-    parsed = JSON.parse(readFileSync3(absPath, "utf8"));
+    parsed = JSON.parse(readFileSync4(absPath, "utf8"));
   } catch (err) {
     return {
       exists: true,
@@ -884,10 +2246,10 @@ function buildMulticaIssueUrl(config, issueId) {
 }
 
 // packages/core/src/multica/client.ts
-import { execFileSync as execFileSync2 } from "node:child_process";
-import { mkdtempSync, rmSync as rmSync2, writeFileSync as writeFileSync2 } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, rmSync as rmSync3, writeFileSync as writeFileSync3 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join as join4 } from "node:path";
+import { join as join5 } from "node:path";
 var DEFAULT_TIMEOUT_MS = 15e3;
 var MAX_BUFFER_BYTES = 8 * 1024 * 1024;
 var VALID_MULTICA_PRIORITIES = /* @__PURE__ */ new Set(["urgent", "high", "medium", "low", "none"]);
@@ -905,12 +2267,12 @@ var MulticaCliError = class extends Error {
   }
 };
 function withTempDir(fn) {
-  const dir = mkdtempSync(join4(tmpdir(), "spectrail-multica-"));
+  const dir = mkdtempSync(join5(tmpdir(), "spectrail-multica-"));
   try {
     return fn(dir);
   } finally {
     try {
-      rmSync2(dir, { recursive: true, force: true });
+      rmSync3(dir, { recursive: true, force: true });
     } catch {
     }
   }
@@ -958,7 +2320,7 @@ function runMulticaJson(config, args, cwd) {
   const fullArgs = [...buildGlobalFlags(config), ...args];
   let stdout;
   try {
-    stdout = execFileSync2("multica", fullArgs, {
+    stdout = execFileSync("multica", fullArgs, {
       cwd,
       encoding: "utf8",
       timeout: DEFAULT_TIMEOUT_MS,
@@ -1062,8 +2424,8 @@ function listMulticaIssuesByProperty(config, projectId, bindingValue, options = 
 }
 function updateMulticaIssueDescription(config, issueId, description, options = {}) {
   return withTempDir((dir) => {
-    const descFile = join4(dir, "description.md");
-    writeFileSync2(descFile, description, "utf8");
+    const descFile = join5(dir, "description.md");
+    writeFileSync3(descFile, description, "utf8");
     const args = [
       "issue",
       "update",
@@ -1155,7 +2517,7 @@ function getMulticaIssueResolved(config, issueId, cwd) {
   ];
   let stdout = "";
   try {
-    stdout = execFileSync3("multica", args, {
+    stdout = execFileSync2("multica", args, {
       cwd,
       encoding: "utf8",
       timeout: MULTICA_TIMEOUT_MS,
@@ -1209,23 +2571,23 @@ function resolveTrailMulticaRef(docDir, trailRef) {
   const plural = kindToDirPlural(kind);
   const jsonName = `${kind}.json`;
   const candidatePaths = [];
-  const activeJson = join5(docDir, plural, id, jsonName);
-  if (existsSync4(activeJson)) {
+  const activeJson = join6(docDir, plural, id, jsonName);
+  if (existsSync5(activeJson)) {
     candidatePaths.push(activeJson);
   } else {
-    const archiveDir = join5(docDir, "archive", plural);
-    if (existsSync4(archiveDir)) {
+    const archiveDir = join6(docDir, "archive", plural);
+    if (existsSync5(archiveDir)) {
       const archivePattern = new RegExp(`^\\d{4}-\\d{2}-\\d{2}-${escapeRegExp(id)}$`);
       const matches = readdirSync(archiveDir, { withFileTypes: true }).filter((d) => d.isDirectory() && archivePattern.test(d.name)).map((d) => d.name).sort((a, b) => b.localeCompare(a));
       for (const dirName of matches) {
-        const archivedJson = join5(archiveDir, dirName, jsonName);
-        if (existsSync4(archivedJson)) candidatePaths.push(archivedJson);
+        const archivedJson = join6(archiveDir, dirName, jsonName);
+        if (existsSync5(archivedJson)) candidatePaths.push(archivedJson);
       }
     }
   }
   for (const jsonPath of candidatePaths) {
     try {
-      const state = JSON.parse(readFileSync4(jsonPath, "utf8"));
+      const state = JSON.parse(readFileSync5(jsonPath, "utf8"));
       const m = state.multica;
       if (m && typeof m.id === "string" && m.id.trim() && typeof m.identifier === "string" && m.identifier.trim() && typeof m.url === "string" && m.url.trim()) {
         return {
@@ -1305,7 +2667,7 @@ ${afterSection.replace(/^\n+/, "")}` : "\n";
   };
 }
 function inspectMulticaContext(cwd, issueId) {
-  const docDir = join5(cwd, ".spectrail", "docs");
+  const docDir = join6(cwd, ".spectrail", "docs");
   const cfgRes = readMulticaConfig(docDir);
   if (!cfgRes.exists) {
     return { multica: { configured: false } };
@@ -1353,7 +2715,7 @@ function inspectMulticaContext(cwd, issueId) {
   };
 }
 function linkTrailToConversationIssue(params) {
-  const docDir = join5(params.cwd, ".spectrail", "docs");
+  const docDir = join6(params.cwd, ".spectrail", "docs");
   const cfgRes = readMulticaConfig(docDir);
   if (!cfgRes.exists) {
     return { ok: true, action: "skipped", reason: "multica_not_configured" };
@@ -1445,7 +2807,7 @@ function linkTrailToConversationIssue(params) {
 }
 
 // packages/cli/src/relay/wakeup.ts
-import { execFileSync as execFileSync4 } from "node:child_process";
+import { execFileSync as execFileSync3 } from "node:child_process";
 var WAKEUP_CLI_TIMEOUT_MS = 15e3;
 function desiredIssueWakeupEvery(pollCount) {
   if (pollCount < 2) return "3m";
@@ -1476,7 +2838,7 @@ function maybeBackoffIssueWakeup(params) {
   }
   const cliBin = process.env.MULTICA_CLI_PATH?.trim() || "multica";
   try {
-    const rawGet = execFileSync4(
+    const rawGet = execFileSync3(
       cliBin,
       ["issue", "wakeup", "get", params.issueId, params.wakeupId, "--output", "json"],
       {
@@ -1524,7 +2886,7 @@ function maybeBackoffIssueWakeup(params) {
       updateArgs.push("--on-timeout", onTimeout);
     }
     updateArgs.push("--output", "json");
-    execFileSync4(cliBin, updateArgs, {
+    execFileSync3(cliBin, updateArgs, {
       encoding: "utf8",
       timeout: WAKEUP_CLI_TIMEOUT_MS,
       maxBuffer: 4 * 1024 * 1024,
@@ -1553,8 +2915,14 @@ var DEFAULT_INTERIM_DEBOUNCE_MS = 3e3;
 var STATUS_CHECK_EVERY_MS = 1e4;
 function parseCliArgs(argv) {
   const command = argv[0] ?? "--help";
+  let subcommand;
+  let startIdx = 1;
+  if (command === "broker" && argv[1] && !argv[1].startsWith("--")) {
+    subcommand = argv[1];
+    startIdx = 2;
+  }
   const flags = {};
-  for (let i = 1; i < argv.length; i++) {
+  for (let i = startIdx; i < argv.length; i++) {
     const token = argv[i];
     if (!token.startsWith("--")) {
       throw new Error(`Unexpected positional argument "${token}".`);
@@ -1573,7 +2941,7 @@ function parseCliArgs(argv) {
       i += 1;
     }
   }
-  return { command, flags };
+  return { command, subcommand, flags };
 }
 function requireStringFlag(flags, name) {
   const val = flags[name];
@@ -1614,6 +2982,7 @@ function printHelp() {
       "  poll        --cwd <dir> (--relay-id <relayId> | --key <sessionKey>) [--agent <agent>] [--issue <issueId>] [--wait 0] [--interval-ms 2000] [--interim-debounce-ms 3000]",
       "  set-wakeup  (--relay-id <relayId> | --key <sessionKey>) (--wakeup-id <id> [--every 3m] | --clear)",
       "  link-trail  --cwd <dir> [--issue <convIssueId>] --trail <topic|change|spike>/<id>",
+      "  broker      <start|run|status|stop>   Manage the optional clean-host acpx broker (~/.acpx/relay-broker.sock)",
       ""
     ].join("\n")
   );
@@ -1652,6 +3021,7 @@ async function resolveTerminalTurn(params) {
       ok: true,
       state: params.turnResult.status,
       requestId: params.requestId,
+      ...params.acpxTransport ? { acpxTransport: params.acpxTransport } : {},
       ...params.turnResult.stopReason ? { stopReason: params.turnResult.stopReason } : {},
       ...params.turnResult.error ? { error: params.turnResult.error } : {},
       ...params.supersededRequestId ? { supersededRequestId: params.supersededRequestId } : {},
@@ -1659,8 +3029,7 @@ async function resolveTerminalTurn(params) {
     };
   }
   const { reply, emptyReply, show } = await readCompletedTurnReply(
-    params.cwd,
-    params.agent,
+    () => showAcpxSession(params.cwd, params.agent, params.sessionKey),
     params.sessionKey,
     params.requestId,
     params.eventLogPath
@@ -1680,6 +3049,7 @@ async function resolveTerminalTurn(params) {
     ok: true,
     state: "completed",
     requestId: params.requestId,
+    ...params.acpxTransport ? { acpxTransport: params.acpxTransport } : {},
     stopReason: params.turnResult.stopReason ?? "end_turn",
     reply,
     ...emptyReply ? { emptyReply: true } : {},
@@ -1687,10 +3057,10 @@ async function resolveTerminalTurn(params) {
     binding: finalBinding
   };
 }
-function handleNonAliveStatus(params) {
+async function handleNonAliveStatus(params) {
   const recheck = scanJournalFull(params.eventLogPath, params.requestId);
   if (recheck.turnResult) {
-    return resolveTerminalTurn({
+    return await resolveTerminalTurn({
       cwd: params.cwd,
       agent: params.agent,
       sessionKey: params.sessionKey,
@@ -1698,7 +3068,8 @@ function handleNonAliveStatus(params) {
       eventLogPath: params.eventLogPath,
       turnResult: recheck.turnResult,
       binding: params.binding,
-      supersededRequestId: params.supersededRequestId
+      supersededRequestId: params.supersededRequestId,
+      acpxTransport: params.acpxTransport
     });
   }
   const cleared = writeBindingAtomic({
@@ -1712,6 +3083,7 @@ function handleNonAliveStatus(params) {
     ok: true,
     state: "dead",
     requestId: params.requestId,
+    ...params.acpxTransport ? { acpxTransport: params.acpxTransport } : {},
     error: `acpx session is not alive (status="${params.status.status}"${params.status.summary ? `: ${params.status.summary}` : ""}).`,
     status: params.status,
     ...params.supersededRequestId ? { supersededRequestId: params.supersededRequestId } : {},
@@ -1719,7 +3091,7 @@ function handleNonAliveStatus(params) {
   };
 }
 async function cmdContext(flags) {
-  const cwd = resolve2(requireStringFlag(flags, "cwd"));
+  const cwd = resolve4(requireStringFlag(flags, "cwd"));
   const { sessionKey, taskContext } = resolveSessionTarget(flags);
   const issueId = optionalStringFlag(flags, "issue") ?? (taskContext?.kind === "issue" ? taskContext.issueId : void 0);
   const binding = readBinding(sessionKey);
@@ -1751,7 +3123,8 @@ async function waitForTurn(params) {
     waitSec,
     intervalMs,
     interimDebounceMs,
-    supersededRequestId
+    supersededRequestId,
+    acpxTransport
   } = params;
   const startedAt = Date.now();
   const deadline = startedAt + waitSec * 1e3;
@@ -1770,7 +3143,8 @@ async function waitForTurn(params) {
         eventLogPath,
         turnResult: scan.turnResult,
         binding,
-        supersededRequestId
+        supersededRequestId,
+        acpxTransport
       });
     }
     if (waitSec > 0) {
@@ -1790,7 +3164,8 @@ async function waitForTurn(params) {
               eventLogPath,
               turnResult: latest.turnResult,
               binding,
-              supersededRequestId
+              supersededRequestId,
+              acpxTransport
             });
           }
           const newSegments = latest.settledSegments.slice(delivered);
@@ -1803,6 +3178,7 @@ async function waitForTurn(params) {
               ok: true,
               state: "interim",
               requestId,
+              ...acpxTransport ? { acpxTransport } : {},
               interimReply: newSegments.join("\n\n"),
               deliveredInterimCount: latest.settledSegments.length,
               ...latest.recentTool ? { recentTool: latest.recentTool } : {},
@@ -1820,7 +3196,7 @@ async function waitForTurn(params) {
     const now = Date.now();
     if (now >= deadline) break;
     if (now - lastStatusAt >= STATUS_CHECK_EVERY_MS) {
-      lastStatus = getAcpxStatus(cwd, agent, sessionKey);
+      lastStatus = await getAcpxStatus(cwd, agent, sessionKey);
       lastStatusAt = now;
       if (lastStatus.status !== "alive") {
         return await handleNonAliveStatus({
@@ -1831,7 +3207,8 @@ async function waitForTurn(params) {
           cwd,
           agent,
           sessionKey,
-          supersededRequestId
+          supersededRequestId,
+          acpxTransport
         });
       }
     }
@@ -1850,10 +3227,11 @@ async function waitForTurn(params) {
       eventLogPath,
       turnResult: finalScan.turnResult,
       binding,
-      supersededRequestId
+      supersededRequestId,
+      acpxTransport
     });
   }
-  const status = getAcpxStatus(cwd, agent, sessionKey);
+  const status = await getAcpxStatus(cwd, agent, sessionKey);
   if (status.status !== "alive") {
     return await handleNonAliveStatus({
       eventLogPath,
@@ -1863,7 +3241,8 @@ async function waitForTurn(params) {
       cwd,
       agent,
       sessionKey,
-      supersededRequestId
+      supersededRequestId,
+      acpxTransport
     });
   }
   if (waitSec > 0 && !hasAnyJournalFile(eventLogPath)) {
@@ -1875,6 +3254,7 @@ async function waitForTurn(params) {
     ok: true,
     state: "running",
     requestId,
+    ...acpxTransport ? { acpxTransport } : {},
     elapsedMs: Date.now() - startedAt,
     status,
     ...supersededRequestId ? { supersededRequestId } : {},
@@ -1882,7 +3262,7 @@ async function waitForTurn(params) {
   };
 }
 async function cmdSend(flags) {
-  const cwd = resolve2(requireStringFlag(flags, "cwd"));
+  const cwd = resolve4(requireStringFlag(flags, "cwd"));
   const agent = requireStringFlag(flags, "agent");
   const { sessionKey, taskContext } = resolveSessionTarget(flags);
   const rawFile = requireStringFlag(flags, "file");
@@ -1894,29 +3274,33 @@ async function cmdSend(flags) {
     DEFAULT_INTERIM_DEBOUNCE_MS,
     0
   );
-  const absPromptFile = resolve2(rawFile);
-  if (!existsSync5(absPromptFile)) {
+  const absPromptFile = resolve4(rawFile);
+  if (!existsSync6(absPromptFile)) {
     throw new Error(`Prompt file not found: ${absPromptFile}`);
   }
   const existing = readBinding(sessionKey);
   if (existing) {
     assertBindingLock(existing, { agent, cwd });
   }
-  const ensured = ensureAcpxSession(cwd, agent, sessionKey);
+  const ensured = await ensureAcpxSession(cwd, agent, sessionKey);
   let eventLogPath = existing && existing.acpxRecordId === ensured.acpxRecordId ? existing.eventLogPath : null;
   let acpxSessionId = ensured.acpxSessionId ?? existing?.acpxSessionId ?? null;
   if (!eventLogPath) {
     try {
-      const shown = showAcpxSession(cwd, agent, sessionKey);
+      const shown = await showAcpxSession(cwd, agent, sessionKey);
       eventLogPath = shown.eventLog?.active_path ?? defaultEventLogPath(ensured.acpxRecordId);
       acpxSessionId = shown.acpSessionId ?? shown.acpxSessionId ?? acpxSessionId;
-    } catch {
+    } catch (err) {
+      if (err instanceof RelayError && err.code.startsWith("BROKER_")) {
+        throw err;
+      }
       eventLogPath = defaultEventLogPath(ensured.acpxRecordId);
     }
   }
   const supersededRequestId = existing?.pendingRequestId ?? null;
   let cursor = createJournalCursor(eventLogPath, true);
-  const queued = queueAcpxPrompt(cwd, agent, sessionKey, absPromptFile);
+  const queued = await queueAcpxPrompt(cwd, agent, sessionKey, absPromptFile);
+  const acpxTransport = queued.transport;
   const effectiveRecordId = queued.acpxRecordId || ensured.acpxRecordId;
   if (effectiveRecordId !== ensured.acpxRecordId) {
     eventLogPath = defaultEventLogPath(effectiveRecordId);
@@ -1948,12 +3332,13 @@ async function cmdSend(flags) {
     waitSec,
     intervalMs,
     interimDebounceMs,
-    supersededRequestId
+    supersededRequestId,
+    acpxTransport
   });
   printJson(withSessionMeta(payload, sessionKey, taskContext));
 }
 async function cmdPoll(flags) {
-  const cwd = resolve2(requireStringFlag(flags, "cwd"));
+  const cwd = resolve4(requireStringFlag(flags, "cwd"));
   const { sessionKey, taskContext } = resolveSessionTarget(flags);
   const agentFlag = optionalStringFlag(flags, "agent");
   const waitSec = optionalNumberFlag(flags, "wait", DEFAULT_POLL_WAIT_SECONDS, 0);
@@ -1979,7 +3364,7 @@ async function cmdPoll(flags) {
     eventLogPath = defaultEventLogPath(binding.acpxRecordId);
   }
   if (!eventLogPath) {
-    const shown = showAcpxSession(cwd, binding.agent, sessionKey);
+    const shown = await showAcpxSession(cwd, binding.agent, sessionKey);
     eventLogPath = shown.eventLog?.active_path ?? defaultEventLogPath(shown.acpxRecordId);
   }
   if (waitSec > 0) {
@@ -2013,7 +3398,7 @@ async function cmdPoll(flags) {
     printJson(withSessionMeta(payload, sessionKey, taskContext));
     return;
   }
-  const status = getAcpxStatus(cwd, binding.agent, sessionKey);
+  const status = await getAcpxStatus(cwd, binding.agent, sessionKey);
   if (status.status !== "alive") {
     const payload = await handleNonAliveStatus({
       eventLogPath,
@@ -2103,7 +3488,7 @@ async function cmdSetWakeup(flags) {
   printJson(withSessionMeta({ ok: true, binding: updated }, sessionKey, taskContext));
 }
 async function cmdLinkTrail(flags) {
-  const cwd = resolve2(requireStringFlag(flags, "cwd"));
+  const cwd = resolve4(requireStringFlag(flags, "cwd"));
   const issueFlag = optionalStringFlag(flags, "issue");
   const issueId = issueFlag ?? deriveIssueIdFromTaskContext().issueId;
   const trailRef = requireStringFlag(flags, "trail");
@@ -2111,13 +3496,34 @@ async function cmdLinkTrail(flags) {
   printJson(res);
   if (res.ok === false) process.exit(1);
 }
+async function cmdBroker(subcommand) {
+  switch (subcommand) {
+    case "start":
+      printJson(await startBrokerDetached());
+      break;
+    case "run":
+      await runBrokerServer();
+      break;
+    case "status":
+      printJson(await getBrokerStatus());
+      break;
+    case "stop":
+      printJson(await stopBroker());
+      break;
+    default:
+      throw new RelayError(
+        "BROKER_INVALID_REQUEST",
+        `Unknown broker subcommand "${String(subcommand ?? "")}". Expected one of: start, run, status, stop.`
+      );
+  }
+}
 async function main() {
   const argv = process.argv.slice(2);
   if (argv.length === 0 || argv[0] === "--help" || argv[0] === "-h" || argv[0] === "help") {
     printHelp();
     return;
   }
-  const { command, flags } = parseCliArgs(argv);
+  const { command, subcommand, flags } = parseCliArgs(argv);
   if (flags.help === true) {
     printHelp();
     return;
@@ -2138,11 +3544,19 @@ async function main() {
     case "link-trail":
       await cmdLinkTrail(flags);
       break;
+    case "broker":
+      await cmdBroker(subcommand);
+      break;
     default:
       throw new Error(`Unknown command "${command}". Run with --help for usage.`);
   }
 }
 main().catch((err) => {
-  printJson({ ok: false, error: err instanceof Error ? err.message : String(err) });
+  const payload = {
+    ok: false,
+    ...err instanceof RelayError ? { errorCode: err.code } : {},
+    error: err instanceof Error ? err.message : String(err)
+  };
+  printJson(payload);
   process.exit(1);
 });
