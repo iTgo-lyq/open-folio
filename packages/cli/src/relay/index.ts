@@ -3,15 +3,12 @@ import { resolve } from "node:path";
 import {
   createJournalCursor,
   defaultEventLogPath,
-  ensureAcpxSession,
-  getAcpxStatus,
   hasAnyJournalFile,
   inspectTurnJournal,
-  queueAcpxPrompt,
   readCompletedTurnReply,
+  RelayError,
   scanJournalFull,
   scanJournalIncremental,
-  showAcpxSession,
   sleepMs,
   type AcpxStatusSnapshot,
   type JournalCursor,
@@ -28,6 +25,17 @@ import {
   type MulticaTaskContext,
   type RelayBinding,
 } from "./bindings.ts";
+import {
+  ensureAcpxSession,
+  getAcpxStatus,
+  getBrokerStatus,
+  queueAcpxPrompt,
+  runBrokerServer,
+  showAcpxSession,
+  startBrokerDetached,
+  stopBroker,
+  type AcpxTransport,
+} from "./broker.ts";
 import { inspectMulticaContext, linkTrailToConversationIssue } from "./trails.ts";
 import { maybeBackoffIssueWakeup } from "./wakeup.ts";
 
@@ -39,13 +47,20 @@ const STATUS_CHECK_EVERY_MS = 10_000;
 
 interface ParsedArgs {
   command: string;
+  subcommand?: string;
   flags: Record<string, string | boolean>;
 }
 
 function parseCliArgs(argv: string[]): ParsedArgs {
   const command = argv[0] ?? "--help";
+  let subcommand: string | undefined;
+  let startIdx = 1;
+  if (command === "broker" && argv[1] && !argv[1].startsWith("--")) {
+    subcommand = argv[1];
+    startIdx = 2;
+  }
   const flags: Record<string, string | boolean> = {};
-  for (let i = 1; i < argv.length; i++) {
+  for (let i = startIdx; i < argv.length; i++) {
     const token = argv[i]!;
     if (!token.startsWith("--")) {
       throw new Error(`Unexpected positional argument "${token}".`);
@@ -64,7 +79,7 @@ function parseCliArgs(argv: string[]): ParsedArgs {
       i += 1;
     }
   }
-  return { command, flags };
+  return { command, subcommand, flags };
 }
 
 function requireStringFlag(flags: Record<string, string | boolean>, name: string): string {
@@ -114,6 +129,7 @@ function printHelp(): void {
       "  poll        --cwd <dir> (--relay-id <relayId> | --key <sessionKey>) [--agent <agent>] [--issue <issueId>] [--wait 0] [--interval-ms 2000] [--interim-debounce-ms 3000]",
       "  set-wakeup  (--relay-id <relayId> | --key <sessionKey>) (--wakeup-id <id> [--every 3m] | --clear)",
       "  link-trail  --cwd <dir> [--issue <convIssueId>] --trail <topic|change|spike>/<id>",
+      "  broker      <start|run|status|stop>   Manage the optional clean-host acpx broker (~/.acpx/relay-broker.sock)",
       "",
     ].join("\n"),
   );
@@ -158,6 +174,7 @@ async function resolveTerminalTurn(params: {
   turnResult: TurnResultEntry;
   binding: RelayBinding;
   supersededRequestId?: string | null;
+  acpxTransport?: AcpxTransport;
 }): Promise<Record<string, unknown>> {
   if (params.turnResult.status !== "completed") {
     const clearedBinding = writeBindingAtomic({
@@ -171,6 +188,7 @@ async function resolveTerminalTurn(params: {
       ok: true,
       state: params.turnResult.status,
       requestId: params.requestId,
+      ...(params.acpxTransport ? { acpxTransport: params.acpxTransport } : {}),
       ...(params.turnResult.stopReason ? { stopReason: params.turnResult.stopReason } : {}),
       ...(params.turnResult.error ? { error: params.turnResult.error } : {}),
       ...(params.supersededRequestId ? { supersededRequestId: params.supersededRequestId } : {}),
@@ -180,8 +198,7 @@ async function resolveTerminalTurn(params: {
 
   // Extract reply BEFORE clearing pendingRequestId so transient read failures never drop the reply.
   const { reply, emptyReply, show } = await readCompletedTurnReply(
-    params.cwd,
-    params.agent,
+    () => showAcpxSession(params.cwd, params.agent, params.sessionKey),
     params.sessionKey,
     params.requestId,
     params.eventLogPath,
@@ -205,6 +222,7 @@ async function resolveTerminalTurn(params: {
     ok: true,
     state: "completed",
     requestId: params.requestId,
+    ...(params.acpxTransport ? { acpxTransport: params.acpxTransport } : {}),
     stopReason: params.turnResult.stopReason ?? "end_turn",
     reply,
     ...(emptyReply ? { emptyReply: true } : {}),
@@ -213,7 +231,7 @@ async function resolveTerminalTurn(params: {
   };
 }
 
-function handleNonAliveStatus(params: {
+async function handleNonAliveStatus(params: {
   eventLogPath: string;
   requestId: string;
   status: AcpxStatusSnapshot;
@@ -222,11 +240,12 @@ function handleNonAliveStatus(params: {
   agent: string;
   sessionKey: string;
   supersededRequestId?: string | null;
-}): Promise<Record<string, unknown>> | Record<string, unknown> {
+  acpxTransport?: AcpxTransport;
+}): Promise<Record<string, unknown>> {
   // Re-read journal once to eliminate race where turn finished just before owner exited.
   const recheck = scanJournalFull(params.eventLogPath, params.requestId);
   if (recheck.turnResult) {
-    return resolveTerminalTurn({
+    return await resolveTerminalTurn({
       cwd: params.cwd,
       agent: params.agent,
       sessionKey: params.sessionKey,
@@ -235,6 +254,7 @@ function handleNonAliveStatus(params: {
       turnResult: recheck.turnResult,
       binding: params.binding,
       supersededRequestId: params.supersededRequestId,
+      acpxTransport: params.acpxTransport,
     });
   }
   const cleared = writeBindingAtomic({
@@ -248,6 +268,7 @@ function handleNonAliveStatus(params: {
     ok: true,
     state: "dead",
     requestId: params.requestId,
+    ...(params.acpxTransport ? { acpxTransport: params.acpxTransport } : {}),
     error: `acpx session is not alive (status="${params.status.status}"${params.status.summary ? `: ${params.status.summary}` : ""}).`,
     status: params.status,
     ...(params.supersededRequestId ? { supersededRequestId: params.supersededRequestId } : {}),
@@ -293,6 +314,7 @@ async function waitForTurn(params: {
   intervalMs: number;
   interimDebounceMs: number;
   supersededRequestId?: string | null;
+  acpxTransport?: AcpxTransport;
 }): Promise<Record<string, unknown>> {
   const {
     cwd,
@@ -306,6 +328,7 @@ async function waitForTurn(params: {
     intervalMs,
     interimDebounceMs,
     supersededRequestId,
+    acpxTransport,
   } = params;
 
   const startedAt = Date.now();
@@ -327,6 +350,7 @@ async function waitForTurn(params: {
         turnResult: scan.turnResult,
         binding,
         supersededRequestId,
+        acpxTransport,
       });
     }
 
@@ -349,6 +373,7 @@ async function waitForTurn(params: {
               turnResult: latest.turnResult,
               binding,
               supersededRequestId,
+              acpxTransport,
             });
           }
           const newSegments = latest.settledSegments.slice(delivered);
@@ -361,6 +386,7 @@ async function waitForTurn(params: {
               ok: true,
               state: "interim",
               requestId,
+              ...(acpxTransport ? { acpxTransport } : {}),
               interimReply: newSegments.join("\n\n"),
               deliveredInterimCount: latest.settledSegments.length,
               ...(latest.recentTool ? { recentTool: latest.recentTool } : {}),
@@ -380,7 +406,7 @@ async function waitForTurn(params: {
     if (now >= deadline) break;
 
     if (now - lastStatusAt >= STATUS_CHECK_EVERY_MS) {
-      lastStatus = getAcpxStatus(cwd, agent, sessionKey);
+      lastStatus = await getAcpxStatus(cwd, agent, sessionKey);
       lastStatusAt = now;
       if (lastStatus.status !== "alive") {
         return await handleNonAliveStatus({
@@ -392,6 +418,7 @@ async function waitForTurn(params: {
           agent,
           sessionKey,
           supersededRequestId,
+          acpxTransport,
         });
       }
     }
@@ -417,10 +444,11 @@ async function waitForTurn(params: {
       turnResult: finalScan.turnResult,
       binding,
       supersededRequestId,
+      acpxTransport,
     });
   }
 
-  const status = getAcpxStatus(cwd, agent, sessionKey);
+  const status = await getAcpxStatus(cwd, agent, sessionKey);
   if (status.status !== "alive") {
     return await handleNonAliveStatus({
       eventLogPath,
@@ -431,6 +459,7 @@ async function waitForTurn(params: {
       agent,
       sessionKey,
       supersededRequestId,
+      acpxTransport,
     });
   }
 
@@ -445,6 +474,7 @@ async function waitForTurn(params: {
     ok: true,
     state: "running",
     requestId,
+    ...(acpxTransport ? { acpxTransport } : {}),
     elapsedMs: Date.now() - startedAt,
     status,
     ...(supersededRequestId ? { supersededRequestId } : {}),
@@ -477,17 +507,20 @@ async function cmdSend(flags: Record<string, string | boolean>): Promise<void> {
     assertBindingLock(existing, { agent, cwd });
   }
 
-  const ensured = ensureAcpxSession(cwd, agent, sessionKey);
+  const ensured = await ensureAcpxSession(cwd, agent, sessionKey);
   let eventLogPath =
     existing && existing.acpxRecordId === ensured.acpxRecordId ? existing.eventLogPath : null;
   let acpxSessionId = ensured.acpxSessionId ?? existing?.acpxSessionId ?? null;
 
   if (!eventLogPath) {
     try {
-      const shown = showAcpxSession(cwd, agent, sessionKey);
+      const shown = await showAcpxSession(cwd, agent, sessionKey);
       eventLogPath = shown.eventLog?.active_path ?? defaultEventLogPath(ensured.acpxRecordId);
       acpxSessionId = shown.acpSessionId ?? shown.acpxSessionId ?? acpxSessionId;
-    } catch {
+    } catch (err) {
+      if (err instanceof RelayError && err.code.startsWith("BROKER_")) {
+        throw err;
+      }
       eventLogPath = defaultEventLogPath(ensured.acpxRecordId);
     }
   }
@@ -495,7 +528,8 @@ async function cmdSend(flags: Record<string, string | boolean>): Promise<void> {
   const supersededRequestId = existing?.pendingRequestId ?? null;
   let cursor = createJournalCursor(eventLogPath, true);
 
-  const queued = queueAcpxPrompt(cwd, agent, sessionKey, absPromptFile);
+  const queued = await queueAcpxPrompt(cwd, agent, sessionKey, absPromptFile);
+  const acpxTransport = queued.transport;
   const effectiveRecordId = queued.acpxRecordId || ensured.acpxRecordId;
   if (effectiveRecordId !== ensured.acpxRecordId) {
     eventLogPath = defaultEventLogPath(effectiveRecordId);
@@ -531,6 +565,7 @@ async function cmdSend(flags: Record<string, string | boolean>): Promise<void> {
     intervalMs,
     interimDebounceMs,
     supersededRequestId,
+    acpxTransport,
   });
   printJson(withSessionMeta(payload, sessionKey, taskContext));
 }
@@ -567,7 +602,7 @@ async function cmdPoll(flags: Record<string, string | boolean>): Promise<void> {
     eventLogPath = defaultEventLogPath(binding.acpxRecordId);
   }
   if (!eventLogPath) {
-    const shown = showAcpxSession(cwd, binding.agent, sessionKey);
+    const shown = await showAcpxSession(cwd, binding.agent, sessionKey);
     eventLogPath = shown.eventLog?.active_path ?? defaultEventLogPath(shown.acpxRecordId);
   }
 
@@ -605,7 +640,7 @@ async function cmdPoll(flags: Record<string, string | boolean>): Promise<void> {
     return;
   }
 
-  const status = getAcpxStatus(cwd, binding.agent, sessionKey);
+  const status = await getAcpxStatus(cwd, binding.agent, sessionKey);
   if (status.status !== "alive") {
     const payload = await handleNonAliveStatus({
       eventLogPath,
@@ -718,13 +753,35 @@ async function cmdLinkTrail(flags: Record<string, string | boolean>): Promise<vo
   if (res.ok === false) process.exit(1);
 }
 
+async function cmdBroker(subcommand: string | undefined): Promise<void> {
+  switch (subcommand) {
+    case "start":
+      printJson(await startBrokerDetached());
+      break;
+    case "run":
+      await runBrokerServer();
+      break;
+    case "status":
+      printJson(await getBrokerStatus());
+      break;
+    case "stop":
+      printJson(await stopBroker());
+      break;
+    default:
+      throw new RelayError(
+        "BROKER_INVALID_REQUEST",
+        `Unknown broker subcommand "${String(subcommand ?? "")}". Expected one of: start, run, status, stop.`,
+      );
+  }
+}
+
 async function main(): Promise<void> {
   const argv = process.argv.slice(2);
   if (argv.length === 0 || argv[0] === "--help" || argv[0] === "-h" || argv[0] === "help") {
     printHelp();
     return;
   }
-  const { command, flags } = parseCliArgs(argv);
+  const { command, subcommand, flags } = parseCliArgs(argv);
   if (flags.help === true) {
     printHelp();
     return;
@@ -745,12 +802,20 @@ async function main(): Promise<void> {
     case "link-trail":
       await cmdLinkTrail(flags);
       break;
+    case "broker":
+      await cmdBroker(subcommand);
+      break;
     default:
       throw new Error(`Unknown command "${command}". Run with --help for usage.`);
   }
 }
 
 main().catch((err: unknown) => {
-  printJson({ ok: false, error: err instanceof Error ? err.message : String(err) });
+  const payload: Record<string, unknown> = {
+    ok: false,
+    ...(err instanceof RelayError ? { errorCode: err.code } : {}),
+    error: err instanceof Error ? err.message : String(err),
+  };
+  printJson(payload);
   process.exit(1);
 });

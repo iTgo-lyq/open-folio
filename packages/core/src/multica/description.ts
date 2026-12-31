@@ -191,6 +191,20 @@ function sanitizeEmbeddedManagedMarkers(body: string): string {
     .replace(/^([ \t]*)## SpecTrail([ \t]*\r?)$/gm, "$1### SpecTrail$2");
 }
 
+export function formatPrMarkdownLink(url: string): string {
+  const trimmed = url.trim();
+  if (!trimmed) return "";
+  const pullMatch = /\/pull\/(\d+)(?:[/?#].*)?$/i.exec(trimmed);
+  if (pullMatch?.[1]) {
+    return `[#${pullMatch[1]}](${trimmed})`;
+  }
+  const mrMatch = /\/merge_requests\/(\d+)(?:[/?#].*)?$/i.exec(trimmed);
+  if (mrMatch?.[1]) {
+    return `[!${mrMatch[1]}](${trimmed})`;
+  }
+  return `[查看 PR](${trimmed})`;
+}
+
 export function buildManagedDescriptionBlock(input: ManagedDescriptionInput): string {
   const lines: string[] = [MANAGED_SECTION_HEADING, ""];
 
@@ -203,11 +217,13 @@ export function buildManagedDescriptionBlock(input: ManagedDescriptionInput): st
     metaLines.push(`- **里程碑**：${topic.milestone}`);
     if (topic.branch) metaLines.push(`- **分支**：\`${topic.branch}\``);
     if (topic.prs && topic.prs.length > 0) {
-      metaLines.push(`- **批次 PR**：${topic.prs.join("、")}`);
+      metaLines.push(`- **批次 PR**：${topic.prs.map(formatPrMarkdownLink).join("、")}`);
     }
     if (topic.submodulePrs && Object.keys(topic.submodulePrs).length > 0) {
       for (const [subPath, urls] of Object.entries(topic.submodulePrs).sort(([a], [b]) => a.localeCompare(b))) {
-        if (urls.length > 0) metaLines.push(`- **子模块 \`${subPath}\` 批次 PR**：${urls.join("、")}`);
+        if (urls.length > 0) {
+          metaLines.push(`- **子模块 \`${subPath}\` 批次 PR**：${urls.map(formatPrMarkdownLink).join("、")}`);
+        }
       }
     }
     if (topic.cancelReason) metaLines.push(`- **取消原因**：${topic.cancelReason}`);
@@ -216,10 +232,10 @@ export function buildManagedDescriptionBlock(input: ManagedDescriptionInput): st
     metaLines.push(`- **分支**：\`${ch.branch}\``);
     if (ch.topic) metaLines.push(`- **Topic**：\`${ch.topic}\``);
     if (ch.parent) metaLines.push(`- **父 Change**：\`${ch.parent}\``);
-    if (ch.pr) metaLines.push(`- **PR**：${ch.pr}`);
+    if (ch.pr) metaLines.push(`- **PR**：${formatPrMarkdownLink(ch.pr)}`);
     if (ch.submodulePrs && Object.keys(ch.submodulePrs).length > 0) {
       for (const [subPath, sub] of Object.entries(ch.submodulePrs).sort(([a], [b]) => a.localeCompare(b))) {
-        metaLines.push(`- **子模块 \`${subPath}\` PR**：${sub.pr}`);
+        metaLines.push(`- **子模块 \`${subPath}\` PR**：${formatPrMarkdownLink(sub.pr)}`);
       }
     }
     if (ch.cancelReason) metaLines.push(`- **取消原因**：${ch.cancelReason}`);

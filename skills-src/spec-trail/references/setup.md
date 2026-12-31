@@ -156,7 +156,19 @@ To chat with a local native coding agent (loaded with your repo's `AGENTS.md`, `
 
    `ttl` is the queue owner's idle timeout in seconds. The Relay uses the project value, then `~/.acpx/config.json`, then 1800 (30 minutes). Set `0` to keep the owner alive while idle. Running owners keep the TTL they started with. The Relay always passes `--approve-all` when submitting prompts. Session data is stored under the user's `~/.acpx/`.
 
-2. **Create a lightweight Relay Agent in Multica**:
+2. **Optional: start the clean-host Relay Broker** (recommended for DSH/Codex relays or when coding agents need host `*TOKEN*`/`*KEY*`/`*SECRET*`/`*PASSWORD*` env vars):
+   - Out of the box (no daemon needed), `relay.mjs` automatically strips Multica task env (`MULTICA_*` except `MULTICA_CA_BUNDLE`, `multica-task-*` temp/config dirs, `DSH_*`, Claude/Codex/Cursor nesting markers, and Git overrides) and runs `acpx` in the target repo `--cwd`.
+   - However, DSH and Codex relays scrub credential-named host env vars (`/KEY|PASSWORD|SECRET|TOKEN/i`) before relay shell tools run. To preserve 100% unmodified native host env across all repos, engines, and concurrent sessions, run the single user-level broker once in a **clean host terminal** (never inside a Multica task; `relay.mjs` auto-detects `~/.acpx/relay-broker.sock`):
+
+```bash
+# Background start (idempotent; also supports `broker status` and `broker stop`)
+node /abs/path/to/repo/.agents/skills/spec-trail/scripts/relay.mjs broker start
+
+# Foreground mode for supervisord / launchd / systemd --user
+node /abs/path/to/repo/.agents/skills/spec-trail/scripts/relay.mjs broker run
+```
+
+3. **Create a lightweight Relay Agent in Multica**:
    - **Recommended best practice (Minimal DSH + `medium` thinking + native `AGENTS.md`)**:
      - Use a minimal **DSH (`dsh`)** runtime with a fast lightweight model and **`medium` thinking** (`thinking_level: medium`). In `~/.dsh/profiles/multica/cordis.patch.yml`, disable unused heavy plugins (`subagent`, `agent-team`, `ptc-runtime`, `workflow-ptc`, `plan-mode`, `tool-todo`, `goal`, `web`, `jobs`, `tool-fs-search`, `session-title-llm`, etc.) and set `bash-sandbox.config` to `timeoutMs: 960000` (16 min, covering `relay.mjs`'s default 900s / 15 min short-wait window) and `maxTimeoutMs: 1200000` (20 min; DSH defaults `maxTimeoutMs` to `600000` and clamps `timeoutMs` against it).
      - Inject `multica-relay.md` natively as `AGENTS.md` via an isolated `DSH_AGENTS_HOME` symlink (zero first-turn file-read overhead, live updates, and avoids scanning unrelated `~/.agents/skills/`):
@@ -174,15 +186,15 @@ ln -sf /abs/path/to/repo/.agents/skills/spec-trail/references/multica-relay.md ~
 You are a relay only. This role takes precedence over the generic coding workflow.
 Quick-create: create one issue from the supplied input and exit. Keep the original request and links verbatim in the body.
 Issue and Chat: follow the Multica Pure-Agent Relay Guide. Forward requests via relay.mjs send. Poll existing work on wakeup. Handle only the guide's platform and session operations directly.
-Never investigate or implement tasks, open task links, inspect repositories or host configuration, or search for credentials.
-If forwarding fails, report the safe error summary and stop. Do not retry, take over, or change issue status on your own.
+Never investigate or implement tasks, open task links, inspect repositories or host configuration, start the host relay broker yourself, or search for credentials.
+If forwarding fails, report the safe error summary (and if a host relay broker error occurs, remind the user to start or restart the broker manually in a clean host terminal) and stop. Do not retry, take over, or change issue status on your own.
 
 - `cwd`: `/abs/path/to/repo`
 - `agent`: `primary`
 - `relay_id`: `primary`
 ```
 
-3. **Multiple engines / roles in one Issue (optional)**:
+4. **Multiple engines / roles in one Issue (optional)**:
    - Create separate Relay Agents with distinct `relay_id` values (e.g., `neon` with `antigravity`, `codex` with `codex`) and any custom platform instructions you want. Pulling multiple relays into the same Issue isolates their sessions (`issue-<id>-<relay_id>`) automatically; avoid having two relays edit the same Git worktree concurrently.
 
 ## 6. Optional: Git Submodule Collaborative Delivery
