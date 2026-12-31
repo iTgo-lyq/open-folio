@@ -19,11 +19,11 @@ description: 研发工作流，管控 Topic (长期项目)、Change（讨论 -> 
 
 - **Multica 受管环境硬禁令**：若当前会话系统提示词注入了 Multica 平台流程协作引导，**绝对禁止**走 SpecTrail 研发流程或改动代码仓/文档仓，仅允许纯只读问答（研发诉求须由传话筒转派本机纯血 Agent；见 [references/multica-relay.zh.md](references/multica-relay.zh.md)）。
 - **主工作区守集成分支**：主工作区固定检出集成分支（如 `develop`），仅做只读调查、安全快进与 Change 移交前文档整理；**不在集成或发布分支直接开发**。
-- **独立 worktree**：Change（`cli change handoff`）与 Spike（`cli spike start`）须在同级 `<项目名>-worktrees/<change|spike>-<id>` 独立 worktree 推进（优先用绑定工具，如 Claude Code `EnterWorktree`、Codex `codex_app__attach_worktree`；缺 `.env`/`.env.local` 复用主工作区）。各 worktree 有独立 `.spectrail/docs/`，移交后统一在对应 worktree 读写并用 `cli doc publish` 发布。新建 Change 无需询问。
+- **独立 worktree**：Change（`cli change handoff`）与 Spike（`cli spike start`）须在同级 `<项目名>-worktrees/<change|spike>-<id>` 独立 worktree 推进（优先用绑定工具，如 Claude Code `EnterWorktree`、Codex `codex_app__attach_worktree`；缺 `.env`/`.env.local` 复用主工作区）。各 worktree 有独立 `.spectrail/docs/`，移交后统一在对应 worktree 读写并用 `cli doc publish` 发布。新建与移交无需询问。
 - **先同步查重**：接手或查现状前先同步文档仓并核对代码仓 Specs 与活跃项（需查近期已合入时用 `cli status --recent`）；目标已被覆盖或属已有 `Topic` 时先问复用或挂载；若发现近期持续对同一模块做多轮改进/修复，主动询问用户是否新建 `Topic` 梳理背景与长期目标，并将近期相关（含已归档）Change 一并关联。
 - **单事实源与边界**：状态只记在 `*.json`，不在 Markdown 记状态表、勾选或 Q&A；正文按复杂度伸缩，省空章节、不建占位文件。`discuss` 不改正式代码；`dependsOn` 仅记前置交付依赖（可并行开发与部分验收，但前置 PR 均须合入交付为 `merged` 后方可 `archive`）。
 - **独立 subagent 与外部 Agent 优先**：迭代流程中，凡各 Skill 建议派发独立 subagent（如方案评审、代码评审、黑盒验收等）时，**若用户有外部领域 Agent 推荐或指定，优先按用户提示执行**。
-- **收尾与授权底线**：`Spike` 归档（转正/废弃）与 Change PR 合入后均按 `cli status` 提示清理分支/worktree；`Topic` 达里程碑且无活跃/待合入子项后归档（有专属分支时清分支）；`archive/` 默认只读（仅允许 CLI 维护合入状态、补关联 `topic` 与解归档回流）。创建 PR ≠ 合入、推荐/沉默 ≠ 确认；合入 PR、发版、取消（删/留）与清理分支/worktree（先核无未推代码/文档改动与进程占用，经确认后再删；若当前对话已绑定该 worktree，删前先解绑切回主工作区，如 Claude Code `ExitWorktree`、Codex `codex_app__remove_attachment` 配 `attachment_type: "worktree"`）均须用户明确确认。
+- **收尾与授权底线**：`Spike` 归档（转正/废弃）与 Change PR 合入后均按 `cli status` 提示清理分支/worktree；`Topic` 达里程碑且无活跃/待合入子项后归档（有专属分支时清分支）；`archive/` 默认只读（仅允许 CLI 维护合入状态、补关联 `topic` 与解归档回流）。创建 PR ≠ 合入、推荐/沉默 ≠ 确认；**仍处于明显的连续讨论中、用户尚未表达交接意愿时，无论处于哪个阶段都不得擅自自动推进**（回答问题或局部认同不等于交接）；合入 PR、发版、取消（删/留）与清理分支/worktree（先核无未推代码/文档改动与进程占用，经确认后再删；若当前对话已绑定该 worktree，删前先解绑切回主工作区，如 Claude Code `ExitWorktree`、Codex `codex_app__remove_attachment` 配 `attachment_type: "worktree"`）均须用户明确确认。
 
 ### 路径分流与分支合流
 
@@ -37,7 +37,7 @@ description: 研发工作流，管控 Topic (长期项目)、Change（讨论 -> 
 讨论（需求 / 技术方案 / Plan） -> 执行 <-> 验收 -> 归档
 ```
 
-1. **讨论（`discuss`）**：出现明显迭代意图即先 `cli change create`、在 `requirement.md` 写梗概并发布，不必等细节澄清；方向偏移时及时 `update` / `rename` / `cancel`。不预设提问上限，先查清可验证事实再问实质取舍（必要时派生 `Spike`）。**与用户连续讨论中，进入正式开发（`execute`）前须先确认阶段性讨论已结束、可以开干**（回答问题或局部认同不等于放行）。
+1. **讨论（`discuss`）**：出现明显迭代意图即先 `cli change create`、在 `requirement.md` 写梗概并发布，不必等细节澄清；方向偏移时及时 `update` / `rename` / `cancel`。不预设提问上限，先查清可验证事实再问实质取舍（必要时派生 `Spike`）。
 2. **执行（`execute`）**：在独立 worktree（`change/<id>`）按 Plan 推进并保持提交可运行；形成可比较提交后尽早建 Draft PR 并**立即登记 PR 链接到文档仓**。
 3. **验收（`accept`）**：开发完成、提请人工验收前须先完成自我检查（可并发派发独立 subagent 推进），主动结合环境与业务仓库已有的配套 Skill（如验收、各领域 Code Review、真实环境/E2E Skill 等），将结论与证据统一归口到验收入口文档后再交人验收（用户可显式免除）。发现问题或被打回时回到 `execute` / `discuss`，按需追加 Plan、调整文档并对受影响项复验。
 4. **归档（`archive`）**：验收、Specs 同步与目标分支合码检查通过后**先归档再合入 PR**（移入 `archive/changes/`、发布文档仓并将 PR 自动转为非草稿；合入后由 `cli status` 自动更新为 `merged` 并提示清理 worktree/分支）。遇重冲突或目标分支涉及重叠模块/上层设计明显变化时须当回流处理，绝不解完冲突了事。
