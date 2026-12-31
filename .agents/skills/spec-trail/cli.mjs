@@ -3941,13 +3941,96 @@ function isMulticaPriority(value) {
 var MulticaCliError = class extends Error {
   notInstalled;
   notFound;
+  descriptionEditFailure;
   constructor(info) {
     super(info.message);
     this.name = "MulticaCliError";
     this.notInstalled = info.notInstalled;
     this.notFound = info.notFound;
+    this.descriptionEditFailure = info.descriptionEditFailure;
   }
 };
+function findBalancedJsonObjectEnd(text, start) {
+  let depth = 0;
+  let inString = false;
+  let escaped = false;
+  for (let i = start; i < text.length; i += 1) {
+    const ch = text[i];
+    if (inString) {
+      if (escaped) {
+        escaped = false;
+      } else if (ch === "\\") {
+        escaped = true;
+      } else if (ch === '"') {
+        inString = false;
+      }
+      continue;
+    }
+    if (ch === '"') {
+      inString = true;
+    } else if (ch === "{") {
+      depth += 1;
+    } else if (ch === "}") {
+      depth -= 1;
+      if (depth === 0) return i;
+    }
+  }
+  return -1;
+}
+function isLineTailOnlySpaces(text, pos) {
+  for (let i = pos; i < text.length; i += 1) {
+    const ch = text[i];
+    if (ch === " " || ch === "	") continue;
+    if (ch === "\n") return true;
+    if (ch === "\r") return i + 1 >= text.length || text[i + 1] === "\n";
+    return false;
+  }
+  return true;
+}
+function parseMulticaDescriptionEditFailure(detail) {
+  if (!detail || !detail.includes("issue_description_edit_failed")) {
+    return null;
+  }
+  for (let i = 0; i < detail.length; i += 1) {
+    if (detail[i] !== "{") continue;
+    const prev = i > 0 ? detail[i - 1] : "";
+    if (i > 0 && prev !== "(" && prev !== ":" && !/\s/.test(prev)) {
+      continue;
+    }
+    let probe = i + 1;
+    while (probe < detail.length && /\s/.test(detail[probe])) probe += 1;
+    if (probe >= detail.length || detail[probe] !== '"' && detail[probe] !== "}") {
+      continue;
+    }
+    const end = findBalancedJsonObjectEnd(detail, i);
+    if (end === -1) continue;
+    const afterClose = prev === "(" ? detail[end + 1] === ")" ? end + 2 : -1 : end + 1;
+    if (afterClose === -1 || !isLineTailOnlySpaces(detail, afterClose)) {
+      continue;
+    }
+    let parsed;
+    try {
+      parsed = JSON.parse(detail.slice(i, end + 1));
+    } catch {
+      continue;
+    }
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) continue;
+    const obj = parsed;
+    if (obj.code !== "issue_description_edit_failed" || typeof obj.content !== "string") {
+      continue;
+    }
+    const actualRevision = typeof obj.actual_revision === "number" && Number.isSafeInteger(obj.actual_revision) && obj.actual_revision >= 0 ? obj.actual_revision : null;
+    const failureObj = obj.failure && typeof obj.failure === "object" && !Array.isArray(obj.failure) ? obj.failure : null;
+    const reason = typeof failureObj?.reason === "string" ? failureObj.reason : null;
+    return {
+      code: "issue_description_edit_failed",
+      content: obj.content,
+      actualRevision,
+      reason
+    };
+  }
+  return null;
+}
 function withTempDir(fn) {
   const dir = mkdtempSync(join11(tmpdir(), "spectrail-multica-"));
   try {
@@ -3990,12 +4073,14 @@ function classifyCliError(err) {
       message: `multica CLI 调用超时（${DEFAULT_TIMEOUT_MS / 1e3}s）：${detail}`
     });
   }
+  const descriptionEditFailure = parseMulticaDescriptionEditFailure(detail) ?? void 0;
   const lower = detail.toLowerCase();
-  const notFound = lower.includes("404") || lower.includes("not found") || lower.includes("issue not found");
+  const notFound = !descriptionEditFailure && (lower.includes("404") || lower.includes("not found") || lower.includes("issue not found"));
   return new MulticaCliError({
     notInstalled: false,
     notFound,
-    message: detail
+    message: detail,
+    descriptionEditFailure
   });
 }
 function runMulticaJson(config, args, cwd) {
@@ -4222,7 +4307,7 @@ function updateMulticaIssueDescription(config, issueId, description, options = {
     const attachmentPaths = (options.attachmentPaths ?? []).filter(
       (p) => typeof p === "string" && p.length > 0
     );
-    if (attachmentPaths.length === 0 && typeof options.baseRevision === "number" && Number.isInteger(options.baseRevision) && options.baseRevision >= 0) {
+    if (attachmentPaths.length === 0 && typeof options.baseRevision === "number" && Number.isSafeInteger(options.baseRevision) && options.baseRevision >= 0) {
       args.push("--description-base-revision", String(options.baseRevision));
     }
     for (const attachmentPath of attachmentPaths) {
@@ -5333,6 +5418,19 @@ function truncateSummary(body, openfolioUrl) {
 function sanitizeEmbeddedManagedMarkers(body) {
   return body.replace(/^([ \t]*)[_*]Managed by SpecTrail[_*]([ \t]*\r?)$/gm, "$1Managed by SpecTrail$2").replace(/^([ \t]*)## SpecTrail([ \t]*\r?)$/gm, "$1### SpecTrail$2");
 }
+function formatPrMarkdownLink(url) {
+  const trimmed = url.trim();
+  if (!trimmed) return "";
+  const pullMatch = /\/pull\/(\d+)(?:[/?#].*)?$/i.exec(trimmed);
+  if (pullMatch?.[1]) {
+    return `[#${pullMatch[1]}](${trimmed})`;
+  }
+  const mrMatch = /\/merge_requests\/(\d+)(?:[/?#].*)?$/i.exec(trimmed);
+  if (mrMatch?.[1]) {
+    return `[!${mrMatch[1]}](${trimmed})`;
+  }
+  return `[查看 PR](${trimmed})`;
+}
 function buildManagedDescriptionBlock(input) {
   const lines = [MANAGED_SECTION_HEADING, ""];
   const metaLines = [];
@@ -5344,11 +5442,13 @@ function buildManagedDescriptionBlock(input) {
     metaLines.push(`- **里程碑**：${topic.milestone}`);
     if (topic.branch) metaLines.push(`- **分支**：\`${topic.branch}\``);
     if (topic.prs && topic.prs.length > 0) {
-      metaLines.push(`- **批次 PR**：${topic.prs.join("、")}`);
+      metaLines.push(`- **批次 PR**：${topic.prs.map(formatPrMarkdownLink).join("、")}`);
     }
     if (topic.submodulePrs && Object.keys(topic.submodulePrs).length > 0) {
       for (const [subPath, urls] of Object.entries(topic.submodulePrs).sort(([a], [b]) => a.localeCompare(b))) {
-        if (urls.length > 0) metaLines.push(`- **子模块 \`${subPath}\` 批次 PR**：${urls.join("、")}`);
+        if (urls.length > 0) {
+          metaLines.push(`- **子模块 \`${subPath}\` 批次 PR**：${urls.map(formatPrMarkdownLink).join("、")}`);
+        }
       }
     }
     if (topic.cancelReason) metaLines.push(`- **取消原因**：${topic.cancelReason}`);
@@ -5357,10 +5457,10 @@ function buildManagedDescriptionBlock(input) {
     metaLines.push(`- **分支**：\`${ch.branch}\``);
     if (ch.topic) metaLines.push(`- **Topic**：\`${ch.topic}\``);
     if (ch.parent) metaLines.push(`- **父 Change**：\`${ch.parent}\``);
-    if (ch.pr) metaLines.push(`- **PR**：${ch.pr}`);
+    if (ch.pr) metaLines.push(`- **PR**：${formatPrMarkdownLink(ch.pr)}`);
     if (ch.submodulePrs && Object.keys(ch.submodulePrs).length > 0) {
       for (const [subPath, sub] of Object.entries(ch.submodulePrs).sort(([a], [b]) => a.localeCompare(b))) {
-        metaLines.push(`- **子模块 \`${subPath}\` PR**：${sub.pr}`);
+        metaLines.push(`- **子模块 \`${subPath}\` PR**：${formatPrMarkdownLink(sub.pr)}`);
       }
     }
     if (ch.cancelReason) metaLines.push(`- **取消原因**：${ch.cancelReason}`);
@@ -5721,6 +5821,59 @@ function resolveTargetRecord(store, kind, target) {
     return store.activeChanges.find((r) => r.id === target || r.dirName === target) ?? findNewestArchiveMatch(store.archivedChanges, target);
   }
   return store.activeSpikes.find((r) => r.id === target || r.dirName === target) ?? findNewestArchiveMatch(store.archivedSpikes, target);
+}
+var MAX_LIVE_DESCRIPTION_EDIT_RETRIES = 2;
+function countSubstringOccurrences(haystack, needle) {
+  if (!needle) return 0;
+  let count = 0;
+  let fromIndex = 0;
+  while (true) {
+    const idx = haystack.indexOf(needle, fromIndex);
+    if (idx === -1) return count;
+    count += 1;
+    fromIndex = idx + needle.length;
+  }
+}
+function syncManagedDescriptionIncremental(config, issueId, initialOldBlock, newManagedBlock, cwd) {
+  const attemptedOldTexts = /* @__PURE__ */ new Set();
+  let currentOldBlock = initialOldBlock;
+  let retries = 0;
+  while (true) {
+    attemptedOldTexts.add(currentOldBlock);
+    try {
+      editMulticaIssueDescription(config, issueId, currentOldBlock, newManagedBlock, cwd);
+      return;
+    } catch (err) {
+      if (!(err instanceof MulticaCliError) || !err.descriptionEditFailure) {
+        throw err;
+      }
+      if (retries >= MAX_LIVE_DESCRIPTION_EDIT_RETRIES) {
+        throw err;
+      }
+      retries += 1;
+      const failure = err.descriptionEditFailure;
+      const liveSpliced = spliceManagedBlock(failure.content, newManagedBlock);
+      if (!liveSpliced.changed) {
+        return;
+      }
+      const liveBlock = liveSpliced.existingBlock;
+      const isUniqueLiveMatch = liveBlock !== null && countSubstringOccurrences(failure.content, liveBlock) === 1;
+      if (!liveBlock || !isUniqueLiveMatch) {
+        if (typeof failure.actualRevision !== "number" || !Number.isSafeInteger(failure.actualRevision) || failure.actualRevision < 0) {
+          throw err;
+        }
+        updateMulticaIssueDescription(config, issueId, liveSpliced.fullDescription, {
+          baseRevision: failure.actualRevision,
+          cwd
+        });
+        return;
+      }
+      if (attemptedOldTexts.has(liveBlock)) {
+        throw err;
+      }
+      currentOldBlock = liveBlock;
+    }
+  }
 }
 function resolveStatusKey(config, rec) {
   if (rec.kind === "topic") return resolveTopicStatusKey(config, rec.state);
@@ -6173,7 +6326,13 @@ async function syncSingleEntity(ctx, config, store, rec, syncBindingProperty, mo
     );
   } else if (spliced.changed) {
     if (spliced.existingBlock) {
-      editMulticaIssueDescription(config, remote.id, spliced.existingBlock, newManagedBlock, ctx.repoRoot);
+      syncManagedDescriptionIncremental(
+        config,
+        remote.id,
+        spliced.existingBlock,
+        newManagedBlock,
+        ctx.repoRoot
+      );
     } else {
       updateMulticaIssueDescription(config, remote.id, spliced.fullDescription, {
         baseRevision: remote.description_revision,

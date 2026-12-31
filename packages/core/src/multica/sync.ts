@@ -117,6 +117,87 @@ function resolveTargetRecord(store: LoadedStore, kind: EntityKind, target: strin
   );
 }
 
+const MAX_LIVE_DESCRIPTION_EDIT_RETRIES = 2;
+
+function countSubstringOccurrences(haystack: string, needle: string): number {
+  if (!needle) return 0;
+  let count = 0;
+  let fromIndex = 0;
+  while (true) {
+    const idx = haystack.indexOf(needle, fromIndex);
+    if (idx === -1) return count;
+    count += 1;
+    fromIndex = idx + needle.length;
+  }
+}
+
+/**
+ * Applies an incremental `edit-description` replacement against Multica's live TipTap/Yjs document.
+ * When `issue_description_edit_failed` returns the latest live `content`, re-splices the managed
+ * block and retries boundedly (or falls back once to `--description-base-revision` live merge when
+ * the block was removed or duplicated in live content and a valid `actual_revision` was provided).
+ */
+function syncManagedDescriptionIncremental(
+  config: MulticaConfig,
+  issueId: string,
+  initialOldBlock: string,
+  newManagedBlock: string,
+  cwd: string,
+): void {
+  const attemptedOldTexts = new Set<string>();
+  let currentOldBlock = initialOldBlock;
+  let retries = 0;
+
+  while (true) {
+    attemptedOldTexts.add(currentOldBlock);
+    try {
+      editMulticaIssueDescription(config, issueId, currentOldBlock, newManagedBlock, cwd);
+      return;
+    } catch (err: unknown) {
+      if (!(err instanceof MulticaCliError) || !err.descriptionEditFailure) {
+        throw err;
+      }
+      if (retries >= MAX_LIVE_DESCRIPTION_EDIT_RETRIES) {
+        throw err;
+      }
+      retries += 1;
+
+      const failure = err.descriptionEditFailure;
+      const liveSpliced = spliceManagedBlock(failure.content, newManagedBlock);
+      if (!liveSpliced.changed) {
+        return;
+      }
+
+      const liveBlock = liveSpliced.existingBlock;
+      const isUniqueLiveMatch =
+        liveBlock !== null &&
+        countSubstringOccurrences(failure.content, liveBlock) === 1;
+
+      if (!liveBlock || !isUniqueLiveMatch) {
+        // Only fall back to live-collab merge when the server provided the live document's own
+        // `actual_revision`; never reuse DB `remote.description_revision` with `failure.content`.
+        if (
+          typeof failure.actualRevision !== "number" ||
+          !Number.isSafeInteger(failure.actualRevision) ||
+          failure.actualRevision < 0
+        ) {
+          throw err;
+        }
+        updateMulticaIssueDescription(config, issueId, liveSpliced.fullDescription, {
+          baseRevision: failure.actualRevision,
+          cwd,
+        });
+        return;
+      }
+
+      if (attemptedOldTexts.has(liveBlock)) {
+        throw err;
+      }
+      currentOldBlock = liveBlock;
+    }
+  }
+}
+
 function resolveStatusKey(config: MulticaConfig, rec: AnyRecord): string {
   if (rec.kind === "topic") return resolveTopicStatusKey(config, rec.state as TopicState);
   if (rec.kind === "change") return resolveChangeStatusKey(config, rec.state as ChangeState);
@@ -734,7 +815,13 @@ async function syncSingleEntity(
     );
   } else if (spliced.changed) {
     if (spliced.existingBlock) {
-      editMulticaIssueDescription(config, remote.id, spliced.existingBlock, newManagedBlock, ctx.repoRoot);
+      syncManagedDescriptionIncremental(
+        config,
+        remote.id,
+        spliced.existingBlock,
+        newManagedBlock,
+        ctx.repoRoot,
+      );
     } else {
       updateMulticaIssueDescription(config, remote.id, spliced.fullDescription, {
         baseRevision: remote.description_revision,

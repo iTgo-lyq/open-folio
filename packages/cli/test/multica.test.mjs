@@ -328,8 +328,18 @@ if (sub === "update") {
   }
   const descFile = first(flags, "--description-file");
   if (descFile) {
+    const baseRevRaw = first(flags, "--description-base-revision");
+    if (baseRevRaw !== undefined) {
+      iss.lastBaseRevision = Number(baseRevRaw);
+    }
     iss.description = fs.readFileSync(descFile, "utf8");
+    if (typeof iss.liveDescription === "string") {
+      iss.liveDescription = iss.description;
+    }
     iss.description_revision += 1;
+    if (typeof iss.liveDescriptionRevision === "number") {
+      iss.liveDescriptionRevision = iss.description_revision;
+    }
   }
   for (const att of flags["--attachment"] ?? []) {
     state.attachmentSeq += 1;
@@ -353,6 +363,11 @@ if (sub === "update") {
 }
 
 if (sub === "edit-description") {
+  if (state.failMode === "edit-description-error") {
+    save();
+    console.error("edit issue description: HTTP 500 internal server error");
+    process.exit(1);
+  }
   const { pos, flags } = parseFlags(args.slice(2));
   const id = pos[0];
   const iss = state.issues[id];
@@ -363,13 +378,52 @@ if (sub === "edit-description") {
   }
   const oldText = fs.readFileSync(first(flags, "--old-file"), "utf8");
   const newText = fs.readFileSync(first(flags, "--new-file"), "utf8");
-  if (!iss.description || !iss.description.includes(oldText)) {
+  if (Array.isArray(iss.liveDriftQueue) && iss.liveDriftQueue.length > 0) {
+    iss.liveDescription = iss.liveDriftQueue.shift();
+    iss.liveDescriptionRevision = (iss.liveDescriptionRevision ?? iss.description_revision) + 1;
+  }
+  const targetDesc = typeof iss.liveDescription === "string" ? iss.liveDescription : (iss.description || "");
+  let matchCount = 0;
+  let searchFrom = 0;
+  while (oldText.length > 0) {
+    const idx = targetDesc.indexOf(oldText, searchFrom);
+    if (idx === -1) break;
+    matchCount += 1;
+    searchFrom = idx + oldText.length;
+  }
+  if (matchCount !== 1 || iss.liveAlwaysReject) {
     save();
-    console.error("old text not found in description");
+    if (typeof iss.liveDescription === "string") {
+      const reason = matchCount === 0 ? "not_found" : (matchCount > 1 ? "ambiguous" : "not_found");
+      const payload = {
+        code: "issue_description_edit_failed",
+        content: targetDesc,
+        error: reason === "ambiguous" ? "old_text matched multiple times" : "old_text was not found in the description",
+        failure: { reason, index: 0 },
+      };
+      if (!iss.liveOmitActualRevision) {
+        payload.actual_revision = iss.liveDescriptionRevision ?? iss.description_revision;
+      }
+      const suffix = iss.liveStderrSuffix ? "\\n" + iss.liveStderrSuffix : "";
+      console.error(
+        "edit issue description: nothing was written because --old does not match the description exactly once. " +
+        "Run \`multica issue get\`, quote the current text (with more context if it repeats), and retry (" +
+        JSON.stringify(payload) + ")" + suffix
+      );
+    } else {
+      console.error("old text not found in description");
+    }
     process.exit(1);
   }
-  iss.description = iss.description.replace(oldText, newText);
+  const replaced = targetDesc.replace(oldText, newText);
+  iss.description = replaced;
+  if (typeof iss.liveDescription === "string") {
+    iss.liveDescription = replaced;
+  }
   iss.description_revision += 1;
+  if (typeof iss.liveDescriptionRevision === "number") {
+    iss.liveDescriptionRevision = iss.description_revision;
+  }
   save();
   console.log(JSON.stringify(iss));
   process.exit(0);
@@ -2037,6 +2091,234 @@ test("Multica sync uploads acceptance.html and acceptance.md independently with 
     assert.equal(stBothCreate.issues[bothId].attachments.length, 2);
     assert.ok(stBothCreate.issues[bothId].metadata.spectrail_acceptance_sha);
     assert.ok(stBothCreate.issues[bothId].metadata.spectrail_acceptance_md_sha);
+  } finally {
+    fx.cleanup();
+  }
+});
+
+test("Multica edit-description recovers from TipTap live serialization drift and fails closed safely", () => {
+  const fx = setupFixture();
+  try {
+    writeFileSync(
+      join(fx.docDir, "multica.json"),
+      `${JSON.stringify(
+        {
+          schemaVersion: 2,
+          serverUrl: "https://multica.example.com",
+          workspaceId: "ws-1",
+          workspaceSlug: "demo",
+          bindingProperty: "SpecTrail",
+          projects: {
+            change: { projectId: "proj-change", summaryDocs: ["summary.md", "requirement.md"] },
+          },
+        },
+        null,
+        2,
+      )}\n`,
+      "utf8",
+    );
+    fx.runCli(["doc", "publish", "--scope", "multica", "-m", "configure multica"]);
+
+    fx.runCli(["change", "create", "--id", "live-drift", "--title", "Live Drift Test"]);
+    const trailDir = join(fx.docDir, "changes/live-drift");
+    writeFileSync(join(trailDir, "summary.md"), "# 摘要 v1\n\n初始内容。\n", "utf8");
+    fx.runCli(["doc", "publish", "--scope", "change/live-drift", "-m", "initial publish"]);
+
+    const changeJson = JSON.parse(readFileSync(join(trailDir, "change.json"), "utf8"));
+    const issueId = changeJson.multica.id;
+    const lockPath = join(fx.workDir, ".spectrail/multica-sync-failed.json");
+
+    // 1. Simulate real TipTap/Yjs drift: DB (`issue get`) holds legacy bare MR URL while live Yjs
+    //    escaped underscores (`merge\_requests`) and wrapped it as an auto-link, with human notes
+    //    both above and below `## SpecTrail` plus a trailing stderr warning line.
+    const dbDesc = [
+      "人类上方说明：不要改动。",
+      "",
+      "## SpecTrail",
+      "",
+      "- **分支**：`change/live-drift`",
+      "- **PR**：https://git.example.com/org/repo/merge_requests/176",
+      "",
+      "### 摘要（summary.md）",
+      "",
+      "# 摘要 v1",
+      "",
+      "初始内容。",
+      "",
+      "*Managed by SpecTrail*",
+      "",
+      "人类下方补充：同样保留。",
+    ].join("\n");
+    const liveDesc = dbDesc.replace(
+      "- **PR**：https://git.example.com/org/repo/merge_requests/176",
+      "- **PR**：[https://git.example.com/org/repo/merge\\_requests/176](https://git.example.com/org/repo/merge_requests/176)",
+    );
+    fx.fake.mutateState((s) => {
+      s.issues[issueId].description = dbDesc;
+      s.issues[issueId].liveDescription = liveDesc;
+      s.issues[issueId].liveDescriptionRevision = 3;
+      s.issues[issueId].liveStderrSuffix = "CLI package version reporting failed; daemon remains running";
+    });
+
+    changeJson.pr = "https://git.example.com/org/repo/merge_requests/176";
+    writeFileSync(join(trailDir, "change.json"), `${JSON.stringify(changeJson, null, 2)}\n`, "utf8");
+    writeFileSync(join(trailDir, "summary.md"), "# 摘要 v2\n\n归档前更新。\n", "utf8");
+
+    const callsBefore1 = fx.fake.readState().calls.length;
+    fx.runCli(["doc", "publish", "--scope", "change/live-drift", "-m", "heal TipTap bare URL drift"]);
+    const stAfter1 = fx.fake.readState();
+    assert.equal(existsSync(lockPath), false, "live retry recovery must NOT write circuit-breaker lock");
+    const editCalls1 = stAfter1.calls.slice(callsBefore1).filter((c) => c.includes("edit-description"));
+    assert.equal(editCalls1.length, 2, "must fail once on stale DB text and succeed on 2nd call with live text");
+    assert.ok(stAfter1.issues[issueId].description.includes("人类上方说明：不要改动。"));
+    assert.ok(stAfter1.issues[issueId].description.includes("人类下方补充：同样保留。"));
+    assert.ok(
+      stAfter1.issues[issueId].description.includes("- **PR**：[!176](https://git.example.com/org/repo/merge_requests/176)"),
+      "PR line must be rewritten to explicit Markdown link",
+    );
+    assert.ok(stAfter1.issues[issueId].description.includes("# 摘要 v2"));
+
+    // 2. Live content ALREADY matches target managed block (stale DB vs already-synced live) -> 1 failed edit, 0 extra writes.
+    fx.fake.mutateState((s) => {
+      s.issues[issueId].description = dbDesc;
+      s.issues[issueId].liveStderrSuffix = undefined;
+    });
+    writeFileSync(join(trailDir, "notes.txt"), "touch trail to force publish\n", "utf8");
+    const callsBefore2 = fx.fake.readState().calls.length;
+    fx.runCli(["doc", "publish", "--scope", "change/live-drift", "-m", "no-op when live already matches"]);
+    const stAfter2 = fx.fake.readState();
+    assert.equal(existsSync(lockPath), false);
+    const editCalls2 = stAfter2.calls.slice(callsBefore2).filter((c) => c.includes("edit-description"));
+    const updateDescCalls2 = stAfter2.calls
+      .slice(callsBefore2)
+      .filter((c) => c.includes("update") && c.includes("--description-file"));
+    assert.equal(editCalls2.length, 1, "must not retry when live managed block already matches");
+    assert.equal(updateDescCalls2.length, 0);
+
+    // 3. Managed block deleted in live Yjs (still present in DB) + server returns actual_revision ->
+    //    falls back once to `issue update --description-file --description-base-revision <actual_revision>`.
+    fx.fake.mutateState((s) => {
+      s.issues[issueId].description = dbDesc;
+      s.issues[issueId].liveDescription = "用户在 live 页面清除了受管块，仅保留此正文。";
+      s.issues[issueId].liveDescriptionRevision = 9;
+    });
+    writeFileSync(join(trailDir, "summary.md"), "# 摘要 v3\n\n重新附回受管块。\n", "utf8");
+    fx.runCli(["doc", "publish", "--scope", "change/live-drift", "-m", "fallback when live block deleted"]);
+    const stAfter3 = fx.fake.readState();
+    assert.equal(existsSync(lockPath), false);
+    assert.equal(stAfter3.issues[issueId].lastBaseRevision, 9, "must pass server actual_revision, not DB revision");
+    assert.ok(stAfter3.issues[issueId].description.includes("用户在 live 页面清除了受管块，仅保留此正文。"));
+    assert.ok(stAfter3.issues[issueId].description.includes("# 摘要 v3"));
+
+    // 4. Duplicate identical managed blocks in live Yjs (`ambiguous`) + valid actual_revision ->
+    //    falls back cleanly via `--description-base-revision <actual_revision>`.
+    const dupBlock = [
+      "## SpecTrail",
+      "",
+      "- **分支**：`change/live-drift`",
+      "",
+      "*Managed by SpecTrail*",
+    ].join("\n");
+    fx.fake.mutateState((s) => {
+      s.issues[issueId].description = dupBlock;
+      s.issues[issueId].liveDescription = `前文。\n\n${dupBlock}\n\n中间。\n\n${dupBlock}`;
+      s.issues[issueId].liveDescriptionRevision = 12;
+    });
+    writeFileSync(join(trailDir, "summary.md"), "# 摘要 v4\n\n重复块回退。\n", "utf8");
+    fx.runCli(["doc", "publish", "--scope", "change/live-drift", "-m", "fallback on ambiguous duplicate blocks"]);
+    const stAfter4 = fx.fake.readState();
+    assert.equal(existsSync(lockPath), false);
+    assert.equal(stAfter4.issues[issueId].lastBaseRevision, 12);
+    assert.ok(stAfter4.issues[issueId].description.includes("前文。"));
+    assert.ok(stAfter4.issues[issueId].description.includes("# 摘要 v4"));
+
+    // 5. Missing `actual_revision` when live managed block is deleted -> MUST refuse stale DB revision fallback & fail closed.
+    fx.fake.mutateState((s) => {
+      s.issues[issueId].description = dbDesc;
+      s.issues[issueId].liveDescription = "live 无受管块且服务端未返回 actual_revision";
+      s.issues[issueId].liveOmitActualRevision = true;
+    });
+    writeFileSync(join(trailDir, "summary.md"), "# 摘要 v5\n\n无 revision 应阻断。\n", "utf8");
+    const callsBefore5 = fx.fake.readState().calls.length;
+    const failNoRev = fx.runCli(["doc", "publish", "--scope", "change/live-drift", "-m", "fail closed without actual_revision"], {
+      expectFail: true,
+    });
+    assert.equal(failNoRev.ok, false);
+    assert.equal(existsSync(lockPath), true, "missing actual_revision must fail closed and write lock");
+    const updateCalls5 = fx.fake
+      .readState()
+      .calls.slice(callsBefore5)
+      .filter((c) => c.includes("update") && c.includes("--description-file"));
+    assert.equal(updateCalls5.length, 0, "must NEVER call issue update with stale DB revision");
+    fx.runCli(["multica", "verify"]);
+
+    // 6. Retry exhaustion (> 2 concurrent drifts) -> stops at 3 total edit-description calls & fails closed.
+    fx.fake.mutateState((s) => {
+      s.issues[issueId].description = dbDesc;
+      s.issues[issueId].liveOmitActualRevision = false;
+      s.issues[issueId].liveDescription = dbDesc;
+      s.issues[issueId].liveDriftQueue = [
+        dbDesc.replace("初始内容。", "并发改动 1"),
+        dbDesc.replace("初始内容。", "并发改动 2"),
+        dbDesc.replace("初始内容。", "并发改动 3"),
+      ];
+    });
+    const callsBefore6 = fx.fake.readState().calls.length;
+    const failExhausted = fx.runCli(["doc", "publish", "--scope", "change/live-drift", "-m", "exhaust retries"], {
+      expectFail: true,
+    });
+    assert.equal(failExhausted.ok, false);
+    assert.equal(existsSync(lockPath), true);
+    const editCalls6 = fx.fake.readState().calls.slice(callsBefore6).filter((c) => c.includes("edit-description"));
+    assert.equal(editCalls6.length, 3, "initial attempt + max 2 retries = 3 edit-description calls");
+    // Confirm the error was NOT misclassified as notFound (lock code stays PLATFORM_ERROR and error detail preserved)
+    const lock6 = JSON.parse(readFileSync(lockPath, "utf8"));
+    assert.equal(lock6.code, "PLATFORM_ERROR");
+    assert.match(lock6.message, /issue_description_edit_failed/);
+    fx.runCli(["multica", "verify"]);
+
+    // 7. Identical live block guard: if server rejects and returns a unique live block identical to
+    //    the `--old` text already sent, `attemptedOldTexts` halts after 1 attempt instead of burning retries.
+    fx.fake.mutateState((s) => {
+      s.issues[issueId].description = dbDesc;
+      s.issues[issueId].liveDriftQueue = [];
+      s.issues[issueId].liveDescription = dbDesc;
+      s.issues[issueId].liveOmitActualRevision = false;
+      s.issues[issueId].liveAlwaysReject = true;
+    });
+    const callsBefore7 = fx.fake.readState().calls.length;
+    const failSameBlock = fx.runCli(["doc", "publish", "--scope", "change/live-drift", "-m", "guard identical block"], {
+      expectFail: true,
+    });
+    assert.equal(failSameBlock.ok, false);
+    assert.equal(existsSync(lockPath), true);
+    const editCalls7 = fx.fake.readState().calls.slice(callsBefore7).filter((c) => c.includes("edit-description"));
+    assert.equal(editCalls7.length, 1);
+    fx.runCli(["multica", "verify"]);
+
+    // 8. Non-description-match failure (e.g. HTTP 500) -> 1 edit-description attempt, 0 retries/update fallbacks, fail closed with lock.
+    fx.fake.mutateState((s) => {
+      s.issues[issueId].description = dbDesc;
+      s.issues[issueId].liveAlwaysReject = false;
+      s.failMode = "edit-description-error";
+    });
+    const callsBefore8 = fx.fake.readState().calls.length;
+    const fail500 = fx.runCli(["doc", "publish", "--scope", "change/live-drift", "-m", "non-retryable 500 error"], {
+      expectFail: true,
+    });
+    assert.equal(fail500.ok, false);
+    assert.equal(existsSync(lockPath), true);
+    const editCalls8 = fx.fake.readState().calls.slice(callsBefore8).filter((c) => c.includes("edit-description"));
+    const updateCalls8 = fx.fake
+      .readState()
+      .calls.slice(callsBefore8)
+      .filter((c) => c.includes("update") && c.includes("--description-file"));
+    assert.equal(editCalls8.length, 1, "HTTP 500 must fail immediately without retries");
+    assert.equal(updateCalls8.length, 0, "HTTP 500 must never fall back to issue update");
+    fx.fake.mutateState((s) => {
+      s.failMode = null;
+    });
+    fx.runCli(["multica", "verify"]);
   } finally {
     fx.cleanup();
   }

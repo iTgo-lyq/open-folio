@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdtempSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import http from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import {
+  MulticaCliError,
   PlatformRegistry,
   buildManagedDescriptionBlock,
   buildShareLinks,
@@ -14,17 +15,20 @@ import {
   detectModifiedManagedSubmodules,
   detectWaitGraphCycle,
   doesPrUrlMatchRepo,
+  editMulticaIssueDescription,
   extractPrRepoIdentity,
   extractUploadedAcceptanceCard,
   extractUrlFromAcceptanceCard,
   findBlockingDirtyEntry,
   findMarkdownLocalRelativeMediaRefs,
   formatBeijingDate,
+  formatPrMarkdownLink,
   getManagedSubmodules,
   isSafeFirstLevelDocName,
   normalizeCodeRepoWebUrl,
   normalizeRepoIdentity,
   parseGitmodules,
+  parseMulticaDescriptionEditFailure,
   resolveOpenfolioLink,
   resolveSubmoduleTargetBranch,
   runGit,
@@ -1084,5 +1088,177 @@ test("Multica acceptance helpers filter markdown media refs and isolate card ext
     );
   } finally {
     rmSync(trailDir, { recursive: true, force: true });
+  }
+});
+
+test("Multica edit-description failure parser and PR markdown link formatter handle TipTap drift edge cases", () => {
+  assert.equal(formatPrMarkdownLink("https://github.com/org/repo/pull/61"), "[#61](https://github.com/org/repo/pull/61)");
+  assert.equal(
+    formatPrMarkdownLink("https://github.com/org/repo/pull/61/files?w=1#diff-1"),
+    "[#61](https://github.com/org/repo/pull/61/files?w=1#diff-1)",
+  );
+  assert.equal(
+    formatPrMarkdownLink("https://git.example.com/org/repo/merge_requests/176"),
+    "[!176](https://git.example.com/org/repo/merge_requests/176)",
+  );
+  assert.equal(
+    formatPrMarkdownLink("https://code.example.com/review/42"),
+    "[查看 PR](https://code.example.com/review/42)",
+  );
+  assert.equal(formatPrMarkdownLink("   "), "");
+
+  const trailDir = mkdtempSync(join(tmpdir(), "spectrail-pr-link-"));
+  try {
+    const chBlock = buildManagedDescriptionBlock({
+      kind: "change",
+      state: {
+        schemaVersion: 2,
+        id: "demo",
+        title: "Demo",
+        branch: "change/demo",
+        stage: "accept",
+        status: "active",
+        pr: "https://git.example.com/org/repo/merge_requests/176",
+        submodulePrs: {
+          "packages/sub": { pr: "https://github.com/org/sub/pull/12" },
+        },
+      },
+      trailAbsDir: trailDir,
+      summaryDocs: [],
+    });
+    assert.ok(chBlock.includes("- **PR**：[!176](https://git.example.com/org/repo/merge_requests/176)"));
+    assert.ok(chBlock.includes("- **子模块 `packages/sub` PR**：[#12](https://github.com/org/sub/pull/12)"));
+
+    const topicBlock = buildManagedDescriptionBlock({
+      kind: "topic",
+      state: {
+        schemaVersion: 2,
+        id: "tp",
+        title: "Topic",
+        milestone: "M1",
+        branch: "topic/tp",
+        status: "active",
+        prs: [
+          "https://github.com/org/repo/pull/58",
+          "https://git.example.com/org/repo/merge_requests/99",
+        ],
+        submodulePrs: {
+          "libs/a": ["https://code.example.com/review/7"],
+        },
+      },
+      trailAbsDir: trailDir,
+      summaryDocs: [],
+    });
+    assert.ok(
+      topicBlock.includes(
+        "- **批次 PR**：[#58](https://github.com/org/repo/pull/58)、[!99](https://git.example.com/org/repo/merge_requests/99)",
+      ),
+    );
+    assert.ok(topicBlock.includes("- **子模块 `libs/a` 批次 PR**：[查看 PR](https://code.example.com/review/7)"));
+  } finally {
+    rmSync(trailDir, { recursive: true, force: true });
+  }
+
+  // Real Multica CLI wrapped stderr with leading parentheses, Markdown link parentheses inside content,
+  // nested JSON mentioning issue_description_edit_failed inside content, and trailing multi-line stderr warning.
+  const liveContent = [
+    "## SpecTrail",
+    "",
+    "- **PR**：[https://git.example.com/org/repo/merge\\_requests/176](https://git.example.com/org/repo/merge_requests/176)",
+    "- 摘要示例：`{\"code\":\"issue_description_edit_failed\",\"content\":\"nested\"}`",
+    "",
+    "*Managed by SpecTrail*",
+  ].join("\n");
+  const serverPayload = JSON.stringify({
+    actual_revision: 3,
+    code: "issue_description_edit_failed",
+    content: liveContent,
+    error: "old_text was not found in the description",
+    failure: { reason: "not_found", index: 0 },
+  });
+  const wrappedWithWarning =
+    `edit issue description: nothing was written because --old does not match the description exactly once. ` +
+    `Run \`multica issue get\`, quote the current text (with more context if it repeats), and retry (${serverPayload})\n` +
+    `CLI package version reporting failed; daemon remains running: ETIMEDOUT`;
+
+  assert.deepEqual(parseMulticaDescriptionEditFailure(wrappedWithWarning), {
+    code: "issue_description_edit_failed",
+    content: liveContent,
+    actualRevision: 3,
+    reason: "not_found",
+  });
+
+  // Raw JSON with empty live content and revision 0
+  assert.deepEqual(
+    parseMulticaDescriptionEditFailure(
+      JSON.stringify({ code: "issue_description_edit_failed", content: "", actual_revision: 0 }),
+    ),
+    {
+      code: "issue_description_edit_failed",
+      content: "",
+      actualRevision: 0,
+      reason: null,
+    },
+  );
+
+  // Invalid/negative/unsafe revision degrades to null; non-matching code returns null
+  assert.deepEqual(
+    parseMulticaDescriptionEditFailure(
+      `retry (${JSON.stringify({ code: "issue_description_edit_failed", content: "ok", actual_revision: -1 })})`,
+    ),
+    {
+      code: "issue_description_edit_failed",
+      content: "ok",
+      actualRevision: null,
+      reason: null,
+    },
+  );
+  assert.equal(
+    parseMulticaDescriptionEditFailure(
+      `retry (${JSON.stringify({ code: "other_error", content: "ok", actual_revision: 1 })})`,
+    ),
+    null,
+  );
+  assert.equal(parseMulticaDescriptionEditFailure("issue not found (404): id"), null);
+
+  // System-level check: real `edit-description` stderr containing `"old_text was not found"`
+  // populates `descriptionEditFailure` and MUST keep `err.notFound === false`.
+  const fakeBinDir = mkdtempSync(join(tmpdir(), "spectrail-fake-multica-"));
+  const prevPath = process.env.PATH ?? "";
+  try {
+    const binPath = join(fakeBinDir, "multica");
+    writeFileSync(
+      binPath,
+      `#!/usr/bin/env node\nconsole.error(${JSON.stringify(wrappedWithWarning)});\nprocess.exit(1);\n`,
+      "utf8",
+    );
+    chmodSync(binPath, 0o755);
+    process.env.PATH = `${fakeBinDir}:${prevPath}`;
+    assert.throws(
+      () =>
+        editMulticaIssueDescription(
+          {
+            schemaVersion: 2,
+            serverUrl: "https://multica.example.com",
+            workspaceId: "ws-1",
+            workspaceSlug: "demo",
+            bindingProperty: "SpecTrail",
+            projects: {},
+          },
+          "issue-1",
+          "old",
+          "new",
+        ),
+      (err) => {
+        assert.ok(err instanceof MulticaCliError);
+        assert.equal(err.notFound, false, "issue_description_edit_failed must never be misclassified as notFound");
+        assert.equal(err.descriptionEditFailure?.actualRevision, 3);
+        assert.equal(err.descriptionEditFailure?.content, liveContent);
+        return true;
+      },
+    );
+  } finally {
+    process.env.PATH = prevPath;
+    rmSync(fakeBinDir, { recursive: true, force: true });
   }
 });
