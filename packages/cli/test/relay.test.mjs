@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFile, execFileSync, spawn } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createConnection, createServer } from "node:net";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { delimiter, dirname, join, resolve } from "node:path";
 import { afterEach, describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 
@@ -11,6 +12,7 @@ const RELAY_BIN = join(REPO_ROOT, ".agents/skills/spec-trail/scripts/relay.mjs")
 const CLI_BIN = join(REPO_ROOT, ".agents/skills/spec-trail/cli.mjs");
 
 const tempDirs = [];
+const brokerCleanups = [];
 
 function makeTempDir(prefix) {
   const dir = mkdtempSync(join(tmpdir(), prefix));
@@ -18,7 +20,30 @@ function makeTempDir(prefix) {
   return dir;
 }
 
-afterEach(() => {
+function stripHostMulticaMarkers(baseEnv) {
+  const next = {};
+  for (const [k, v] of Object.entries(baseEnv)) {
+    if (v === undefined) continue;
+    const upper = k.toUpperCase();
+    if (upper.startsWith("MULTICA_TASK_")) continue;
+    if (upper === "MULTICA_AGENT_ID" || upper === "MULTICA_DAEMON_PORT" || upper === "MULTICA_DSH_SESSION_ROOT" || upper === "DSH_SESSION_ROOT") continue;
+    if (upper === "DSH_PROFILE" && v.trim().toLowerCase() === "multica") continue;
+    if (upper === "MULTICA_TOKEN" && v.trim().startsWith("mat_")) continue;
+    if ((upper === "TMPDIR" || upper === "TMP" || upper === "TEMP") && /(?:^|[\\/])multica-task-/.test(v)) continue;
+    next[k] = v;
+  }
+  return next;
+}
+
+afterEach(async () => {
+  while (brokerCleanups.length > 0) {
+    const cleanup = brokerCleanups.pop();
+    try {
+      await cleanup();
+    } catch {
+      // ignore cleanup failures
+    }
+  }
   while (tempDirs.length > 0) {
     const dir = tempDirs.pop();
     try {
@@ -38,9 +63,9 @@ function writeExecutable(filePath, content) {
  * Create system-level fake `acpx` and `multica` binaries placed first on PATH.
  * All state lives in JSON files inside `fakeStateDir` so business code has zero mock hooks.
  */
-function createFakeEnv() {
-  const root = makeTempDir("spectrail-relay-test-");
-  const homeDir = join(root, "home");
+function createFakeEnv(options = {}) {
+  const root = makeTempDir(options.prefix ?? "sr-");
+  const homeDir = options.homeDir ?? join(root, "home");
   const binDir = join(root, "bin");
   const stateDir = join(root, "state");
   const repoDir = join(root, "repo");
@@ -82,7 +107,33 @@ const rest = args.slice(i);
 const dbPath = join(stateDir, "acpx-db.json");
 const db = readJson(dbPath, { sessions: {}, calls: [] });
 const cfg = readJson(join(stateDir, "acpx-config.json"), {});
-db.calls.push({ agent, cwd, rest, flags: args.slice(0, i - 1) });
+const sessionArgIdx = rest.indexOf("-s") !== -1 ? rest.indexOf("-s") : rest.indexOf("--name");
+const sessionTag = sessionArgIdx !== -1 ? rest[sessionArgIdx + 1] : rest[2];
+const pidFile = cfg.pidFileBySession && sessionTag ? cfg.pidFileBySession[sessionTag] : null;
+if (pidFile) {
+  writeFileSync(pidFile, String(process.pid));
+}
+const delayMs = cfg.delayBySession && sessionTag ? Number(cfg.delayBySession[sessionTag] || 0) : 0;
+if (delayMs > 0) {
+  await new Promise((r) => setTimeout(r, delayMs));
+}
+const callRecord = {
+  agent,
+  cwd,
+  processCwd: process.cwd(),
+  rest,
+  flags: args.slice(0, i - 1),
+  env: { ...process.env },
+};
+db.calls.push(callRecord);
+appendFileSync(join(stateDir, "acpx-calls.ndjson"), JSON.stringify({
+  ts: Date.now(),
+  pid: process.pid,
+  agent,
+  cwd,
+  processCwd: process.cwd(),
+  rest,
+}) + "\\n");
 
 function sessionKeyOf(name) {
   return agent + "::" + cwd + "::" + name;
@@ -347,7 +398,14 @@ while (i < args.length && args[i].startsWith("--")) {
   i += 1;
 }
 const rest = args.slice(i);
-db.calls.push({ serverUrl, workspaceId, profile, rest });
+db.calls.push({
+  serverUrl,
+  workspaceId,
+  profile,
+  rest,
+  multicaToken: process.env.MULTICA_TOKEN ?? null,
+  multicaTaskId: process.env.MULTICA_TASK_ID ?? null,
+});
 
 function findIssue(key) {
   return Object.values(db.issues).find((it) => it.id === key || it.identifier === key);
@@ -485,18 +543,22 @@ process.exit(1);
   writeExecutable(join(binDir, "acpx"), fakeAcpxScript);
   writeExecutable(join(binDir, "multica"), fakeMulticaScript);
 
+  const baseCleanEnv = stripHostMulticaMarkers(process.env);
   const env = {
-    ...process.env,
+    ...baseCleanEnv,
     HOME: homeDir,
-    PATH: `${binDir}:${process.env.PATH ?? ""}`,
+    USERPROFILE: homeDir,
+    PATH: `${binDir}${delimiter}${process.env.PATH ?? ""}`,
     FAKE_STATE_DIR: stateDir,
+    ...(options.extraEnv ?? {}),
   };
 
-  function runRelay(relayArgs, options = {}) {
+  function runRelay(relayArgs, runOptions = {}) {
+    const runEnv = runOptions.env ?? env;
     try {
       const stdout = execFileSync(process.execPath, [RELAY_BIN, ...relayArgs], {
-        cwd: options.cwd ?? relayCwd,
-        env,
+        cwd: runOptions.cwd ?? relayCwd,
+        env: runEnv,
         encoding: "utf8",
         stdio: ["ignore", "pipe", "pipe"],
       });
@@ -513,7 +575,52 @@ process.exit(1);
     }
   }
 
-  return { root, homeDir, binDir, stateDir, repoDir, relayCwd, env, runRelay };
+  function runRelayAsync(relayArgs, runOptions = {}) {
+    const runEnv = runOptions.env ?? env;
+    return new Promise((resolvePromise) => {
+      execFile(
+        process.execPath,
+        [RELAY_BIN, ...relayArgs],
+        {
+          cwd: runOptions.cwd ?? relayCwd,
+          env: runEnv,
+          encoding: "utf8",
+        },
+        (err, stdout, stderr) => {
+          const raw = String(stdout ?? "");
+          let parsed = null;
+          try {
+            parsed = JSON.parse(raw);
+          } catch {
+            // ignore
+          }
+          resolvePromise({
+            exitCode: err ? (typeof err.code === "number" ? err.code : 1) : 0,
+            json: parsed,
+            raw,
+            stderr: String(stderr ?? ""),
+          });
+        },
+      );
+    });
+  }
+
+  function registerBrokerCleanup(brokerEnv, fallbackPid = null) {
+    brokerCleanups.push(async () => {
+      const stopped = runRelay(["broker", "stop"], { cwd: root, env: brokerEnv });
+      const pid = stopped.json?.pid ?? fallbackPid;
+      if (typeof pid === "number" && pid > 0) {
+        try {
+          process.kill(pid, 0);
+          process.kill(pid, "SIGKILL");
+        } catch {
+          // already gone
+        }
+      }
+    });
+  }
+
+  return { root, homeDir, binDir, stateDir, repoDir, relayCwd, env, runRelay, runRelayAsync, registerBrokerCleanup };
 }
 
 describe("SpecTrail Multica relay.mjs", () => {
@@ -1676,10 +1783,680 @@ process.exitCode = ${code};`);
     assert.equal(rotFinal.json.binding.deliveredInterimCount, 0);
   });
 
+  it("sanitizes Multica task env, temp/isolated dirs, harness markers, Git overrides, and cwd on zero-broker direct execution while keeping multica CLI task env intact", () => {
+    const fx = createFakeEnv();
+    const taskWsRoot = join(fx.root, "multica_ws");
+    const taskCfgRoot = join(taskWsRoot, "task-1", "multica-config");
+    const taskWorkdir = join(taskWsRoot, "task-1", "workdir");
+    const taskTmpDir = join(fx.root, "multica-task-99999");
+    mkdirSync(taskCfgRoot, { recursive: true });
+    mkdirSync(taskWorkdir, { recursive: true });
+    mkdirSync(taskTmpDir, { recursive: true });
+
+    // Configure multica.json so `context` invokes fake `multica` CLI.
+    writeFileSync(
+      join(fx.repoDir, ".spectrail/docs/multica.json"),
+      JSON.stringify({
+        schemaVersion: 2,
+        serverUrl: "https://multica.test",
+        workspaceId: "ws-1",
+        workspaceSlug: "test",
+        bindingProperty: "SpecTrail",
+        projects: {
+          change: { projectId: "proj-change", summaryDocs: ["requirement.md"] },
+        },
+      }),
+    );
+    writeFileSync(
+      join(fx.stateDir, "multica-db.json"),
+      JSON.stringify({
+        issues: {
+          "iss-env": {
+            id: "iss-env",
+            identifier: "T-1",
+            workspace_id: "ws-1",
+            description: "hello",
+            description_revision: 0,
+            properties: [],
+          },
+        },
+        calls: [],
+      }),
+    );
+
+    const dirtyRelayEnv = {
+      ...fx.env,
+      MULTICA_TOKEN: "mat_ephemeral_turn1_token",
+      MULTICA_TASK_ID: "task-turn-1",
+      MULTICA_TASK_HOST_PROFILES: "false",
+      MULTICA_TASK_CONFIG_ROOT: taskCfgRoot,
+      MULTICA_TASK_WORKSPACES_ROOT: taskWsRoot,
+      MULTICA_AGENT_ID: "agent-1",
+      MULTICA_DAEMON_PORT: "19514",
+      MULTICA_SERVER_URL: "https://multica.test",
+      MULTICA_WORKSPACE_ID: "ws-1",
+      MULTICA_DSH_SESSION_ROOT: "/home/u/.multica/dsh-sessions/1",
+      MULTICA_CA_BUNDLE: "/etc/ssl/custom-ca.pem",
+      TMPDIR: taskTmpDir,
+      TMP: taskTmpDir,
+      TEMP: taskTmpDir,
+      CLAUDE_CODE_TMPDIR: taskTmpDir,
+      GH_CONFIG_DIR: join(taskTmpDir, "gh-config"),
+      GH_TOKEN: "ghs_managed_bot_ephemeral",
+      DSH_AGENTS_HOME: "/home/u/.dsh/relay-agents-home",
+      DSH_PROFILE: "multica",
+      DSH_SESSION_ID: "dsh-sess-1",
+      CLAUDECODE: "1",
+      CLAUDE_CODE_ENTRYPOINT: "sdk-cli",
+      CLAUDE_CODE_SSE_PORT: "4567",
+      CLAUDE_CODE_SESSION_ID: "cc-1",
+      CLAUDE_CODE_USE_BEDROCK: "1",
+      CODEX_HOME: join(taskWsRoot, "task-1", "codex-home"),
+      CODEX_THREAD_ID: "codex-thread-1",
+      CODEX_SANDBOX: "seatbelt",
+      CURSOR_DATA_DIR: join(taskWsRoot, "task-1", "cursor"),
+      CURSOR_MCP_AUTH_SOURCE: "multica",
+      CURSOR_AGENT: "1",
+      CURSOR_CLI: "1",
+      CURSOR_TRACE_ID: "trace-1",
+      CURSOR_SESSION_ID: "csess-1",
+      CURSOR_INVOKED_AS: "cursor-agent",
+      OPENCLAW_CONFIG_PATH: "/home/u/.multica/openclaw/config.json",
+      OPENCLAW_STATE_DIR: join(taskTmpDir, "openclaw-state"),
+      OPENCLAW_HOME: join(taskWsRoot, "task-1", "openclaw-home"),
+      OPENCLAW_WORKSPACE: "/home/u/.multica/openclaw-ws",
+      OPENCLAW_PROFILE: "user-default",
+      OPENCLAW_GATEWAY_URL: "https://openclaw.example",
+      OPENCLAW_INCLUDE_ROOTS: `/opt/user-openclaw${delimiter}${join(taskWsRoot, "task-1", "oc")}${delimiter}/home/u/.multica/oc`,
+      REASONIX_STATE_HOME: "/home/u/.multica/reasonix/state",
+      HERMES_HOME: join(taskCfgRoot, "hermes"),
+      GIT_DIR: "/bad/.git",
+      GIT_WORK_TREE: "/bad/worktree",
+      GIT_CONFIG_COUNT: "1",
+      GIT_CONFIG_KEY_0: "core.excludesFile",
+      GIT_CONFIG_VALUE_0: "/bad/exclude",
+      GIT_CONFIG_GLOBAL: join(taskTmpDir, "gitconfig"),
+      GIT_CONFIG_SYSTEM: join(taskWsRoot, "system-gitconfig"),
+      GIT_CONFIG_NOSYSTEM: "1",
+      PWD: taskWorkdir,
+      OLDPWD: "/some/other/dir",
+      USER_CUSTOM_KEEP: "preserved-value",
+    };
+
+    // Run from a realistic Multica task workdir INSIDE taskWsRoot so relative non-path values
+    // (e.g. OPENCLAW_PROFILE="user-default") are tested against production cwd layout.
+    writeFileSync(join(taskWorkdir, "prompt.md"), "Hello clean world");
+    writeFileSync(join(fx.relayCwd, "prompt.md"), "Hello clean world");
+    const sendRes = fx.runRelay(
+      ["send", "--cwd", fx.repoDir, "--agent", "codex", "--key", "issue-env-clean", "--file", "./prompt.md", "--wait", "5", "--interval-ms", "50"],
+      { cwd: taskWorkdir, env: dirtyRelayEnv },
+    );
+    assert.equal(sendRes.exitCode, 0, sendRes.raw);
+    assert.equal(sendRes.json.state, "completed");
+    assert.equal(sendRes.json.acpxTransport, "direct_sanitized");
+
+    const acpxDb = JSON.parse(readFileSync(join(fx.stateDir, "acpx-db.json"), "utf8"));
+    assert.ok(acpxDb.calls.length >= 2);
+    for (const call of acpxDb.calls) {
+      assert.equal(call.processCwd, fx.repoDir, "acpx must execute in target business repo cwd");
+      assert.equal(call.env.MULTICA_TOKEN, undefined);
+      assert.equal(call.env.MULTICA_TASK_ID, undefined);
+      assert.equal(call.env.MULTICA_TASK_HOST_PROFILES, undefined);
+      assert.equal(call.env.MULTICA_TASK_CONFIG_ROOT, undefined);
+      assert.equal(call.env.MULTICA_TASK_WORKSPACES_ROOT, undefined);
+      assert.equal(call.env.MULTICA_AGENT_ID, undefined);
+      assert.equal(call.env.MULTICA_DAEMON_PORT, undefined);
+      assert.equal(call.env.MULTICA_SERVER_URL, undefined);
+      assert.equal(call.env.MULTICA_DSH_SESSION_ROOT, undefined);
+      assert.equal(call.env.TMPDIR, undefined);
+      assert.equal(call.env.TMP, undefined);
+      assert.equal(call.env.TEMP, undefined);
+      assert.equal(call.env.CLAUDE_CODE_TMPDIR, undefined);
+      assert.equal(call.env.GH_CONFIG_DIR, undefined);
+      assert.equal(call.env.GH_TOKEN, undefined);
+      assert.equal(call.env.DSH_AGENTS_HOME, undefined);
+      assert.equal(call.env.DSH_PROFILE, undefined);
+      assert.equal(call.env.DSH_SESSION_ID, undefined);
+      assert.equal(call.env.CLAUDECODE, undefined);
+      assert.equal(call.env.CLAUDE_CODE_ENTRYPOINT, undefined);
+      assert.equal(call.env.CLAUDE_CODE_SSE_PORT, undefined);
+      assert.equal(call.env.CLAUDE_CODE_SESSION_ID, undefined);
+      assert.equal(call.env.CODEX_HOME, undefined);
+      assert.equal(call.env.CODEX_THREAD_ID, undefined);
+      assert.equal(call.env.CODEX_SANDBOX, undefined);
+      assert.equal(call.env.CURSOR_DATA_DIR, undefined);
+      assert.equal(call.env.CURSOR_MCP_AUTH_SOURCE, undefined);
+      assert.equal(call.env.CURSOR_AGENT, undefined);
+      assert.equal(call.env.CURSOR_CLI, undefined);
+      assert.equal(call.env.CURSOR_TRACE_ID, undefined);
+      assert.equal(call.env.CURSOR_SESSION_ID, undefined);
+      assert.equal(call.env.CURSOR_INVOKED_AS, undefined);
+      assert.equal(call.env.OPENCLAW_CONFIG_PATH, undefined);
+      assert.equal(call.env.OPENCLAW_STATE_DIR, undefined);
+      assert.equal(call.env.OPENCLAW_HOME, undefined);
+      assert.equal(call.env.OPENCLAW_WORKSPACE, undefined);
+      assert.equal(call.env.REASONIX_STATE_HOME, undefined);
+      assert.equal(call.env.HERMES_HOME, undefined);
+      assert.equal(call.env.GIT_DIR, undefined);
+      assert.equal(call.env.GIT_WORK_TREE, undefined);
+      assert.equal(call.env.GIT_CONFIG_COUNT, undefined);
+      assert.equal(call.env.GIT_CONFIG_KEY_0, undefined);
+      assert.equal(call.env.GIT_CONFIG_VALUE_0, undefined);
+      assert.equal(call.env.GIT_CONFIG_GLOBAL, undefined);
+      assert.equal(call.env.GIT_CONFIG_SYSTEM, undefined);
+      assert.equal(call.env.GIT_CONFIG_NOSYSTEM, undefined);
+      assert.equal(call.env.OLDPWD, undefined);
+
+      // Legitimate host config survives sanitization.
+      assert.equal(call.env.MULTICA_CA_BUNDLE, "/etc/ssl/custom-ca.pem");
+      assert.equal(call.env.CLAUDE_CODE_USE_BEDROCK, "1");
+      assert.equal(call.env.OPENCLAW_INCLUDE_ROOTS, "/opt/user-openclaw");
+      assert.equal(call.env.OPENCLAW_PROFILE, "user-default");
+      assert.equal(call.env.OPENCLAW_GATEWAY_URL, "https://openclaw.example");
+      assert.equal(call.env.USER_CUSTOM_KEEP, "preserved-value");
+    }
+
+    // GH_TOKEN=ghs_* is also stripped when MULTICA_TASK_ID is absent but mat_ token / task temp dir is present.
+    const matOnlyEnv = {
+      ...fx.env,
+      MULTICA_TOKEN: "mat_without_task_id",
+      GH_TOKEN: "ghs_managed_bot_no_task_id",
+    };
+    const matOnlyRes = fx.runRelay(
+      ["send", "--cwd", fx.repoDir, "--agent", "codex", "--key", "issue-env-clean", "--file", "./prompt.md", "--wait", "5", "--interval-ms", "50"],
+      { env: matOnlyEnv },
+    );
+    assert.equal(matOnlyRes.exitCode, 0, matOnlyRes.raw);
+    const matOnlyDb = JSON.parse(readFileSync(join(fx.stateDir, "acpx-db.json"), "utf8"));
+    assert.equal(matOnlyDb.calls[matOnlyDb.calls.length - 1].env.GH_TOKEN, undefined);
+
+    // Non-Multica user paths and personal GH_TOKEN survive sanitization.
+    const hostPathsEnv = {
+      ...fx.env,
+      MULTICA_TASK_ID: "task-turn-2",
+      MULTICA_TASK_WORKSPACES_ROOT: taskWsRoot,
+      TMPDIR: "/custom/host-tmp",
+      CODEX_HOME: "/custom/user-codex",
+      GH_TOKEN: "ghp_personal_token",
+    };
+    const sendRes2 = fx.runRelay(
+      ["send", "--cwd", fx.repoDir, "--agent", "codex", "--key", "issue-env-clean", "--file", "./prompt.md", "--wait", "5", "--interval-ms", "50"],
+      { env: hostPathsEnv },
+    );
+    assert.equal(sendRes2.exitCode, 0, sendRes2.raw);
+    const acpxDb2 = JSON.parse(readFileSync(join(fx.stateDir, "acpx-db.json"), "utf8"));
+    const lastCall = acpxDb2.calls[acpxDb2.calls.length - 1];
+    assert.equal(lastCall.env.TMPDIR, "/custom/host-tmp");
+    assert.equal(lastCall.env.CODEX_HOME, "/custom/user-codex");
+    assert.equal(lastCall.env.GH_TOKEN, "ghp_personal_token");
+
+    // Meanwhile, relay's own `context` call to `multica` CLI retains task MULTICA_TOKEN & MULTICA_TASK_ID.
+    const ctxRes = fx.runRelay(
+      ["context", "--cwd", fx.repoDir, "--key", "issue-env-clean", "--issue", "iss-env"],
+      { env: dirtyRelayEnv },
+    );
+    assert.equal(ctxRes.exitCode, 0, ctxRes.raw);
+    const multicaDb = JSON.parse(readFileSync(join(fx.stateDir, "multica-db.json"), "utf8"));
+    assert.ok(multicaDb.calls.length >= 1);
+    assert.equal(multicaDb.calls[0].multicaToken, "mat_ephemeral_turn1_token");
+    assert.equal(multicaDb.calls[0].multicaTaskId, "task-turn-1");
+
+    // Long HOME (>90 bytes so socket path >= 104B on POSIX) still falls back cleanly without EINVAL.
+    const longHome = join(fx.root, "a".repeat(45), "b".repeat(45), "home");
+    mkdirSync(longHome, { recursive: true });
+    const longHomeRes = fx.runRelay(
+      ["send", "--cwd", fx.repoDir, "--agent", "codex", "--key", "issue-long-home", "--file", "./prompt.md", "--wait", "5", "--interval-ms", "50"],
+      { env: { ...dirtyRelayEnv, HOME: longHome, USERPROFILE: longHome } },
+    );
+    assert.equal(longHomeRes.exitCode, 0, longHomeRes.raw);
+    assert.equal(longHomeRes.json.acpxTransport, "direct_sanitized");
+  });
+
+  it("routes acpx through optional clean-host broker to preserve DSH-scrubbed host tokens, strips cross-repo PWD, and supports lifecycle", () => {
+    const fx = createFakeEnv();
+    const otherDir = join(fx.root, "other-repo");
+    mkdirSync(otherDir, { recursive: true });
+
+    const cleanHostEnv = {
+      ...fx.env,
+      HOST_API_TOKEN: "host-api-token-123",
+      HOST_SECRET_KEY: "host-secret-key-456",
+      PWD: otherDir,
+      OLDPWD: "/stale/prev",
+    };
+
+    const statusBefore = fx.runRelay(["broker", "status"], { cwd: otherDir, env: cleanHostEnv });
+    assert.equal(statusBefore.exitCode, 0);
+    assert.equal(statusBefore.json.running, false);
+
+    const started = fx.runRelay(["broker", "start"], { cwd: otherDir, env: cleanHostEnv });
+    assert.equal(started.exitCode, 0, started.raw);
+    assert.equal(started.json.action, "started");
+    assert.equal(typeof started.json.pid, "number");
+    assert.equal(started.json.protocolVersion, 1);
+    fx.registerBrokerCleanup(cleanHostEnv, started.json.pid);
+
+    // Idempotent second start returns already_running with same PID.
+    const startedAgain = fx.runRelay(["broker", "start"], { cwd: otherDir, env: cleanHostEnv });
+    assert.equal(startedAgain.exitCode, 0);
+    assert.equal(startedAgain.json.action, "already_running");
+    assert.equal(startedAgain.json.pid, started.json.pid);
+
+    const statusLive = fx.runRelay(["broker", "status"], { cwd: otherDir, env: cleanHostEnv });
+    assert.equal(statusLive.exitCode, 0);
+    assert.equal(statusLive.json.running, true);
+    assert.equal(statusLive.json.protocolCompatible, true);
+    assert.equal(statusLive.json.pid, started.json.pid);
+
+    // Relay task env lacks HOST_API_TOKEN / HOST_SECRET_KEY (as scrubbed by DSH) and carries dirty Multica task vars.
+    const dirtyTaskEnv = {
+      ...fx.env,
+      MULTICA_TOKEN: "mat_turn1_revoked",
+      MULTICA_TASK_ID: "task-broker-1",
+      MULTICA_DAEMON_PORT: "19514",
+      TMPDIR: join(fx.root, "multica-task-777"),
+      DSH_AGENTS_HOME: "/bad/relay-home",
+    };
+    delete dirtyTaskEnv.HOST_API_TOKEN;
+    delete dirtyTaskEnv.HOST_SECRET_KEY;
+
+    writeFileSync(join(fx.relayCwd, "prompt.md"), "Run via clean host broker");
+    const sendRes = fx.runRelay(
+      ["send", "--cwd", fx.repoDir, "--agent", "codex", "--key", "issue-via-broker", "--file", "./prompt.md", "--wait", "5", "--interval-ms", "50"],
+      { env: dirtyTaskEnv },
+    );
+    assert.equal(sendRes.exitCode, 0, sendRes.raw);
+    assert.equal(sendRes.json.state, "completed");
+    assert.equal(sendRes.json.acpxTransport, "broker");
+
+    const acpxDb = JSON.parse(readFileSync(join(fx.stateDir, "acpx-db.json"), "utf8"));
+    assert.ok(acpxDb.calls.length >= 2);
+    for (const call of acpxDb.calls) {
+      assert.equal(call.processCwd, fx.repoDir);
+      assert.equal(call.env.HOST_API_TOKEN, "host-api-token-123");
+      assert.equal(call.env.HOST_SECRET_KEY, "host-secret-key-456");
+      assert.equal(call.env.MULTICA_TOKEN, undefined);
+      assert.equal(call.env.MULTICA_TASK_ID, undefined);
+      assert.equal(call.env.DSH_AGENTS_HOME, undefined);
+      assert.notEqual(call.env.PWD, otherDir);
+      assert.equal(call.env.OLDPWD, undefined);
+    }
+
+    const stopped = fx.runRelay(["broker", "stop"], { cwd: otherDir, env: cleanHostEnv });
+    assert.equal(stopped.exitCode, 0, stopped.raw);
+    assert.equal(stopped.json.action, "stopped");
+
+    const statusAfter = fx.runRelay(["broker", "status"], { cwd: otherDir, env: cleanHostEnv });
+    assert.equal(statusAfter.exitCode, 0);
+    assert.equal(statusAfter.json.running, false);
+    assert.equal(statusAfter.json.staleSocket, false);
+  });
+
+  it("refuses to start broker inside Multica task environment while allowing personal host MULTICA_TOKEN", () => {
+    const fx = createFakeEnv();
+    const unsafeCases = [
+      { label: "MULTICA_TASK_ID", env: { ...fx.env, MULTICA_TASK_ID: "t-1" } },
+      { label: "MULTICA_TASK_HOST_PROFILES", env: { ...fx.env, MULTICA_TASK_HOST_PROFILES: "false" } },
+      { label: "mat_ MULTICA_TOKEN", env: { ...fx.env, MULTICA_TOKEN: "mat_ephemeral_token" } },
+      { label: "MULTICA_AGENT_ID", env: { ...fx.env, MULTICA_AGENT_ID: "a-1" } },
+      { label: "MULTICA_DAEMON_PORT", env: { ...fx.env, MULTICA_DAEMON_PORT: "19514" } },
+      { label: "MULTICA_DSH_SESSION_ROOT", env: { ...fx.env, MULTICA_DSH_SESSION_ROOT: "/tmp/dsh" } },
+      { label: "DSH_SESSION_ROOT", env: { ...fx.env, DSH_SESSION_ROOT: "/tmp/dsh-sess" } },
+      { label: "DSH_PROFILE=multica", env: { ...fx.env, DSH_PROFILE: "multica" } },
+      { label: "multica-task TMPDIR", env: { ...fx.env, TMPDIR: "/tmp/multica-task-42" } },
+    ];
+    for (const tc of unsafeCases) {
+      const res = fx.runRelay(["broker", "start"], { cwd: fx.root, env: tc.env });
+      assert.equal(res.exitCode, 1, `expected failure for ${tc.label}`);
+      assert.equal(res.json?.errorCode, "BROKER_ENV_UNSAFE", `wrong code for ${tc.label}: ${res.raw}`);
+    }
+
+    // Ancestor .multica/daemon_task_context.json blocks startup.
+    const nestedDir = join(fx.root, "task-tree", "sub", "deep");
+    mkdirSync(join(fx.root, "task-tree", ".multica"), { recursive: true });
+    mkdirSync(nestedDir, { recursive: true });
+    writeFileSync(join(fx.root, "task-tree", ".multica", "daemon_task_context.json"), JSON.stringify({ issue_id: "i-1" }));
+    const markerRes = fx.runRelay(["broker", "start"], { cwd: nestedDir, env: fx.env });
+    assert.equal(markerRes.exitCode, 1);
+    assert.equal(markerRes.json?.errorCode, "BROKER_ENV_UNSAFE");
+
+    // Ancestor .managed_env.json at depth >= 2 blocks startup.
+    const managedParent = join(fx.root, "managed-task");
+    const managedDeep = join(managedParent, "workdir", "nested");
+    mkdirSync(managedDeep, { recursive: true });
+    writeFileSync(join(managedParent, ".managed_env.json"), JSON.stringify({ issue_id: "i-2" }));
+    const managedRes = fx.runRelay(["broker", "run"], { cwd: managedDeep, env: fx.env });
+    assert.equal(managedRes.exitCode, 1);
+    assert.equal(managedRes.json?.errorCode, "BROKER_ENV_UNSAFE");
+
+    // Personal (non-mat_) MULTICA_TOKEN in clean host env is allowed.
+    const personalEnv = { ...fx.env, MULTICA_TOKEN: "mul_personal_pat_token" };
+    const okRes = fx.runRelay(["broker", "start"], { cwd: fx.root, env: personalEnv });
+    assert.equal(okRes.exitCode, 0, okRes.raw);
+    assert.equal(okRes.json.action, "started");
+    fx.registerBrokerCleanup(personalEnv, okRes.json.pid);
+  });
+
+  it("handles concurrent multi-session broker requests without head-of-line blocking, aborts child on client disconnect, and exits cleanly on SIGTERM", async () => {
+    const fx = createFakeEnv();
+    const started = fx.runRelay(["broker", "start"], { cwd: fx.root, env: fx.env });
+    assert.equal(started.exitCode, 0, started.raw);
+    fx.registerBrokerCleanup(fx.env, started.json.pid);
+
+    writeFileSync(join(fx.relayCwd, "prompt-a.md"), "Slow task A");
+    writeFileSync(join(fx.relayCwd, "prompt-b.md"), "Fast task B");
+    writeFileSync(
+      join(fx.stateDir, "acpx-config.json"),
+      JSON.stringify({ delayBySession: { "issue-conc-a": 700, "issue-conc-b": 0 } }),
+    );
+
+    const t0 = Date.now();
+    const pA = fx.runRelayAsync([
+      "send", "--cwd", fx.repoDir, "--agent", "codex", "--key", "issue-conc-a",
+      "--file", "./prompt-a.md", "--wait", "5", "--interval-ms", "50",
+    ]).then((r) => ({ ...r, finishedAt: Date.now() - t0 }));
+    await new Promise((r) => setTimeout(r, 80));
+    const pB = fx.runRelayAsync([
+      "send", "--cwd", fx.repoDir, "--agent", "codex", "--key", "issue-conc-b",
+      "--file", "./prompt-b.md", "--wait", "5", "--interval-ms", "50",
+    ]).then((r) => ({ ...r, finishedAt: Date.now() - t0 }));
+
+    const [resA, resB] = await Promise.all([pA, pB]);
+    assert.equal(resA.exitCode, 0, resA.raw);
+    assert.equal(resB.exitCode, 0, resB.raw);
+    assert.equal(resA.json.acpxTransport, "broker");
+    assert.equal(resB.json.acpxTransport, "broker");
+    assert.ok(
+      resB.finishedAt < resA.finishedAt,
+      `fast session B (${resB.finishedAt}ms) must complete before slow session A (${resA.finishedAt}ms)`,
+    );
+
+    // Client disconnect cancels in-flight short-lived acpx child promptly.
+    const slowPidFile = join(fx.stateDir, "slow-child.pid");
+    writeFileSync(
+      join(fx.stateDir, "acpx-config.json"),
+      JSON.stringify({
+        delayBySession: { "issue-disconnect": 15_000 },
+        pidFileBySession: { "issue-disconnect": slowPidFile },
+      }),
+    );
+    const clientProc = spawn(
+      process.execPath,
+      [RELAY_BIN, "send", "--cwd", fx.repoDir, "--agent", "codex", "--key", "issue-disconnect", "--file", "./prompt-a.md", "--wait", "5"],
+      { cwd: fx.relayCwd, env: fx.env, stdio: "ignore" },
+    );
+    const waitPidDeadline = Date.now() + 3_000;
+    while (!existsSync(slowPidFile) && Date.now() < waitPidDeadline) {
+      await new Promise((r) => setTimeout(r, 30));
+    }
+    assert.ok(existsSync(slowPidFile), "broker should have spawned slow acpx child");
+    const childPid = Number(readFileSync(slowPidFile, "utf8").trim());
+    assert.ok(Number.isInteger(childPid) && childPid > 0);
+
+    clientProc.kill("SIGKILL");
+    const exitDeadline = Date.now() + 4_000;
+    let alive = true;
+    while (Date.now() < exitDeadline) {
+      try {
+        process.kill(childPid, 0);
+      } catch {
+        alive = false;
+        break;
+      }
+      await new Promise((r) => setTimeout(r, 50));
+    }
+    assert.equal(alive, false, `in-flight acpx child pid=${childPid} should be terminated on client disconnect`);
+
+    // Stop detached broker and verify foreground `broker run` exits cleanly and unlinks socket on SIGTERM.
+    const stop1 = fx.runRelay(["broker", "stop"], { cwd: fx.root, env: fx.env });
+    assert.equal(stop1.exitCode, 0);
+
+    const fgProc = spawn(process.execPath, [RELAY_BIN, "broker", "run"], {
+      cwd: fx.root,
+      env: fx.env,
+      stdio: "ignore",
+    });
+    brokerCleanups.push(async () => {
+      try {
+        fgProc.kill("SIGKILL");
+      } catch {
+        // already exited
+      }
+    });
+    const sockPath = join(fx.homeDir, ".acpx", "relay-broker.sock");
+    const readyDeadline = Date.now() + 3_000;
+    while (Date.now() < readyDeadline) {
+      const st = fx.runRelay(["broker", "status"], { cwd: fx.root, env: fx.env });
+      if (st.json?.running) break;
+      await new Promise((r) => setTimeout(r, 40));
+    }
+    const fgExit = new Promise((resolveExit) => fgProc.once("exit", (code) => resolveExit(code)));
+    fgProc.kill("SIGTERM");
+    const exitCode = await fgExit;
+    assert.equal(exitCode, 0);
+    assert.equal(existsSync(sockPath), false, "SIGTERM graceful shutdown must unlink socket");
+  });
+
+  it("recovers stale socket, fails closed on protocol mismatch and post-connect EOF without double-submit, and validates broker RPC args", async () => {
+    const fx = createFakeEnv();
+    const acpxDir = join(fx.homeDir, ".acpx");
+    const sockPath = join(acpxDir, "relay-broker.sock");
+    mkdirSync(acpxDir, { recursive: true });
+
+    // 1. Stale dead socket created by a killed listener -> broker status sees staleSocket, broker start recovers.
+    const staleMaker = spawn(
+      process.execPath,
+      [
+        "-e",
+        `const net = require("node:net"); const s = net.createServer(); s.listen(${JSON.stringify(sockPath)}, () => { console.log("READY"); });`,
+      ],
+      { stdio: ["ignore", "pipe", "ignore"] },
+    );
+    await new Promise((resolveReady, rejectReady) => {
+      staleMaker.stdout.once("data", () => resolveReady());
+      staleMaker.once("exit", () => rejectReady(new Error("staleMaker exited prematurely")));
+    });
+    staleMaker.kill("SIGKILL");
+    await new Promise((r) => staleMaker.once("exit", r));
+    assert.ok(existsSync(sockPath), "SIGKILL should leave a stale socket behind");
+
+    const staleStatus = fx.runRelay(["broker", "status"], { cwd: fx.root, env: fx.env });
+    assert.equal(staleStatus.exitCode, 0);
+    assert.equal(staleStatus.json.running, false);
+    assert.equal(staleStatus.json.staleSocket, true);
+
+    const recovered = fx.runRelay(["broker", "start"], { cwd: fx.root, env: fx.env });
+    assert.equal(recovered.exitCode, 0, recovered.raw);
+    assert.equal(recovered.json.action, "started");
+    fx.registerBrokerCleanup(fx.env, recovered.json.pid);
+
+    // 2. Direct invalid RPC arguments rejected with BROKER_INVALID_REQUEST.
+    const rawRpc = (payload) =>
+      new Promise((resolveRpc, rejectRpc) => {
+        const sock = createConnection(sockPath);
+        let buf = "";
+        sock.on("connect", () => sock.write(`${JSON.stringify(payload)}\n`));
+        sock.on("data", (d) => {
+          buf += d.toString("utf8");
+          if (buf.includes("\n")) {
+            sock.destroy();
+            resolveRpc(JSON.parse(buf.slice(0, buf.indexOf("\n"))));
+          }
+        });
+        sock.on("error", rejectRpc);
+      });
+
+    const badAgent = await rawRpc({ protocolVersion: 1, op: "acpx", action: "status", cwd: fx.repoDir, agent: "--evil", sessionKey: "s1" });
+    assert.equal(badAgent.ok, false);
+    assert.equal(badAgent.errorCode, "BROKER_INVALID_REQUEST");
+
+    const badCwd = await rawRpc({ protocolVersion: 1, op: "acpx", action: "status", cwd: "relative/path", agent: "codex", sessionKey: "s1" });
+    assert.equal(badCwd.ok, false);
+    assert.equal(badCwd.errorCode, "BROKER_INVALID_REQUEST");
+
+    const badPrompt = await rawRpc({ protocolVersion: 1, op: "acpx", action: "prompt", cwd: fx.repoDir, agent: "codex", sessionKey: "s1", promptFile: fx.repoDir });
+    assert.equal(badPrompt.ok, false);
+    assert.equal(badPrompt.errorCode, "BROKER_INVALID_REQUEST");
+
+    assert.equal(fx.runRelay(["broker", "stop"], { cwd: fx.root, env: fx.env }).exitCode, 0);
+
+    // 3. Protocol v99 fake broker -> send & broker start fail closed (0 local acpx calls), while status & stop work cross-version!
+    const v99Server = createServer((socket) => {
+      let buf = "";
+      socket.on("data", (d) => {
+        buf += d.toString("utf8");
+        if (!buf.includes("\n")) return;
+        const req = JSON.parse(buf.slice(0, buf.indexOf("\n")));
+        if (req.op === "ping") {
+          socket.end(JSON.stringify({ protocolVersion: 99, ok: true, pid: 99999999, startedAt: "2026-01-01T00:00:00Z", endpoint: sockPath, scriptPath: "/old/relay.mjs", inFlight: 0 }) + "\n");
+        } else if (req.op === "shutdown") {
+          socket.end(JSON.stringify({ protocolVersion: 99, ok: true, pid: 99999999 }) + "\n", () => {
+            v99Server.close();
+          });
+        } else {
+          socket.end(JSON.stringify({ protocolVersion: 99, ok: false, errorCode: "BROKER_PROTOCOL_MISMATCH", error: "version mismatch" }) + "\n");
+        }
+      });
+    });
+    await new Promise((r) => v99Server.listen(sockPath, r));
+    brokerCleanups.push(async () => {
+      try { v99Server.close(); } catch { /* ignore */ }
+    });
+
+    writeFileSync(join(fx.relayCwd, "prompt.md"), "Must not fallback on mismatch");
+    const mismatchSend = await fx.runRelayAsync([
+      "send", "--cwd", fx.repoDir, "--agent", "codex", "--key", "issue-v99", "--file", "./prompt.md", "--wait", "5",
+    ]);
+    assert.equal(mismatchSend.exitCode, 1);
+    assert.equal(mismatchSend.json?.errorCode, "BROKER_PROTOCOL_MISMATCH");
+    assert.equal(existsSync(join(fx.stateDir, "acpx-db.json")), false, "must NOT fall back to local acpx on protocol mismatch");
+
+    const mismatchStart = await fx.runRelayAsync(["broker", "start"], { cwd: fx.root, env: fx.env });
+    assert.equal(mismatchStart.exitCode, 1);
+    assert.equal(mismatchStart.json?.errorCode, "BROKER_PROTOCOL_MISMATCH");
+
+    const mismatchStatus = await fx.runRelayAsync(["broker", "status"], { cwd: fx.root, env: fx.env });
+    assert.equal(mismatchStatus.exitCode, 0);
+    assert.equal(mismatchStatus.json.running, true);
+    assert.equal(mismatchStatus.json.protocolVersion, 99);
+    assert.equal(mismatchStatus.json.protocolCompatible, false);
+
+    const mismatchStop = await fx.runRelayAsync(["broker", "stop"], { cwd: fx.root, env: fx.env });
+    assert.equal(mismatchStop.exitCode, 0);
+    assert.equal(mismatchStop.json.action, "stopped");
+
+    // 4. Post-connect EOF during cmdSend `showAcpxSession` must NOT be swallowed by catch {} and must NOT fall back to local acpx.
+    const eofServer = createServer((socket) => {
+      let buf = "";
+      socket.on("data", (d) => {
+        buf += d.toString("utf8");
+        if (!buf.includes("\n")) return;
+        const req = JSON.parse(buf.slice(0, buf.indexOf("\n")));
+        if (req.op === "acpx" && req.action === "ensure") {
+          socket.end(JSON.stringify({ protocolVersion: 1, ok: true, result: { acpxRecordId: "rec-eof", acpxSessionId: "acp-eof" } }) + "\n");
+        } else {
+          socket.destroy();
+        }
+      });
+    });
+    await new Promise((r) => eofServer.listen(sockPath, r));
+    brokerCleanups.push(async () => {
+      try { eofServer.close(); } catch { /* ignore */ }
+    });
+
+    const eofSend = await fx.runRelayAsync([
+      "send", "--cwd", fx.repoDir, "--agent", "codex", "--key", "issue-eof-show", "--file", "./prompt.md", "--wait", "5",
+    ]);
+    assert.equal(eofSend.exitCode, 1);
+    assert.equal(eofSend.json?.errorCode, "BROKER_UNAVAILABLE");
+    assert.equal(existsSync(join(fx.stateDir, "acpx-db.json")), false, "post-connect EOF during show must not fall back to local acpx");
+    await new Promise((r) => eofServer.close(r));
+
+    // 5. Server-originated BROKER_OVERLOADED / BROKER_SHUTTING_DOWN include manual restart hint (CR-004).
+    const overloadedServer = createServer((socket) => {
+      let buf = "";
+      socket.on("data", (d) => {
+        buf += d.toString("utf8");
+        if (!buf.includes("\n")) return;
+        socket.end(
+          JSON.stringify({
+            protocolVersion: 1,
+            ok: false,
+            errorCode: "BROKER_OVERLOADED",
+            error: "Relay broker concurrency limit (64) reached.",
+          }) + "\n",
+        );
+      });
+    });
+    await new Promise((r) => overloadedServer.listen(sockPath, r));
+    brokerCleanups.push(async () => {
+      try { overloadedServer.close(); } catch { /* ignore */ }
+    });
+    const overloadedSend = await fx.runRelayAsync([
+      "send", "--cwd", fx.repoDir, "--agent", "codex", "--key", "issue-overloaded", "--file", "./prompt.md", "--wait", "5",
+    ]);
+    assert.equal(overloadedSend.exitCode, 1);
+    assert.equal(overloadedSend.json?.errorCode, "BROKER_OVERLOADED");
+    assert.match(overloadedSend.json?.error ?? "", /broker stop.*broker start/);
+    await new Promise((r) => overloadedServer.close(r));
+
+    // 6. Live hung/non-responding listener socket: status/start/run/stop MUST fail closed without unlinking socket (CR-001).
+    const hungSockets = [];
+    const hungServer = createServer((socket) => {
+      hungSockets.push(socket);
+      // Intentionally accept and never reply.
+    });
+    await new Promise((r) => hungServer.listen(sockPath, r));
+    brokerCleanups.push(async () => {
+      for (const s of hungSockets) s.destroy();
+      try { hungServer.close(); } catch { /* ignore */ }
+    });
+
+    const hungStart = await fx.runRelayAsync(["broker", "start"], { cwd: fx.root, env: fx.env });
+    assert.equal(hungStart.exitCode, 1);
+    assert.equal(hungStart.json?.errorCode, "BROKER_TIMEOUT");
+    assert.equal(existsSync(sockPath), true, "hung live socket must NOT be unlinked by broker start");
+
+    const hungRun = await fx.runRelayAsync(["broker", "run"], { cwd: fx.root, env: fx.env });
+    assert.equal(hungRun.exitCode, 1);
+    assert.equal(hungRun.json?.errorCode, "BROKER_TIMEOUT");
+    assert.equal(existsSync(sockPath), true, "hung live socket must NOT be unlinked by broker run");
+
+    const hungStatus = await fx.runRelayAsync(["broker", "status"], { cwd: fx.root, env: fx.env });
+    assert.equal(hungStatus.exitCode, 1);
+    assert.equal(hungStatus.json?.errorCode, "BROKER_TIMEOUT");
+    assert.equal(existsSync(sockPath), true, "hung live socket must NOT be unlinked by broker status");
+
+    const hungStop = await fx.runRelayAsync(["broker", "stop"], { cwd: fx.root, env: fx.env });
+    assert.equal(hungStop.exitCode, 1);
+    assert.equal(hungStop.json?.errorCode, "BROKER_TIMEOUT");
+    assert.equal(existsSync(sockPath), true, "hung live socket must NOT be unlinked by broker stop");
+
+    for (const s of hungSockets) s.destroy();
+    await new Promise((r) => hungServer.close(r));
+
+    // 7. Non-socket file at endpoint and POSIX sun_path >= 104B surface explicit BROKER_INVALID_REQUEST (CR-002).
+    writeFileSync(sockPath, "not-a-socket");
+    const nonSocketStart = fx.runRelay(["broker", "start"], { cwd: fx.root, env: fx.env });
+    assert.equal(nonSocketStart.exitCode, 1);
+    assert.equal(nonSocketStart.json?.errorCode, "BROKER_INVALID_REQUEST");
+    assert.match(nonSocketStart.json?.error ?? "", /non-socket/i);
+    assert.equal(readFileSync(sockPath, "utf8"), "not-a-socket", "must never delete non-socket file");
+    rmSync(sockPath, { force: true });
+
+    const longHome = join(fx.root, "x".repeat(45), "y".repeat(45), "home");
+    mkdirSync(longHome, { recursive: true });
+    const longStart = fx.runRelay(["broker", "start"], { cwd: fx.root, env: { ...fx.env, HOME: longHome, USERPROFILE: longHome } });
+    assert.equal(longStart.exitCode, 1);
+    assert.equal(longStart.json?.errorCode, "BROKER_INVALID_REQUEST");
+    assert.match(longStart.json?.error ?? "", /sun_path/i);
+  });
+
   it("keeps cli.mjs completely isolated from relay helper code", () => {
     assert.ok(existsSync(RELAY_BIN), "relay.mjs should exist");
     const cliSource = readFileSync(CLI_BIN, "utf8");
     assert.ok(!cliSource.includes("multica-bindings"), "cli.mjs must not bundle relay bindings logic");
     assert.ok(!cliSource.includes("link-trail"), "cli.mjs must not expose relay link-trail");
+    assert.ok(!cliSource.includes("relay-broker.sock"), "cli.mjs must not bundle relay broker logic");
   });
 });

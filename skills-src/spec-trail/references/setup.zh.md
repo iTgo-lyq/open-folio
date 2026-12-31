@@ -156,7 +156,19 @@ multica label create --name "疑似阻塞"       --color "#ef4444" --description
 
    `ttl` 是队列进程的空闲超时，单位为秒。传话筒依次使用项目配置、`~/.acpx/config.json` 和默认的 1800 秒（30 分钟）。设为 `0` 可让进程空闲时持续运行。已运行的进程沿用启动时的 TTL。传话筒提交消息时固定传入 `--approve-all`。会话数据存放在用户的 `~/.acpx/`。
 
-2. **在 Multica 创建轻量传话筒 Agent**：
+2. **可选：启动平级宿主 Relay Broker**（推荐用于 DSH/Codex 传话筒，或纯血 Agent 需要宿主 `*TOKEN*`/`*KEY*`/`*SECRET*`/`*PASSWORD*` 环境变量的场景）：
+   - 默认零配置下，`relay.mjs` 已自动剥离 Multica 任务态变量（`MULTICA_*` 仅保留 `MULTICA_CA_BUNDLE`、`multica-task-*` 临时/隔离目录、`DSH_*`、Claude/Codex/Cursor 嵌套标记与 Git 任务覆写）并在目标业务仓 `--cwd` 中拉起 `acpx`，开箱即可避免过期 task token 等污染。
+   - 但 DSH / Codex 等外层传话筒运行时默认会提前剥离宿主凭据类环境变量（`/KEY|PASSWORD|SECRET|TOKEN/i`）。如需让纯血 Agent 100% 保留原生宿主环境并共享整机多仓库、多引擎异步并发派发，在**干净宿主终端**（切勿在 Multica 任务内）启动一次用户级 Broker 即可，`relay.mjs` 会自动探测并优先走 `~/.acpx/relay-broker.sock`：
+
+```bash
+# 后台幂等启动（另支持 `broker status` / `broker stop`）
+node /abs/path/to/repo/.agents/skills/spec-trail/scripts/relay.mjs broker start
+
+# 前台模式（适合挂入 supervisord / launchd / systemd --user 常驻托管）
+node /abs/path/to/repo/.agents/skills/spec-trail/scripts/relay.mjs broker run
+```
+
+3. **在 Multica 创建轻量传话筒 Agent**：
    - **推荐最佳实践（极简 DSH + 中等思考 + 原生 `AGENTS.md` 注入）**：
      - 推荐使用极简 **DSH（`dsh`）** 运行时搭配轻量快速模型与**中等思考**（`thinking_level: medium`）。在 `~/.dsh/profiles/multica/cordis.patch.yml` 禁用未使用的重型插件（`subagent`、`agent-team`、`ptc-runtime`、`workflow-ptc`、`plan-mode`、`tool-todo`、`goal`、`web`、`jobs`、`tool-fs-search`、`session-title-llm` 等），并将 `bash-sandbox.config` 设为 `timeoutMs: 960000`（16 分钟，覆盖 `relay.mjs` 默认 900s / 15 分钟短等窗口）与 `maxTimeoutMs: 1200000`（20 分钟；DSH 默认 `maxTimeoutMs` 为 `600000` 且会将 `timeoutMs` 截断到该上限）。
      - 通过独立 `DSH_AGENTS_HOME` 软链接把 `multica-relay.md` 原生注入为 `AGENTS.md`（启动即加载、零首轮读文件开销、原文件更新实时生效，且顺带屏蔽无关的 `~/.agents/skills/` 扫描）：
@@ -174,15 +186,15 @@ ln -sf /abs/path/to/repo/.agents/skills/spec-trail/references/multica-relay.md ~
 You are a relay only. This role takes precedence over the generic coding workflow.
 Quick-create: create one issue from the supplied input and exit. Keep the original request and links verbatim in the body.
 Issue and Chat: follow the Multica Pure-Agent Relay Guide. Forward requests via relay.mjs send. Poll existing work on wakeup. Handle only the guide's platform and session operations directly.
-Never investigate or implement tasks, open task links, inspect repositories or host configuration, or search for credentials.
-If forwarding fails, report the safe error summary and stop. Do not retry, take over, or change issue status on your own.
+Never investigate or implement tasks, open task links, inspect repositories or host configuration, start the host relay broker yourself, or search for credentials.
+If forwarding fails, report the safe error summary (and if a host relay broker error occurs, remind the user to start or restart the broker manually in a clean host terminal) and stop. Do not retry, take over, or change issue status on your own.
 
 - `cwd`: `/abs/path/to/repo`
 - `agent`: `primary`
 - `relay_id`: `primary`
 ```
 
-3. **同一 Issue 多引擎/多角色协同（可选）**：
+4. **同一 Issue 多引擎/多角色协同（可选）**：
    - 为不同引擎或角色分别建传话筒并配不同的 `relay_id`（如 `neon` 配 `antigravity`、`codex` 配 `codex`），可按需在平台追加非通用自定义指令。拉入同一 Issue 时自动按 `issue-<id>-<relay_id>` 隔离会话；避免同时让两个传话筒并发修改同一份 Git worktree 代码。
 
 ## 6. 可选：接入 Git Submodule 协同交付

@@ -1,15 +1,65 @@
-import { execFileSync } from "node:child_process";
+import { execFile, type ChildProcess } from "node:child_process";
 import { closeSync, existsSync, openSync, readFileSync, readSync, statSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { delimiter, isAbsolute, join, resolve, sep } from "node:path";
 import { StringDecoder } from "node:string_decoder";
+import { validateSessionKey } from "./bindings.ts";
 
 export const ACPX_STARTUP_TIMEOUT_MS = 70_000;
 export const ACPX_QUERY_TIMEOUT_MS = 15_000;
 export const ACPX_SHOW_MAX_BUFFER = 32 * 1024 * 1024;
+export const ACPX_DEFAULT_MAX_BUFFER = 8 * 1024 * 1024;
 export const DEFAULT_CHECKPOINT_RETRY_MS = 300;
 export const DEFAULT_CHECKPOINT_MAX_RETRIES = 10;
-const DEFAULT_IDLE_TTL_SECONDS = 1800;
+export const DEFAULT_IDLE_TTL_SECONDS = 1800;
+export const AGENT_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
+const SIGKILL_GRACE_MS = 2_000;
+
+export type RelayErrorCode =
+  | "BROKER_UNAVAILABLE"
+  | "BROKER_PROTOCOL_MISMATCH"
+  | "BROKER_ENV_UNSAFE"
+  | "BROKER_TIMEOUT"
+  | "BROKER_OVERLOADED"
+  | "BROKER_SHUTTING_DOWN"
+  | "BROKER_INVALID_REQUEST"
+  | "ACPX_NOT_FOUND"
+  | "ACPX_FAILED";
+
+export class RelayError extends Error {
+  readonly code: RelayErrorCode;
+
+  constructor(code: RelayErrorCode, message: string) {
+    super(message);
+    this.name = "RelayError";
+    this.code = code;
+  }
+}
+
+export type AcpxActionName = "ensure" | "show" | "prompt" | "status";
+
+export type AcpxActionRequest =
+  | {
+      action: "ensure" | "show" | "status";
+      cwd: string;
+      agent: string;
+      sessionKey: string;
+    }
+  | {
+      action: "prompt";
+      cwd: string;
+      agent: string;
+      sessionKey: string;
+      promptFile: string;
+    };
+
+export interface AcpxActionSpec {
+  operation: string;
+  cwd: string;
+  args: string[];
+  timeoutMs: number;
+  maxBuffer: number;
+}
 
 export interface AcpxEnsureResult {
   acpxRecordId: string;
@@ -88,8 +138,311 @@ export interface JournalCursor {
   state: TurnJournalAccumulator | null;
 }
 
+export const MULTICA_TASK_TEMP_RE = /(?:^|[\\/])multica-task-[^\\/]+(?:[\\/]|$)/;
+const MULTICA_DOT_DIR_RE = /(?:^|[\\/])\.multica(?:[\\/]|$)/;
+
+const TEMP_DIR_ENV_KEYS = new Set([
+  "TMPDIR",
+  "TMP",
+  "TEMP",
+  "CLAUDE_CODE_TMPDIR",
+  "GH_CONFIG_DIR",
+]);
+
+const PROVIDER_ISOLATED_DIR_KEYS = new Set([
+  "CODEX_HOME",
+  "CURSOR_DATA_DIR",
+  "REASONIX_STATE_HOME",
+  "HERMES_HOME",
+  "GIT_CONFIG_GLOBAL",
+  "GIT_CONFIG_SYSTEM",
+]);
+
+const HARNESS_NESTING_EXACT_KEYS = new Set([
+  "CLAUDECODE",
+  "CLAUDE_CODE_ENTRYPOINT",
+  "CLAUDE_CODE_SSE_PORT",
+  "CLAUDE_CODE_SESSION_ID",
+  "CODEX_THREAD_ID",
+  "CODEX_MANAGED_BY_NPM",
+  "CODEX_MANAGED_BY_BUN",
+  "CODEX_SANDBOX",
+  "CODEX_SANDBOX_NETWORK_DISABLED",
+  "CODEX_CI",
+  "CURSOR_MCP_AUTH_SOURCE",
+  "CURSOR_AGENT",
+  "CURSOR_CLI",
+  "CURSOR_TRACE_ID",
+  "CURSOR_SESSION_ID",
+  "CURSOR_INVOKED_AS",
+]);
+
+const GIT_OVERRIDE_EXACT_KEYS = new Set([
+  "GIT_DIR",
+  "GIT_WORK_TREE",
+  "GIT_INDEX_FILE",
+  "GIT_COMMON_DIR",
+  "GIT_OBJECT_DIRECTORY",
+  "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+  "GIT_PREFIX",
+  "GIT_SUPER_PREFIX",
+  "GIT_CONFIG_PARAMETERS",
+  "GIT_CONFIG_COUNT",
+  "GIT_SHALLOW_FILE",
+]);
+
+const GIT_CONFIG_INDEXED_RE = /^GIT_CONFIG_(?:KEY|VALUE)_\d+$/i;
+
+function normalizePathForCompare(pathValue: string): string {
+  const resolved = resolve(pathValue);
+  const trimmed =
+    resolved.length > 1 && (resolved.endsWith("/") || resolved.endsWith("\\"))
+      ? resolved.replace(/[\\/]+$/, "") || resolved.slice(0, 1)
+      : resolved;
+  return process.platform === "win32" ? trimmed.toLowerCase() : trimmed;
+}
+
+function isPathWithinRoot(candidate: string, root: string): boolean {
+  const trimmedCandidate = candidate.trim();
+  const trimmedRoot = root.trim();
+  if (!trimmedCandidate || !trimmedRoot) return false;
+  if (!isAbsolute(trimmedCandidate) || !isAbsolute(trimmedRoot)) return false;
+  const normCandidate = normalizePathForCompare(trimmedCandidate);
+  const normRoot = normalizePathForCompare(trimmedRoot);
+  if (normCandidate === normRoot) return true;
+  const prefix = normRoot.endsWith(sep) ? normRoot : `${normRoot}${sep}`;
+  return normCandidate.startsWith(prefix);
+}
+
+function isMulticaTaskTempOrAnchorPath(value: string, anchors: readonly string[]): boolean {
+  if (MULTICA_TASK_TEMP_RE.test(value)) return true;
+  return anchors.some((anchor) => isPathWithinRoot(value, anchor));
+}
+
+function isMulticaIsolatedPath(value: string, anchors: readonly string[]): boolean {
+  return isMulticaTaskTempOrAnchorPath(value, anchors) || MULTICA_DOT_DIR_RE.test(value);
+}
+
+function readEnvInsensitive(env: NodeJS.ProcessEnv, targetUpper: string): string {
+  for (const [key, value] of Object.entries(env)) {
+    if (key.toUpperCase() === targetUpper && typeof value === "string" && value.trim()) {
+      return value.trim();
+    }
+  }
+  return "";
+}
+
+/**
+ * Strip Multica task context, ephemeral task temp/config dirs, outer relay harness markers,
+ * and inherited Git overrides before directly spawning `acpx` when no host Broker is running.
+ */
+export function buildSanitizedAcpxEnv(baseEnv: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+  const taskRootAnchors: string[] = [];
+  for (const anchorKey of ["MULTICA_TASK_WORKSPACES_ROOT", "MULTICA_TASK_CONFIG_ROOT"]) {
+    const val = readEnvInsensitive(baseEnv, anchorKey);
+    if (val) taskRootAnchors.push(val);
+  }
+  let inMulticaTask = false;
+  for (const [key, rawVal] of Object.entries(baseEnv)) {
+    if (typeof rawVal !== "string") continue;
+    const val = rawVal.trim();
+    if (!val) continue;
+    const upper = key.toUpperCase();
+    if (
+      upper.startsWith("MULTICA_TASK_") ||
+      upper === "MULTICA_AGENT_ID" ||
+      upper === "MULTICA_DAEMON_PORT" ||
+      upper === "MULTICA_DSH_SESSION_ROOT" ||
+      (upper === "MULTICA_TOKEN" && val.startsWith("mat_")) ||
+      (TEMP_DIR_ENV_KEYS.has(upper) && MULTICA_TASK_TEMP_RE.test(val))
+    ) {
+      inMulticaTask = true;
+      break;
+    }
+  }
+
+  const next: NodeJS.ProcessEnv = {};
+  for (const [key, value] of Object.entries(baseEnv)) {
+    if (value === undefined) continue;
+    const upper = key.toUpperCase();
+
+    if (upper.startsWith("MULTICA_")) {
+      if (upper === "MULTICA_CA_BUNDLE") {
+        next[key] = value;
+      }
+      continue;
+    }
+    if (upper.startsWith("DSH_")) continue;
+    if (HARNESS_NESTING_EXACT_KEYS.has(upper)) continue;
+    if (GIT_OVERRIDE_EXACT_KEYS.has(upper) || GIT_CONFIG_INDEXED_RE.test(upper)) continue;
+    if (upper === "GIT_CONFIG_NOSYSTEM" && inMulticaTask) continue;
+    if (upper === "PWD" || upper === "OLDPWD") continue;
+
+    if (TEMP_DIR_ENV_KEYS.has(upper)) {
+      if (isMulticaTaskTempOrAnchorPath(value, taskRootAnchors)) continue;
+      next[key] = value;
+      continue;
+    }
+    if (PROVIDER_ISOLATED_DIR_KEYS.has(upper)) {
+      if (isMulticaIsolatedPath(value, taskRootAnchors)) continue;
+      next[key] = value;
+      continue;
+    }
+    if (upper === "OPENCLAW_INCLUDE_ROOTS") {
+      const kept = value
+        .split(delimiter)
+        .map((entry) => entry.trim())
+        .filter((entry) => entry.length > 0 && !isMulticaIsolatedPath(entry, taskRootAnchors));
+      if (kept.length > 0) {
+        next[key] = kept.join(delimiter);
+      }
+      continue;
+    }
+    if (upper.startsWith("OPENCLAW_")) {
+      if (isMulticaIsolatedPath(value, taskRootAnchors)) continue;
+      next[key] = value;
+      continue;
+    }
+    if (upper === "GH_TOKEN" && inMulticaTask && value.trim().startsWith("ghs_")) {
+      continue;
+    }
+
+    next[key] = value;
+  }
+
+  return next;
+}
+
+export function acpxActionTimeoutMs(action: AcpxActionName): number {
+  return action === "ensure" || action === "prompt" ? ACPX_STARTUP_TIMEOUT_MS : ACPX_QUERY_TIMEOUT_MS;
+}
+
+export function validateAgentName(agent: string): string {
+  const trimmed = typeof agent === "string" ? agent.trim() : "";
+  if (!AGENT_NAME_RE.test(trimmed)) {
+    throw new RelayError(
+      "BROKER_INVALID_REQUEST",
+      `Invalid agent name "${String(agent)}": must match ${AGENT_NAME_RE.source}.`,
+    );
+  }
+  return trimmed;
+}
+
+function validateDirectoryPath(rawPath: string, label: string): string {
+  if (typeof rawPath !== "string" || !rawPath.trim() || !isAbsolute(rawPath)) {
+    throw new RelayError("BROKER_INVALID_REQUEST", `Invalid ${label}: expected an existing absolute directory path.`);
+  }
+  const normalized = resolve(rawPath);
+  let st;
+  try {
+    st = statSync(normalized);
+  } catch {
+    throw new RelayError("BROKER_INVALID_REQUEST", `${label} does not exist: ${normalized}`);
+  }
+  if (!st.isDirectory()) {
+    throw new RelayError("BROKER_INVALID_REQUEST", `${label} is not a directory: ${normalized}`);
+  }
+  return normalized;
+}
+
+function validateRegularFilePath(rawPath: string, label: string): string {
+  if (typeof rawPath !== "string" || !rawPath.trim() || !isAbsolute(rawPath)) {
+    throw new RelayError("BROKER_INVALID_REQUEST", `Invalid ${label}: expected an existing absolute file path.`);
+  }
+  const normalized = resolve(rawPath);
+  let st;
+  try {
+    st = statSync(normalized);
+  } catch {
+    throw new RelayError("BROKER_INVALID_REQUEST", `${label} does not exist: ${normalized}`);
+  }
+  if (!st.isFile()) {
+    throw new RelayError("BROKER_INVALID_REQUEST", `${label} is not a regular file: ${normalized}`);
+  }
+  return normalized;
+}
+
+function hasAcpxTtl(configPath: string): boolean {
+  try {
+    const config = JSON.parse(readFileSync(configPath, "utf8")) as { ttl?: unknown } | null;
+    return config?.ttl != null;
+  } catch {
+    // acpx validates its configuration when invoked.
+    return false;
+  }
+}
+
+export function buildAcpxActionSpec(req: AcpxActionRequest): AcpxActionSpec {
+  const cwd = validateDirectoryPath(req.cwd, "cwd");
+  const agent = validateAgentName(req.agent);
+  let sessionKey: string;
+  try {
+    sessionKey = validateSessionKey(req.sessionKey);
+  } catch (err) {
+    throw new RelayError(
+      "BROKER_INVALID_REQUEST",
+      err instanceof Error ? err.message : String(err),
+    );
+  }
+
+  switch (req.action) {
+    case "ensure":
+      return {
+        operation: "acpx sessions ensure",
+        cwd,
+        args: ["--cwd", cwd, "--format", "json", agent, "sessions", "ensure", "--name", sessionKey],
+        timeoutMs: ACPX_STARTUP_TIMEOUT_MS,
+        maxBuffer: ACPX_DEFAULT_MAX_BUFFER,
+      };
+    case "show":
+      return {
+        operation: "acpx sessions show",
+        cwd,
+        args: ["--cwd", cwd, "--format", "json", agent, "sessions", "show", sessionKey],
+        timeoutMs: ACPX_QUERY_TIMEOUT_MS,
+        maxBuffer: ACPX_SHOW_MAX_BUFFER,
+      };
+    case "status":
+      return {
+        operation: "acpx status",
+        cwd,
+        args: ["--cwd", cwd, "--format", "json", agent, "status", "-s", sessionKey],
+        timeoutMs: ACPX_QUERY_TIMEOUT_MS,
+        maxBuffer: ACPX_DEFAULT_MAX_BUFFER,
+      };
+    case "prompt": {
+      const promptFile = validateRegularFilePath(req.promptFile, "promptFile");
+      const hasConfiguredTtl =
+        hasAcpxTtl(join(cwd, ".acpxrc.json")) ||
+        hasAcpxTtl(join(homedir(), ".acpx", "config.json"));
+      return {
+        operation: "acpx prompt",
+        cwd,
+        args: [
+          "--cwd",
+          cwd,
+          "--approve-all",
+          ...(hasConfiguredTtl ? [] : ["--ttl", String(DEFAULT_IDLE_TTL_SECONDS)]),
+          "--format",
+          "json",
+          agent,
+          "-s",
+          sessionKey,
+          "--no-wait",
+          "-f",
+          promptFile,
+        ],
+        timeoutMs: ACPX_STARTUP_TIMEOUT_MS,
+        maxBuffer: ACPX_DEFAULT_MAX_BUFFER,
+      };
+    }
+    default:
+      throw new RelayError("BROKER_INVALID_REQUEST", `Unsupported acpx action.`);
+  }
+}
+
 // acpx may emit a single JSON document or JSON lines interleaved with diagnostics.
-function lastAcpxJson(text: string): unknown {
+export function lastAcpxJson(text: string): unknown {
   try {
     return JSON.parse(text);
   } catch {
@@ -105,14 +458,18 @@ function lastAcpxJson(text: string): unknown {
   }
 }
 
-function safeDiagnostic(text: string): string {
+export function safeDiagnostic(text: string): string {
   // Startup errors can embed the entire command or arbitrary adapter stderr.
   const line = text.trim().split(/[\r\n]/, 1)[0]!;
   if (!line) return "";
-  const conflict = line.match(/^Agents "[\w.-]{1,100}" and "[\w.-]{1,100}" use the same command with different environments/);
+  const conflict = line.match(
+    /^Agents "[\w.-]{1,100}" and "[\w.-]{1,100}" use the same command with different environments/,
+  );
   if (conflict) return conflict[0] + ". Use distinct argv for each environment.";
   if (line.startsWith("Failed to spawn agent command")) return "Failed to spawn agent command";
-  if (line.startsWith("ACP agent exited before initialize")) return "ACP agent exited before initialize completed";
+  if (line.startsWith("ACP agent exited before initialize")) {
+    return "ACP agent exited before initialize completed";
+  }
   if (line.startsWith("Invalid config")) return "Invalid acpx configuration";
   if (/provider timeout/i.test(line)) return "provider timeout";
   if (/timed? ?out/i.test(line)) return "Operation timed out";
@@ -122,43 +479,194 @@ function safeDiagnostic(text: string): string {
   return "[unrecognized diagnostic omitted]";
 }
 
-function acpxErrorMessage(value: unknown): string | undefined {
+export function acpxErrorMessage(value: unknown): string | undefined {
   const message = (value as { error?: { message?: unknown } } | null)?.error?.message;
   return typeof message === "string" && message.trim() ? message : undefined;
 }
 
-function runAcpxJson<T>(
-  args: string[],
-  options: { operation: string; timeoutMs: number; maxBuffer?: number },
-): T {
-  const operation = `acpx ${options.operation}`;
-  let stdout = "";
+export function abortChildProcess(child: ChildProcess): void {
+  if (child.exitCode !== null || child.signalCode !== null || child.killed) {
+    return;
+  }
   try {
-    stdout = execFileSync("acpx", args, {
-      encoding: "utf8",
-      timeout: options.timeoutMs,
-      maxBuffer: options.maxBuffer ?? 8 * 1024 * 1024,
-      stdio: ["ignore", "pipe", "pipe"],
-    });
-  } catch (err) {
-    const e = err as NodeJS.ErrnoException & { status?: number | null; stderr?: string | Buffer; stdout?: string | Buffer };
-    if (e.code === "ENOENT") {
-      throw new Error("`acpx` CLI not found on PATH. Install acpx first.");
+    child.kill("SIGTERM");
+  } catch {
+    return;
+  }
+  const killTimer = setTimeout(() => {
+    if (child.exitCode === null && child.signalCode === null) {
+      try {
+        child.kill("SIGKILL");
+      } catch {
+        // already gone
+      }
     }
-    const message = acpxErrorMessage(lastAcpxJson(String(e.stdout ?? "")));
-    const stderr = String(e.stderr ?? "").trim();
-    const detail = message ?? acpxErrorMessage(lastAcpxJson(stderr)) ?? stderr;
-    const fallback = e.code ?? (e.status == null ? "no diagnostic" : `exit ${e.status}`);
-    throw new Error(`${operation} failed: ${safeDiagnostic(detail) || fallback}`);
+  }, SIGKILL_GRACE_MS);
+  killTimer.unref();
+  child.once("exit", () => {
+    clearTimeout(killTimer);
+  });
+}
+
+/**
+ * Single async `acpx` execution kernel shared by both the host Broker (passing native host `env`)
+ * and the direct sanitized fallback (passing `buildSanitizedAcpxEnv(process.env)`).
+ */
+export function execAcpxAction(
+  req: AcpxActionRequest,
+  options: { env: NodeJS.ProcessEnv; signal?: AbortSignal },
+): Promise<Record<string, unknown>> {
+  const spec = buildAcpxActionSpec(req);
+  if (options.signal?.aborted) {
+    return Promise.reject(new RelayError("BROKER_UNAVAILABLE", `${spec.operation} aborted before start.`));
   }
 
-  const result = lastAcpxJson(stdout);
-  const message = acpxErrorMessage(result);
-  if (message) throw new Error(`${operation} failed: ${safeDiagnostic(message)}`);
-  if (!result || typeof result !== "object") {
-    throw new Error(`${operation} returned ${stdout.trim() ? "invalid JSON" : "empty output"}.`);
+  // Always drop PWD/OLDPWD so neither cross-repo Broker calls nor direct calls leak stale PWD.
+  const childEnv: NodeJS.ProcessEnv = { ...options.env };
+  for (const key of Object.keys(childEnv)) {
+    const upper = key.toUpperCase();
+    if (upper === "PWD" || upper === "OLDPWD") {
+      delete childEnv[key];
+    }
   }
-  return result as T;
+
+  return new Promise((resolvePromise, rejectPromise) => {
+    let settled = false;
+    let timedOut = false;
+    let aborted = false;
+
+    const finish = (fn: () => void): void => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timeoutTimer);
+      if (options.signal) {
+        options.signal.removeEventListener("abort", onAbort);
+      }
+      fn();
+    };
+
+    const child = execFile(
+      "acpx",
+      spec.args,
+      {
+        cwd: spec.cwd,
+        env: childEnv,
+        encoding: "utf8",
+        maxBuffer: spec.maxBuffer,
+        windowsHide: true,
+      },
+      (err, stdout, stderr) => {
+        finish(() => {
+          if (aborted) {
+            rejectPromise(new RelayError("BROKER_UNAVAILABLE", `${spec.operation} aborted.`));
+            return;
+          }
+          if (timedOut) {
+            rejectPromise(new RelayError("ACPX_FAILED", `${spec.operation} failed: Operation timed out`));
+            return;
+          }
+          if (err) {
+            const e = err as NodeJS.ErrnoException & { code?: string | number; signal?: string | null };
+            if (e.code === "ENOENT") {
+              rejectPromise(
+                new RelayError("ACPX_NOT_FOUND", "`acpx` CLI not found on PATH. Install acpx first."),
+              );
+              return;
+            }
+            const stdoutText = String(stdout ?? "");
+            const stderrText = String(stderr ?? "").trim();
+            const message = acpxErrorMessage(lastAcpxJson(stdoutText));
+            const detail = message ?? acpxErrorMessage(lastAcpxJson(stderrText)) ?? stderrText;
+            const fallback =
+              typeof e.code === "number"
+                ? `exit ${e.code}`
+                : typeof e.code === "string" && e.code
+                  ? e.code
+                  : typeof e.signal === "string" && e.signal
+                    ? `signal ${e.signal}`
+                    : "no diagnostic";
+            rejectPromise(
+              new RelayError("ACPX_FAILED", `${spec.operation} failed: ${safeDiagnostic(detail) || fallback}`),
+            );
+            return;
+          }
+
+          const stdoutText = String(stdout ?? "");
+          const result = lastAcpxJson(stdoutText);
+          const message = acpxErrorMessage(result);
+          if (message) {
+            rejectPromise(new RelayError("ACPX_FAILED", `${spec.operation} failed: ${safeDiagnostic(message)}`));
+            return;
+          }
+          if (!result || typeof result !== "object" || Array.isArray(result)) {
+            rejectPromise(
+              new RelayError(
+                "ACPX_FAILED",
+                `${spec.operation} returned ${stdoutText.trim() ? "invalid JSON" : "empty output"}.`,
+              ),
+            );
+            return;
+          }
+          resolvePromise(result as Record<string, unknown>);
+        });
+      },
+    );
+
+    const onAbort = (): void => {
+      aborted = true;
+      abortChildProcess(child);
+    };
+    if (options.signal) {
+      options.signal.addEventListener("abort", onAbort, { once: true });
+    }
+
+    const timeoutTimer = setTimeout(() => {
+      timedOut = true;
+      abortChildProcess(child);
+    }, spec.timeoutMs);
+  });
+}
+
+export function parseEnsureResult(res: Record<string, unknown>): AcpxEnsureResult {
+  const recordId = typeof res.acpxRecordId === "string" ? res.acpxRecordId : "";
+  if (!recordId) {
+    throw new RelayError("ACPX_FAILED", `acpx sessions ensure did not return acpxRecordId.`);
+  }
+  const sessionId =
+    typeof res.acpxSessionId === "string"
+      ? res.acpxSessionId
+      : typeof res.acpSessionId === "string"
+        ? res.acpSessionId
+        : null;
+  return {
+    acpxRecordId: recordId,
+    acpxSessionId: sessionId,
+    name: typeof res.name === "string" ? res.name : undefined,
+  };
+}
+
+export function parsePromptQueuedResult(res: Record<string, unknown>): AcpxPromptQueuedResult {
+  const requestId = typeof res.requestId === "string" ? res.requestId : "";
+  const acpxRecordId = typeof res.acpxRecordId === "string" ? res.acpxRecordId : "";
+  if (!requestId) {
+    throw new RelayError("ACPX_FAILED", `acpx prompt --no-wait did not return requestId.`);
+  }
+  return {
+    action: typeof res.action === "string" ? res.action : "prompt_queued",
+    acpxRecordId,
+    requestId,
+  };
+}
+
+export function parseStatusSnapshot(res: Record<string, unknown>): AcpxStatusSnapshot {
+  return {
+    status: typeof res.status === "string" ? res.status : "unknown",
+    summary: typeof res.summary === "string" ? res.summary : "",
+    pid: typeof res.pid === "number" ? res.pid : null,
+    acpxRecordId: typeof res.acpxRecordId === "string" ? res.acpxRecordId : null,
+    acpxSessionId: typeof res.acpxSessionId === "string" ? res.acpxSessionId : null,
+    lastPromptTime: typeof res.lastPromptTime === "string" ? res.lastPromptTime : null,
+  };
 }
 
 export function defaultEventLogPath(acpxRecordId: string): string {
@@ -174,98 +682,6 @@ export function hasAnyJournalFile(eventLogPath: string): boolean {
   if (existsSync(eventLogPath)) return true;
   const rotated = rotatedEventLogPath(eventLogPath);
   return Boolean(rotated && existsSync(rotated));
-}
-
-export function ensureAcpxSession(cwd: string, agent: string, sessionKey: string): AcpxEnsureResult {
-  const res = runAcpxJson<Record<string, unknown>>(
-    ["--cwd", cwd, "--format", "json", agent, "sessions", "ensure", "--name", sessionKey],
-    { operation: "sessions ensure", timeoutMs: ACPX_STARTUP_TIMEOUT_MS },
-  );
-  const recordId = typeof res.acpxRecordId === "string" ? res.acpxRecordId : "";
-  if (!recordId) {
-    throw new Error(`acpx sessions ensure did not return acpxRecordId.`);
-  }
-  const sessionId =
-    typeof res.acpxSessionId === "string"
-      ? res.acpxSessionId
-      : typeof res.acpSessionId === "string"
-        ? res.acpSessionId
-        : null;
-  return {
-    acpxRecordId: recordId,
-    acpxSessionId: sessionId,
-    name: typeof res.name === "string" ? res.name : undefined,
-  };
-}
-
-export function showAcpxSession(cwd: string, agent: string, sessionKey: string): AcpxShowResult {
-  return runAcpxJson<AcpxShowResult>(
-    ["--cwd", cwd, "--format", "json", agent, "sessions", "show", sessionKey],
-    { operation: "sessions show", timeoutMs: ACPX_QUERY_TIMEOUT_MS, maxBuffer: ACPX_SHOW_MAX_BUFFER },
-  );
-}
-
-function hasAcpxTtl(configPath: string): boolean {
-  try {
-    const config = JSON.parse(readFileSync(configPath, "utf8")) as { ttl?: unknown } | null;
-    return config?.ttl != null;
-  } catch {
-    // acpx validates its configuration when invoked.
-    return false;
-  }
-}
-
-export function queueAcpxPrompt(
-  cwd: string,
-  agent: string,
-  sessionKey: string,
-  absPromptFile: string,
-): AcpxPromptQueuedResult {
-  const hasConfiguredTtl =
-    hasAcpxTtl(join(cwd, ".acpxrc.json")) ||
-    hasAcpxTtl(join(homedir(), ".acpx", "config.json"));
-  const res = runAcpxJson<Record<string, unknown>>(
-    [
-      "--cwd",
-      cwd,
-      "--approve-all",
-      ...(hasConfiguredTtl ? [] : ["--ttl", String(DEFAULT_IDLE_TTL_SECONDS)]),
-      "--format",
-      "json",
-      agent,
-      "-s",
-      sessionKey,
-      "--no-wait",
-      "-f",
-      absPromptFile,
-    ],
-    { operation: "prompt", timeoutMs: ACPX_STARTUP_TIMEOUT_MS },
-  );
-  const requestId = typeof res.requestId === "string" ? res.requestId : "";
-  const acpxRecordId = typeof res.acpxRecordId === "string" ? res.acpxRecordId : "";
-  if (!requestId) {
-    throw new Error(`acpx prompt --no-wait did not return requestId.`);
-  }
-  return {
-    action: typeof res.action === "string" ? res.action : "prompt_queued",
-    acpxRecordId,
-    requestId,
-  };
-}
-
-export function getAcpxStatus(cwd: string, agent: string, sessionKey: string): AcpxStatusSnapshot {
-  const res = runAcpxJson<Record<string, unknown>>(
-    ["--cwd", cwd, "--format", "json", agent, "status", "-s", sessionKey],
-    { operation: "status", timeoutMs: ACPX_QUERY_TIMEOUT_MS },
-  );
-  return {
-    status: typeof res.status === "string" ? res.status : "unknown",
-    summary: typeof res.summary === "string" ? res.summary : "",
-    pid: typeof res.pid === "number" ? res.pid : null,
-    acpxRecordId: typeof res.acpxRecordId === "string" ? res.acpxRecordId : null,
-    acpxSessionId: typeof res.acpxSessionId === "string" ? res.acpxSessionId : null,
-    lastPromptTime: typeof res.lastPromptTime === "string" ? res.lastPromptTime : null,
-  };
 }
 
 function parseTurnResultEntry(obj: Record<string, unknown>): TurnResultEntry {
@@ -544,7 +960,11 @@ export function extractTurnReply(
     if (msg.User) {
       const nextId = msg.User.id;
       // Stop when hitting another full turn's User message; continue across mid-turn steer User messages.
-      if (nextId && nextId !== requestId && (!turnStartedIds || turnStartedIds.size === 0 || turnStartedIds.has(nextId))) {
+      if (
+        nextId &&
+        nextId !== requestId &&
+        (!turnStartedIds || turnStartedIds.size === 0 || turnStartedIds.has(nextId))
+      ) {
         break;
       }
       continue;
@@ -578,8 +998,7 @@ export function sleepMs(ms: number): Promise<void> {
 }
 
 export async function readCompletedTurnReply(
-  cwd: string,
-  agent: string,
+  showSession: () => Promise<AcpxShowResult>,
   sessionKey: string,
   requestId: string,
   eventLogPath: string,
@@ -593,13 +1012,13 @@ export async function readCompletedTurnReply(
   }
 
   // Fallback path: read structured `messages[]` from `sessions show`, scanning BOTH journal
-  // segments fresh AFTER `showAcpxSession` returns so `turnStartedIds` covers any queued turn
+  // segments fresh AFTER `showSession` returns so `turnStartedIds` covers any queued turn
   // or rotated `turn_started` entry.
   const maxRetries = options.maxRetries ?? DEFAULT_CHECKPOINT_MAX_RETRIES;
   const retryMs = options.retryMs ?? DEFAULT_CHECKPOINT_RETRY_MS;
 
   for (let attempt = 0; attempt <= maxRetries; attempt++) {
-    const show = showAcpxSession(cwd, agent, sessionKey);
+    const show = await showSession();
     const messages = Array.isArray(show.messages) ? show.messages : [];
     const effectiveLogPath = show.eventLog?.active_path ?? eventLogPath;
     const { turnStartedIds } = scanJournalFull(effectiveLogPath, requestId);
